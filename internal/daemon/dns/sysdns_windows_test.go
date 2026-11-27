@@ -36,6 +36,46 @@ if ($script:removed.Count -ne 1 -or $script:removed[0] -ne 'ack-old') {
 	}
 }
 
+func TestWindowsNRPTAddRejectsGroupPolicyShadowAndForeignRootRules(t *testing.T) {
+	const script = `$ErrorActionPreference = 'Stop'
+$script:gpPresent = $true
+function Test-Path { param([string]$LiteralPath) $script:gpPresent }
+function Get-DnsClientNrptRule { $script:rules }
+function Add-DnsClientNrptRule {
+  param([string]$Namespace, [string]$NameServers, [string]$DisplayName, [switch]$PassThru)
+  [pscustomobject]@{ Name = '{ack-new}' }
+}
+$script:rules = @()
+$failed = $false
+try {
+  $null = & { ` + addExitNRPT + ` }
+} catch {
+  $failed = $_.Exception.Message -like '*Group Policy*'
+}
+if (!$failed) { throw 'Expected Group Policy NRPT shadow to be rejected' }
+
+$script:gpPresent = $false
+$got = & { ` + addExitNRPT + ` }
+if ($got -ne '{ack-new}') { throw "Expected {ack-new}, got $got" }
+
+$script:rules = @([pscustomobject]@{ Name = '{ack-existing}'; DisplayName = 'AckTier Exit DNS'; Namespace = @('.'); NameServers = '100.100.100.100' })
+$got = & { ` + addExitNRPT + ` }
+if ($got -ne '{ack-existing}') { throw "Expected existing rule reuse, got $got" }
+
+$script:rules = @([pscustomobject]@{ Name = '{foreign}'; DisplayName = 'Other VPN'; Namespace = @('.'); NameServers = '192.0.2.53' })
+$failed = $false
+try {
+  $null = & { ` + addExitNRPT + ` }
+} catch {
+  $failed = $_.Exception.Message -like '*existing NRPT rule*'
+}
+if (!$failed) { throw 'Expected foreign root NRPT rule to be rejected' }
+`
+	if _, err := dnsCommand("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script); err != nil {
+		t.Fatal(err)
+	}
+}
+
 type fakeWindowsAdapter struct {
 	v4        []netip.Addr
 	v6        []netip.Addr

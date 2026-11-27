@@ -124,6 +124,7 @@ func (d *SystemDNS) Refresh() error {
 }
 
 const addExitNRPT = `$ErrorActionPreference = 'Stop'
+ if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DnsPolicyConfig') { throw 'Group Policy DNS client NRPT overrides local DNS policy' }
  $rules = @(Get-DnsClientNrptRule | Where-Object { $_.Namespace -contains '.' })
  $owned = @($rules | Where-Object { ` + nrptRuleMatch + ` })
  if ($rules.Count -ne $owned.Count -or $owned.Count -gt 1) { throw 'An existing NRPT rule already manages the default DNS namespace' }
