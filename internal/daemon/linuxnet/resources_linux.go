@@ -1,0 +1,131 @@
+package linuxnet
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/ackwrap/acktier/internal/secfile"
+	"golang.org/x/sys/unix"
+)
+
+var ErrForeignTable = errors.New("nftables table is owned by a different configuration")
+
+// Lock serializes owners of fixed routing/firewall resources in a network
+// namespace. The kernel releases the lock even after an abnormal exit.
+func Lock(resource string) (*os.File, error) {
+	var ns unix.Stat_t
+	if err := unix.Stat("/proc/self/ns/net", &ns); err != nil {
+		return nil, err
+	}
+	const dir = "/run/acktier"
+	if err := secfile.EnsurePrivateDir(dir); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, fmt.Sprintf("%s-%x-%x.lock", resource, ns.Dev, ns.Ino))
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("lock AckTier %s resources: %w", resource, err)
+	}
+	return f, nil
+}
+
+func Command(input, program string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, program, args...)
+	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
+	cmd.Stdin = strings.NewReader(input)
+	out, err := cmd.CombinedOutput()
+	text := strings.TrimSpace(string(out))
+	if err != nil {
+		return "", fmt.Errorf("%s %s: %w: %s", program, strings.Join(args, " "), err, text)
+	}
+	return text, nil
+}
+
+func Missing(err error) bool {
+	return err != nil && (strings.Contains(err.Error(), "No such process") ||
+		strings.Contains(err.Error(), "No such file or directory") || strings.Contains(err.Error(), "Cannot find device") ||
+		strings.Contains(err.Error(), "FIB table does not exist"))
+}
+
+// ExistingRule recognizes a single exact priority/mark/table(/protocol)
+// rule. More specific selectors or additional rules at that priority
+// belong to other configuration.
+func ExistingRule(family string, spec []string) (bool, error) {
+	all, err := Command("", "ip", family, "rule", "show", "pref", spec[1])
+	if err != nil || all == "" {
+		return false, err
+	}
+	matching, err := Command("", "ip", append([]string{family, "rule", "show"}, spec...)...)
+	if err != nil {
+		return false, err
+	}
+	fields := strings.Fields(all)
+	from := 1
+	if spec[2] == "not" {
+		from = 2
+	}
+	if all != matching || strings.Contains(all, "\n") || len(fields) != len(spec)+1 ||
+		fields[from] != "from" || fields[from+1] != "all" || (fields[1] == "not") != (from == 2) {
+		return false, fmt.Errorf("%s routing rule priority %s is in use by a different rule", family, spec[1])
+	}
+	return true, nil
+}
+
+// OwnedTable accepts AckTier's marker or the exact chain layout and mark
+// used by versions that did not label their table.
+func OwnedTable(nft, name, owner, legacyMark string, legacyChains ...string) (bool, error) {
+	text, err := Command("", nft, "-j", "list", "table", "inet", name)
+	if err != nil {
+		if Missing(err) && !errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	var output struct {
+		Nftables []struct {
+			Table struct {
+				Name    string
+				Comment string
+			}
+			Chain struct{ Name string }
+		}
+	}
+	if err := json.Unmarshal([]byte(text), &output); err != nil {
+		return false, err
+	}
+	var chains []string
+	var found bool
+	for _, obj := range output.Nftables {
+		if obj.Table.Name == name {
+			found = true
+			if obj.Table.Comment == owner {
+				return true, nil
+			}
+			if obj.Table.Comment != "" {
+				return false, fmt.Errorf("%s: %w", name, ErrForeignTable)
+			}
+		}
+		if obj.Chain.Name != "" {
+			chains = append(chains, obj.Chain.Name)
+		}
+	}
+	slices.Sort(chains)
+	if found && slices.Equal(chains, legacyChains) && strings.Contains(text, legacyMark) {
+		return true, nil
+	}
+	return false, fmt.Errorf("%s: %w", name, ErrForeignTable)
+}

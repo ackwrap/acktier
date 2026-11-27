@@ -4,11 +4,12 @@ package tun
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
-	"os/exec"
 	"strconv"
+	"sync"
 	"syscall"
 	"unsafe"
 )
@@ -36,9 +37,14 @@ type sockaddrCtl struct {
 }
 
 type darwinTUN struct {
-	name string
-	mtu  int
-	file *os.File
+	name    string
+	mtu     int
+	file    *os.File
+	routeMu sync.Mutex
+	routes  routeSet
+	hosts   darwinHostRoutes
+	scopes  map[darwinScopeKey]darwinScopedPath
+	v4, v6  netip.Prefix
 }
 
 // CreateOSDevice opens a native macOS kernel utun interface.
@@ -61,7 +67,7 @@ func CreateOSDevice(_ string, mtu int) (Device, error) {
 
 	sc := sockaddrCtl{
 		ScLen:     uint8(unsafe.Sizeof(sockaddrCtl{})),
-		ScFamily:   syscall.AF_SYSTEM,
+		ScFamily:  syscall.AF_SYSTEM,
 		SsSysaddr: afSysControl,
 		ScID:      info.CtlID,
 		ScUnit:    0, // dynamic utunN assignment
@@ -131,23 +137,49 @@ func (d *darwinTUN) WritePacket(pkt []byte) error {
 }
 
 func (d *darwinTUN) Configure(ipv4 netip.Prefix, ipv6 netip.Prefix, routes []netip.Prefix) error {
-	_ = exec.Command("ifconfig", d.name, "mtu", strconv.Itoa(d.mtu), "up").Run()
+	if err := d.ConfigureAddresses(ipv4, ipv6); err != nil {
+		return err
+	}
 	if ipv4.IsValid() {
-		addr := ipv4.Addr().String()
-		if err := exec.Command("ifconfig", d.name, "inet", addr, addr, "up").Run(); err != nil {
-			return fmt.Errorf("ifconfig %s: %w", d.name, err)
-		}
-		_ = exec.Command("route", "-q", "-n", "add", "-inet", ipv4.Masked().String(), "-interface", d.name).Run()
+		routes = append(append([]netip.Prefix(nil), routes...), ipv4.Masked())
 	}
 	if ipv6.IsValid() {
-		_ = exec.Command("ifconfig", d.name, "inet6", ipv6.String(), "up").Run()
+		routes = append(routes, ipv6.Masked())
 	}
-	for _, rt := range routes {
-		_ = exec.Command("route", "-q", "-n", "add", "-inet", rt.String(), "-interface", d.name).Run()
+	return d.SyncRoutes(routes)
+}
+
+func (d *darwinTUN) ConfigureAddresses(ipv4, ipv6 netip.Prefix) error {
+	d.routeMu.Lock()
+	defer d.routeMu.Unlock()
+	if err := runRouteCommand("ifconfig", d.name, "mtu", strconv.Itoa(d.mtu), "up"); err != nil {
+		return err
 	}
-	return nil
+	update := func(family string, current *netip.Prefix, next netip.Prefix) error {
+		if *current == next {
+			return nil
+		}
+		if current.IsValid() {
+			if err := runRouteCommand("ifconfig", d.name, family, current.Addr().String(), "-alias"); err != nil {
+				return err
+			}
+			*current = netip.Prefix{}
+		}
+		if next.IsValid() {
+			args := []string{d.name, family, next.Addr().String(), "prefixlen", "128", "alias"}
+			if next.Addr().Is4() {
+				args = []string{d.name, family, next.Addr().String(), next.Addr().String(), "netmask", "255.255.255.255", "alias"}
+			}
+			if err := runRouteCommand("ifconfig", args...); err != nil {
+				return err
+			}
+			*current = next
+		}
+		return nil
+	}
+	return errors.Join(update("inet", &d.v4, ipv4), update("inet6", &d.v6, ipv6))
 }
 
 func (d *darwinTUN) Close() error {
-	return d.file.Close()
+	return errors.Join(d.SyncRoutes(nil), d.file.Close())
 }

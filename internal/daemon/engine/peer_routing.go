@@ -28,6 +28,8 @@ type peerRuntime struct {
 	lastPeerRelayRx      time.Time
 	lastRTTMicros        int64
 	lastCenterRelayRTTUs int64
+	lastExitProbe        time.Time
+	exitProbeMisses      int
 	hasExitV4            bool
 	hasExitV6            bool
 	nonDefaultSubnets    []netip.Prefix

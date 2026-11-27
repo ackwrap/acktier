@@ -1,11 +1,12 @@
 package engine
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/ackwrap/acktier/internal/daemon/dns"
@@ -14,184 +15,88 @@ import (
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
-const (
-	exitFlowTTL  = 3 * time.Minute
-	maxExitFlows = 4096
-)
-
-type exitFlowKey struct {
-	exitPeer types.PublicKey
-	proto    uint8
-	extIP    netip.Addr
-	extPort  uint16
-	locIP    netip.Addr
-	locPort  uint16
-}
-
-type exitFlowTracker struct {
-	mu    sync.Mutex
-	flows map[exitFlowKey]time.Time
-}
-
-func newExitFlowTracker() *exitFlowTracker {
-	return &exitFlowTracker{flows: make(map[exitFlowKey]time.Time)}
-}
-
-func (et *exitFlowTracker) Reset() {
-	et.mu.Lock()
-	et.flows = make(map[exitFlowKey]time.Time)
-	et.mu.Unlock()
-}
-
-func (et *exitFlowTracker) RetainOnlyPeer(exitPeer types.PublicKey) {
-	et.mu.Lock()
-	for k := range et.flows {
-		if k.exitPeer != exitPeer {
-			delete(et.flows, k)
-		}
-	}
-	et.mu.Unlock()
-}
-
-func (et *exitFlowTracker) RecordOutbound(exitPeer types.PublicKey, raw []byte) {
-	pkt, err := pktutil.Parse(raw)
-	if err != nil {
-		return
-	}
-	var key exitFlowKey
-	switch pkt.Proto {
-	case pktutil.ProtoTCP, pktutil.ProtoUDP:
-		key = exitFlowKey{
-			exitPeer: exitPeer,
-			proto:    pkt.Proto,
-			extIP:    pkt.DstIP.Unmap(),
-			extPort:  pkt.DstPort,
-			locIP:    pkt.SrcIP.Unmap(),
-			locPort:  pkt.SrcPort,
-		}
-	case pktutil.ProtoICMPv4:
-		if pkt.ICMPType != 8 {
-			return
-		}
-		key = exitFlowKey{
-			exitPeer: exitPeer,
-			proto:    pkt.Proto,
-			extIP:    pkt.DstIP.Unmap(),
-			extPort:  pkt.ICMPID,
-			locIP:    pkt.SrcIP.Unmap(),
-		}
-	case pktutil.ProtoICMPv6:
-		if pkt.ICMPType != 128 {
-			return
-		}
-		key = exitFlowKey{
-			exitPeer: exitPeer,
-			proto:    pkt.Proto,
-			extIP:    pkt.DstIP.Unmap(),
-			extPort:  pkt.ICMPID,
-			locIP:    pkt.SrcIP.Unmap(),
-		}
-	default:
-		return
-	}
-
-	now := time.Now()
-	et.mu.Lock()
-	if len(et.flows) >= maxExitFlows {
-		for k, exp := range et.flows {
-			if now.After(exp) || len(et.flows) >= maxExitFlows {
-				delete(et.flows, k)
-				if len(et.flows) < maxExitFlows*3/4 {
-					break
-				}
-			}
-		}
-	}
-	et.flows[key] = now.Add(exitFlowTTL)
-	et.mu.Unlock()
-}
-
-func (et *exitFlowTracker) MatchInbound(exitPeer types.PublicKey, pkt pktutil.ParsedPacket) bool {
-	var key exitFlowKey
-	switch pkt.Proto {
-	case pktutil.ProtoTCP, pktutil.ProtoUDP:
-		key = exitFlowKey{
-			exitPeer: exitPeer,
-			proto:    pkt.Proto,
-			extIP:    pkt.SrcIP.Unmap(),
-			extPort:  pkt.SrcPort,
-			locIP:    pkt.DstIP.Unmap(),
-			locPort:  pkt.DstPort,
-		}
-	case pktutil.ProtoICMPv4:
-		if pkt.ICMPType != 0 {
-			return false
-		}
-		key = exitFlowKey{
-			exitPeer: exitPeer,
-			proto:    pkt.Proto,
-			extIP:    pkt.SrcIP.Unmap(),
-			extPort:  pkt.ICMPID,
-			locIP:    pkt.DstIP.Unmap(),
-		}
-	case pktutil.ProtoICMPv6:
-		if pkt.ICMPType != 129 {
-			return false
-		}
-		key = exitFlowKey{
-			exitPeer: exitPeer,
-			proto:    pkt.Proto,
-			extIP:    pkt.SrcIP.Unmap(),
-			extPort:  pkt.ICMPID,
-			locIP:    pkt.DstIP.Unmap(),
-		}
-	default:
-		return false
-	}
-
-	now := time.Now()
-	et.mu.Lock()
-	defer et.mu.Unlock()
-	exp, ok := et.flows[key]
-	if !ok {
-		return false
-	}
-	if now.After(exp) {
-		delete(et.flows, key)
-		return false
-	}
-	et.flows[key] = now.Add(exitFlowTTL)
-	return true
-}
-
 // SetExitNode dynamically switches or clears ("none" / "") the client's active global Exit Node.
 func (e *Engine) SetExitNode(target string) error {
+	return e.SetExitNodeOptions(target, nil)
+}
+
+func (e *Engine) SetExitNodeOptions(target string, allowLAN *bool) error {
 	e.sessionMu.Lock()
 	defer e.sessionMu.Unlock()
-	target = strings.TrimSpace(target)
-	if strings.EqualFold(target, "none") || strings.EqualFold(target, "off") {
-		target = ""
+	target = normalizeExitTarget(target)
+	previous := e.stateMgr.Get()
+	e.mu.RLock()
+	nm, running := e.netMap, e.running
+	e.mu.RUnlock()
+	if target != "" && !strings.EqualFold(target, previous.ExitNode) && !hasExitTarget(nm, target) {
+		return fmt.Errorf("peer %q not found or has no approved default route", target)
 	}
 	if err := e.stateMgr.Update(func(s *state.ConfigState) {
 		s.ExitNode = target
+		if allowLAN != nil {
+			s.AllowLANAccess = *allowLAN
+		}
 	}); err != nil {
 		return err
 	}
-	e.mu.RLock()
-	nm := e.netMap
-	e.mu.RUnlock()
-	if nm.Self.ID != 0 && e.isRunning() {
-		e.applyNetMap(nm, false)
-	}
-	if target != "" {
-		e.mu.RLock()
-		hasExit := e.exitNodePeer != nil
-		e.mu.RUnlock()
-		if !hasExit {
-			return fmt.Errorf("peer %q not found or has no approved 0.0.0.0/0 exit route", target)
+	apply := func() error {
+		if !running {
+			return e.clearSystemNetworkLocked()
 		}
+		if nm.Self.ID != 0 {
+			e.applyNetMap(nm, false)
+			return e.networkStatusError()
+		}
+		return e.syncNetworkLocked(nm, nil)
+	}
+	if err := apply(); err != nil {
+		restore := e.stateMgr.Update(func(s *state.ConfigState) {
+			s.ExitNode, s.AllowLANAccess = previous.ExitNode, previous.AllowLANAccess
+		})
+		if restore == nil {
+			restore = apply()
+		}
+		return errors.Join(err, restore)
 	}
 	return nil
+}
+
+func normalizeExitTarget(target string) string {
+	target = strings.TrimSpace(target)
+	if strings.EqualFold(target, "none") || strings.EqualFold(target, "off") {
+		return ""
+	}
+	return target
+}
+
+func hasExitTarget(nm types.NetMap, target string) bool {
+	for _, p := range nm.Peers {
+		if p.KeyRevoked || !matchesExitTarget(p, target) {
+			continue
+		}
+		for _, route := range p.ApprovedRoutes {
+			if route.Bits() == 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func matchesExitTarget(p types.PeerNode, target string) bool {
+	// Node.Name is assigned by the owner/center; Hostname is self-reported.
+	return strings.EqualFold(p.Name, target) || (p.IPv4.IsValid() && p.IPv4.String() == target) ||
+		(p.IPv6.IsValid() && strings.EqualFold(p.IPv6.String(), target)) || strings.EqualFold(p.NodeKey.String(), target)
+}
+
+func (pr *peerRuntime) exitProbeState() (confirmed, missed bool) {
+	pr.mu.RLock()
+	defer pr.mu.RUnlock()
+	return !pr.lastExitProbe.IsZero() && time.Since(pr.lastExitProbe) < 12*time.Second, pr.exitProbeMisses >= 2
+}
+
+func exitPathUnavailable(confirmed, missed, online, active bool) bool {
+	return missed || (!confirmed && !online && !active)
 }
 
 func (e *Engine) isHostManagementOrLocalIP(dstIP netip.Addr) bool {
@@ -219,6 +124,41 @@ func (e *Engine) isHostManagementOrLocalIP(dstIP netip.Addr) bool {
 	return false
 }
 
+func (e *Engine) watchExitReachability(runCtx context.Context) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-runCtx.Done():
+			return
+		case <-ticker.C:
+		}
+		e.mu.RLock()
+		exit := e.exitNodePeer
+		e.mu.RUnlock()
+		if exit == nil || !e.isRunning() {
+			continue
+		}
+		exit.mu.RLock()
+		key := exit.meta.NodeKey
+		exit.mu.RUnlock()
+		ctx, cancel := context.WithTimeout(runCtx, 2*time.Second)
+		_, err := e.PingPeer(ctx, key.String())
+		cancel()
+		if runCtx.Err() != nil {
+			return
+		}
+		exit.mu.Lock()
+		if err == nil {
+			exit.exitProbeMisses = 0
+			exit.lastExitProbe = time.Now()
+		} else {
+			exit.exitProbeMisses = min(exit.exitProbeMisses+1, 2)
+		}
+		exit.mu.Unlock()
+	}
+}
+
 func (e *Engine) isSelfApprovedDestination(dst netip.Addr) bool {
 	if types.IsOverlayAddr(dst) || types.IsSpecialNonRoutableAddr(dst) {
 		return false
@@ -231,6 +171,20 @@ func (e *Engine) isSelfApprovedDestination(dst netip.Addr) bool {
 		}
 	}
 	return false
+}
+
+func (e *Engine) gatewayAllowsFlow(src netip.Addr, srcPort uint16, dst netip.Addr, dstPort uint16, proto uint8) bool {
+	e.mu.RLock()
+	_, validPeer := e.peersByIP[src]
+	e.mu.RUnlock()
+	return validPeer && e.isRunning() && e.isSelfApprovedDestination(dst) &&
+		e.pktFilter.AllowsTuple(src, srcPort, dst, dstPort, proto)
+}
+
+func (e *Engine) isAssignedPeerIP(pr *peerRuntime, ip netip.Addr) bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.peersByIP[ip] == pr
 }
 
 // validateInboundPeerSource strictly separates destination routing from source-IP authorization:
@@ -248,8 +202,15 @@ func (e *Engine) validateInboundPeerSource(pr *peerRuntime, plainIP []byte) (pkt
 		return zero, false
 	}
 	srcIP := pkt.SrcIP.Unmap()
-	if types.IsSpecialNonRoutableAddr(srcIP) || srcIP == dns.MagicDNSIPv4 || srcIP == dns.MagicDNSIPv6 {
+	if srcIP == dns.MagicDNSIPv4 || srcIP == dns.MagicDNSIPv6 {
 		return zero, false
+	}
+	if types.IsSpecialNonRoutableAddr(srcIP) {
+		// IPv6 routers can report PTB from a link-local address. Such a
+		// packet must still pass the selected exit's flow check below.
+		if _, related := pkt.ICMPErrorQuote(); !srcIP.IsLinkLocalUnicast() || !related {
+			return zero, false
+		}
 	}
 
 	pr.mu.RLock()

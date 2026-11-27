@@ -10,6 +10,7 @@ import (
 
 	"github.com/ackwrap/acktier/internal/daemon/nat"
 	"github.com/ackwrap/acktier/pkg/protocol"
+	"github.com/ackwrap/acktier/internal/daemon/kernelforward"
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
@@ -46,6 +47,12 @@ type StatusResponse struct {
 	IPv6               string                          `json:"ipv6,omitempty"`
 	ServerURL          string                          `json:"serverUrl,omitempty"`
 	ExitNode           string                          `json:"exitNode,omitempty"`
+	ExitNodeState      string                          `json:"exitNodeState,omitempty"`
+	ExitNodeWarning    string                          `json:"exitNodeWarning,omitempty"`
+	ExitSystemRoutes   bool                            `json:"exitSystemRoutes"`
+	AllowLANAccess     bool                            `json:"allowLanAccess"`
+	NetworkError       string                          `json:"networkError,omitempty"`
+	WantRunning        bool                            `json:"wantRunning"`
 	RelayMode          types.RelayMode                 `json:"relayMode"`
 	CanRelay           bool                            `json:"canRelay"`
 	MaxRelayMbps       float64                         `json:"maxRelayMbps,omitempty"`
@@ -54,6 +61,7 @@ type StatusResponse struct {
 	PeerRelayedFrames  uint64                          `json:"peerRelayedFrames"`
 	PeerRelayedBytes   uint64                          `json:"peerRelayedBytes"`
 	GatewayProxiedPkts uint64                          `json:"gatewayProxiedPkts"`
+	GatewayForwarding  string                          `json:"gatewayForwarding"`
 	ACLActiveRules     int                             `json:"aclActiveRules"`
 	ACLDroppedIn       uint64                          `json:"aclDroppedIn"`
 	ACLDroppedOut      uint64                          `json:"aclDroppedOut"`
@@ -135,6 +143,10 @@ func (e *Engine) Status() StatusResponse {
 	running := e.running
 	authorized := running && time.Now().Before(e.controlUntil)
 	nm := e.netMap
+	exitPeer := e.exitNodePeer
+	systemExit, networkErr := e.systemExitActive, e.networkError
+	var exitStatus PeerStatus
+	var confirmedExit, missedExit bool
 	peers := make([]PeerStatus, 0, len(nm.Peers))
 	for _, p := range nm.Peers {
 		pr := e.peersByKey[p.NodeKey]
@@ -187,6 +199,10 @@ func (e *Engine) Status() StatusResponse {
 			ps.TxBytes = pr.txBytes.Load()
 		}
 		peers = append(peers, ps)
+		if pr != nil && pr == exitPeer {
+			exitStatus = ps
+			confirmedExit, missedExit = pr.exitProbeState()
+		}
 	}
 	e.mu.RUnlock()
 
@@ -197,6 +213,13 @@ func (e *Engine) Status() StatusResponse {
 		stateStr = "WaitingForControl"
 	}
 	gwPkts, _ := e.gateway.Stats()
+	if e.kernelGateway != nil {
+		gwPkts += e.kernelGateway.Stats()
+	}
+	gatewayForwarding := "userspace"
+	if e.forwardingMode == kernelforward.ModeKernel || (e.kernelGateway != nil && e.kernelGateway.Active()) {
+		gatewayForwarding = "kernel"
+	}
 	aclRules, aclDropIn, aclDropOut := e.pktFilter.Stats()
 	relayMode := st.RelayMode
 	if relayMode == "" {
@@ -209,6 +232,10 @@ func (e *Engine) Status() StatusResponse {
 		SelfNodeKey:        st.NodeKey.Public().ShortString(),
 		ServerURL:          st.ServerURL,
 		ExitNode:           st.ExitNode,
+		ExitSystemRoutes:   systemExit,
+		AllowLANAccess:     st.AllowLANAccess,
+		NetworkError:       networkErr,
+		WantRunning:        st.WantRunning,
 		RelayMode:          relayMode,
 		CanRelay:           e.effectiveCanRelay(),
 		MaxRelayMbps:       st.MaxRelayMbps,
@@ -217,6 +244,7 @@ func (e *Engine) Status() StatusResponse {
 		PeerRelayedFrames:  e.peerRelayedFrames.Load(),
 		PeerRelayedBytes:   e.peerRelayedBytes.Load(),
 		GatewayProxiedPkts: gwPkts,
+		GatewayForwarding:  gatewayForwarding,
 		ACLActiveRules:     aclRules,
 		ACLDroppedIn:       aclDropIn,
 		ACLDroppedOut:      aclDropOut,
@@ -225,6 +253,23 @@ func (e *Engine) Status() StatusResponse {
 		MagicDNSSuffix:     nm.DNS.MagicDNSSuffix,
 		Revision:           nm.Revision,
 		Peers:              peers,
+	}
+	if st.ExitNode != "" {
+		switch {
+		case !running && !systemExit:
+			res.ExitNodeState = "stopped"
+		case networkErr != "":
+			res.ExitNodeState = "error"
+			res.ExitNodeWarning = networkErr
+		case !authorized || exitPeer == nil || exitPathUnavailable(confirmedExit, missedExit, exitStatus.Online, exitStatus.ActivePath != "idle"):
+			res.ExitNodeState = "unreachable"
+			res.ExitNodeWarning = "Selected exit is unavailable. Captured traffic is blocked until it returns or the exit is changed."
+		case !confirmedExit && exitStatus.ActivePath == "idle":
+			res.ExitNodeState = "connecting"
+			res.ExitNodeWarning = "No confirmed path to the selected exit."
+		default:
+			res.ExitNodeState = "reachable"
+		}
 	}
 	if nm.Self.IPv4.IsValid() {
 		res.IPv4 = nm.Self.IPv4.String()

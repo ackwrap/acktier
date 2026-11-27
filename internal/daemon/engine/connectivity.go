@@ -34,9 +34,18 @@ func cryptoRandUint64() uint64 {
 // NotifyNetworkChange immediately refreshes STUN/port-mappings, pushes a new Heartbeat to Control,
 // and actively sends roaming probes to all online peers when the host switches Wi-Fi / cellular networks.
 func (e *Engine) NotifyNetworkChange() {
+	if e.underlay != nil {
+		e.refreshSystemNetwork(nil, true, false)
+		return
+	}
+	e.restartEndpointDiscovery()
+}
+
+func (e *Engine) restartEndpointDiscovery() {
 	if !e.isRunning() {
 		return
 	}
+	e.gateway.RevalidateFlows()
 	e.mu.RLock()
 	peers := make([]*peerRuntime, 0, len(e.peersByKey))
 	for _, pr := range e.peersByKey {
@@ -349,6 +358,15 @@ func (e *Engine) sendSTUNProbes() {
 		if addr == "" {
 			continue
 		}
+		if e.underlay != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			resolved, err := e.underlay.ResolveUDP4(ctx, addr)
+			cancel()
+			if err != nil {
+				continue
+			}
+			addr = resolved
+		}
 		probeID := cryptoRandUint64()
 		e.recordPendingSTUN(probeID, addr)
 		pkt := protocol.EncodeProbePacket(protocol.PacketPing, e.cryptoMgr.LocalPublicKey(), probeID, time.Now().UnixNano(), "")
@@ -357,6 +375,13 @@ func (e *Engine) sendSTUNProbes() {
 }
 
 func (e *Engine) refreshPortMappings(ctx context.Context) {
+	e.mu.RLock()
+	captured := e.systemExitActive
+	e.mu.RUnlock()
+	if captured {
+		// Router discovery libraries create unmanaged multicast sockets.
+		return
+	}
 	ports := e.hub.LocalPorts()
 	uPort, _ := strconv.Atoi(ports[types.ProtoUDP])
 	tPort, _ := strconv.Atoi(ports[types.ProtoTCP])

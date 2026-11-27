@@ -174,12 +174,13 @@ func (s *Server) handleDNSLookup(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSetExitNode(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ExitNode string `json:"exitNode"`
+		AllowLAN *bool  `json:"allowLanAccess,omitempty"`
 	}
 	if err := decodeLocalJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-	if err := s.eng.SetExitNode(req.ExitNode); err != nil {
+	if err := s.eng.SetExitNodeOptions(req.ExitNode, req.AllowLAN); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -214,7 +215,10 @@ func (s *Server) handleUp(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDown(w http.ResponseWriter, r *http.Request) {
-	s.eng.Down()
+	if err := s.eng.Down(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"state": "Stopped"})
 }
 

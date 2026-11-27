@@ -2,126 +2,105 @@ package netstack
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/binary"
-	"io"
+	"log"
 	"net"
 	"net/netip"
-	"strconv"
+	"slices"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/ackwrap/acktier/internal/daemon/pktutil"
+	"github.com/ackwrap/acktier/internal/daemon/tun"
+	"github.com/ackwrap/acktier/internal/daemon/underlay"
 	"github.com/ackwrap/acktier/pkg/types"
+	"gvisor.dev/gvisor/pkg/buffer"
+	"gvisor.dev/gvisor/pkg/tcpip"
+	"gvisor.dev/gvisor/pkg/tcpip/header"
+	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
+	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
+	"gvisor.dev/gvisor/pkg/tcpip/network/ipv6"
+	"gvisor.dev/gvisor/pkg/tcpip/stack"
+	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
+	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 )
 
 const (
-	tcpProxyMSS    = 1220 // Default tunnel MTU minus IPv6 and TCP headers.
-	natFlowIdleTTL = 2 * time.Minute
+	gatewayNIC      tcpip.NICID = 1
+	maxGatewayFlows             = 32768
+	maxPendingTCP               = 1024
+	maxPendingEcho              = 64
 )
 
 var magicDNSAddrV4 = netip.MustParseAddr("100.100.100.100")
 
-// DialStreamFunc dials an outbound TCP connection on the Subnet Router / Exit Node host.
+// DialStreamFunc dials an outbound TCP connection on the gateway host.
 type DialStreamFunc func(ctx context.Context, network, address string) (net.Conn, error)
 
-// DialPacketFunc dials a connected UDP socket on the Subnet Router / Exit Node host.
+// DialPacketFunc dials a connected UDP socket on the gateway host.
 type DialPacketFunc func(ctx context.Context, network, address string) (net.Conn, error)
 
-type flowTuple struct {
-	srcIP   netip.Addr
-	srcPort uint16
-	dstIP   netip.Addr
-	dstPort uint16
+type GatewayOptions struct {
+	MTU           int
+	DialTCP       DialStreamFunc
+	DialUDP       DialPacketFunc
+	Underlay      *underlay.Network
+	HostProtected func(netip.Addr) bool
+	AllowFlow     func(src netip.Addr, srcPort uint16, dst netip.Addr, dstPort uint16, proto uint8) bool
+	SendBack      func([]byte)
+	LocalService  []netip.Addr // Exclusively virtual destinations, never host-proxied.
 }
 
-type tcpFlow struct {
-	mu          sync.Mutex
-	tuple       flowTuple
-	conn        net.Conn
-	serverSeq   uint32
-	clientNext  uint32
-	established bool
-	closed      bool
-	lastActive  time.Time
-}
-
-type udpFlow struct {
-	tuple      flowTuple
-	conn       net.Conn
-	lastActive atomic.Int64
-	closeOnce  sync.Once
-}
-
-// Gateway implements a zero-config Userspace L3->L4 NAT Gateway for Subnet Routers and Exit Nodes.
-// It strictly blocks SSRF attempts toward host loopback, link-local/IMDS, overlay IPs, and host management interfaces.
+// Gateway terminates overlay TCP and UDP in gVisor, then proxies the
+// corresponding byte streams or datagrams over host sockets.
 type Gateway struct {
-	dialTCP     DialStreamFunc
-	dialUDP     DialPacketFunc
-	sendBack    func(l3ReplyPkt []byte)
-	hostCheckMu sync.RWMutex
-	isHostIP    func(netip.Addr) bool
+	opts GatewayOptions
 
-	tcpMu    sync.RWMutex
-	tcpFlows map[flowTuple]*tcpFlow
-
-	udpMu    sync.RWMutex
-	udpFlows map[flowTuple]*udpFlow
+	mu      sync.Mutex
+	current *gatewayStack
+	closed  bool
+	probes  chan struct{}
 
 	proxiedPkts  atomic.Uint64
 	proxiedBytes atomic.Uint64
 	blockedPkts  atomic.Uint64
-	closed       chan struct{}
-	closeOnce    sync.Once
 }
 
-func NewGateway(dialTCP DialStreamFunc, dialUDP DialPacketFunc, sendBack func(l3ReplyPkt []byte)) *Gateway {
-	if dialTCP == nil {
-		var d net.Dialer
-		dialTCP = d.DialContext
-	}
-	if dialUDP == nil {
-		var d net.Dialer
-		dialUDP = d.DialContext
-	}
-	g := &Gateway{
-		dialTCP:  dialTCP,
-		dialUDP:  dialUDP,
-		sendBack: sendBack,
-		tcpFlows: make(map[flowTuple]*tcpFlow),
-		udpFlows: make(map[flowTuple]*udpFlow),
-		closed:   make(chan struct{}),
-	}
-	go g.gcLoop()
-	return g
+type gatewayStack struct {
+	ctx        context.Context
+	cancel     context.CancelFunc
+	stack      *stack.Stack
+	link       *channel.Endpoint
+	flows      map[flowTuple]*proxyFlow // guarded by Gateway.mu
+	injection  sync.RWMutex             // excludes link input during teardown
+	handshakes sync.WaitGroup           // additions are serialized by Gateway.mu
 }
 
-// SetHostProtectedIPCheck registers a dynamic callback returning true if dstIP belongs to the gateway host itself
-// (such as host NIC addresses, LocalAPI address, or Control Server management address).
-func (g *Gateway) SetHostProtectedIPCheck(fn func(netip.Addr) bool) {
-	g.hostCheckMu.Lock()
-	g.isHostIP = fn
-	g.hostCheckMu.Unlock()
+func NewGateway(opts GatewayOptions) *Gateway {
+	if opts.MTU <= 0 || opts.MTU > 65535 {
+		opts.MTU = tun.DefaultMTU
+	}
+	var dialer net.Dialer
+	if opts.DialTCP == nil {
+		opts.DialTCP = dialer.DialContext
+	}
+	if opts.DialUDP == nil {
+		opts.DialUDP = dialer.DialContext
+	}
+	return &Gateway{opts: opts, probes: make(chan struct{}, maxPendingEcho)}
 }
 
-// IsForbiddenDestination reports whether dstIP must never be proxied by an Exit Node or Subnet Router
-// (loopback 127.0.0.0/8 & ::1, link-local 169.254.0.0/16 IMDS & fe80::/10, multicast, overlay space, or host local IPs).
-func (g *Gateway) IsForbiddenDestination(dstIP netip.Addr) bool {
-	if !dstIP.IsValid() {
-		return true
+// IsForbiddenDestination rejects special, overlay and host-local destinations
+// independently of the route table and ACLs.
+func (g *Gateway) IsForbiddenDestination(dst netip.Addr) bool {
+	return g.forbiddenAddress(dst) || (len(g.opts.LocalService) == 0 && g.opts.HostProtected != nil && g.opts.HostProtected(dst.Unmap()))
+}
+
+func (g *Gateway) forbiddenAddress(dst netip.Addr) bool {
+	if len(g.opts.LocalService) != 0 {
+		return !slices.Contains(g.opts.LocalService, dst)
 	}
-	ip := dstIP.Unmap()
-	if types.IsSpecialNonRoutableAddr(ip) || types.IsOverlayAddr(ip) || ip == magicDNSAddrV4 {
-		return true
-	}
-	g.hostCheckMu.RLock()
-	fn := g.isHostIP
-	g.hostCheckMu.RUnlock()
-	if fn != nil && fn(ip) {
-		return true
-	}
-	return false
+	ip := dst.Unmap()
+	return types.IsSpecialNonRoutableAddr(ip) || types.IsOverlayAddr(ip) || ip == magicDNSAddrV4
 }
 
 func (g *Gateway) Stats() (packets, bytes uint64) {
@@ -132,360 +111,193 @@ func (g *Gateway) BlockedPackets() uint64 {
 	return g.blockedPkts.Load()
 }
 
-// ResetFlows immediately terminates all active proxied TCP and UDP flows (e.g. on `acktier down`).
-func (g *Gateway) ResetFlows() {
-	g.tcpMu.Lock()
-	for k, tf := range g.tcpFlows {
-		tf.mu.Lock()
-		tf.closed = true
-		_ = tf.conn.Close()
-		tf.mu.Unlock()
-		delete(g.tcpFlows, k)
-	}
-	g.tcpMu.Unlock()
-
-	g.udpMu.Lock()
-	for k, uf := range g.udpFlows {
-		uf.closeOnce.Do(func() { _ = uf.conn.Close() })
-		delete(g.udpFlows, k)
-	}
-	g.udpMu.Unlock()
-}
-
-// RevalidateFlows closes any active proxied TCP/UDP flow no longer permitted by the given predicate
-// (called when ACLs, peer memberships, or approved routes are updated).
-func (g *Gateway) RevalidateFlows(allow func(srcIP netip.Addr, srcPort uint16, dstIP netip.Addr, dstPort uint16, proto uint8) bool) {
-	if allow == nil {
-		return
-	}
-	g.tcpMu.Lock()
-	for k, tf := range g.tcpFlows {
-		if g.IsForbiddenDestination(k.dstIP) || !allow(k.srcIP, k.srcPort, k.dstIP, k.dstPort, pktutil.ProtoTCP) {
-			tf.mu.Lock()
-			tf.closed = true
-			_ = tf.conn.Close()
-			tf.mu.Unlock()
-			delete(g.tcpFlows, k)
-		}
-	}
-	g.tcpMu.Unlock()
-
-	g.udpMu.Lock()
-	for k, uf := range g.udpFlows {
-		if g.IsForbiddenDestination(k.dstIP) || !allow(k.srcIP, k.srcPort, k.dstIP, k.dstPort, pktutil.ProtoUDP) {
-			uf.closeOnce.Do(func() { _ = uf.conn.Close() })
-			delete(g.udpFlows, k)
-		}
-	}
-	g.udpMu.Unlock()
-}
-
-// HandlePacket processes an inbound decrypted L3 packet addressed to an approved subnet or Exit Node destination.
+// HandlePacket accepts decrypted packets whose source and destination routes
+// have already been verified by the engine.
 func (g *Gateway) HandlePacket(raw []byte) bool {
-	pkt, err := pktutil.Parse(raw)
-	if err != nil {
+	p, err := pktutil.Parse(raw)
+	if err != nil || p.SrcIP.Is4In6() || p.DstIP.Is4In6() {
 		return false
 	}
-	if g.IsForbiddenDestination(pkt.DstIP) {
+	// Host interface addresses are checked when admitting the flow and on
+	// network changes, outside the per-packet hot path.
+	if g.forbiddenAddress(p.DstIP) {
 		g.blockedPkts.Add(1)
+		return false
+	}
+	echo := p.IsEchoRequest()
+	_, related := p.ICMPErrorQuote()
+	switch p.Proto {
+	case pktutil.ProtoTCP, pktutil.ProtoUDP:
+		if p.DstPort == 0 {
+			return false
+		}
+	case pktutil.ProtoICMPv4, pktutil.ProtoICMPv6:
+		if !echo && !related {
+			return false
+		}
+	default:
+		return false
+	}
+	s := g.getStack()
+	if s == nil {
 		return false
 	}
 	g.proxiedPkts.Add(1)
 	g.proxiedBytes.Add(uint64(len(raw)))
-
-	switch pkt.Proto {
-	case pktutil.ProtoICMPv4, pktutil.ProtoICMPv6:
-		if reply, ok := pktutil.BuildICMPEchoReply(pkt); ok && g.sendBack != nil {
-			g.sendBack(reply)
+	if len(raw) > g.opts.MTU {
+		if !related && g.opts.SendBack != nil && s.ctx.Err() == nil {
+			g.opts.SendBack(pktutil.BuildPacketTooBig(raw, g.opts.MTU))
 		}
 		return true
-
-	case pktutil.ProtoUDP:
-		if pkt.DstPort == 0 {
-			return false
-		}
-		g.handleUDP(pkt)
-		return true
-
-	case pktutil.ProtoTCP:
-		if pkt.DstPort == 0 {
-			return false
-		}
-		g.handleTCP(pkt)
+	}
+	if echo {
+		g.forwardEcho(s, p)
 		return true
 	}
-	return false
+	proto := ipv4.ProtocolNumber
+	if p.Version == 6 {
+		proto = ipv6.ProtocolNumber
+	}
+	s.injection.RLock()
+	defer s.injection.RUnlock()
+	if s.ctx.Err() != nil {
+		return false
+	}
+	packet := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(raw)})
+	defer packet.DecRef()
+	s.link.InjectInbound(proto, packet)
+	return true
 }
 
-func (g *Gateway) handleUDP(pkt pktutil.ParsedPacket) {
-	ft := flowTuple{
-		srcIP:   pkt.SrcIP,
-		srcPort: pkt.SrcPort,
-		dstIP:   pkt.DstIP,
-		dstPort: pkt.DstPort,
+// The stack is created only if this node actually forwards packets.
+func (g *Gateway) getStack() *gatewayStack {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
+		return nil
 	}
-
-	g.udpMu.RLock()
-	uf := g.udpFlows[ft]
-	g.udpMu.RUnlock()
-
-	if uf == nil {
-		if g.IsForbiddenDestination(pkt.DstIP) {
-			g.blockedPkts.Add(1)
-			return
-		}
-		targetAddr := net.JoinHostPort(pkt.DstIP.String(), strconv.Itoa(int(pkt.DstPort)))
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		conn, err := g.dialUDP(ctx, "udp", targetAddr)
-		cancel()
-		if err != nil {
-			return
-		}
-		uf = &udpFlow{tuple: ft, conn: conn}
-		uf.lastActive.Store(time.Now().UnixNano())
-
-		g.udpMu.Lock()
-		if existing, ok := g.udpFlows[ft]; ok {
-			_ = conn.Close()
-			uf = existing
-		} else {
-			g.udpFlows[ft] = uf
-			go g.readUDPLoop(uf)
-		}
-		g.udpMu.Unlock()
+	if g.current != nil {
+		return g.current
 	}
-
-	uf.lastActive.Store(time.Now().UnixNano())
-	_ = uf.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	_, _ = uf.conn.Write(pkt.Payload)
-}
-
-func (g *Gateway) readUDPLoop(uf *udpFlow) {
-	defer func() {
-		uf.closeOnce.Do(func() { _ = uf.conn.Close() })
-		g.udpMu.Lock()
-		if cur, ok := g.udpFlows[uf.tuple]; ok && cur == uf {
-			delete(g.udpFlows, uf.tuple)
-		}
-		g.udpMu.Unlock()
-	}()
-
-	buf := make([]byte, 65535)
-	for {
-		_ = uf.conn.SetReadDeadline(time.Now().Add(natFlowIdleTTL))
-		n, err := uf.conn.Read(buf)
-		if err != nil {
-			return
-		}
-		uf.lastActive.Store(time.Now().UnixNano())
-		if g.sendBack != nil && n > 0 {
-			reply := pktutil.BuildUDPPacket(uf.tuple.dstIP, uf.tuple.srcIP, uf.tuple.dstPort, uf.tuple.srcPort, buf[:n])
-			g.sendBack(reply)
-		}
-	}
-}
-
-func (g *Gateway) handleTCP(pkt pktutil.ParsedPacket) {
-	ft := flowTuple{
-		srcIP:   pkt.SrcIP,
-		srcPort: pkt.SrcPort,
-		dstIP:   pkt.DstIP,
-		dstPort: pkt.DstPort,
-	}
-
-	// New TCP SYN handshake!
-	if (pkt.TCPFlags&pktutil.TCPFlagSYN) != 0 && (pkt.TCPFlags&pktutil.TCPFlagACK) == 0 {
-		go g.acceptTCPSyn(ft, pkt.SeqNum)
-		return
-	}
-
-	g.tcpMu.RLock()
-	tf := g.tcpFlows[ft]
-	g.tcpMu.RUnlock()
-	if tf == nil {
-		if (pkt.TCPFlags&pktutil.TCPFlagRST) == 0 && g.sendBack != nil {
-			rst := pktutil.BuildTCPPacket(ft.dstIP, ft.srcIP, ft.dstPort, ft.srcPort, pkt.AckNum, pkt.SeqNum+1, pktutil.TCPFlagRST|pktutil.TCPFlagACK, 0, nil)
-			g.sendBack(rst)
-		}
-		return
-	}
-
-	if (pkt.TCPFlags & pktutil.TCPFlagRST) != 0 {
-		g.closeTCPFlow(ft, tf)
-		return
-	}
-
-	tf.mu.Lock()
-	tf.lastActive = time.Now()
-	if !tf.established && (pkt.TCPFlags&pktutil.TCPFlagACK) != 0 {
-		tf.established = true
-	}
-
-	if len(pkt.Payload) > 0 && pkt.SeqNum == tf.clientNext {
-		_ = tf.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-		n, err := tf.conn.Write(pkt.Payload)
-		if n > 0 {
-			tf.clientNext += uint32(n)
-		}
-		ackPkt := pktutil.BuildTCPPacket(ft.dstIP, ft.srcIP, ft.dstPort, ft.srcPort, tf.serverSeq, tf.clientNext, pktutil.TCPFlagACK, 65535, nil)
-		tf.mu.Unlock()
-		if g.sendBack != nil {
-			g.sendBack(ackPkt)
-		}
-		if err != nil {
-			g.closeTCPFlow(ft, tf)
-		}
-		return
-	} else if len(pkt.Payload) > 0 && pkt.SeqNum < tf.clientNext {
-		ackPkt := pktutil.BuildTCPPacket(ft.dstIP, ft.srcIP, ft.dstPort, ft.srcPort, tf.serverSeq, tf.clientNext, pktutil.TCPFlagACK, 65535, nil)
-		tf.mu.Unlock()
-		if g.sendBack != nil {
-			g.sendBack(ackPkt)
-		}
-		return
-	}
-
-	if (pkt.TCPFlags & pktutil.TCPFlagFIN) != 0 {
-		if pkt.SeqNum == tf.clientNext {
-			tf.clientNext++
-		}
-		ackPkt := pktutil.BuildTCPPacket(ft.dstIP, ft.srcIP, ft.dstPort, ft.srcPort, tf.serverSeq, tf.clientNext, pktutil.TCPFlagFIN|pktutil.TCPFlagACK, 65535, nil)
-		tf.serverSeq++
-		tf.mu.Unlock()
-		if g.sendBack != nil {
-			g.sendBack(ackPkt)
-		}
-		g.closeTCPFlow(ft, tf)
-		return
-	}
-	tf.mu.Unlock()
-}
-
-func (g *Gateway) acceptTCPSyn(ft flowTuple, clientISN uint32) {
-	if g.IsForbiddenDestination(ft.dstIP) {
-		g.blockedPkts.Add(1)
-		return
-	}
-	targetAddr := net.JoinHostPort(ft.dstIP.String(), strconv.Itoa(int(ft.dstPort)))
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	conn, err := g.dialTCP(ctx, "tcp", targetAddr)
-	cancel()
+	s, err := g.newStack()
 	if err != nil {
-		if g.sendBack != nil {
-			rst := pktutil.BuildTCPPacket(ft.dstIP, ft.srcIP, ft.dstPort, ft.srcPort, 0, clientISN+1, pktutil.TCPFlagRST|pktutil.TCPFlagACK, 0, nil)
-			g.sendBack(rst)
+		log.Printf("[gateway] initialize netstack: %s", err)
+		return nil
+	}
+	g.current = s
+	go g.writeReplies(s)
+	return s
+}
+
+func (g *Gateway) newStack() (*gatewayStack, tcpip.Error) {
+	st := stack.New(stack.Options{
+		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
+		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocolCUBIC, udp.NewProtocol},
+	})
+	s := &gatewayStack{
+		stack: st, link: channel.New(1024, uint32(g.opts.MTU), ""), flows: make(map[flowTuple]*proxyFlow),
+	}
+	if err := st.CreateNIC(gatewayNIC, s.link); err != nil {
+		st.Destroy()
+		return nil, err
+	}
+	if err := st.SetPromiscuousMode(gatewayNIC, true); err != nil {
+		st.Destroy()
+		return nil, err
+	}
+	if err := st.SetSpoofing(gatewayNIC, true); err != nil {
+		st.Destroy()
+		return nil, err
+	}
+	st.SetRouteTable([]tcpip.Route{
+		{Destination: header.IPv4EmptySubnet, NIC: gatewayNIC},
+		{Destination: header.IPv6EmptySubnet, NIC: gatewayNIC},
+	})
+	sack := tcpip.TCPSACKEnabled(true)
+	retries := tcpip.TCPSynRetriesOption(3)
+	_ = st.SetTransportProtocolOption(tcp.ProtocolNumber, &sack)
+	_ = st.SetTransportProtocolOption(tcp.ProtocolNumber, &retries)
+	forwardTCP := tcp.NewForwarder(st, 0, maxPendingTCP, func(req *tcp.ForwarderRequest) {
+		g.forwardTCP(s, req)
+	})
+	st.SetTransportProtocolHandler(tcp.ProtocolNumber, forwardTCP.HandlePacket)
+	st.SetTransportProtocolHandler(udp.ProtocolNumber, func(id stack.TransportEndpointID, packet *stack.PacketBuffer) bool {
+		return g.forwardUDP(s, id, packet)
+	})
+	s.ctx, s.cancel = context.WithCancel(context.Background())
+	return s, nil
+}
+
+func (g *Gateway) writeReplies(s *gatewayStack) {
+	for {
+		packet := s.link.ReadContext(s.ctx)
+		if packet == nil {
+			return
 		}
+		reply := packet.ToView()
+		packet.DecRef()
+		if g.opts.SendBack != nil && s.ctx.Err() == nil {
+			g.opts.SendBack(reply.AsSlice())
+		}
+		reply.Release()
+	}
+}
+
+// RevalidateFlows terminates both established connections and dials that
+// became unauthorized after a change to the authenticated network map.
+func (g *Gateway) RevalidateFlows() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.current == nil {
 		return
 	}
-
-	var rnd [4]byte
-	_, _ = rand.Read(rnd[:])
-	serverISN := binary.BigEndian.Uint32(rnd[:])
-
-	tf := &tcpFlow{
-		tuple:      ft,
-		conn:       conn,
-		serverSeq:  serverISN + 1,
-		clientNext: clientISN + 1,
-		lastActive: time.Now(),
-	}
-
-	g.tcpMu.Lock()
-	if old, ok := g.tcpFlows[ft]; ok {
-		_ = old.conn.Close()
-	}
-	g.tcpFlows[ft] = tf
-	g.tcpMu.Unlock()
-
-	if g.sendBack != nil {
-		synAck := pktutil.BuildTCPPacket(ft.dstIP, ft.srcIP, ft.dstPort, ft.srcPort, serverISN, clientISN+1, pktutil.TCPFlagSYN|pktutil.TCPFlagACK, 65535, nil)
-		g.sendBack(synAck)
-	}
-
-	go g.readTCPLoop(tf)
-}
-
-func (g *Gateway) readTCPLoop(tf *tcpFlow) {
-	buf := make([]byte, tcpProxyMSS)
-	for {
-		n, err := tf.conn.Read(buf)
-		if n > 0 {
-			chunk := make([]byte, n)
-			copy(chunk, buf[:n])
-
-			tf.mu.Lock()
-			seq := tf.serverSeq
-			ack := tf.clientNext
-			tf.serverSeq += uint32(n)
-			tf.lastActive = time.Now()
-			tf.mu.Unlock()
-
-			if g.sendBack != nil {
-				seg := pktutil.BuildTCPPacket(tf.tuple.dstIP, tf.tuple.srcIP, tf.tuple.dstPort, tf.tuple.srcPort, seq, ack, pktutil.TCPFlagPSH|pktutil.TCPFlagACK, 65535, chunk)
-				g.sendBack(seg)
-			}
-		}
-		if err != nil {
-			if err == io.EOF {
-				tf.mu.Lock()
-				seq := tf.serverSeq
-				ack := tf.clientNext
-				tf.serverSeq++
-				tf.mu.Unlock()
-				if g.sendBack != nil {
-					finSeg := pktutil.BuildTCPPacket(tf.tuple.dstIP, tf.tuple.srcIP, tf.tuple.dstPort, tf.tuple.srcPort, seq, ack, pktutil.TCPFlagFIN|pktutil.TCPFlagACK, 65535, nil)
-					g.sendBack(finSeg)
-				}
-			}
-			g.closeTCPFlow(tf.tuple, tf)
-			return
+	for key, flow := range g.current.flows {
+		if !g.allows(key) {
+			flow.stop(false)
+			delete(g.current.flows, key)
 		}
 	}
 }
 
-func (g *Gateway) closeTCPFlow(ft flowTuple, tf *tcpFlow) {
-	tf.mu.Lock()
-	if !tf.closed {
-		tf.closed = true
-		_ = tf.conn.Close()
-	}
-	tf.mu.Unlock()
-
-	g.tcpMu.Lock()
-	if cur, ok := g.tcpFlows[ft]; ok && cur == tf {
-		delete(g.tcpFlows, ft)
-	}
-	g.tcpMu.Unlock()
+func (g *Gateway) allows(key flowTuple) bool {
+	return !g.IsForbiddenDestination(key.dst) && (g.opts.AllowFlow == nil ||
+		g.opts.AllowFlow(key.src, key.srcPort, key.dst, key.dstPort, key.proto))
 }
 
-func (g *Gateway) gcLoop() {
-	ticker := time.NewTicker(30 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-g.closed:
-			return
-		case <-ticker.C:
-			now := time.Now()
-			g.tcpMu.Lock()
-			for ft, tf := range g.tcpFlows {
-				tf.mu.Lock()
-				idle := now.Sub(tf.lastActive) > natFlowIdleTTL
-				tf.mu.Unlock()
-				if idle {
-					_ = tf.conn.Close()
-					delete(g.tcpFlows, ft)
-				}
-			}
-			g.tcpMu.Unlock()
-		}
-	}
+func (g *Gateway) ResetFlows() {
+	g.reset(false)
 }
 
 func (g *Gateway) Close() error {
-	g.closeOnce.Do(func() {
-		close(g.closed)
-		g.ResetFlows()
-	})
+	g.reset(true)
 	return nil
+}
+
+func (g *Gateway) reset(closeGateway bool) {
+	g.mu.Lock()
+	g.closed = g.closed || closeGateway
+	s := g.current
+	g.current = nil
+	if s == nil {
+		g.mu.Unlock()
+		return
+	}
+	s.cancel()
+	for key, flow := range s.flows {
+		flow.stop(false)
+		delete(s.flows, key)
+	}
+	g.mu.Unlock()
+
+	s.injection.Lock()
+	for _, ep := range s.stack.RegisteredEndpoints() {
+		ep.Abort()
+	}
+	s.injection.Unlock()
+	// A CreateEndpoint call that was already admitted can still be entering
+	// gVisor. Keep its timers alive until it has returned.
+	go func() {
+		s.handshakes.Wait()
+		s.stack.Destroy()
+	}()
 }

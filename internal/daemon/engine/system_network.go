@@ -1,0 +1,257 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/netip"
+	"slices"
+	"time"
+
+	"github.com/ackwrap/acktier/internal/daemon/nat"
+	"github.com/ackwrap/acktier/internal/daemon/tun"
+	"github.com/ackwrap/acktier/pkg/types"
+)
+
+// AllowUnmanagedUnderlay preserves custom transports when system capture is
+// off, and prevents enabling capture with sockets the engine cannot protect.
+func (e *Engine) AllowUnmanagedUnderlay() bool {
+	e.sessionMu.Lock()
+	defer e.sessionMu.Unlock()
+	if e.underlay != nil && e.underlay.Active() {
+		return false
+	}
+	e.unmanagedUnderlay = true
+	return true
+}
+
+func (e *Engine) prepareSystemNetworkForUp(epoch uint64, capture bool) error {
+	e.sessionMu.Lock()
+	defer e.sessionMu.Unlock()
+	if e.sessionEpoch != epoch {
+		return errors.New("node registration superseded by another session change")
+	}
+	select {
+	case <-e.closedCh:
+		return net.ErrClosed
+	default:
+	}
+	e.mu.RLock()
+	running := e.running
+	e.mu.RUnlock()
+	if running {
+		return nil
+	}
+	if !capture {
+		return e.clearSystemNetworkLocked()
+	}
+	if !e.exitCaptured {
+		return e.syncNetworkLocked(types.NetMap{}, nil)
+	}
+	return nil
+}
+
+// syncNetworkLocked runs after a NetMap or a local exit configuration change.
+// The desired default routes follow the local selection, not peer liveness.
+func (e *Engine) syncNetworkLocked(nm types.NetMap, subnets []netip.Prefix) error {
+	cfg := e.stateMgr.Get()
+	var kernelErr error
+	if e.kernelGateway != nil {
+		wasActive := e.kernelGateway.Active()
+		e.mu.RLock()
+		controlHost, _ := netip.ParseAddr(e.activeControlHost)
+		e.mu.RUnlock()
+		if err := e.kernelGateway.Sync(nm.Self.ApprovedRoutes, nm.PacketFilter, controlHost.Unmap()); err != nil {
+			kernelErr = fmt.Errorf("configure kernel exit forwarding: %w", err)
+		} else if !wasActive && e.kernelGateway.Active() {
+			e.gateway.ResetFlows()
+		}
+	}
+	if system, ok := e.tunDev.(tun.SystemDevice); ok {
+		err := e.syncSystemRoutesLocked(system, nm, subnets, cfg.ExitNode != "", cfg.AllowLANAccess)
+		err = errors.Join(err, kernelErr)
+		e.setNetworkStatus(err, e.exitCaptured)
+		return err
+	}
+	v4, v6 := overlayAddresses(nm)
+	if v4 == e.configuredV4 && v6 == e.configuredV6 && slices.Equal(subnets, e.configuredSubnets) {
+		e.setNetworkStatus(kernelErr, false)
+		return kernelErr
+	}
+	err := e.tunDev.Configure(v4, v6, subnets)
+	if err == nil {
+		e.configuredV4, e.configuredV6 = v4, v6
+		e.configuredSubnets = slices.Clone(subnets)
+	}
+	err = errors.Join(err, kernelErr)
+	e.setNetworkStatus(err, false)
+	return err
+}
+
+func overlayAddresses(nm types.NetMap) (v4, v6 netip.Prefix) {
+	if nm.Self.IPv4.Is4() {
+		v4 = netip.PrefixFrom(nm.Self.IPv4, types.OverlayIPv4Prefix.Bits())
+	}
+	if nm.Self.IPv6.Is6() {
+		v6 = netip.PrefixFrom(nm.Self.IPv6, types.OverlayIPv6Prefix.Bits())
+	}
+	return v4, v6
+}
+
+func (e *Engine) syncSystemRoutesLocked(system tun.SystemDevice, nm types.NetMap, subnets []netip.Prefix, capture, lan bool) error {
+	v4, v6 := overlayAddresses(nm)
+	if nm.Self.ID == 0 && capture {
+		// Keep the address and routes while control authorization is absent.
+		v4, v6 = e.configuredV4, e.configuredV6
+	}
+	if v4 != e.configuredV4 || v6 != e.configuredV6 || (capture && !e.exitCaptured && !v4.IsValid() && !v6.IsValid()) {
+		if err := system.ConfigureAddresses(v4, v6); err != nil {
+			return err
+		}
+		e.configuredV4, e.configuredV6 = v4, v6
+	}
+	desired := slices.Clone(subnets)
+	if v4.IsValid() {
+		desired = append(desired, v4.Masked())
+	}
+	if v6.IsValid() {
+		desired = append(desired, v6.Masked())
+	}
+
+	if !capture {
+		dnsErr := e.systemDNS.Disable()
+		if err := system.SyncRoutes(desired); err != nil {
+			return errors.Join(dnsErr, err)
+		}
+		e.exitCaptured = false
+		return errors.Join(dnsErr, e.underlay.Deactivate())
+	}
+
+	plan := tun.RoutePlan{Prefixes: desired, Exit: true, AllowLAN: lan}
+	if !e.exitCaptured {
+		if e.unmanagedUnderlay {
+			return errors.New("system exit requires AckTier-managed underlay sockets")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_, err := e.underlay.Refresh(ctx)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("discover physical routes: %w", err)
+		}
+		if err := e.underlay.Activate(); err != nil {
+			return fmt.Errorf("protect underlay sockets: %w", err)
+		}
+	}
+	if physical := e.underlay.Snapshot(); physical != nil {
+		plan.Physical = physical.Routes
+	}
+	if err := system.SyncNetwork(plan); err != nil {
+		if !e.exitCaptured {
+			cleanup := system.SyncRoutes(desired)
+			if cleanup == nil {
+				cleanup = e.underlay.Deactivate()
+			}
+			return errors.Join(err, cleanup)
+		}
+		return err
+	}
+	if err := e.systemDNS.Enable(system.Name()); err != nil {
+		if !e.exitCaptured {
+			cleanup := errors.Join(e.systemDNS.Disable(), system.SyncRoutes(desired))
+			if cleanup == nil {
+				cleanup = e.underlay.Deactivate()
+			}
+			return errors.Join(err, cleanup)
+		}
+		return err
+	}
+	e.exitCaptured = true
+	return nil
+}
+
+func (e *Engine) clearSystemNetworkLocked() error {
+	if system, ok := e.tunDev.(tun.SystemDevice); ok {
+		dnsErr := e.systemDNS.Disable()
+		err := system.SyncRoutes(nil)
+		if err == nil {
+			e.exitCaptured = false
+			err = e.underlay.Deactivate()
+		}
+		err = errors.Join(dnsErr, err)
+		e.setNetworkStatus(err, e.exitCaptured)
+		return err
+	}
+	return e.syncNetworkLocked(types.NetMap{}, nil)
+}
+
+func (e *Engine) setNetworkStatus(err error, captured bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.systemExitActive = captured
+	e.networkError = ""
+	if err != nil {
+		e.networkError = err.Error()
+	}
+}
+
+func (e *Engine) networkStatusError() error {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if e.networkError != "" {
+		return fmt.Errorf("configure system network: %s", e.networkError)
+	}
+	return nil
+}
+
+func (e *Engine) watchSystemNetwork(runCtx context.Context) {
+	fingerprint := nat.SnapshotInterfaceFingerprint(e.tunDev.Name())
+	e.underlay.Watch(runCtx, e.netMonInterval, func() {
+		now := nat.SnapshotInterfaceFingerprint(e.tunDev.Name())
+		e.refreshSystemNetwork(runCtx, false, now != fingerprint)
+		fingerprint = now
+	})
+}
+
+func (e *Engine) refreshSystemNetwork(runCtx context.Context, force, addressesChanged bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	changed, err := e.underlay.Refresh(ctx)
+	cancel()
+	e.sessionMu.Lock()
+	if e.controlCtx == nil || (runCtx != nil && e.controlCtx != runCtx) {
+		e.sessionMu.Unlock()
+		return
+	}
+	if err != nil {
+		e.setNetworkStatus(fmt.Errorf("refresh physical interfaces: %w", err), e.exitCaptured)
+	}
+	e.mu.RLock()
+	nm := e.netMap
+	subnets := make([]netip.Prefix, 0, len(e.routeTable))
+	for _, route := range e.routeTable {
+		subnets = append(subnets, route.prefix)
+	}
+	stream := e.mapStreamCancel
+	e.mu.RUnlock()
+	if err == nil && (changed || force || addressesChanged || e.networkStatusError() != nil) {
+		if err := e.syncNetworkLocked(nm, subnets); err != nil {
+			log.Printf("[engine] synchronize network after roaming: %v", err)
+		}
+	} else if err == nil && e.exitCaptured {
+		if err := e.systemDNS.Refresh(); err != nil {
+			e.setNetworkStatus(fmt.Errorf("refresh exit DNS: %w", err), true)
+			log.Printf("[engine] refresh exit DNS: %v", err)
+		}
+	}
+	e.sessionMu.Unlock()
+	if changed || force || addressesChanged {
+		if stream != nil {
+			stream()
+		}
+		e.httpClient.CloseIdleConnections()
+		e.hub.ResetConnections()
+		e.relayCli.CloseCurrent()
+		e.restartEndpointDiscovery()
+	}
+}

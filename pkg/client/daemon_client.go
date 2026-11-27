@@ -116,7 +116,15 @@ func (c *DaemonClient) LookupDNS(ctx context.Context, host string) (*DNSLookupRe
 }
 
 func (c *DaemonClient) SetExitNode(ctx context.Context, peer string) error {
-	return c.doJSON(ctx, http.MethodPost, "/local/v1/exit-node", map[string]string{"exitNode": peer}, nil)
+	return c.SetExitNodeOptions(ctx, peer, nil)
+}
+
+func (c *DaemonClient) SetExitNodeOptions(ctx context.Context, peer string, allowLAN *bool) error {
+	req := struct {
+		ExitNode string `json:"exitNode"`
+		AllowLAN *bool  `json:"allowLanAccess,omitempty"`
+	}{peer, allowLAN}
+	return c.doJSON(ctx, http.MethodPost, "/local/v1/exit-node", req, nil)
 }
 
 func (c *DaemonClient) NotifyNetworkChange(ctx context.Context) error {

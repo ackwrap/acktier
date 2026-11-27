@@ -3,11 +3,13 @@
 package tun
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
-	"os/exec"
 	"strconv"
+	"strings"
+	"sync"
 	"syscall"
 	"unsafe"
 )
@@ -25,9 +27,19 @@ type ifReq struct {
 }
 
 type linuxTUN struct {
-	name string
-	mtu  int
-	file *os.File
+	name           string
+	mtu            int
+	file           *os.File
+	routeMu        sync.Mutex
+	routes         routeSet
+	rules          [2]bool
+	marked         [2]bool
+	dnsGuard       bool
+	dnsCurrent     bool
+	routeLock      *os.File
+	routeRecovered bool
+	addressChanged bool
+	v4, v6         netip.Prefix
 }
 
 // CreateOSDevice opens a native Linux /dev/net/tun interface.
@@ -86,22 +98,59 @@ func (d *linuxTUN) WritePacket(pkt []byte) error {
 }
 
 func (d *linuxTUN) Configure(ipv4 netip.Prefix, ipv6 netip.Prefix, routes []netip.Prefix) error {
-	_ = exec.Command("ip", "link", "set", "dev", d.name, "mtu", strconv.Itoa(d.mtu), "up").Run()
+	if err := d.ConfigureAddresses(ipv4, ipv6); err != nil {
+		return err
+	}
 	if ipv4.IsValid() {
-		_ = exec.Command("ip", "-4", "addr", "flush", "dev", d.name).Run()
-		if err := exec.Command("ip", "-4", "addr", "add", ipv4.String(), "dev", d.name).Run(); err != nil {
-			return fmt.Errorf("configure ipv4 on %s: %w", d.name, err)
-		}
+		routes = append(append([]netip.Prefix(nil), routes...), ipv4.Masked())
 	}
 	if ipv6.IsValid() {
-		_ = exec.Command("ip", "-6", "addr", "replace", ipv6.String(), "dev", d.name).Run()
+		routes = append(routes, ipv6.Masked())
 	}
-	for _, rt := range routes {
-		_ = exec.Command("ip", "route", "replace", rt.String(), "dev", d.name).Run()
+	return d.SyncRoutes(routes)
+}
+
+func (d *linuxTUN) ConfigureAddresses(ipv4, ipv6 netip.Prefix) error {
+	d.routeMu.Lock()
+	defer d.routeMu.Unlock()
+	if err := runRouteCommand("ip", "link", "set", "dev", d.name, "mtu", strconv.Itoa(d.mtu), "up"); err != nil {
+		return err
 	}
+	return errors.Join(d.updateAddress("-4", &d.v4, ipv4), d.updateAddress("-6", &d.v6, ipv6))
+}
+
+func (d *linuxTUN) updateAddress(family string, current *netip.Prefix, next netip.Prefix) error {
+	if *current == next {
+		return nil
+	}
+	if current.IsValid() {
+		d.addressChanged = true
+	}
+	if next.IsValid() {
+		if err := runRouteCommand("ip", family, "addr", "replace", next.String(), "dev", d.name, "noprefixroute"); err != nil {
+			return err
+		}
+	}
+	if current.IsValid() {
+		if err := runRouteCommand("ip", family, "addr", "del", current.String(), "dev", d.name); err != nil &&
+			!strings.Contains(err.Error(), "Cannot assign requested address") && !strings.Contains(err.Error(), "Address not found") {
+			return err
+		}
+	}
+	*current = next
 	return nil
 }
 
 func (d *linuxTUN) Close() error {
-	return d.file.Close()
+	d.routeMu.Lock()
+	defer d.routeMu.Unlock()
+	var err error
+	if d.routeLock != nil {
+		err = d.syncNetworkLocked(RoutePlan{})
+	}
+	if d.routeLock != nil {
+		err = errors.Join(err, d.routeLock.Close())
+		d.routeLock = nil
+	}
+	return errors.Join(err, d.file.Close())
 }

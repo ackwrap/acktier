@@ -7,7 +7,7 @@
 
 ## Build and test
 
-- Use Go 1.25.0 or newer from the module root. `go build -o bin/ ./cmd/...` emits all three binaries; `go build ./cmd/...` checks compilation without overwriting `bin/`.
+- Use Go 1.27.4 or newer from the module root. `go build -o bin/ ./cmd/...` emits all three binaries; `go build ./cmd/...` checks compilation without overwriting `bin/`.
 - Run `go test -count=1 ./...`; for SDK work, `go test -count=1 ./pkg/acknet` also exercises `pkg/client`. Most E2Es inject in-memory devices and transports; TLS/Upgrade and HTTP stream deadline tests use ephemeral loopback TCP listeners. No daemon or TUN driver is needed; `-short` does not skip E2Es.
 - The CN2 simulation has timed out in the full suite on an unchanged checkout on Windows. Rerun it in isolation: `go test -count=5 -run '^TestUSWestCN2AutoSteppingStoneOverLossyOrdinaryRoute$' ./internal/daemon/engine`.
 - On Windows, standalone `go vet ./...` reports two existing `unsafe.Pointer` warnings in `internal/daemon/tun/tun_windows.go`.

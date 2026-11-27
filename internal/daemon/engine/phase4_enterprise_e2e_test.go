@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -93,6 +94,7 @@ func TestPhase4MagicDNSStatefulACLSubnetRouterAndExitNode(t *testing.T) {
 
 	stGW, _ := state.LoadOrCreate(filepath.Join(tmp, "gw.json"))
 	tunGW := tun.NewMemoryDevice("ack0", tun.DefaultMTU)
+	var exitDNSQueries atomic.Int32
 	engGW, _ := engine.New(engine.Options{
 		State:          stGW,
 		TUN:            tunGW,
@@ -100,6 +102,20 @@ func TestPhase4MagicDNSStatefulACLSubnetRouterAndExitNode(t *testing.T) {
 		HTTPClient:     httpCli,
 		RelayDial:      relayDial,
 		GatewayTCPDial: gwDialTCP,
+		ExitDNSQuery: func(_ context.Context, query []byte) ([]byte, error) {
+			exitDNSQueries.Add(1)
+			var msg dnsmessage.Message
+			if err := msg.Unpack(query); err != nil {
+				return nil, err
+			}
+			msg.Header.Response = true
+			msg.Questions = msg.Questions[:1]
+			msg.Answers = []dnsmessage.Resource{{
+				Header: dnsmessage.ResourceHeader{Name: msg.Questions[0].Name, Class: dnsmessage.ClassINET, TTL: 60},
+				Body:   &dnsmessage.AResource{A: [4]byte{192, 168, 50, 10}},
+			}}
+			return msg.Pack()
+		},
 	})
 	defer engGW.Close()
 
@@ -191,6 +207,7 @@ func TestPhase4MagicDNSStatefulACLSubnetRouterAndExitNode(t *testing.T) {
 				Proto:  "tcp",
 				Dst:    []string{"tag:gateway:8080", "autogroup:internet:80"},
 			},
+			{Action: "accept", Src: []string{"tag:dev"}, Proto: "udp", Dst: []string{"tag:gateway:53"}},
 		},
 	}
 	aclRaw, _ := json.Marshal(aclPol)
@@ -282,5 +299,51 @@ func TestPhase4MagicDNSStatefulACLSubnetRouterAndExitNode(t *testing.T) {
 	exitReply := clientTCPFlow(netip.MustParseAddr("93.184.216.34"), 50102, 80, "GET /world")
 	if exitReply != "EXIT-INTERNET-200:GET /world" {
 		t.Fatalf("unexpected Exit Node TCP response: %q", exitReply)
+	}
+
+	queryExit := func() dnsmessage.Message {
+		t.Helper()
+		_ = tunClient.InjectOutbound(buildDNSQueryPacket(nmClient.Self.IPv4, "host.exit.lan.", dnsmessage.TypeA))
+		for {
+			select {
+			case raw := <-tunClient.ReceiveInbound():
+				pkt, err := pktutil.Parse(raw)
+				if err != nil || pkt.SrcIP != dns.MagicDNSIPv4 {
+					continue
+				}
+				var response dnsmessage.Message
+				if err := response.Unpack(pkt.Payload); err != nil {
+					t.Fatal(err)
+				}
+				return response
+			case <-ctx.Done():
+				t.Fatal("timed out waiting for exit DNS")
+			}
+		}
+	}
+	answer := queryExit()
+	if len(answer.Answers) != 1 || answer.Answers[0].Body.(*dnsmessage.AResource).A != [4]byte{192, 168, 50, 10} ||
+		exitDNSQueries.Load() == 0 {
+		t.Fatalf("DNS was not resolved by the exit: %+v", answer)
+	}
+
+	// Removing the default route must not silently fall back to local DNS.
+	remove, _ := json.Marshal(map[string]any{"routes": []netip.Prefix{subnetCIDR}})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://acktier.test/api/v1/admin/nodes/2/routes/approve", bytes.NewReader(remove))
+	req.Header.Set("Authorization", "Bearer adm_secret")
+	resp, err := httpCli.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("revoke exit route: %v", err)
+	}
+	_ = resp.Body.Close()
+	for engClient.Status().ExitNodeState != "unreachable" {
+		select {
+		case <-ctx.Done():
+			t.Fatal("status failed to report unavailable exit")
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	if reply := queryExit(); reply.RCode != dnsmessage.RCodeServerFailure {
+		t.Fatalf("unavailable exit DNS returned %s, want SERVFAIL", reply.RCode)
 	}
 }

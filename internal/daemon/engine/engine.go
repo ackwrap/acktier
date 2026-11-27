@@ -24,12 +24,14 @@ import (
 	"github.com/ackwrap/acktier/internal/daemon/crypto"
 	"github.com/ackwrap/acktier/internal/daemon/dns"
 	"github.com/ackwrap/acktier/internal/daemon/filter"
+	"github.com/ackwrap/acktier/internal/daemon/kernelforward"
 	"github.com/ackwrap/acktier/internal/daemon/mesh"
 	"github.com/ackwrap/acktier/internal/daemon/nat"
 	"github.com/ackwrap/acktier/internal/daemon/netstack"
 	"github.com/ackwrap/acktier/internal/daemon/state"
 	"github.com/ackwrap/acktier/internal/daemon/transport"
 	"github.com/ackwrap/acktier/internal/daemon/tun"
+	"github.com/ackwrap/acktier/internal/daemon/underlay"
 	"github.com/ackwrap/acktier/internal/owner"
 	"github.com/ackwrap/acktier/internal/securehttp"
 	"github.com/ackwrap/acktier/pkg/types"
@@ -45,6 +47,7 @@ type Options struct {
 	RelayDial           DialFunc                // Optional stream dialer for Relay Plane
 	GatewayTCPDial      netstack.DialStreamFunc // Optional outbound TCP dialer for Subnet Router / Exit Node
 	GatewayUDPDial      netstack.DialPacketFunc // Optional outbound UDP dialer for Subnet Router / Exit Node
+	ExitDNSQuery        dns.ForwardQuery        // Optional host resolver for Exit Node DNS.
 	TLSCAFile           string                  // Optional custom Root CA PEM path for Control & Center Relay TLS verification
 	AllowInsecureHTTP   bool                    // Explicitly allow plaintext HTTP/Relay to non-loopback servers (lab testing only)
 	LocalAPIAddr        string                  // Optional LocalAPI bind address protected from Gateway SSRF
@@ -58,6 +61,10 @@ type Options struct {
 	ControlLeaseTTL     time.Duration           // Stale NetMap grace period (0 uses the default; minimum 1m)
 	OwnerTrustFile      string                  // Out-of-band public trust configuration.
 	RequireOwner        bool                    // Refuse to start without a pinned owner.
+	Underlay            *underlay.Network       // Socket routing for the system TUN.
+	UnmanagedUnderlay   bool                    // An injected socket/dialer cannot be rebound by the engine.
+	ExitForwarding      kernelforward.Mode      // "auto", "userspace", or "kernel" (empty defaults to userspace unless KernelForwarding is set).
+	KernelForwarding    bool                    // Force Linux kernel forwarding for approved routes served by this node.
 }
 
 // UpRequest parameters for bringing up the AckTier overlay network.
@@ -67,6 +74,7 @@ type UpRequest struct {
 	Hostname          string          `json:"hostname,omitempty"`
 	AdvertisedRoutes  []netip.Prefix  `json:"advertisedRoutes,omitempty"`
 	ExitNode          string          `json:"exitNode,omitempty"`
+	AllowLANAccess    *bool           `json:"allowLanAccess,omitempty"`
 	RelayMode         types.RelayMode `json:"relayMode,omitempty"` // "auto" (default) | "on" | "off"
 	MaxRelayMbps      float64         `json:"maxRelayMbps,omitempty"`
 	CanRelay          bool            `json:"canRelay,omitempty"`
@@ -84,8 +92,18 @@ type Engine struct {
 	portMapper         *nat.PortMapper
 	pktFilter          *filter.Engine
 	dnsResolver        *dns.Resolver
+	systemDNS          dns.SystemDNS // sessionMu
+	dnsGateway         *netstack.Gateway
+	exitDNSQuery       dns.ForwardQuery
+	dnsSlots           chan struct{}
+	dnsMu              sync.Mutex
+	dnsQueries         map[uint64]*exitDNSWait
 	gateway            *netstack.Gateway
-	exitFlows          *exitFlowTracker
+	kernelGateway      kernelforward.Forwarder
+	forwardingMode     kernelforward.Mode
+	exitFlows          exitFlowTracker
+	underlay           *underlay.Network
+	unmanagedUnderlay  bool
 	httpClient         *http.Client
 	customHTTP         bool
 	customRelayDial    bool
@@ -106,11 +124,18 @@ type Engine struct {
 	sessionMu          sync.Mutex // Serializes session changes and NetMap installation.
 	sessionEpoch       uint64
 	controlCtx         context.Context
+	configuredV4       netip.Prefix     // sessionMu
+	configuredV6       netip.Prefix     // sessionMu
+	configuredSubnets  []netip.Prefix   // sessionMu, legacy custom device
+	exitCaptured       bool             // sessionMu
 	ownerRelay         types.RelayNode  // sessionMu
 	ownerInstalled     owner.Checkpoint // sessionMu
 	mu                 sync.RWMutex
 	running            bool
 	runCancel          context.CancelFunc
+	mapStreamCancel    context.CancelFunc
+	networkError       string
+	systemExitActive   bool
 	controlUntil       time.Time
 	ownerExpiresAt     time.Time
 	activeControlHost  string
@@ -178,12 +203,22 @@ func New(opts Options) (*Engine, error) {
 	}
 
 	st := opts.State.Get()
+	physical := opts.Underlay
+	if physical == nil {
+		if _, system := opts.TUN.(tun.SystemDevice); system {
+			physical = underlay.New(opts.TUN.Name())
+		}
+	}
+	dial := (&net.Dialer{Timeout: 10 * time.Second}).DialContext
+	if physical != nil {
+		dial = physical.DialContext
+	}
 	httpCli := opts.HTTPClient
 	customHTTP := httpCli != nil
 	if httpCli == nil {
 		httpCli = &http.Client{
 			Transport: &http.Transport{
-				DialContext:           (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
+				DialContext:           dial,
 				TLSHandshakeTimeout:   10 * time.Second,
 				ResponseHeaderTimeout: 15 * time.Second,
 				IdleConnTimeout:       90 * time.Second,
@@ -196,16 +231,21 @@ func New(opts Options) (*Engine, error) {
 	}
 
 	e := &Engine{
-		stateMgr:           opts.State,
-		tunDev:             opts.TUN,
-		hub:                opts.Hub,
-		selector:           transport.NewSelector(),
-		meshRouter:         mesh.NewRouter(st.NodeKey.Public()),
-		natDetector:        nat.NewDetector(),
-		portMapper:         nat.NewPortMapper(),
-		pktFilter:          filter.New(),
-		dnsResolver:        dns.NewResolver(),
-		exitFlows:          newExitFlowTracker(),
+		stateMgr:     opts.State,
+		tunDev:       opts.TUN,
+		hub:          opts.Hub,
+		selector:     transport.NewSelector(),
+		meshRouter:   mesh.NewRouter(st.NodeKey.Public()),
+		natDetector:  nat.NewDetector(),
+		portMapper:   nat.NewPortMapper(),
+		pktFilter:    filter.New(),
+		dnsResolver:  dns.NewResolver(),
+		exitDNSQuery: opts.ExitDNSQuery,
+		dnsSlots:     make(chan struct{}, 128),
+		dnsQueries:   make(map[uint64]*exitDNSWait),
+		underlay:     physical,
+		unmanagedUnderlay: opts.UnmanagedUnderlay || opts.UDPConn != nil || opts.HTTPClient != nil || opts.RelayDial != nil ||
+			opts.GatewayTCPDial != nil || opts.GatewayUDPDial != nil,
 		httpClient:         securehttp.NoRedirects(httpCli),
 		customHTTP:         customHTTP,
 		customRelayDial:    opts.RelayDial != nil,
@@ -241,10 +281,53 @@ func New(opts Options) (*Engine, error) {
 		e.hub.Register(transport.NewUDPDriver(opts.UDPConn, e.OnTransportPacket))
 	}
 
-	e.gateway = netstack.NewGateway(opts.GatewayTCPDial, opts.GatewayUDPDial, e.sendPlainPacketToOverlay)
-	e.gateway.SetHostProtectedIPCheck(e.isHostManagementOrLocalIP)
+	customGatewayDial := opts.GatewayTCPDial != nil || opts.GatewayUDPDial != nil
+	if physical != nil {
+		if opts.GatewayTCPDial == nil {
+			opts.GatewayTCPDial = dial
+		}
+		if opts.GatewayUDPDial == nil {
+			opts.GatewayUDPDial = dial
+		}
+	}
+	fwMode := opts.ExitForwarding
+	if opts.KernelForwarding && fwMode == "" {
+		fwMode = kernelforward.ModeKernel
+	}
+	fwMode, err = kernelforward.ParseMode(string(fwMode))
+	if err != nil {
+		return nil, err
+	}
+	e.forwardingMode = fwMode
+	e.gateway = netstack.NewGateway(netstack.GatewayOptions{
+		MTU: opts.TUN.MTU(), DialTCP: opts.GatewayTCPDial, DialUDP: opts.GatewayUDPDial, Underlay: physical,
+		HostProtected: e.isHostManagementOrLocalIP, AllowFlow: e.gatewayAllowsFlow, SendBack: e.sendPlainPacketToOverlay,
+	})
+	e.dnsGateway = e.newDNSGateway()
+	switch fwMode {
+	case kernelforward.ModeKernel:
+		kernel, err := kernelforward.New(opts.TUN.MTU(), e.sendPlainPacketToOverlay)
+		if err != nil {
+			return nil, err
+		}
+		e.kernelGateway = kernel
+	case kernelforward.ModeAuto:
+		if physical != nil && !customGatewayDial {
+			e.kernelGateway = kernelforward.NewAuto(opts.TUN.MTU(), e.sendPlainPacketToOverlay)
+		}
+	}
+	if physical != nil && opts.RelayDial == nil {
+		opts.RelayDial = dial
+	}
 	e.relayCli = NewRelayClient(opts.RelayDial, st.NodeKey.Public(), e.handleCenterRelayedPacket)
 
+	if _, system := opts.TUN.(tun.SystemDevice); system && (!st.WantRunning || st.ExitNode == "" || st.ServerURL == "") {
+		// Restore host networking before dialing the coordinator, including
+		// when a stopped node never calls Up.
+		if err := e.clearSystemNetworkLocked(); err != nil {
+			log.Printf("[engine] restore system network at startup: %v", err)
+		}
+	}
 	go e.tunReadLoop()
 	return e, nil
 }
@@ -295,6 +378,13 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 	parsedURL, isLoopbackCtrl, err := validateControlServerURL(serverURL, !e.customHTTP && !allowInsecure)
 	if err != nil {
 		return nil, err
+	}
+	requestedExit := normalizeExitTarget(req.ExitNode)
+	disableExit := req.ExitNode != "" && requestedExit == ""
+	if e.underlay != nil && (disableExit || (cur.WantRunning && cur.ExitNode != "")) {
+		if err := e.prepareSystemNetworkForUp(epoch, !disableExit); err != nil {
+			return nil, err
+		}
 	}
 
 	hostname := strings.TrimSpace(req.Hostname)
@@ -412,7 +502,7 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 		if err != nil {
 			if errors.Is(err, errAwaitingOwner) {
 				if v != nil {
-					e.clearAuthorizationLocked()
+					e.suspendAuthorizationLocked()
 				}
 				if err := e.persistPendingOwnerToken(normOrigin, serverURL, regResp.NodeToken); err != nil {
 					return nil, err
@@ -425,6 +515,9 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 	} else if regResp.NetMap.OwnerNetworkID != "" || regResp.NetMap.OwnerAuthorization != nil || !e.isOwnNetMap(regResp.NetMap) {
 		return nil, errors.New("control server did not authorize this node in the configured trust mode")
 	}
+	if requestedExit != "" && !strings.EqualFold(requestedExit, cur.ExitNode) && !hasExitTarget(regResp.NetMap, requestedExit) {
+		return nil, fmt.Errorf("peer %q not found or has no approved default route", requestedExit)
+	}
 	if err := e.stateMgr.Update(func(s *state.ConfigState) {
 		s.ServerURL = serverURL
 		if normOrigin != "" && regResp.NodeToken != "" {
@@ -433,11 +526,10 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 		s.Hostname = hostname
 		s.AdvertisedRoutes = routes
 		if req.ExitNode != "" {
-			if req.ExitNode == "none" {
-				s.ExitNode = ""
-			} else {
-				s.ExitNode = req.ExitNode
-			}
+			s.ExitNode = requestedExit
+		}
+		if req.AllowLANAccess != nil {
+			s.AllowLANAccess = *req.AllowLANAccess
 		}
 		s.RelayMode = relayMode
 		s.MaxRelayMbps = maxMbps
@@ -489,9 +581,15 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 				e.probePeerCandidates(peerKey, eps)
 			}
 		})
-		go ld.Run(runCtx)
+		if e.underlay != nil {
+			go ld.RunWithListener(runCtx, e.underlay.ListenPacket)
+		} else {
+			go ld.Run(runCtx)
+		}
 	}
-	if e.enableNetMonitor {
+	if e.underlay != nil {
+		go e.watchSystemNetwork(runCtx)
+	} else if e.enableNetMonitor {
 		nmMon := nat.NewNetMonitor(e.tunDev.Name(), e.netMonInterval, func(prev, curr string) {
 			log.Printf("[engine] host network change detected (%s -> %s); roaming endpoints...", prev, curr)
 			e.NotifyNetworkChange()
@@ -500,21 +598,27 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 	}
 	go e.mapStreamLoop(runCtx, serverURL, regResp.NodeToken)
 	go e.watchControlLease(runCtx)
+	go e.watchExitReachability(runCtx)
 	go e.maintenanceLoop(runCtx, serverURL, regResp.NodeToken)
 
+	if err := e.networkStatusError(); err != nil {
+		return nil, err
+	}
 	return &regResp.NetMap, nil
 }
 
 // Down disconnects control stream, Center Relay, AND immediately tears down all E2EE sessions,
 // direct peer stream connections, routing state, conntrack entries, and Gateway proxy flows!
-func (e *Engine) Down() {
+func (e *Engine) Down() error {
 	e.sessionMu.Lock()
 	defer e.sessionMu.Unlock()
 	e.sessionEpoch++
 	e.stopSessionLocked()
-	_ = e.stateMgr.Update(func(s *state.ConfigState) {
+	networkErr := e.clearSystemNetworkLocked()
+	stateErr := e.stateMgr.Update(func(s *state.ConfigState) {
 		s.WantRunning = false
 	})
+	return errors.Join(networkErr, stateErr)
 }
 
 func (e *Engine) stopSessionLocked() {
@@ -536,16 +640,19 @@ func (e *Engine) stopSessionLocked() {
 func (e *Engine) Close() error {
 	e.sessionMu.Lock()
 	defer e.sessionMu.Unlock()
+	var closeErr error
 	e.closeOnce.Do(func() {
 		close(e.closedCh)
 		e.sessionEpoch++
 		e.stopSessionLocked()
-		_ = e.stateMgr.Update(func(s *state.ConfigState) {
-			s.WantRunning = false
-		})
+		closeErr = e.clearSystemNetworkLocked()
+		if e.kernelGateway != nil {
+			closeErr = errors.Join(closeErr, e.kernelGateway.Sync(nil, nil, netip.Addr{}))
+		}
 		_ = e.gateway.Close()
+		_ = e.dnsGateway.Close()
 		_ = e.hub.Close()
-		_ = e.tunDev.Close()
+		closeErr = errors.Join(closeErr, e.tunDev.Close())
 	})
-	return nil
+	return closeErr
 }

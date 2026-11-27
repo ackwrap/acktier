@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"log"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -44,7 +45,7 @@ func (e *Engine) acceptControlEvent(ctx context.Context, ev types.MapStreamEvent
 			return e.acceptOwnerMapLocked(ev.NetMap)
 		}
 		if ev.NetMap == nil || ev.NetMap.OwnerNetworkID != "" || ev.NetMap.OwnerAuthorization != nil || !e.isOwnNetMap(*ev.NetMap) {
-			e.clearAuthorizationLocked()
+			e.suspendAuthorizationLocked()
 			return false
 		}
 		if !e.isRunning() {
@@ -97,7 +98,14 @@ func (e *Engine) invalidateControlLease(ctx context.Context, onlyExpired bool) {
 	until := e.controlUntil
 	e.mu.RUnlock()
 	if !until.IsZero() && (!onlyExpired || !time.Now().Before(until)) {
-		e.clearAuthorizationLocked()
+		e.suspendAuthorizationLocked()
+	}
+}
+
+func (e *Engine) suspendAuthorizationLocked() {
+	e.clearAuthorizationLocked()
+	if err := e.syncNetworkLocked(types.NetMap{}, nil); err != nil {
+		log.Printf("[engine] synchronize routes after authorization loss: %v", err)
 	}
 }
 
@@ -127,7 +135,14 @@ func (e *Engine) clearAuthorizationLocked() {
 		e.pktFilter.Reset()
 	}
 	e.dnsResolver.UpdateNetMap(types.NetMap{})
+	e.dnsGateway.ResetFlows()
+	e.cancelDNSQueries()
 	e.gateway.ResetFlows()
+	if e.kernelGateway != nil {
+		if err := e.kernelGateway.Sync(nil, nil, netip.Addr{}); err != nil {
+			log.Printf("[engine] disable kernel exit forwarding: %v", err)
+		}
+	}
 	e.exitFlows.Reset()
 	e.meshRouter.Recompute(nil, nil)
 }

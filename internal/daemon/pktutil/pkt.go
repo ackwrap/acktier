@@ -13,6 +13,7 @@ const (
 	ProtoUDP        uint8 = 17
 	ProtoIPv6Route  uint8 = 43
 	ProtoIPv6Frag   uint8 = 44
+	ProtoGRE        uint8 = 47
 	ProtoICMPv6     uint8 = 58
 	ProtoIPv6NoNext uint8 = 59
 	ProtoIPv6Dest   uint8 = 60
@@ -47,11 +48,20 @@ type ParsedPacket struct {
 	ICMPID   uint16
 	ICMPSeq  uint16
 	Payload  []byte
+
+	transportOffset int
+	transportLength int
 }
 
 // Parse decodes an L3 IPv4 or IPv6 packet, safely traverses supported IPv6 extension headers,
 // rejects fragmented or unsupported headers/protocols (default-deny), and extracts the L4 header.
 func Parse(raw []byte) (ParsedPacket, error) {
+	return parse(raw, false)
+}
+
+// An ICMP error can quote only the original IP header and the first eight
+// transport bytes. Accept that truncation only when decoding such a quote.
+func parse(raw []byte, quoted bool) (ParsedPacket, error) {
 	var p ParsedPacket
 	if len(raw) < 20 {
 		return p, errors.New("packet too short")
@@ -66,17 +76,17 @@ func Parse(raw []byte) (ParsedPacket, error) {
 		if ihl < 20 || len(raw) < ihl {
 			return p, errors.New("invalid ipv4 header length")
 		}
-		if totalLen < ihl || totalLen > len(raw) {
+		if totalLen < ihl || (!quoted && totalLen > len(raw)) {
 			return p, errors.New("invalid ipv4 total length")
 		}
-		raw = raw[:totalLen]
+		raw = raw[:min(totalLen, len(raw))]
 		// Reject IPv4 fragments (MoreFragments=0x2000 or FragmentOffset=0x1fff) to prevent L4 port-filter bypass!
 		flagsFrag := binary.BigEndian.Uint16(raw[6:8])
 		if (flagsFrag & 0x3fff) != 0 {
 			return p, ErrFragmentedPacket
 		}
 		p.Proto = raw[9]
-		if p.Proto != ProtoTCP && p.Proto != ProtoUDP && p.Proto != ProtoICMPv4 {
+		if p.Proto != ProtoTCP && p.Proto != ProtoUDP && p.Proto != ProtoICMPv4 && p.Proto != ProtoGRE {
 			return p, ErrUnsupportedHeader
 		}
 		var s4, d4 [4]byte
@@ -91,10 +101,10 @@ func Parse(raw []byte) (ParsedPacket, error) {
 			return p, errors.New("invalid ipv6 header length")
 		}
 		payloadLen := int(binary.BigEndian.Uint16(raw[4:6]))
-		if 40+payloadLen > len(raw) {
+		if !quoted && 40+payloadLen > len(raw) {
 			return p, errors.New("truncated ipv6 payload")
 		}
-		raw = raw[:40+payloadLen]
+		raw = raw[:min(40+payloadLen, len(raw))]
 		nextHdr := raw[6]
 		var s6, d6 [16]byte
 		copy(s6[:], raw[8:24])
@@ -138,7 +148,7 @@ func Parse(raw []byte) (ParsedPacket, error) {
 			case ProtoIPv6Frag:
 				return p, ErrFragmentedPacket
 
-			case ProtoTCP, ProtoUDP, ProtoICMPv6:
+			case ProtoTCP, ProtoUDP, ProtoICMPv6, ProtoGRE:
 				p.Proto = nextHdr
 
 			default:
@@ -151,14 +161,19 @@ func Parse(raw []byte) (ParsedPacket, error) {
 		return p, errors.New("unsupported ip version")
 	}
 
+	p.transportOffset = len(raw) - len(l4)
+	p.transportLength = len(l4)
 	switch p.Proto {
 	case ProtoTCP:
-		if len(l4) < 20 {
+		if len(l4) < 8 || (!quoted && len(l4) < 20) {
 			return p, errors.New("short tcp header")
 		}
 		p.SrcPort = binary.BigEndian.Uint16(l4[0:2])
 		p.DstPort = binary.BigEndian.Uint16(l4[2:4])
 		p.SeqNum = binary.BigEndian.Uint32(l4[4:8])
+		if quoted {
+			break
+		}
 		p.AckNum = binary.BigEndian.Uint32(l4[8:12])
 		dataOff := int(l4[12]>>4) * 4
 		p.TCPFlags = l4[13] & 0x3f
@@ -174,6 +189,26 @@ func Parse(raw []byte) (ParsedPacket, error) {
 		p.SrcPort = binary.BigEndian.Uint16(l4[0:2])
 		p.DstPort = binary.BigEndian.Uint16(l4[2:4])
 		p.Payload = l4[8:]
+	case ProtoGRE:
+		if len(l4) < 4 {
+			return p, errors.New("short GRE header")
+		}
+		flags := binary.BigEndian.Uint16(l4[:2])
+		if flags&0x4fff != 0 {
+			return p, ErrUnsupportedHeader // Reject routing and nonstandard GRE headers.
+		}
+		if !quoted {
+			headerLen := 4
+			for _, bit := range []uint16{0x8000, 0x2000, 0x1000} {
+				if flags&bit != 0 {
+					headerLen += 4
+				}
+			}
+			if len(l4) < headerLen {
+				return p, errors.New("short GRE options")
+			}
+			p.Payload = l4[headerLen:]
+		}
 
 	case ProtoICMPv4, ProtoICMPv6:
 		if len(l4) < 4 {

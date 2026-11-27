@@ -19,6 +19,8 @@ On Windows, check **Settings > System > About** for the system type. On Linux, r
 
 The examples use `v1.2.3`, `amd64`, and `mesh.example.com`. Substitute your downloaded version, architecture, and center address as you run each command on its intended host.
 
+Building from source requires **Go 1.27.4 or newer**. Run `go build -o bin/ ./cmd/...` from the module root to build all three commands.
+
 ### Verify and extract
 
 Put the package and `SHA256SUMS.txt` from the same release in one directory. In PowerShell, compute the package's SHA-256 and compare it with the corresponding line in the checksum file. After they match, use an elevated PowerShell to extract the package to `Program Files`.
@@ -155,6 +157,22 @@ sudo "$bin/acktier" up --server https://mesh.example.com:8443 --auth-key '<ENROL
 1. When the node reports that approval is pending, open **Join requests** in the center console. Verify the public key and its source, then add the requester to a draft. Use ACL sources, destinations, and ports appropriate for the services it needs.
 2. Export the complete `policy.json` and copy it to the current directory on the owner computer. Reuse the variables from owner setup. On Windows, run `& (Join-Path $Bin 'acktier.exe') owner sign --dir $OwnerDir --policy .\policy.json`. On Linux, run `"$bin/acktier" owner sign --dir "$owner_dir" --policy ./policy.json`. Open **Publish authorization** in the console and upload `authorization.json` from the owner directory. See the [owner and policy guide](https://github.com/ackwrap/acktier/blob/main/docs/OWNER_CONTROL.md) for details.
 3. Using the original state file, run `acktier up --server https://mesh.example.com:8443` again on the node. It can reuse persisted registration credentials. Run `acktier status` to check the connection and overlay address. Use `acktier ping <node-name-or-overlay-IP>` to test a peer, then access a service allowed by the ACL. Use `acktier.exe` on Windows and `sudo` as shown on Linux.
+
+## Use an exit node
+
+1. On the gateway, run `acktier up --advertise-exit-node`. Approve `0.0.0.0/0` and `::/0` in the owner's signed policy. Grant the intended clients access to the required Internet destinations and to UDP port 53 on the gateway's overlay identity for exit DNS. For example, an ACL destination of `tag:exit:53` permits clients to use DNS on a gateway with `tag:exit`.
+2. On the client, run `acktierd -tun os` with your existing state and trust settings. System routing requires administrator privileges on Windows and root on macOS. On Linux, install `ip` (iproute2) and `nft` (nftables), and run with access to `/dev/net/tun`, `CAP_NET_ADMIN`, and permission to configure system DNS (usually as root). On macOS, build the native binaries from source. Use matching AckTier versions on the client and gateway for encrypted exit DNS.
+3. Run `acktier exit-node <gateway-name>`, then `acktier status`. To keep locally connected LANs accessible, add `--allow-lan-access`. To turn LAN access back off while keeping the exit, pass `--allow-lan-access=false`.
+
+The system client captures both IP families. A family without an approved exit route stays blocked. MagicDNS answers overlay names locally and sends other queries to the selected exit. If the exit becomes unreachable, AckTier keeps the routes and DNS in place and reports the problem in `status`. Switch to another approved gateway, or run `acktier exit-node none` to restore normal Internet and DNS access. `acktier down` and normal daemon shutdown also remove the installed routes and DNS settings.
+
+On Linux, the exit resolver also handles domains scoped to a physical link by `systemd-resolved`. Outbound DNS to a physical interface on ports 53 and 853 is blocked even with LAN access enabled. AckTier's own underlay sockets can still reach the physical resolvers for bootstrap.
+
+If an older Linux build left an AckTier override in `/etc/resolv.conf` after being killed, restore your normal resolver configuration before enabling the exit. Older builds did not save an on-disk backup, so the original file cannot be reconstructed automatically. Current builds save and restore that backup across restarts.
+
+On macOS, AckTier saves the original DNS for each network service before changing it and applies exit DNS to services that appear later. If a crash leaves an override, the next system-TUN start without an exit restores the saved DNS. Legacy overrides created before a backup existed require restoring the original network-service DNS manually.
+
+By default (`-exit-forwarding=auto`), a Linux system-TUN gateway automatically enables native kernel forwarding and NAT when `ip`, `nft`, `/dev/net/tun`, and `CAP_NET_ADMIN` are available and no restrictive host `forward` firewall (such as Docker `FORWARD DROP` or `firewalld`) would block forwarded packets; otherwise it falls back seamlessly to the userspace gVisor gateway (`acktier status` reports the active mode under `gatewayForwarding`). Pass `-exit-forwarding=kernel` to require native Linux forwarding (adding kernel ICMP handling and GRE via `"proto": "gre"` in an ACL, while existing host firewall rules may need explicit allowance), or `-exit-forwarding=userspace` to force the userspace gVisor TCP/UDP gateway with real ICMP echo probes (on Linux, unprivileged echo requires the service account's group to be in `net.ipv4.ping_group_range`).
 
 ## Start automatically
 

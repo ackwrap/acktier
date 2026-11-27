@@ -6,7 +6,9 @@ import (
 	"io"
 	"time"
 
+	"github.com/ackwrap/acktier/internal/daemon/kernelforward"
 	"github.com/ackwrap/acktier/internal/daemon/nat"
+	"github.com/ackwrap/acktier/internal/daemon/pktutil"
 	"github.com/ackwrap/acktier/internal/daemon/tun"
 	"github.com/ackwrap/acktier/pkg/protocol"
 	"github.com/ackwrap/acktier/pkg/types"
@@ -40,11 +42,8 @@ func (e *Engine) tunReadLoop() {
 		}
 		pkt := buf[:n]
 
-		// 1. Intercept local MagicDNS queries & pings to 100.100.100.100!
-		if dnsReply, handled := e.dnsResolver.TryHandleTUNPacket(pkt); handled {
-			if len(dnsReply) > 0 {
-				_ = e.tunDev.WritePacket(dnsReply)
-			}
+		// Intercept local MagicDNS before ordinary route lookup.
+		if e.handleMagicDNS(pkt) {
 			continue
 		}
 
@@ -62,6 +61,7 @@ func (e *Engine) tunReadLoop() {
 			continue
 		}
 		if viaExit {
+			pktutil.ClampTCPMSS(pkt, e.tunDev.MTU())
 			pr.mu.RLock()
 			ek := pr.meta.NodeKey
 			pr.mu.RUnlock()
@@ -122,7 +122,7 @@ func (e *Engine) encryptAndDispatchToPeer(pr *peerRuntime, pkt []byte) {
 
 func (e *Engine) flushQueuedPackets(pr *peerRuntime, peerKey types.PublicKey, queued [][]byte) {
 	for _, ipPkt := range queued {
-		if !e.isRunning() || !e.pktFilter.AllowOutbound(ipPkt) {
+		if !e.isRunning() || !e.allowQueuedPacket(pr, ipPkt) {
 			continue
 		}
 		if wirePkt, err := e.cryptoMgr.SealPacket(peerKey, ipPkt); err == nil {
@@ -251,6 +251,9 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 		if pr == nil {
 			return
 		}
+		if e.handleExitDNSFrame(pr, peerKey, plainIP) {
+			return
+		}
 		parsedPkt, okSrc := e.validateInboundPeerSource(pr, plainIP)
 		if !okSrc {
 			return // Drop spoofed overlay IP, unapproved subnet IP, or unsolicited Exit Node packet!
@@ -274,11 +277,18 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 		e.mu.RUnlock()
 
 		if isSelf {
+			pktutil.ClampTCPMSS(plainIP, e.tunDev.MTU())
 			_ = e.tunDev.WritePacket(plainIP)
 			return
 		}
 		if e.isSelfApprovedDestination(parsedPkt.DstIP) {
-			e.gateway.HandlePacket(plainIP)
+			if e.kernelGateway != nil && e.kernelGateway.Active() {
+				if e.isAssignedPeerIP(pr, parsedPkt.SrcIP) && !e.gateway.IsForbiddenDestination(parsedPkt.DstIP) {
+					e.kernelGateway.HandlePacket(plainIP)
+				}
+			} else if e.forwardingMode != kernelforward.ModeKernel {
+				e.gateway.HandlePacket(plainIP)
+			}
 		}
 
 	case protocol.PacketPunchCoord:

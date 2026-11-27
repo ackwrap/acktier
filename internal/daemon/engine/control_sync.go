@@ -31,6 +31,7 @@ func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) {
 	var newlyAddedPeers []types.PeerNode
 
 	e.mu.Lock()
+	previousExit := e.exitNodePeer
 	prevPeers := e.peersByKey
 	newByKey := make(map[types.PublicKey]*peerRuntime, len(nm.Peers))
 	newByIP := make(map[netip.Addr]*peerRuntime, len(nm.Peers)*2)
@@ -83,15 +84,11 @@ func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) {
 		if p.IPv6.IsValid() {
 			newByIP[p.IPv6] = pr
 		}
-		if (hasDefaultV4 || hasDefaultV6) && wantExit != "" {
-			// Match ONLY server-assigned unique Name, IP, or NodeKey (not self-reported Hostname)
-			if strings.EqualFold(p.Name, wantExit) || p.IPv4.String() == wantExit || p.IPv6.String() == wantExit || strings.EqualFold(p.NodeKey.String(), wantExit) {
-				selectedExit = pr
-			}
+		if (hasDefaultV4 || hasDefaultV6) && wantExit != "" && matchesExitTarget(p, wantExit) {
+			selectedExit = pr
 		}
 	}
 
-	prevSelfV4 := e.netMap.Self.IPv4
 	e.netMap = nm
 	e.peersByKey = newByKey
 	e.peersByIP = newByIP
@@ -103,25 +100,20 @@ func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) {
 	}
 	e.mu.Unlock()
 
+	if previousExit != selectedExit {
+		e.cancelDNSQueries()
+	}
 	if selectedExit != nil {
 		selectedExit.mu.RLock()
 		ek := selectedExit.meta.NodeKey
 		selectedExit.mu.RUnlock()
-		e.exitFlows.RetainOnlyPeer(ek)
+		e.exitFlows.SetPeer(ek)
 	} else {
 		e.exitFlows.Reset()
 	}
 
 	// Immediately evict any Gateway NAT proxy flows whose peer was removed, route unapproved, or ACL revoked!
-	e.gateway.RevalidateFlows(func(srcIP netip.Addr, srcPort uint16, dstIP netip.Addr, dstPort uint16, proto uint8) bool {
-		e.mu.RLock()
-		_, validPeer := e.peersByIP[srcIP]
-		e.mu.RUnlock()
-		if !validPeer || !e.isSelfApprovedDestination(dstIP) {
-			return false
-		}
-		return e.pktFilter.AllowsTuple(srcIP, srcPort, dstIP, dstPort, proto)
-	})
+	e.gateway.RevalidateFlows()
 
 	e.recomputeMeshRoutes()
 
@@ -133,15 +125,8 @@ func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) {
 		go e.probePeerCalibrationBurst(np.NodeKey, np.Endpoints)
 	}
 
-	if nm.Self.IPv4.IsValid() && nm.Self.IPv4 != prevSelfV4 {
-		v4Pfx := netip.PrefixFrom(nm.Self.IPv4, 10)
-		var v6Pfx netip.Prefix
-		if nm.Self.IPv6.IsValid() {
-			v6Pfx = netip.PrefixFrom(nm.Self.IPv6, 48)
-		}
-		if err := e.tunDev.Configure(v4Pfx, v6Pfx, extraRoutes); err != nil {
-			log.Printf("[engine] warning configuring TUN %s: %v", e.tunDev.Name(), err)
-		}
+	if err := e.syncNetworkLocked(nm, extraRoutes); err != nil {
+		log.Printf("[engine] configure TUN %s: %v", e.tunDev.Name(), err)
 	}
 }
 
@@ -161,6 +146,11 @@ func (e *Engine) mapStreamLoop(ctx context.Context, serverURL, token string) {
 		}
 
 		streamCtx, cancel := context.WithCancel(ctx)
+		e.mu.Lock()
+		if ctx.Err() == nil {
+			e.mapStreamCancel = cancel
+		}
+		e.mu.Unlock()
 		silence := time.AfterFunc(controlStreamIdleTimeout, cancel)
 		req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, streamURL, nil)
 		if err == nil {

@@ -64,13 +64,13 @@ func printUsage() {
 	fmt.Println(`AckTier CLI - Next-Gen Overlay Mesh Networking
 
 Usage:
-  acktier up --server <https-url> [--auth-key <key>] [--hostname <name>] [--relay-mode auto|on|off] [--advertise-routes <cidr,...>] [--advertise-exit-node] [--exit-node <peer>]
+  acktier up --server <https-url> [--auth-key <key>] [--hostname <name>] [--relay-mode auto|on|off] [--advertise-routes <cidr,...>] [--advertise-exit-node] [--exit-node <peer>] [--allow-lan-access]
   acktier down
   acktier status [--json]
   acktier mesh [--json]
   acktier netcheck [--json]
   acktier dns <hostname>
-  acktier exit-node <peer-name-or-none>
+  acktier exit-node [--allow-lan-access[=true|false]] <peer-name-or-none>
   acktier ping <peer-name-or-ip> [-c <count>]
   acktier key create --server <https-url> --admin-token <token> [--tls-ca <ca.pem>] [--reusable] [--label <name>]
   acktier route approve --server <https-url> --admin-token <token> [--tls-ca <ca.pem>] --node <id> --routes <cidr,...>
@@ -87,6 +87,7 @@ func runUp(apiBase string, args []string) {
 	routesCSV := fs.String("advertise-routes", "", "Comma-separated subnet CIDRs to advertise")
 	advExit := fs.Bool("advertise-exit-node", false, "Offer this node as a global Exit Node (0.0.0.0/0, ::/0)")
 	exitNode := fs.String("exit-node", "", "Select peer name or IP as global Exit Node (or 'none')")
+	allowLAN := fs.Bool("allow-lan-access", false, "Keep directly connected physical LAN routes outside the exit tunnel")
 	relayMode := fs.String("relay-mode", "auto", "Peer relay mode: auto (public IP auto-enables) | on | off")
 	maxRelayMbps := fs.Float64("relay-max-mbps", 0, "Optional transit relay bandwidth limit in Mbps")
 	canRelay := fs.Bool("can-relay", false, "Force enable peer relay (alias for --relay-mode=on)")
@@ -114,6 +115,7 @@ func runUp(apiBase string, args []string) {
 		Hostname:          *hostname,
 		AdvertisedRoutes:  routes,
 		ExitNode:          *exitNode,
+		AllowLANAccess:    optionalBoolFlag(fs, "allow-lan-access", allowLAN),
 		RelayMode:         types.RelayMode(*relayMode),
 		MaxRelayMbps:      *maxRelayMbps,
 		CanRelay:          *canRelay,
@@ -154,6 +156,16 @@ func runStatus(apiBase string, args []string) {
 
 	fmt.Printf("State: %s | TUN: %s | NAT: %s | AutoRelay: %v (%s) | Relay Connected: %v\n",
 		st.State, st.TUNName, st.NATType, st.CanRelay, st.RelayMode, st.RelayConnected)
+	if st.ExitNode != "" {
+		fmt.Printf("Exit node: %s | %s | System routes: %t | LAN access: %t\n",
+			st.ExitNode, st.ExitNodeState, st.ExitSystemRoutes, st.AllowLANAccess)
+		if st.ExitNodeWarning != "" {
+			fmt.Printf("Exit warning: %s\n", st.ExitNodeWarning)
+		}
+	}
+	if st.NetworkError != "" {
+		fmt.Printf("System network error: %s\n", st.NetworkError)
+	}
 	if st.IPv4 != "" {
 		fmt.Printf("Self : %-15s %-20s (%s)\n\n", st.IPv4, st.SelfName, st.SelfNodeKey)
 	}
@@ -291,14 +303,34 @@ func runDNS(apiBase string, args []string) {
 }
 
 func runExitNode(apiBase string, args []string) {
-	if len(args) == 0 {
-		fatalf("usage: acktier exit-node <peer-name-or-none>")
+	fs := flag.NewFlagSet("exit-node", flag.ExitOnError)
+	allowLAN := fs.Bool("allow-lan-access", false, "Keep directly connected physical LAN routes outside the exit tunnel")
+	// Accept the flag before or after the peer name.
+	var target string
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		target, args = args[0], args[1:]
+	}
+	_ = fs.Parse(args)
+	if target == "" && fs.NArg() == 1 {
+		target = fs.Arg(0)
+	} else if target == "" || fs.NArg() != 0 {
+		fatalf("usage: acktier exit-node [--allow-lan-access[=true|false]] <peer-name-or-none>")
 	}
 	dc := client.NewDaemonClient(apiBase, nil)
-	if err := dc.SetExitNode(context.Background(), args[0]); err != nil {
+	if err := dc.SetExitNodeOptions(context.Background(), target, optionalBoolFlag(fs, "allow-lan-access", allowLAN)); err != nil {
 		fatalf("%v", err)
 	}
-	fmt.Printf("Active Exit Node updated to: %s\n", args[0])
+	fmt.Printf("Exit node updated to: %s\n", target)
+}
+
+func optionalBoolFlag(fs *flag.FlagSet, name string, value *bool) *bool {
+	var selected *bool
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			selected = value
+		}
+	})
+	return selected
 }
 
 func buildAdminClient(serverURL, token, tlsCA string, insecureHTTP bool) *client.AdminClient {

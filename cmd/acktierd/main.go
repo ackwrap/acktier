@@ -45,6 +45,8 @@ func main() {
 		enableLANDis      = flag.Bool("lan-discovery", true, "Enable L2 LAN peer discovery beacons")
 		tunMode           = flag.String("tun", "auto", "TUN device mode: auto | os | memory")
 		ifName            = flag.String("ifname", tun.DefaultInterfaceName, "System TUN name on Linux and Windows (macOS assigns utunN)")
+		mtu               = flag.Int("mtu", tun.DefaultMTU, "Inner tunnel MTU in bytes")
+		exitForwarding    = flag.String("exit-forwarding", "auto", "Gateway forwarding: auto | userspace | kernel (auto prefers Linux kernel forwarding when safe)")
 		relayMode         = flag.String("relay-mode", "auto", "Peer relay mode: auto (public IP auto-enables) | on | off")
 		maxRelayMbps      = flag.Float64("relay-max-mbps", 0, "Optional transit relay bandwidth limit in Mbps (0 = unlimited)")
 		canRelay          = flag.Bool("can-relay", false, "Force enable peer relay (alias for -relay-mode=on)")
@@ -56,6 +58,12 @@ func main() {
 		ownerTrust        = flag.String("owner-trust", "", "Owner trust.json received from the selected owner (required unless already pinned)")
 	)
 	flag.Parse()
+	if *exitForwarding != "auto" && *exitForwarding != "userspace" && *exitForwarding != "kernel" {
+		log.Fatalf("invalid -exit-forwarding=%s: expected auto, userspace, or kernel", *exitForwarding)
+	}
+	if *mtu < 1280 || *mtu > 65535 {
+		log.Fatalf("invalid -mtu=%d: expected 1280–65535", *mtu)
+	}
 
 	if !isLoopbackAddr(*apiAddr) && !*allowRemoteAPI {
 		log.Fatalf("refusing to bind LocalAPI on non-loopback address %s; bind 127.0.0.1 / ::1", *apiAddr)
@@ -64,6 +72,9 @@ func main() {
 	cfg := client.DefaultNodeConfig(*statePath)
 	cfg.TUNMode = client.TUNMode(*tunMode)
 	cfg.InterfaceName = *ifName
+	cfg.MTU = *mtu
+	cfg.ExitForwarding = *exitForwarding
+	cfg.KernelForwarding = *exitForwarding == "kernel"
 	cfg.UDPListenAddr = *udpAddr
 	cfg.TCPListenAddr = *tcpAddr
 	cfg.QUICListenAddr = *quicAddr
@@ -81,7 +92,18 @@ func main() {
 	if err != nil {
 		log.Fatalf("failed to initialize AckTier node: %v", err)
 	}
-	defer node.Close()
+	defer func() {
+		if err := node.Close(); err != nil {
+			log.Printf("[acktierd] cleanup: %v", err)
+		}
+	}()
+
+	apiListener, err := net.Listen("tcp", *apiAddr)
+	if err != nil {
+		log.Printf("[acktierd] LocalAPI listen error: %v", err)
+		return
+	}
+	defer apiListener.Close()
 
 	tokFile, tokErr := localapi.WriteTokenFile(*apiAddr, node.LocalAPIToken())
 	if tokErr != nil {
@@ -100,7 +122,7 @@ func main() {
 	}
 	fmt.Println("============================================================")
 
-	if *serverURL != "" || st.ServerURL != "" {
+	if *serverURL != "" || (st.WantRunning && st.ServerURL != "") {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
@@ -128,15 +150,17 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    1 << 15,
 	}
-	go func() {
-		if err := apiSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Fatalf("LocalAPI listen error: %v", err)
+	apiDone := make(chan error, 1)
+	go func() { apiDone <- apiSrv.Serve(apiListener) }()
+	sigCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stopSignals()
+	select {
+	case <-sigCtx.Done():
+	case err := <-apiDone:
+		if err != http.ErrServerClosed {
+			log.Printf("[acktierd] LocalAPI server: %v", err)
 		}
-	}()
-
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	<-sigCh
+	}
 	log.Println("shutting down acktierd...")
 	_ = apiSrv.Close()
 }

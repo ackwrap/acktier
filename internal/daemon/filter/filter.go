@@ -2,17 +2,14 @@ package filter
 
 import (
 	"net/netip"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/ackwrap/acktier/internal/daemon/flowtrack"
 	"github.com/ackwrap/acktier/internal/daemon/pktutil"
 	"github.com/ackwrap/acktier/pkg/types"
-)
-
-const (
-	conntrackTTL        = 3 * time.Minute
-	maxConntrackEntries = 8192
 )
 
 type flowKey struct {
@@ -24,46 +21,39 @@ type flowKey struct {
 	dstPort uint16
 }
 
-type conntrackEntry struct {
-	expiresAt time.Time
-	origPkt   pktutil.ParsedPacket
-}
-
 // Engine enforces compiled NetMap ACL FilterRules with stateful return-traffic connection tracking
 // and immediate conntrack re-validation whenever policies change.
 type Engine struct {
 	mu    sync.RWMutex
 	rules []types.FilterRule
-	flows map[flowKey]conntrackEntry
+	flows flowtrack.Table[flowKey, pktutil.ParsedPacket]
 
 	droppedIn  atomic.Uint64
 	droppedOut atomic.Uint64
 }
 
 func New() *Engine {
-	return &Engine{
-		flows: make(map[flowKey]conntrackEntry),
-	}
+	return new(Engine)
 }
 
 // SetRules atomically replaces active FilterRules and immediately purges any established conntrack
 // entries whose originating packet is no longer authorized by the updated policy!
 func (f *Engine) SetRules(rules []types.FilterRule) {
-	cp := make([]types.FilterRule, len(rules))
-	copy(cp, rules)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.rules = cp
-	if len(cp) == 0 {
-		clear(f.flows)
+	if reflect.DeepEqual(f.rules, rules) {
 		return
 	}
-	now := time.Now()
-	for k, entry := range f.flows {
-		if now.After(entry.expiresAt) || !evalRules(cp, entry.origPkt) {
-			delete(f.flows, k)
-		}
+	cp := make([]types.FilterRule, len(rules))
+	copy(cp, rules)
+	f.rules = cp
+	if len(cp) == 0 {
+		f.flows.Reset()
+		return
 	}
+	f.flows.Retain(time.Now(), func(_ flowKey, original pktutil.ParsedPacket) bool {
+		return evalRules(cp, original)
+	})
 }
 
 // Reset flushes all rules and connection-tracking state (e.g. on `acktier down`).
@@ -71,7 +61,7 @@ func (f *Engine) Reset() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.rules = nil
-	clear(f.flows)
+	f.flows.Reset()
 }
 
 // AllowsTuple checks whether a 5-tuple originating packet is permitted under current ACL rules
@@ -149,23 +139,25 @@ func (f *Engine) allowPacket(raw []byte, inbound bool) bool {
 }
 
 func (f *Engine) matchConntrackLocked(pkt pktutil.ParsedPacket, inbound bool) bool {
+	now := time.Now()
+	if original, ok := pkt.ICMPErrorQuote(); ok {
+		if key, ok := buildReverseKey(original); ok {
+			key.inbound = inbound
+			if f.flows.Match(key, now, false) {
+				return true
+			}
+		}
+		// An error can also quote a packet on the tracked return path.
+		key, ok := buildLookupKey(original)
+		key.inbound = !inbound
+		return ok && f.flows.Match(key, now, false)
+	}
 	key, ok := buildLookupKey(pkt)
 	if !ok {
 		return false
 	}
 	key.inbound = inbound
-	now := time.Now()
-	entry, exists := f.flows[key]
-	if !exists {
-		return false
-	}
-	if now.After(entry.expiresAt) {
-		delete(f.flows, key)
-		return false
-	}
-	entry.expiresAt = now.Add(conntrackTTL)
-	f.flows[key] = entry
-	return true
+	return f.flows.Match(key, now, true)
 }
 
 func (f *Engine) recordReverseConntrackLocked(pkt pktutil.ParsedPacket, inbound bool) {
@@ -176,26 +168,12 @@ func (f *Engine) recordReverseConntrackLocked(pkt pktutil.ParsedPacket, inbound 
 	revKey.inbound = inbound
 	origMeta := pkt
 	origMeta.Payload = nil // Do not retain packet payload buffer in conntrack!
-	now := time.Now()
-	if len(f.flows) >= maxConntrackEntries {
-		for k, entry := range f.flows {
-			if now.After(entry.expiresAt) || len(f.flows) >= maxConntrackEntries {
-				delete(f.flows, k)
-				if len(f.flows) < maxConntrackEntries*3/4 {
-					break
-				}
-			}
-		}
-	}
-	f.flows[revKey] = conntrackEntry{
-		expiresAt: now.Add(conntrackTTL),
-		origPkt:   origMeta,
-	}
+	f.flows.Record(revKey, origMeta, time.Now(), flowtrack.IdleTimeout(pkt.Proto))
 }
 
 func buildReverseKey(pkt pktutil.ParsedPacket) (flowKey, bool) {
 	switch pkt.Proto {
-	case pktutil.ProtoTCP, pktutil.ProtoUDP:
+	case pktutil.ProtoTCP, pktutil.ProtoUDP, pktutil.ProtoGRE:
 		return flowKey{
 			proto:   pkt.Proto,
 			srcIP:   pkt.DstIP,
@@ -203,13 +181,9 @@ func buildReverseKey(pkt pktutil.ParsedPacket) (flowKey, bool) {
 			dstIP:   pkt.SrcIP,
 			dstPort: pkt.SrcPort,
 		}, true
-	case pktutil.ProtoICMPv4:
-		if pkt.ICMPType == 8 { // Echo Request -> expect Echo Reply (type 0)
-			return flowKey{proto: pkt.Proto, srcIP: pkt.DstIP, srcPort: pkt.ICMPID, dstIP: pkt.SrcIP, dstPort: 0}, true
-		}
-	case pktutil.ProtoICMPv6:
-		if pkt.ICMPType == 128 {
-			return flowKey{proto: pkt.Proto, srcIP: pkt.DstIP, srcPort: pkt.ICMPID, dstIP: pkt.SrcIP, dstPort: 0}, true
+	case pktutil.ProtoICMPv4, pktutil.ProtoICMPv6:
+		if pkt.IsEchoRequest() {
+			return flowKey{proto: pkt.Proto, srcIP: pkt.DstIP, srcPort: pkt.ICMPID, dstIP: pkt.SrcIP, dstPort: pkt.ICMPSeq}, true
 		}
 	}
 	return flowKey{}, false
@@ -217,7 +191,7 @@ func buildReverseKey(pkt pktutil.ParsedPacket) (flowKey, bool) {
 
 func buildLookupKey(pkt pktutil.ParsedPacket) (flowKey, bool) {
 	switch pkt.Proto {
-	case pktutil.ProtoTCP, pktutil.ProtoUDP:
+	case pktutil.ProtoTCP, pktutil.ProtoUDP, pktutil.ProtoGRE:
 		return flowKey{
 			proto:   pkt.Proto,
 			srcIP:   pkt.SrcIP,
@@ -225,13 +199,9 @@ func buildLookupKey(pkt pktutil.ParsedPacket) (flowKey, bool) {
 			dstIP:   pkt.DstIP,
 			dstPort: pkt.DstPort,
 		}, true
-	case pktutil.ProtoICMPv4:
-		if pkt.ICMPType == 0 { // Echo Reply
-			return flowKey{proto: pkt.Proto, srcIP: pkt.SrcIP, srcPort: pkt.ICMPID, dstIP: pkt.DstIP, dstPort: 0}, true
-		}
-	case pktutil.ProtoICMPv6:
-		if pkt.ICMPType == 129 { // Echo Reply v6
-			return flowKey{proto: pkt.Proto, srcIP: pkt.SrcIP, srcPort: pkt.ICMPID, dstIP: pkt.DstIP, dstPort: 0}, true
+	case pktutil.ProtoICMPv4, pktutil.ProtoICMPv6:
+		if pkt.IsEchoReply() {
+			return flowKey{proto: pkt.Proto, srcIP: pkt.SrcIP, srcPort: pkt.ICMPID, dstIP: pkt.DstIP, dstPort: pkt.ICMPSeq}, true
 		}
 	}
 	return flowKey{}, false
@@ -243,6 +213,9 @@ func evalRules(rules []types.FilterRule, pkt pktutil.ParsedPacket) bool {
 			continue
 		}
 		if !prefixSliceContains(r.SrcPrefixes, pkt.SrcIP) || !prefixSliceContains(r.DstPrefixes, pkt.DstIP) {
+			continue
+		}
+		if pkt.Proto == pktutil.ProtoGRE && (r.DstPortStart != 0 || (r.DstPortEnd != 0 && r.DstPortEnd != 65535)) {
 			continue
 		}
 		if (pkt.Proto == pktutil.ProtoTCP || pkt.Proto == pktutil.ProtoUDP) && (r.DstPortStart != 0 || r.DstPortEnd != 0) {

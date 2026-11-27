@@ -46,9 +46,13 @@ func NewLANDiscovery(localKey types.PublicKey, getPorts func() map[types.Transpo
 }
 
 func (ld *LANDiscovery) Run(ctx context.Context) {
-	conn, err := net.ListenPacket("udp4", ":41921")
+	ld.RunWithListener(ctx, (&net.ListenConfig{}).ListenPacket)
+}
+
+func (ld *LANDiscovery) RunWithListener(ctx context.Context, listen func(context.Context, string, string) (net.PacketConn, error)) {
+	conn, err := listen(ctx, "udp4", ":41921")
 	if err != nil {
-		conn, err = net.ListenPacket("udp4", ":0")
+		conn, err = listen(ctx, "udp4", ":0")
 		if err != nil {
 			return
 		}

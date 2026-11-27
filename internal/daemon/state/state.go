@@ -59,6 +59,7 @@ type ConfigState struct {
 	Hostname         string            `json:"hostname,omitempty"`
 	AdvertisedRoutes []netip.Prefix    `json:"advertisedRoutes,omitempty"`
 	ExitNode         string            `json:"exitNode,omitempty"`
+	AllowLANAccess   bool              `json:"allowLanAccess,omitempty"`
 	RelayMode        types.RelayMode   `json:"relayMode,omitempty"` // "auto" (default) | "on" | "off"
 	MaxRelayMbps     float64           `json:"maxRelayMbps,omitempty"`
 	CanRelay         bool              `json:"canRelay,omitempty"`

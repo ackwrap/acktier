@@ -237,6 +237,8 @@ func parseProtos(p string) ([]uint8, error) {
 		return []uint8{17}, nil
 	case "icmp":
 		return []uint8{1, 58}, nil
+	case "gre":
+		return []uint8{47}, nil
 	default:
 		n, err := strconv.Atoi(p)
 		if err != nil || n < 0 || n > 255 {

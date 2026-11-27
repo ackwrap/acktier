@@ -1,16 +1,14 @@
 package dns
 
 import (
+	"context"
 	"fmt"
-	"net"
 	"net/netip"
 	"strings"
 	"sync"
-	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
 
-	"github.com/ackwrap/acktier/internal/daemon/pktutil"
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
@@ -108,45 +106,10 @@ func (r *Resolver) LookupHost(name string) (ipv4, ipv6 netip.Addr, fqdn string, 
 	return rec.ipv4, rec.ipv6, strings.TrimSuffix(rec.fqdn, "."), true
 }
 
-// TryHandleTUNPacket intercepts outbound L3 packets addressed to 100.100.100.100 / fd7a:115c:a1e0::53
-// and returns the crafted L3 response packet to inject directly back into the local TUN!
-func (r *Resolver) TryHandleTUNPacket(raw []byte) (replyL3 []byte, handled bool) {
-	pkt, err := pktutil.Parse(raw)
-	if err != nil {
-		return nil, false
-	}
-	if pkt.DstIP != MagicDNSIPv4 && pkt.DstIP != MagicDNSIPv6 {
-		return nil, false
-	}
-
-	// Support `ping 100.100.100.100`
-	if pkt.Proto == pktutil.ProtoICMPv4 || pkt.Proto == pktutil.ProtoICMPv6 {
-		if echoReply, ok := pktutil.BuildICMPEchoReply(pkt); ok {
-			return echoReply, true
-		}
-		return nil, true
-	}
-
-	// Intercept UDP/53 DNS queries
-	if pkt.Proto == pktutil.ProtoUDP && pkt.DstPort == 53 {
-		respWire, err := r.HandleDNSQuery(pkt.Payload)
-		if err != nil || len(respWire) == 0 {
-			return nil, true
-		}
-		return pktutil.BuildUDPPacket(pkt.DstIP, pkt.SrcIP, 53, pkt.SrcPort, respWire), true
-	}
-
-	return nil, true
-}
-
-// HandleDNSQuery parses a wire-format DNS query and builds an authoritative MagicDNS response (or forwards upstream).
-func (r *Resolver) HandleDNSQuery(queryBytes []byte) ([]byte, error) {
-	var parser dnsmessage.Parser
-	hdr, err := parser.Start(queryBytes)
-	if err != nil {
-		return nil, err
-	}
-	q, err := parser.Question()
+// Resolve keeps overlay names authoritative. When forward is set it is the
+// only path for other names, even if the exit is temporarily unavailable.
+func (r *Resolver) Resolve(ctx context.Context, queryBytes []byte, forward ForwardQuery) ([]byte, error) {
+	hdr, q, err := parseQuery(queryBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -175,32 +138,22 @@ func (r *Resolver) HandleDNSQuery(queryBytes []byte) ([]byte, error) {
 			return buildHostResponse(hdr.ID, q, rec)
 		}
 		// Authoritative NXDOMAIN for unknown names inside our MagicDNS suffix or single-label names
-		if !strings.Contains(qNameLower, ".") || strings.HasSuffix(qNameLower, "."+sfx) {
+		if qNameLower == sfx || strings.HasSuffix(qNameLower, "."+sfx) || (forward == nil && !strings.Contains(qNameLower, ".")) {
 			return buildEmptyResponse(hdr.ID, q, dnsmessage.RCodeNameError)
 		}
 	}
-
-	// Forward external domain queries to configured upstream nameservers if available
-	for _, ns := range upstreams {
-		if !strings.Contains(ns, ":") {
-			ns = net.JoinHostPort(ns, "53")
+	if forward != nil {
+		if response, err := forward(ctx, queryBytes); err == nil {
+			return response, nil
 		}
-		conn, err := net.DialTimeout("udp", ns, 1500*time.Millisecond)
-		if err != nil {
-			continue
-		}
-		_ = conn.SetDeadline(time.Now().Add(1500 * time.Millisecond))
-		_, wErr := conn.Write(queryBytes)
-		if wErr == nil {
-			buf := make([]byte, 4096)
-			if n, rErr := conn.Read(buf); rErr == nil && n > 0 {
-				_ = conn.Close()
-				return buf[:n], nil
-			}
-		}
-		_ = conn.Close()
+		return buildEmptyResponse(hdr.ID, q, dnsmessage.RCodeServerFailure)
 	}
-
+	if len(upstreams) != 0 {
+		if response, err := Exchange(ctx, queryBytes, upstreams, nil); err == nil {
+			return response, nil
+		}
+		return buildEmptyResponse(hdr.ID, q, dnsmessage.RCodeServerFailure)
+	}
 	return buildEmptyResponse(hdr.ID, q, dnsmessage.RCodeNameError)
 }
 

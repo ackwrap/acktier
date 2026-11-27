@@ -9,13 +9,16 @@ import (
 	"net/http"
 	"net/netip"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/ackwrap/acktier/internal/daemon/engine"
+	"github.com/ackwrap/acktier/internal/daemon/kernelforward"
 	"github.com/ackwrap/acktier/internal/daemon/localapi"
 	"github.com/ackwrap/acktier/internal/daemon/state"
 	"github.com/ackwrap/acktier/internal/daemon/transport"
 	"github.com/ackwrap/acktier/internal/daemon/tun"
+	"github.com/ackwrap/acktier/internal/daemon/underlay"
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
@@ -91,6 +94,8 @@ type NodeConfig struct {
 	ControlLeaseTTL     time.Duration // Stale NetMap grace period (0 uses DefaultControlLeaseTTL; minimum 1m).
 	OwnerTrustFile      string        // Out-of-band public trust configuration; pin is retained in StatePath.
 	RequireOwner        bool          // Refuse to start without a pinned owner.
+	ExitForwarding      string        // Gateway forwarding mode: "auto", "userspace", or "kernel".
+	KernelForwarding    bool          // Force native forwarding for this Linux gateway.
 
 	// Optional custom dialers/transports for custom host environments or sandboxed testing.
 	CustomUDPConn  net.PacketConn
@@ -115,6 +120,7 @@ func DefaultNodeConfig(statePath string) NodeConfig {
 		EnableLANDiscovery: true,
 		EnableNetMonitor:   true,
 		ControlLeaseTTL:    DefaultControlLeaseTTL,
+		ExitForwarding:     string(kernelforward.ModeAuto),
 	}
 }
 
@@ -124,6 +130,7 @@ type Node struct {
 	stateMgr *state.Manager
 	tunDev   tun.Device
 	hub      *transport.Hub
+	underlay *underlay.Network
 
 	subMu       sync.RWMutex
 	subscribers map[uint64]func(Event)
@@ -169,6 +176,23 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 	}
 
 	hub := transport.NewHub()
+	listen := net.Listen
+	listenPacket := net.ListenPacket
+	var physical *underlay.Network
+	var streamDial transport.StreamDialFunc
+	if _, ok := tunDev.(tun.SystemDevice); ok {
+		physical = underlay.New(tunDev.Name())
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_, _ = physical.Refresh(ctx)
+		cancel()
+		listen = func(network, address string) (net.Listener, error) {
+			return physical.Listen(context.Background(), network, address)
+		}
+		listenPacket = func(network, address string) (net.PacketConn, error) {
+			return physical.ListenPacket(context.Background(), network, address)
+		}
+		streamDial = physical.DialContext
+	}
 	eng, err := engine.New(engine.Options{
 		State:               stMgr,
 		TUN:                 tunDev,
@@ -190,6 +214,10 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 		ControlLeaseTTL:     cfg.ControlLeaseTTL,
 		OwnerTrustFile:      cfg.OwnerTrustFile,
 		RequireOwner:        cfg.RequireOwner,
+		Underlay:            physical,
+		UnmanagedUnderlay:   cfg.CustomUDPConn != nil,
+		ExitForwarding:      kernelforward.Mode(cfg.ExitForwarding),
+		KernelForwarding:    cfg.KernelForwarding,
 	})
 	if err != nil {
 		_ = tunDev.Close()
@@ -199,17 +227,17 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 	if cfg.CustomUDPConn != nil && !cfg.DisableUDP {
 		hub.Register(transport.NewUDPDriver(cfg.CustomUDPConn, eng.OnTransportPacket))
 	} else if cfg.UDPListenAddr != "" && !cfg.DisableUDP {
-		if uConn, uErr := net.ListenPacket("udp", cfg.UDPListenAddr); uErr == nil {
+		if uConn, uErr := listenPacket("udp", cfg.UDPListenAddr); uErr == nil {
 			hub.Register(transport.NewUDPDriver(uConn, eng.OnTransportPacket))
 		}
 	}
 	if cfg.TCPListenAddr != "" {
-		if tLn, tErr := net.Listen("tcp", cfg.TCPListenAddr); tErr == nil {
-			hub.Register(transport.NewTCPDriver(tLn, nil, eng.OnTransportPacket))
+		if tLn, tErr := listen("tcp", cfg.TCPListenAddr); tErr == nil {
+			hub.Register(transport.NewTCPDriver(tLn, streamDial, eng.OnTransportPacket))
 		}
 	}
 	if cfg.QUICListenAddr != "" && !cfg.DisableUDP {
-		if qConn, qErr := net.ListenPacket("udp", cfg.QUICListenAddr); qErr == nil {
+		if qConn, qErr := listenPacket("udp", cfg.QUICListenAddr); qErr == nil {
 			if qDrv, dErr := transport.NewQUICDriver(qConn, eng.OnTransportPacket); dErr == nil {
 				hub.Register(qDrv)
 			} else {
@@ -218,8 +246,8 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 		}
 	}
 	if cfg.WSSListenAddr != "" {
-		if wLn, wErr := net.Listen("tcp", cfg.WSSListenAddr); wErr == nil {
-			if wDrv, dErr := transport.NewWSSDriver(wLn, nil, eng.OnTransportPacket); dErr == nil {
+		if wLn, wErr := listen("tcp", cfg.WSSListenAddr); wErr == nil {
+			if wDrv, dErr := transport.NewWSSDriver(wLn, streamDial, eng.OnTransportPacket); dErr == nil {
 				hub.Register(wDrv)
 			} else {
 				_ = wLn.Close()
@@ -232,6 +260,7 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 		stateMgr:    stMgr,
 		tunDev:      tunDev,
 		hub:         hub,
+		underlay:    physical,
 		subscribers: make(map[uint64]func(Event)),
 	}, nil
 }
@@ -239,12 +268,36 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 // AttachUDPConn registers an existing net.PacketConn as the UDP direct transport on this Node.
 func (n *Node) AttachUDPConn(conn net.PacketConn) {
 	if conn != nil {
+		if n.underlay != nil {
+			socket, ok := conn.(syscall.Conn)
+			if !ok || n.underlay.ProtectListener(socket, conn.LocalAddr()) != nil {
+				if !n.eng.AllowUnmanagedUnderlay() {
+					return
+				}
+			}
+		}
 		n.hub.Register(transport.NewUDPDriver(conn, n.eng.OnTransportPacket))
 	}
 }
 
 // AttachTCPListener registers an existing net.Listener and optional dialer as the TCP direct transport on this Node.
 func (n *Node) AttachTCPListener(ln net.Listener, dial func(ctx context.Context, network, addr string) (net.Conn, error)) {
+	if n.underlay != nil {
+		if dial != nil && !n.eng.AllowUnmanagedUnderlay() {
+			return
+		}
+		if ln != nil {
+			socket, ok := ln.(syscall.Conn)
+			if !ok || n.underlay.ProtectListener(socket, ln.Addr()) != nil {
+				if !n.eng.AllowUnmanagedUnderlay() {
+					return
+				}
+			}
+		}
+		if dial == nil {
+			dial = n.underlay.DialContext
+		}
+	}
 	n.hub.Register(transport.NewTCPDriver(ln, dial, n.eng.OnTransportPacket))
 }
 
@@ -260,7 +313,7 @@ func (n *Node) Up(ctx context.Context, opts UpOptions) (*types.NetMap, error) {
 
 // Down disconnects the overlay session without destroying the Node instance.
 func (n *Node) Down() {
-	n.eng.Down()
+	_ = n.eng.Down()
 	n.emit(EventDown)
 }
 
@@ -289,7 +342,12 @@ func (n *Node) LookupDNS(host string) (ipv4, ipv6 netip.Addr, fqdn string, ok bo
 
 // SetExitNode dynamically enables or clears ("none" / "") global Exit Node routing.
 func (n *Node) SetExitNode(peer string) error {
-	if err := n.eng.SetExitNode(peer); err != nil {
+	return n.SetExitNodeOptions(peer, nil)
+}
+
+// SetExitNodeOptions changes the exit and optionally the local LAN bypass.
+func (n *Node) SetExitNodeOptions(peer string, allowLAN *bool) error {
+	if err := n.eng.SetExitNodeOptions(peer, allowLAN); err != nil {
 		return err
 	}
 	n.emit(EventExitChanged)

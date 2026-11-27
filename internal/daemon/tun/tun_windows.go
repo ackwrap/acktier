@@ -6,16 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/netip"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sync"
 	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
 )
 
 const (
@@ -43,6 +42,9 @@ type windowsTUN struct {
 	closeOnce sync.Once
 	closedCh  chan struct{}
 	mu        sync.RWMutex
+	routeMu   sync.Mutex
+	luid      winipcfg.LUID
+	routes    routeSet
 }
 
 // loadWintun trusts the installation directory containing the running executable.
@@ -87,7 +89,7 @@ func CreateOSDevice(ifName string, mtu int) (Device, error) {
 		}
 	}()
 
-	var procCreateAdapter, procStartSession, procGetReadWaitEvent *windows.Proc
+	var procCreateAdapter, procStartSession, procGetReadWaitEvent, procGetAdapterLUID *windows.Proc
 	for _, export := range []struct {
 		name string
 		proc **windows.Proc
@@ -95,6 +97,7 @@ func CreateOSDevice(ifName string, mtu int) (Device, error) {
 		{"WintunCreateAdapter", &procCreateAdapter},
 		{"WintunStartSession", &procStartSession},
 		{"WintunGetReadWaitEvent", &procGetReadWaitEvent},
+		{"WintunGetAdapterLUID", &procGetAdapterLUID},
 		{"WintunCloseAdapter", &dev.procCloseAdapter},
 		{"WintunEndSession", &dev.procEndSession},
 		{"WintunReceivePacket", &dev.procReceivePacket},
@@ -118,6 +121,7 @@ func CreateOSDevice(ifName string, mtu int) (Device, error) {
 		return nil, fmt.Errorf("WintunCreateAdapter failed (Administrator privileges required): %w", err)
 	}
 	dev.adapter = adapter
+	procGetAdapterLUID.Call(adapter, uintptr(unsafe.Pointer(&dev.luid)))
 
 	session, _, err := procStartSession.Call(adapter, wintunRingCapacity)
 	if session == 0 {
@@ -193,31 +197,22 @@ func (d *windowsTUN) WritePacket(pkt []byte) error {
 }
 
 func (d *windowsTUN) Configure(ipv4 netip.Prefix, ipv6 netip.Prefix, routes []netip.Prefix) error {
+	if err := d.ConfigureAddresses(ipv4, ipv6); err != nil {
+		return err
+	}
 	if ipv4.IsValid() {
-		mask := net.CIDRMask(ipv4.Bits(), 32)
-		maskStr := net.IP(mask).String()
-		cmd := exec.Command("netsh", "interface", "ip", "set", "address",
-			fmt.Sprintf("name=%s", d.name), "source=static",
-			fmt.Sprintf("addr=%s", ipv4.Addr().String()),
-			fmt.Sprintf("mask=%s", maskStr), "gateway=none")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("netsh set ipv4: %v (%s)", err, string(out))
-		}
+		routes = append(append([]netip.Prefix(nil), routes...), ipv4.Masked())
 	}
 	if ipv6.IsValid() {
-		_ = exec.Command("netsh", "interface", "ipv6", "set", "address",
-			fmt.Sprintf("interface=%s", d.name),
-			fmt.Sprintf("address=%s", ipv6.String())).Run()
+		routes = append(routes, ipv6.Masked())
 	}
-	for _, rt := range routes {
-		_ = exec.Command("netsh", "interface", "ip", "add", "route",
-			rt.String(), d.name).Run()
-	}
-	return nil
+	return d.SyncRoutes(routes)
 }
 
 func (d *windowsTUN) Close() error {
+	var cleanupErr error
 	d.closeOnce.Do(func() {
+		cleanupErr = d.SyncRoutes(nil)
 		close(d.closedCh)
 		d.mu.Lock()
 		if d.session != 0 {
@@ -231,5 +226,5 @@ func (d *windowsTUN) Close() error {
 		_ = d.dll.Release()
 		d.mu.Unlock()
 	})
-	return nil
+	return cleanupErr
 }

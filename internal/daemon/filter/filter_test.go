@@ -40,3 +40,23 @@ func TestReplacingPolicyRevokesTrackedReplies(t *testing.T) {
 		t.Fatal("replaced policy left an obsolete connection entry")
 	}
 }
+
+func TestRelatedICMPFollowsTCPPolicy(t *testing.T) {
+	local := netip.MustParseAddr("100.64.0.10")
+	remote := netip.MustParseAddr("203.0.113.9")
+	f := New()
+	f.SetRules([]types.FilterRule{{
+		Action: types.FilterAccept, IPProto: pktutil.ProtoTCP,
+		SrcPrefixes: []netip.Prefix{netip.PrefixFrom(local, 32)}, DstPrefixes: []netip.Prefix{netip.PrefixFrom(remote, 32)},
+		DstPortStart: 443, DstPortEnd: 443,
+	}})
+	data := pktutil.BuildTCPPacket(local, remote, 42424, 443, 1, 1, pktutil.TCPFlagACK, 16384, make([]byte, 1500))
+	tooBig := pktutil.BuildPacketTooBig(data, 1280)
+	if f.AllowInbound(tooBig) || !f.AllowOutbound(data) || !f.AllowInbound(tooBig) || f.AllowOutbound(tooBig) {
+		t.Fatal("ICMP error did not follow the originating flow and direction")
+	}
+	f.SetRules([]types.FilterRule{{Action: types.FilterDrop}})
+	if f.AllowInbound(tooBig) {
+		t.Fatal("ICMP error survived flow revocation")
+	}
+}
