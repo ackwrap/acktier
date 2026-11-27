@@ -176,6 +176,8 @@ The system client captures both IP families. A family without an approved exit r
 
 On Linux, the exit resolver also handles domains scoped to a physical link by `systemd-resolved`. Outbound DNS to a physical interface on ports 53 and 853 is blocked even with LAN access enabled. AckTier's own underlay sockets can still reach the physical resolvers for bootstrap.
 
+On Windows, AckTier assigns MagicDNS to the Wintun adapter, installs a default NRPT rule, and opens a dynamic Windows Filtering Platform (WFP) session that blocks non-tunnel, non-loopback outbound DNS and DoT on ports 53 and 853 (including interface-scoped lookups such as per-adapter WPAD probes when LAN access is enabled) while allowing AckTier's own underlay bootstrap queries; the kernel removes the dynamic WFP filters automatically if the process exits unexpectedly. Note that Windows Sandbox sets `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Containers\SendDnsToHost=1`, causing its guest `Dnscache` service to forward DNS RPCs over Hyper-V sockets directly to the host instead of using guest NRPT or Wintun.
+
 If an older Linux build left an AckTier override in `/etc/resolv.conf` after being killed, restore your normal resolver configuration before enabling the exit. Older builds did not save an on-disk backup, so the original file cannot be reconstructed automatically. Current builds save and restore that backup across restarts.
 
 On macOS, AckTier saves the original DNS for each network service before changing it and applies exit DNS to services that appear later. If a crash leaves an override, the next system-TUN start without an exit restores the saved DNS. Legacy overrides created before a backup existed require restoring the original network-service DNS manually.

@@ -39,12 +39,15 @@ type windowsTUN struct {
 	session   uintptr
 	readEvent syscall.Handle
 
-	closeOnce sync.Once
-	closedCh  chan struct{}
-	mu        sync.RWMutex
-	routeMu   sync.Mutex
-	luid      winipcfg.LUID
-	routes    routeSet
+	closeOnce       sync.Once
+	closedCh        chan struct{}
+	mu              sync.RWMutex
+	routeMu         sync.Mutex
+	luid            winipcfg.LUID
+	routes          routeSet
+	dnsGuardSession uintptr
+	openDNSGuard    func(uint64) (uintptr, error)
+	closeDNSGuard   func(uintptr) error
 }
 
 // loadWintun trusts the installation directory containing the running executable.

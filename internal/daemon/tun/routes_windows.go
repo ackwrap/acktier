@@ -39,13 +39,18 @@ func (d *windowsTUN) SyncRoutes(desired []netip.Prefix) error {
 func (d *windowsTUN) SyncNetwork(plan RoutePlan) error {
 	d.routeMu.Lock()
 	defer d.routeMu.Unlock()
+	if plan.Exit {
+		if err := d.syncDNSGuard(true); err != nil {
+			return err
+		}
+	}
 	nextHop := func(p netip.Prefix) netip.Addr {
 		if p.Addr().Is4() {
 			return netip.IPv4Unspecified()
 		}
 		return netip.IPv6Unspecified()
 	}
-	return d.routes.sync(captureRoutes(plan), func(p netip.Prefix, _ routeTarget, _ bool) error {
+	err := d.routes.sync(captureRoutes(plan), func(p netip.Prefix, _ routeTarget, _ bool) error {
 		if err := d.luid.AddRoute(p, nextHop(p), 0); err != nil && !errors.Is(err, windows.ERROR_OBJECT_ALREADY_EXISTS) {
 			return fmt.Errorf("add Wintun route %s: %w", p, err)
 		}
@@ -57,4 +62,8 @@ func (d *windowsTUN) SyncNetwork(plan RoutePlan) error {
 		}
 		return nil
 	})
+	if !plan.Exit {
+		err = errors.Join(err, d.syncDNSGuard(false))
+	}
+	return err
 }
