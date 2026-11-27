@@ -2,6 +2,7 @@ package dns
 
 import (
 	"bytes"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -37,11 +38,19 @@ func TestResolverFileRecoveryAfterRestart(t *testing.T) {
 			if err := old.ensureFile(); err != nil {
 				t.Fatal(err)
 			}
+			nextResolver := netip.MustParseAddr("10.77.77.53")
+			old.SetResolver(nextResolver)
+			if err := old.ensureFile(); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := readPhysicalResolvConf(path); err != nil || !bytes.Equal(got, want) {
+				t.Fatalf("physical bootstrap DNS = %q (%v)", got, err)
+			}
 			newProcess := SystemDNS{path: path}
 			if err := newProcess.Disable(); err != nil {
 				t.Fatal(err)
 			}
-			if data, err := os.ReadFile(path); err != nil || !slices.Equal(data, exitResolver) {
+			if data, err := os.ReadFile(path); err != nil || !slices.Equal(data, resolverContents(nextResolver)) {
 				t.Fatalf("another process reset the active resolver: %q (%v)", data, err)
 			}
 			// The old process exits without restoring its configuration.

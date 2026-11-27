@@ -11,7 +11,7 @@ import (
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
-// Hub aggregates multiple protocol Drivers (UDP, TCP, QUIC, WSS) under a single dispatch API.
+// Hub dispatches AckTier frames through the enabled peer transports.
 type Hub struct {
 	mu      sync.RWMutex
 	drivers map[types.TransportProto]Driver
@@ -71,13 +71,25 @@ func (h *Hub) LocalPorts() map[types.TransportProto]string {
 
 // LocalPortNums returns a map of active transport protocol -> bound local port number (1-65535).
 func (h *Hub) LocalPortNums() types.TransportPorts {
+	return h.LocalPortsOn(netip.Addr{})
+}
+
+// LocalPortsOn reports listening ports reachable on a particular host address.
+// An invalid address reports all listening ports.
+func (h *Hub) LocalPortsOn(ip netip.Addr) types.TransportPorts {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	var out types.TransportPorts
 	for proto, d := range h.drivers {
-		_, portStr, err := net.SplitHostPort(d.LocalAddr())
+		host, portStr, err := net.SplitHostPort(d.LocalAddr())
 		if err != nil {
 			continue
+		}
+		if ip.IsValid() {
+			bindIP, err := netip.ParseAddr(host)
+			if err != nil || (!bindIP.IsUnspecified() && bindIP.Unmap() != ip.Unmap()) {
+				continue
+			}
 		}
 		p, err := strconv.Atoi(portStr)
 		if err != nil || p < 1 || p > 65535 {
@@ -113,22 +125,28 @@ func (h *Hub) LocalEndpoints(excludeIfName string, extraPublic []types.Endpoint)
 		add(ep)
 	}
 
-	// Collect bound explicit IPs (e.g. 127.0.0.1 in tests)
+	// Explicit binds must not advertise the same port on other interfaces.
+	wildcardPorts := make(map[types.TransportProto]string)
 	for _, d := range drivers {
 		host, port, err := net.SplitHostPort(d.LocalAddr())
 		if err != nil || port == "0" || port == "" {
 			continue
 		}
-		if ip, pErr := netip.ParseAddr(host); pErr == nil && !ip.IsUnspecified() {
-			add(types.Endpoint{
-				Proto: d.Proto(),
-				Addr:  net.JoinHostPort(ip.String(), port),
-				IsLAN: ip.IsPrivate(),
-			})
+		ip, err := netip.ParseAddr(host)
+		if err != nil {
+			continue
 		}
+		if ip.IsUnspecified() {
+			wildcardPorts[d.Proto()] = port
+			continue
+		}
+		add(types.Endpoint{Proto: d.Proto(), Addr: net.JoinHostPort(ip.String(), port), IsLAN: ip.IsPrivate()})
+	}
+	if len(wildcardPorts) == 0 {
+		return out
 	}
 
-	// Enumerate active non-loopback OS network interfaces across all enabled protocols
+	// Enumerate non-loopback interfaces for wildcard listeners.
 	ifaces, _ := net.Interfaces()
 	for _, iface := range ifaces {
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || iface.Name == excludeIfName {
@@ -148,13 +166,9 @@ func (h *Hub) LocalEndpoints(excludeIfName string, extraPublic []types.Endpoint)
 			if ip.IsLinkLocalUnicast() || ip.IsLoopback() {
 				continue
 			}
-			for _, d := range drivers {
-				_, port, err := net.SplitHostPort(d.LocalAddr())
-				if err != nil || port == "0" || port == "" {
-					continue
-				}
+			for proto, port := range wildcardPorts {
 				add(types.Endpoint{
-					Proto: d.Proto(),
+					Proto: proto,
 					Addr:  net.JoinHostPort(ip.String(), port),
 					IsLAN: ip.IsPrivate(),
 				})

@@ -20,6 +20,7 @@ function Remove-DnsClientNrptRule {
 }
 $script:rules = @(
   [pscustomobject]@{ Name = 'ack-old'; DisplayName = 'AckTier Exit DNS'; Namespace = @('.'); NameServers = '100.100.100.100' }
+  [pscustomobject]@{ Name = 'ack-new'; DisplayName = 'AckTier Exit DNS'; Comment = '` + nrptComment + `'; Namespace = @('.'); NameServers = '10.77.77.53' }
   [pscustomobject]@{ Name = 'other'; DisplayName = 'Company DNS'; Namespace = @('.'); NameServers = '100.100.100.100' }
   [pscustomobject]@{ Name = 'different-server'; DisplayName = 'AckTier Exit DNS'; Namespace = @('.'); NameServers = '192.0.2.53' }
   [pscustomobject]@{ Name = 'different-domain'; DisplayName = 'AckTier Exit DNS'; Namespace = @('.example.net'); NameServers = '100.100.100.100' }
@@ -27,7 +28,7 @@ $script:rules = @(
 Remove-Item Env:ACKTIER_NRPT_RULE -ErrorAction SilentlyContinue
 `
 	const check = `
-if ($script:removed.Count -ne 1 -or $script:removed[0] -ne 'ack-old') {
+if ($script:removed.Count -ne 2 -or !($script:removed -contains 'ack-old') -or !($script:removed -contains 'ack-new')) {
   throw "Expected only the orphaned AckTier rule to be removed: $script:removed"
 }
 `

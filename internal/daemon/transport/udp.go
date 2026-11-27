@@ -10,7 +10,7 @@ import (
 // PacketHandler is invoked whenever a wire packet arrives over any transport protocol.
 type PacketHandler func(pkt []byte, src types.Endpoint)
 
-// Driver abstracts a concrete L4/L7 wire packet transport (UDP, TCP, QUIC, WSS).
+// Driver abstracts an AckTier peer transport.
 type Driver interface {
 	Proto() types.TransportProto
 	LocalAddr() string

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"time"
@@ -19,17 +20,18 @@ import (
 )
 
 const (
-	defaultOwnerDir       = "./data/owner"
-	signerFile            = "signer.json"
-	trustFile             = "trust.json"
-	publicationFile       = "authorization.json"
-	controllerSignerFile  = "controller-signer.json"
-	controllerTrustFile   = "controller-trust.json"
+	defaultOwnerDir      = "./data/owner"
+	signerFile           = "signer.json"
+	trustFile            = "trust.json"
+	publicationFile      = "authorization.json"
+	controllerSignerFile = "controller-signer.json"
+	controllerTrustFile  = "controller-trust.json"
 )
 
 type localSigner struct {
-	Seed        []byte `json:"seed"`
-	LastVersion uint64 `json:"lastVersion"`
+	Seed        []byte        `json:"seed"`
+	LastVersion uint64        `json:"lastVersion"`
+	Overlay     types.Overlay `json:"overlay,omitzero"`
 }
 
 type ownerPolicy = owner.Policy
@@ -42,8 +44,13 @@ func runOwner(args []string) {
 	switch args[0] {
 	case "init":
 		dir := fs.String("dir", defaultOwnerDir, "New local owner directory (never copy the signer file to the center)")
+		pool := fs.String("ipv4-pool", types.DefaultPrivateIPv4Pool.String(), "Private IPv4 /24 for this network")
 		parseOwnerFlags(fs, args[1:])
-		if err := initOwner(*dir); err != nil {
+		ipv4, err := netip.ParsePrefix(*pool)
+		if err != nil {
+			fatalf("invalid --ipv4-pool: %v", err)
+		}
+		if err := initOwner(*dir, ipv4); err != nil {
 			fatalf("initialize owner: %v", err)
 		}
 		fmt.Printf("Owner initialized. Import %s in the center's /admin/ and provision it on nodes. Keep %s local.\n",
@@ -148,7 +155,11 @@ func parseOwnerFlags(fs *flag.FlagSet, args []string) {
 	}
 }
 
-func initOwner(dir string) error {
+func initOwner(dir string, ipv4 netip.Prefix) error {
+	overlay, err := owner.NewOverlay(ipv4)
+	if err != nil {
+		return err
+	}
 	pub, key, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		return err
@@ -159,10 +170,12 @@ func initOwner(dir string) error {
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return err // Never replace a preexisting owner or key.
 	}
-	if err := writeOwnerFile(dir, signerFile, localSigner{Seed: key.Seed()}); err != nil {
+	if err := writeOwnerFile(dir, signerFile, localSigner{Seed: key.Seed(), Overlay: overlay}); err != nil {
 		return err
 	}
-	return writeOwnerFile(dir, trustFile, owner.NewTrust(pub, 1))
+	trust := owner.NewTrust(pub, 1)
+	trust.Overlay = overlay
+	return writeOwnerFile(dir, trustFile, trust)
 }
 
 func signOwner(dir, path string, ttl time.Duration) (uint64, error) {
@@ -189,6 +202,9 @@ func signOwner(dir, path string, ttl time.Duration) (uint64, error) {
 	if err := owner.ReadJSON(path, owner.MaxPayload, &draft); err != nil {
 		return 0, err
 	}
+	if draft.Overlay == (types.Overlay{}) {
+		draft.Overlay = signer.Overlay
+	}
 	now := time.Now().UTC()
 	snapshot, err := draft.Snapshot(version, now.Add(ttl))
 	if err != nil {
@@ -199,6 +215,7 @@ func signOwner(dir, path string, ttl time.Duration) (uint64, error) {
 		return 0, err
 	}
 	signer.LastVersion = version
+	signer.Overlay = snapshot.Overlay
 	// Reserve the version before exposing the signed bytes. A failed export
 	// can leave a gap, but cannot lead to a second authorization at that version.
 	if err := writeOwnerFile(dir, signerFile, signer); err != nil {
@@ -207,7 +224,9 @@ func signOwner(dir, path string, ttl time.Duration) (uint64, error) {
 	if err := writeOwnerFile(dir, publicationFile, env); err != nil {
 		return 0, err
 	}
-	return version, writeOwnerFile(dir, trustFile, owner.NewTrust(key.Public().(ed25519.PublicKey), version))
+	trust := owner.NewTrust(key.Public().(ed25519.PublicKey), version)
+	trust.Overlay = signer.Overlay
+	return version, writeOwnerFile(dir, trustFile, trust)
 }
 
 func writeOwnerFile(dir, name string, v any) error {

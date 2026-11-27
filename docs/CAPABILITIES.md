@@ -9,7 +9,7 @@ This guide describes the implemented capability matrix, the inner and outer prot
 | **Control and identity** | Independent owner authorization | Available | Setup pins the owner's Ed25519 key. Nodes verify approvals, rotations, ACLs, and routes against it. See the [owner guide](OWNER_CONTROL.md). |
 | | Embedded console | Available | `/admin/` provides initial binding, enrollment keys, requests, members, and publication of signed authorization. Signing keys stay on the owner. |
 | | `PreAuthKey` enrollment | Available | Single-use and reusable keys support expiry and revocation. The key submits a request. Signed policy defines node identities and tags. |
-| | Stable dual-stack addresses | Available | The owner binds a node key to an IPv4 address in `100.64.0.0/10` and optionally an IPv6 address in `fd7a:115c:a1e0::/48`. |
+| | Stable dual-stack addresses | Available | The owner signs both address pools and member addresses. New networks default to `10.77.77.0/24` and a per-network ULA subnet. |
 | | Verified TLS and origin-scoped credentials | Available | Control and center relay use verified TLS outside loopback by default. Startup redacts credentials. Clients scope `NodeToken` to the center origin. |
 | | Live `NetMap` streaming | Available | A long-lived HTTP or HTTPS NDJSON stream distributes signed authorization and connection hints. |
 | **End-to-end security** | 1-RTT mutual authentication with forward secrecy | Available | The Noise-like handshake uses static and ephemeral X25519 ECDH with HKDF-SHA256. The pending handshake is consumed once in the same critical section to prevent concurrent ACK nonce reuse. |
@@ -17,9 +17,9 @@ This guide describes the implemented capability matrix, the inner and outer prot
 | | Authenticated probing and hole punching | Available | `Ping`, `Pong`, and `PunchCoord` carry 128-bit HMAC-SHA256 tags derived per peer and bound to `probeID`. |
 | | Exit source isolation and stateful return checks | Available | Default routes are separate from `AllowedIPs`. Subnet routes cannot overlap overlay ranges. Replies must come from the selected exit and match an established outbound flow. |
 | **Transports** | Native `UDP` | Available | Low-overhead direct datagrams for broadband and LANs. |
-| | `QUIC v1` datagrams and streams | Available | Packets up to 1100 bytes use RFC 9221 datagrams. Larger packets use a unidirectional stream to preserve the MTU. |
+| | `HY2` over QUIC/UDP | Available | The upstream Hysteria 2 client and server carry AckTier frames in a reusable bidirectional stream. |
 | | Multiplexed `TCP` | Available | A full-duplex connection pool multiplexes frames. An inbound connection can carry responses in the reverse direction when NAT limits incoming connections. |
-| | `WSS` over TLS 1.3 | Available | Standard HTTPS/WebSocket binary framing works through compatible firewalls, CDNs, and proxies. |
+| | `AnyTLS` over TLS/TCP | Available | The upstream AnyTLS implementation handles the TLS session's streams and padding. AckTier reuses a stream for frames in both directions. |
 | **NAT traversal and discovery** | Dual-port STUN classification | Available | Detects `open-public`, `cone`, `symmetric` with `PortStep`, and `udp-blocked`. |
 | | Layer 2 LAN discovery | Available | UDP beacons on `41921` find peers on the same LAN and allow direct paths. |
 | | Router port mapping | Available | UPnP IGDv1/v2 and NAT-PMP automatically request and renew public UDP and TCP mappings. |
@@ -36,7 +36,7 @@ This guide describes the implemented capability matrix, the inner and outer prot
 | | Single-port center relay | Available | Shares the control HTTP/TLS port through `Upgrade: acktier-relay` to cover paths such as strict symmetric NAT. |
 | **Routing and access control** | Userspace subnet router | Available | The layer 3 to layer 4 NAT gateway supports TCP, UDP, and ICMP. Host loopback, IMDS, and local management addresses are blocked. |
 | | Exit nodes | Available | Signed routes may include `0.0.0.0/0` or `::/0`. Clients can select, change, or disable their exit. Outbound flow tracking validates replies. |
-| | MagicDNS (`100.100.100.100`) | Available | The owner signs node DNS names. The adapter handles `A`, `AAAA`, `PTR`, and `ICMP` locally. |
+| | MagicDNS | Available | `.53` and `::53` are reserved in the signed pools. The adapter handles `A`, `AAAA`, `PTR`, and `ICMP` locally. |
 | | Stateful ACL | Available | Trusts `tag:`, `node:<id>`, `nodekey:`, `group:`, `hosts`, and IP/CIDR selectors. Validates IPv6 extension headers and drops fragments and unknown headers by default. Policy changes and `down` clear sessions and connection tracking. |
 | **Clients and SDKs** | Daemon and CLI (`acktierd` and `acktier`) | Available | Builds on Windows with Wintun, Linux with `/dev/net/tun`, and macOS with `utun`. LocalAPI requires a bearer token stored with Unix `0600` or a protected Windows DACL. |
 | | Unprivileged embedded SDK (`pkg/acknet`) | Available | Provides `Listen`, `Dial`, `ListenPacket`, `HTTPClient`, and `ListenSOCKS5` without system interface privileges. |
@@ -52,7 +52,7 @@ The crypto session in `crypto.Manager` is bound to the peer's `NodeKey`. Physica
 
 ```mermaid
 flowchart TD
-    Start["IP packet from TUN or the acknet SDK"] --> MagicDNS{"Destination 100.100.100.100?"}
+    Start["IP packet from TUN or the acknet SDK"] --> MagicDNS{"Destination a MagicDNS address?"}
     MagicDNS -->|"Yes"| LocalDNS["Respond with local MagicDNS (under 0.1 ms)"]
     MagicDNS -->|"No"| ACLCheck{"Check outbound ACL and record flow"}
     ACLCheck -->|"Deny"| Drop["Drop and increment ACLDroppedOut"]
@@ -64,7 +64,7 @@ flowchart TD
     DegradedCheck -->|"Yes"| SendMesh["Send PacketRelayForward to the next peer relay"]
     DegradedCheck -->|"No"| HasDirect{"Authenticated direct traffic within 45 seconds?"}
 
-    HasDirect -->|"Yes"| SendDirect["Send on best direct transport (LAN / UDP / QUIC / TCP / WSS)"]
+    HasDirect -->|"Yes"| SendDirect["Send on best direct transport (LAN / UDP / HY2 / TCP / AnyTLS)"]
     SendDirect --> DirectErr{"Transport send error?"}
     DirectErr -->|"No"| Done["Packet sent"]
     DirectErr -->|"Yes"| FallbackMesh
@@ -79,7 +79,7 @@ flowchart TD
 #### Relay immediately and upgrade to direct
 
 1. When two nodes behind NAT first communicate, the first packet uses an available peer or center relay immediately.
-2. `triggerCoordinatedHolePunch` starts in the background with a two-second debounce. The initiating node relays a `PacketPunchCoord` with its latest dual-STUN candidates, NAT type, and port step. The peer returns its candidates. Both send three concurrent probe rounds to advertised and predicted ports while testing QUIC, TCP, and WSS candidates.
+2. `triggerCoordinatedHolePunch` starts in the background with a two-second debounce. The initiating node relays a `PacketPunchCoord` with its latest dual-STUN candidates, NAT type, and port step. The peer returns its candidates. Both probe advertised and predicted bare UDP ports, and test advertised HY2, TCP, and AnyTLS candidates.
 3. On an authenticated direct response, `Selector.RecordRx` marks the candidate live. Later packets can go directly.
 
 #### Score and switch transports (`Selector.Score`)
@@ -88,9 +88,9 @@ Every 15 seconds the engine probes candidate transports for online peers. It smo
 
 $$\text{Score} = \text{SmoothedRTT (ms)} + \text{ProtocolPenalty} + \text{LANBonus}$$
 
-- Protocol penalties are UDP +0 ms, QUIC +1 ms, TCP +3 ms, and WSS +5 ms.
+- Protocol penalties are UDP +0 ms, HY2 +1 ms, TCP +3 ms, and AnyTLS +5 ms.
 - Same-LAN or private direct candidates receive a −4 ms preference.
-- If UDP is blocked or loses enough packets to raise its score, the selector can move to a live QUIC, TCP, or WSS candidate.
+- If a path degrades, the selector can move to another live candidate. TCP and AnyTLS use TCP sockets and can work when UDP is blocked.
 
 #### Multi-hop peer relay and direct-path degradation
 

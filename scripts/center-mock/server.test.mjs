@@ -41,7 +41,7 @@ test('serves the real frontend shell and independent Mock data', async (t) => {
   const sh = await api('nodes?q=sh-gateway&status=member');
   const detail = await api(`nodes/${encodeURIComponent(sh.items[0].nodeKey)}`);
   assert.ok(detail.signed && detail.reported && detail.inventory);
-  assert.notEqual(detail.inventory.transports.find((t) => t.proto === 'quic').port, detail.reported.transportPorts.quic);
+  assert.notEqual(detail.inventory.transports.find((t) => t.proto === 'hy2').port, detail.reported.transportPorts.hy2);
   assert.equal((await api('drafts')).filter((d) => d.valid).length, 1);
   assert.equal((await api('audit?size=15&page=2')).items.length, 4);
 });

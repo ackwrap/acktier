@@ -44,7 +44,7 @@ func (e *Engine) verifyOwnerMapLocked(hints types.NetMap, relay types.RelayNode)
 	if err != nil {
 		return types.NetMap{}, nil, err
 	}
-	if err := e.stateMgr.RecordOwnerAuthorization(v.Checkpoint); err != nil {
+	if err := e.stateMgr.RecordOwnerAuthorization(v.Checkpoint, v.Snapshot.Overlay); err != nil {
 		return types.NetMap{}, nil, err
 	}
 	local := e.cryptoMgr.LocalPublicKey()

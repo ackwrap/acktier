@@ -10,7 +10,8 @@ import (
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
-func firewall(routes []netip.Prefix, acl []types.FilterRule, protected netip.Addr, v4WasOff, v6WasOff bool) string {
+func firewall(routes []netip.Prefix, acl []types.FilterRule, protected netip.Addr, overlay types.Overlay, v4WasOff, v6WasOff bool) string {
+	v4, v6 := overlay.Pools()
 	var b strings.Builder
 	fmt.Fprintf(&b, "table inet %s {\n comment %q;\n", tableName, tableOwner)
 	fmt.Fprintf(&b, `
@@ -46,25 +47,26 @@ chain ingress {
 	fib daddr . mark type != unicast drop
 	ip saddr != %s drop
 	ip6 saddr != %s drop
-`, deviceName, types.OverlayIPv4Prefix, types.OverlayIPv6Prefix)
-	writeRestrictions(&b, false, routes, protected)
+`, deviceName, v4, v6)
+	pools := [2]netip.Prefix{v4, v6}
+	writeRestrictions(&b, false, routes, protected, pools)
 	writeACL(&b, false, acl)
 	b.WriteString("}\nchain replies {\n")
-	writeRestrictions(&b, true, routes, protected)
+	writeRestrictions(&b, true, routes, protected, pools)
 	writeACL(&b, true, acl)
 	b.WriteString("}\n}\n")
 	return b.String()
 }
 
-func writeRestrictions(b *strings.Builder, reply bool, routes []netip.Prefix, protected netip.Addr) {
+func writeRestrictions(b *strings.Builder, reply bool, routes []netip.Prefix, protected netip.Addr, pools [2]netip.Prefix) {
 	fields := []string{"ip daddr", "ip6 daddr"}
 	if reply {
 		fields = []string{"ct original ip daddr", "ct original ip6 daddr"}
 	}
 	for i, family := range []string{"ipv4", "ipv6"} {
-		blocked := []string{"0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/3", types.OverlayIPv4Prefix.String()}
+		blocked := []string{"0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/3", pools[i].String()}
 		if i == 1 {
-			blocked = []string{"::", "::1", "::ffff:0:0/96", "fe80::/10", "ff00::/8", types.OverlayIPv6Prefix.String()}
+			blocked = []string{"::", "::1", "::ffff:0:0/96", "fe80::/10", "ff00::/8", pools[i].String()}
 		}
 		if protected.IsValid() && protected.Is6() == (i == 1) {
 			blocked = append(blocked, protected.String())

@@ -158,6 +158,14 @@ sudo "$bin/acktier" up --server https://mesh.example.com:8443 --auth-key '<ENROL
 2. Export the complete `policy.json` and copy it to the current directory on the owner computer. Reuse the variables from owner setup. On Windows, run `& (Join-Path $Bin 'acktier.exe') owner sign --dir $OwnerDir --policy .\policy.json`. On Linux, run `"$bin/acktier" owner sign --dir "$owner_dir" --policy ./policy.json`. Open **Publish authorization** in the console and upload `authorization.json` from the owner directory. See the [owner and policy guide](https://github.com/ackwrap/acktier/blob/main/docs/OWNER_CONTROL.md) for details.
 3. Using the original state file, run `acktier up --server https://mesh.example.com:8443` again on the node. It can reuse persisted registration credentials. Run `acktier status` to check the connection and overlay address. Use `acktier ping <node-name-or-overlay-IP>` to test a peer, then access a service allowed by the ACL. Use `acktier.exe` on Windows and `sudo` as shown on Linux.
 
+## Configure direct peer transports
+
+`acktierd` listens for `udp`, `tcp`, `hy2` (Hysteria 2 over UDP), and `anytls` (AnyTLS over TCP). All four carry AckTier frames. HY2 and AnyTLS run in the node daemon and accept only the AckTier peer service. To disable a listener, pass an empty address, for example `-udp= -hy2=` on both nodes to use only TCP-based direct paths. Use `acktier status` or `acktier ping` to see which path is active.
+
+HY2 needs a reachable UDP listener and AnyTLS needs a reachable TCP listener. With `-upnp` enabled, AckTier requests port mappings for its listeners when the router supports it. On a node with a public IP, set a fixed port using `-hy2 0.0.0.0:443` or `-anytls 0.0.0.0:443` if the firewall requires a specific UDP or TCP port. Bare UDP performs AckTier's STUN and coordinated hole punching. Nodes can use the center relay when no usable direct path is available.
+
+The new transports use ephemeral TLS certificates. Node identity and access are enforced by AckTier's authenticated end-to-end session, owner authorization, and ACL.
+
 ## Use an exit node
 
 1. On the gateway, run `acktier up --advertise-exit-node`. Approve `0.0.0.0/0` and `::/0` in the owner's signed policy. Grant the intended clients access to the required Internet destinations and to UDP port 53 on the gateway's overlay identity for exit DNS. For example, an ACL destination of `tag:exit:53` permits clients to use DNS on a gateway with `tag:exit`.

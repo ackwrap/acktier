@@ -30,8 +30,8 @@ const exactMessages = new Map([
   ["中心没有这个节点的记录。", "The center has no record of this node."],
   ["条目过多：最多 8 个传输、32 个候选地址、64 个网段", "Too many entries. The limits are 8 transports, 32 candidate endpoints, and 64 routes."],
   ["备注最多 200 个字符", "The note can have up to 200 characters."],
-  ["传输必须是 udp、tcp、quic 或 wss，端口 1–65535", "Use udp, tcp, quic, or wss as the transport and a port from 1 through 65535."],
-  ["候选地址必须是字面量 IP:端口，并指定 udp、tcp、quic 或 wss", "Use a literal IP address and port for candidate endpoints and specify udp, tcp, quic, or wss."],
+  ["传输必须是 udp、tcp、hy2 或 anytls，端口 1–65535", "Use udp, tcp, hy2, or anytls as the transport and a port from 1 through 65535."],
+  ["候选地址必须是字面量 IP:端口，并指定 udp、tcp、hy2 或 anytls", "Use a literal IP address and port for candidate endpoints and specify udp, tcp, hy2, or anytls."],
   ["网段必须是规范的 CIDR，例如 192.168.1.0/24", "Use a canonical CIDR for routes, such as 192.168.1.0/24."],
   ["只能为中心已知的节点公钥导入能力清单。", "Import inventory only for node public keys known to the center."],
   ["能力清单必须是 JSON，且只包含 transports、endpoints、routes、note。", "Inventory must be JSON and may contain only transports, endpoints, routes, and note."],
@@ -103,7 +103,7 @@ const prefixedMessages = [
 const suffixedMessages = [
   [" 子网", " subnet"],
   ["（全部）", " (all)"],
-  ["（QUIC/WSS 是传输方式，不是 ACL 协议；业务端口请使用 tcp 或 udp）", " (QUIC and WSS are transports. Use tcp or udp for ACL ports.)"],
+  ["（HY2/AnyTLS 是传输方式，不是 ACL 协议；业务端口请使用 tcp 或 udp）", " (HY2 and AnyTLS are transports. Use tcp or udp for ACL ports.)"],
   [" (幂等重传)", " (idempotent retry)"],
 ];
 

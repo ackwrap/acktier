@@ -16,11 +16,11 @@ export const emptyPolicy = () => ({
 });
 
 const devices = [
-  ['sh-gateway', 'Linux', 11, ['tag:relay', 'tag:infra'], { udp: 51820, quic: 41000, tcp: 443 }],
-  ['hk-edge', 'Linux', 12, ['tag:relay'], { quic: 41001, wss: 443 }],
+  ['sh-gateway', 'Linux', 11, ['tag:relay', 'tag:infra'], { udp: 51820, hy2: 41000, tcp: 443 }],
+  ['hk-edge', 'Linux', 12, ['tag:relay'], { hy2: 41001, anytls: 443 }],
   ['office-nas', 'Linux', 13, ['tag:storage'], { tcp: 41002 }],
   ['dev-laptop', 'Windows', 21, ['tag:dev'], { udp: 41641, tcp: 41003 }],
-  ['design-mac', 'macOS', 22, ['tag:design'], { udp: 41641, wss: 8443 }],
+  ['design-mac', 'macOS', 22, ['tag:design'], { udp: 41641, anytls: 8443 }],
   ['backup-node', '', 31, ['tag:storage'], {}],
 ];
 
@@ -71,13 +71,13 @@ export function buildFixtures(scenario, now = Date.now()) {
   });
   for (const [i, name] of (populated ? requestNames : []).entries()) {
     report(name, ['Linux', 'Windows', 'Linux', 'macOS', 'iOS'][i % 5], i + 50,
-      i % 4 === 3 ? {} : { udp: 42000 + i, [i % 2 ? 'quic' : 'tcp']: 43000 + i },
+      i % 4 === 3 ? {} : { udp: 42000 + i, [i % 2 ? 'hy2' : 'tcp']: 43000 + i },
       { online: i % 4 !== 3, lastSeen: -(i + 1) / 10, routes: i % 5 === 0 ? [`192.168.${40 + i}.0/24`] : [] });
   }
 
   const links = [
-    [0, 1, 27.3, 0.002, 'quic'], [0, 3, 8.4, 0, 'udp'],
-    [1, 3, 39.7, 0.01, 'tcp'], [1, 4, 47.2, 0.026, 'wss'],
+    [0, 1, 27.3, 0.002, 'hy2'], [0, 3, 8.4, 0, 'udp'],
+    [1, 3, 39.7, 0.01, 'tcp'], [1, 4, 47.2, 0.026, 'anytls'],
   ].map(([i, j, rttMs, loss, proto]) => ({
     a: members[i].nodeKey, b: members[j].nodeKey, rttMs, loss, proto, costMs: rttMs * (1 + loss),
   }));
@@ -87,8 +87,8 @@ export function buildFixtures(scenario, now = Date.now()) {
       reports.get(a).links.push({ target: b, targetName: members.find((m) => m.nodeKey === b).name, rttMs, jitterMs: 2.3, loss, proto });
     }
     inventories.set(members[0].nodeKey, {
-      nodeKey: members[0].nodeKey, importedAt: iso(-9), note: '上海机房台账：计划下次变更时切换 QUIC 端口。',
-      transports: [{ proto: 'udp', port: 51820 }, { proto: 'quic', port: 41010 }],
+      nodeKey: members[0].nodeKey, importedAt: iso(-9), note: '上海机房台账：计划下次变更时切换 HY2 端口。',
+      transports: [{ proto: 'udp', port: 51820 }, { proto: 'hy2', port: 41010 }],
       endpoints: [{ proto: 'udp', addr: '198.51.100.11:51820' }], routes: ['192.168.20.0/24', '192.168.21.0/24'],
     });
   }
@@ -113,7 +113,7 @@ export function buildFixtures(scenario, now = Date.now()) {
     proposed.acl.acls.push({ action: 'accept', proto: 'tcp', src: ['tag:ci'], dst: ['tag:storage:5000-5010'] });
   }
   const invalid = structuredClone(policy);
-  invalid.acl.acls.push({ action: 'accept', proto: 'wss', src: ['tag:dev'], dst: ['tag:infra:8443'] });
+  invalid.acl.acls.push({ action: 'accept', proto: 'anytls', src: ['tag:dev'], dst: ['tag:infra:8443'] });
   const drafts = populated ? [
     { id: 'draft_mock_ci', name: '上海 CI 接入', note: '新增构建与制品缓存流量', baseVersion: 7, policy: proposed, createdAt: iso(-18), updatedAt: iso(-2) },
     { id: 'draft_mock_review', name: '备份网段隔离', note: '演示校验错误与过时基准', baseVersion: 6, policy: invalid, createdAt: iso(-42), updatedAt: iso(-16) },

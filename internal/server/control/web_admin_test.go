@@ -236,8 +236,8 @@ func TestWebAdminIsolationPasswordSetupInventoryAndDraftWorkflow(t *testing.T) {
 		AuthKey:          createdKey.Key,
 		Hostname:         "<nas-box>",
 		OS:               "linux",
-		TransportPorts:   types.TransportPorts{types.ProtoUDP: 51820, types.ProtoQUIC: 51821},
-		Endpoints:        []types.Endpoint{{Proto: types.ProtoUDP, Addr: "198.51.100.10:51820"}, {Proto: types.ProtoQUIC, Addr: "198.51.100.10:51821"}},
+		TransportPorts:   types.TransportPorts{types.ProtoUDP: 51820, types.ProtoHY2: 51821},
+		Endpoints:        []types.Endpoint{{Proto: types.ProtoUDP, Addr: "198.51.100.10:51820"}, {Proto: types.ProtoHY2, Addr: "198.51.100.10:51821"}},
 		AdvertisedRoutes: []netip.Prefix{netip.MustParsePrefix("192.168.88.0/24")},
 	})
 	regRec := httptest.NewRecorder()
@@ -252,8 +252,8 @@ func TestWebAdminIsolationPasswordSetupInventoryAndDraftWorkflow(t *testing.T) {
 	hbBody, _ := json.Marshal(types.HeartbeatRequest{
 		OwnerNetworkID: trust.NetworkID(),
 		NodeKey:        nodeKeyA,
-		TransportPorts: types.TransportPorts{types.ProtoUDP: 51820, types.ProtoQUIC: 51821, types.ProtoWSS: 8443},
-		Endpoints:      []types.Endpoint{{Proto: types.ProtoUDP, Addr: "198.51.100.10:51820"}, {Proto: types.ProtoWSS, Addr: "198.51.100.10:8443"}},
+		TransportPorts: types.TransportPorts{types.ProtoUDP: 51820, types.ProtoHY2: 51821, types.ProtoAnyTLS: 8443},
+		Endpoints:      []types.Endpoint{{Proto: types.ProtoUDP, Addr: "198.51.100.10:51820"}, {Proto: types.ProtoAnyTLS, Addr: "198.51.100.10:8443"}},
 	})
 	hbReq := httptest.NewRequest(http.MethodPost, "https://node.test/api/v1/node/heartbeat", bytes.NewReader(hbBody))
 	hbReq.Header.Set("Authorization", "Bearer "+regResp.NodeToken)
@@ -268,8 +268,8 @@ func TestWebAdminIsolationPasswordSetupInventoryAndDraftWorkflow(t *testing.T) {
 		"transports": []map[string]any{{"proto": "invalid", "port": 80}},
 	}, http.StatusBadRequest, nil)
 	cli.doJSON(http.MethodPut, "/admin/api/nodes/"+nodeKeyA.String()+"/inventory", map[string]any{
-		"transports": []map[string]any{{"proto": "wss", "port": 443}},
-		"endpoints":  []map[string]any{{"proto": "wss", "addr": "203.0.113.99:443"}},
+		"transports": []map[string]any{{"proto": "anytls", "port": 443}},
+		"endpoints":  []map[string]any{{"proto": "anytls", "addr": "203.0.113.99:443"}},
 		"routes":     []string{"10.10.0.0/16"},
 		"note":       "ops-sheet",
 	}, http.StatusOK, nil)
@@ -283,7 +283,7 @@ func TestWebAdminIsolationPasswordSetupInventoryAndDraftWorkflow(t *testing.T) {
 		} `json:"inventory"`
 	}
 	cli.doJSON(http.MethodGet, "/admin/api/nodes/"+nodeKeyA.String(), nil, http.StatusOK, &detail)
-	if detail.Reported.TransportPorts["wss"] != 8443 || detail.Inventory.Note != "ops-sheet" {
+	if detail.Reported.TransportPorts["anytls"] != 8443 || detail.Inventory.Note != "ops-sheet" {
 		t.Fatalf("node detail did not preserve separate reported vs manual inventory: %+v", detail)
 	}
 
@@ -302,13 +302,15 @@ func TestWebAdminIsolationPasswordSetupInventoryAndDraftWorkflow(t *testing.T) {
 		"routes":  []string{"192.168.88.0/24"},
 	}, http.StatusOK, nil)
 
-	// Reject untrusted hostname selector and transport-layer proto="quic" in ACL upload!
+	// Reject untrusted hostname selectors and peer transport labels in the ACL.
 	cli.doJSON(http.MethodPost, "/admin/api/drafts/"+did+"/acl", types.ACLPolicy{
 		ACLs: []types.ACLGrantEntry{{Action: "accept", Proto: "tcp", Src: []string{"nas"}, Dst: []string{"nas:443"}}},
 	}, http.StatusBadRequest, nil)
-	cli.doJSON(http.MethodPost, "/admin/api/drafts/"+did+"/acl", types.ACLPolicy{
-		ACLs: []types.ACLGrantEntry{{Action: "accept", Proto: "quic", Src: []string{"*"}, Dst: []string{"*:443"}}},
-	}, http.StatusBadRequest, nil)
+	for _, proto := range []string{"hy2", "anytls"} {
+		cli.doJSON(http.MethodPost, "/admin/api/drafts/"+did+"/acl", types.ACLPolicy{
+			ACLs: []types.ACLGrantEntry{{Action: "accept", Proto: proto, Src: []string{"*"}, Dst: []string{"*:443"}}},
+		}, http.StatusBadRequest, nil)
+	}
 
 	// Valid ACL-only upload MUST NOT wipe members, DNS, or approved routes!
 	var afterACL struct {

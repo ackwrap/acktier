@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,7 +18,9 @@ import (
 // SystemDNS owns the tunnel link settings and, where applications bypass
 // the systemd-resolved stub, a reversible resolv.conf override.
 type SystemDNS struct {
+	resolverTarget
 	resolvedLink string
+	resolvedAddr netip.Addr
 	before       *resolverFile
 	path         string
 	lock         *os.File
@@ -31,7 +34,47 @@ type resolverFile struct {
 
 const resolvConf = "/etc/resolv.conf"
 
-var exitResolver = []byte("# AckTier exit DNS\nnameserver " + MagicDNSIPv4.String() + "\n")
+const resolverHeader = "# AckTier exit DNS\nnameserver "
+
+func resolverContents(addr netip.Addr) []byte {
+	return []byte(resolverHeader + addr.String() + "\n")
+}
+
+func ownsResolver(data []byte) bool {
+	raw, ok := bytes.CutPrefix(data, []byte(resolverHeader))
+	if !ok {
+		return false
+	}
+	addr, err := netip.ParseAddr(strings.TrimSuffix(string(raw), "\n"))
+	return err == nil && addr.Is4() && bytes.Equal(data, resolverContents(addr))
+}
+
+// ReadPhysicalResolvConf supplies the bootstrap resolver even when a previous
+// process left the managed exit override in place.
+func ReadPhysicalResolvConf() ([]byte, error) {
+	return readPhysicalResolvConf(resolvConf)
+}
+
+func readPhysicalResolvConf(path string) ([]byte, error) {
+	current, err := os.ReadFile(path)
+	if err != nil || !ownsResolver(current) {
+		return current, err
+	}
+	before, err := readResolverBackup(path)
+	if err != nil {
+		return nil, err
+	}
+	if before.Link != "" {
+		target := before.Link
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(path), target)
+		}
+		if live, err := os.ReadFile(target); err == nil && !ownsResolver(live) {
+			return live, nil
+		}
+	}
+	return before.Data, nil
+}
 
 func (d *SystemDNS) Enable(iface string) error {
 	if d.resolvedLink != "" || d.lock != nil {
@@ -102,7 +145,8 @@ func (d *SystemDNS) ensureFile() error {
 		// could have restored it between the initial read and this lock.
 		return d.ensureFile()
 	}
-	if bytes.Equal(current, exitResolver) {
+	want := resolverContents(d.resolverAddr())
+	if ownsResolver(current) {
 		if d.before == nil {
 			before, err := readResolverBackup(path)
 			if err != nil {
@@ -110,7 +154,10 @@ func (d *SystemDNS) ensureFile() error {
 			}
 			d.before = before
 		}
-		return nil
+		if bytes.Equal(current, want) {
+			return nil
+		}
+		return replaceResolverFile(path, resolverFile{Data: want, Mode: stat.Mode().Perm()})
 	}
 	mode := stat.Mode().Perm()
 	before := &resolverFile{Data: current, Mode: mode, Link: link}
@@ -127,7 +174,7 @@ func (d *SystemDNS) ensureFile() error {
 	}
 	// Replace the directory entry so resolver managers can keep updating the
 	// target of an existing symlink while the exit owns /etc/resolv.conf.
-	return replaceResolverFile(path, resolverFile{Data: exitResolver, Mode: mode})
+	return replaceResolverFile(path, resolverFile{Data: want, Mode: mode})
 }
 
 func (d *SystemDNS) Disable() error {
@@ -150,6 +197,7 @@ func (d *SystemDNS) Disable() error {
 		_, resolvedErr = dnsCommand("resolvectl", "revert", d.resolvedLink)
 		if resolvedErr == nil {
 			d.resolvedLink = ""
+			d.resolvedAddr = netip.Addr{}
 		}
 	}
 	if d.lock != nil {
@@ -171,7 +219,7 @@ func (d *SystemDNS) restoreFile() error {
 		if err != nil {
 			return err
 		}
-		if bytes.Equal(current, exitResolver) {
+		if ownsResolver(current) {
 			if d.before == nil {
 				d.before, err = readResolverBackup(path)
 				if err != nil {
@@ -214,7 +262,7 @@ func readResolverBackup(path string) (*resolverFile, error) {
 	if err := json.Unmarshal(data, &before); err != nil {
 		return nil, err
 	}
-	if before.Mode != before.Mode.Perm() || bytes.Equal(before.Data, exitResolver) {
+	if before.Mode != before.Mode.Perm() || ownsResolver(before.Data) {
 		return nil, errors.New("invalid original resolver configuration")
 	}
 	return &before, nil

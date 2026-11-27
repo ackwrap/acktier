@@ -45,7 +45,7 @@ func TestDarwinDNSRefreshAndRecoveryAfterRestart(t *testing.T) {
 				if err != nil {
 					t.Fatalf("DNS change ran before its journal was written: %v", err)
 				}
-				if original, present := before[service]; !present || !slices.Equal(original, config[service]) {
+				if original, present := before[service]; !present || !slices.Equal(original.Before, config[service]) {
 					t.Fatalf("wrong backup for %q: %v", service, before)
 				}
 			} else if failRestore && service == wifi {

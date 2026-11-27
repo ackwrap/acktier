@@ -15,6 +15,7 @@ type Policy struct {
 	Members     []Member        `json:"members"`
 	ACL         types.ACLPolicy `json:"acl"`
 	DNS         types.DNSConfig `json:"dns"`
+	Overlay     types.Overlay   `json:"overlay,omitzero"`
 	STUNAddr    string          `json:"stunAddr,omitempty"`
 	STUNAltAddr string          `json:"stunAltAddr,omitempty"`
 }
@@ -34,7 +35,7 @@ func (p Policy) Rules() ([]types.FilterRule, error) {
 	if err := acl.Validate(p.ACL); err != nil {
 		return nil, fmt.Errorf("invalid ACL: %w", err)
 	}
-	rules, err := acl.Compile(p.ACL, p.Peers())
+	rules, err := acl.CompileOverlay(p.ACL, p.Peers(), p.Overlay)
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +54,7 @@ func (p Policy) Snapshot(version uint64, expiresAt time.Time) (Snapshot, error) 
 	}
 	s := Snapshot{
 		Version: version, ExpiresAt: expiresAt, Members: p.Members,
-		PacketFilter: rules, DNS: p.DNS, STUNAddr: p.STUNAddr, STUNAltAddr: p.STUNAltAddr,
+		PacketFilter: rules, DNS: p.DNS, Overlay: p.Overlay, STUNAddr: p.STUNAddr, STUNAltAddr: p.STUNAltAddr,
 	}
 	return s, s.validate()
 }

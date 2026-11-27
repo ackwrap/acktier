@@ -11,6 +11,7 @@ import (
 
 	"github.com/ackwrap/acktier/internal/daemon/mesh"
 	"github.com/ackwrap/acktier/internal/daemon/nat"
+	"github.com/ackwrap/acktier/internal/daemon/transport"
 	"github.com/ackwrap/acktier/pkg/protocol"
 	"github.com/ackwrap/acktier/pkg/types"
 )
@@ -59,7 +60,7 @@ func (e *Engine) lookupPeerByDstIP(dst netip.Addr) (target *peerRuntime, viaExit
 	if pr, ok := e.peersByIP[dst]; ok {
 		return pr, false
 	}
-	if types.IsOverlayAddr(dst) || types.IsSpecialNonRoutableAddr(dst) {
+	if e.isOverlayAddr(dst) || types.IsSpecialNonRoutableAddr(dst) {
 		// Unknown overlay IPs and loopback/link-local/multicast NEVER fall through to Subnet or Exit routes!
 		return nil, false
 	}
@@ -105,7 +106,7 @@ func (e *Engine) collectDirectLinks() []types.PeerLink {
 	var out []types.PeerLink
 	for _, k := range keys {
 		if q, ok := e.selector.BestQuality(k); ok {
-			if e.disableUDP && q.Endpoint.Proto == types.ProtoUDP {
+			if e.disableUDP && q.Endpoint.Proto.UsesUDP() {
 				continue
 			}
 			rttMs := q.RTTMillis
@@ -157,7 +158,7 @@ func (e *Engine) estimateCenterRelayCostMs(pr *peerRuntime) (rttMs float64, cost
 
 func (e *Engine) selectPathDecision(pr *peerRuntime, peerKey types.PublicKey) (pathDecisionKind, types.Endpoint, mesh.Route, float64) {
 	bestQ, hasDirect := e.selector.BestQuality(peerKey)
-	if hasDirect && e.disableUDP && bestQ.Endpoint.Proto == types.ProtoUDP {
+	if hasDirect && e.disableUDP && bestQ.Endpoint.Proto.UsesUDP() {
 		hasDirect = false
 	}
 
@@ -218,15 +219,22 @@ func (e *Engine) sendWireToPeer(pr *peerRuntime, wirePkt []byte) {
 
 	decision, bestEp, _, _ := e.selectPathDecision(pr, peerKey)
 
-	switch decision {
-	case pathDecisionDirect:
-		if err := e.sendPeerPacket(context.Background(), bestEp, wirePkt); err == nil {
+	if decision == pathDecisionDirect {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		for attempts := 0; decision == pathDecisionDirect && ctx.Err() == nil && attempts < transport.MaxCandidatesPerPeer; attempts++ {
+			if err := e.sendPeerPacket(ctx, bestEp, wirePkt); err != nil {
+				e.selector.RecordSendFailure(peerKey, bestEp)
+				decision, bestEp, _, _ = e.selectPathDecision(pr, peerKey)
+				continue
+			}
 			if e.selector.RecordTx(peerKey, bestEp) {
 				e.probePeerCandidates(peerKey, []types.Endpoint{bestEp})
 			}
 			return
 		}
-
+	}
+	switch decision {
 	case pathDecisionPeerMesh:
 		if e.sendViaPeerMesh(peerKey, wirePkt) == nil {
 			return
@@ -329,10 +337,10 @@ func (e *Engine) effectiveCanRelay() bool {
 	if len(e.portMapper.MappedEndpoints()) > 0 {
 		return true
 	}
-	for _, proto := range []types.TransportProto{types.ProtoUDP, types.ProtoTCP, types.ProtoQUIC, types.ProtoWSS} {
+	for _, proto := range types.PeerTransports() {
 		if drv := e.hub.Driver(proto); drv != nil {
 			if host, _, err := net.SplitHostPort(drv.LocalAddr()); err == nil {
-				if ip, pErr := netip.ParseAddr(host); pErr == nil && isPublicRoutableIP(ip) {
+				if ip, pErr := netip.ParseAddr(host); pErr == nil && isPublicRoutableIP(ip) && !e.isOverlayAddr(ip) {
 					return true
 				}
 			}
@@ -340,7 +348,7 @@ func (e *Engine) effectiveCanRelay() bool {
 	}
 	if len(e.hub.LocalPorts()) > 0 {
 		for _, ip := range localInterfaceIPs() {
-			if isPublicRoutableIP(ip) {
+			if isPublicRoutableIP(ip) && !e.isOverlayAddr(ip) {
 				return true
 			}
 		}

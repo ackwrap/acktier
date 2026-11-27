@@ -13,8 +13,7 @@ import (
 )
 
 var (
-	MagicDNSIPv4 = netip.MustParseAddr("100.100.100.100")
-	MagicDNSIPv6 = netip.MustParseAddr("fd7a:115c:a1e0::53")
+	MagicDNSIPv4, MagicDNSIPv6 = (types.Overlay{}).DNSAddrs()
 )
 
 type hostRecord struct {
@@ -23,7 +22,7 @@ type hostRecord struct {
 	ipv6 netip.Addr
 }
 
-// Resolver serves MagicDNS A, AAAA, and PTR records on 100.100.100.100 and optionally forwards external queries.
+// Resolver serves MagicDNS A, AAAA, and PTR records and optionally forwards external queries.
 type Resolver struct {
 	mu          sync.RWMutex
 	enabled     bool

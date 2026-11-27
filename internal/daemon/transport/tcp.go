@@ -27,35 +27,53 @@ type tcpPeerConn struct {
 	writeMu sync.Mutex
 }
 
-func (tc *tcpPeerConn) send(pkt []byte) error {
+type peerStreamDial struct {
+	done   chan struct{}
+	cancel context.CancelFunc
+	conn   *tcpPeerConn
+	err    error
+}
+
+func (tc *tcpPeerConn) send(ctx context.Context, pkt []byte) error {
 	tc.writeMu.Lock()
 	defer tc.writeMu.Unlock()
-	_ = tc.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	if limit, ok := ctx.Deadline(); ok && limit.Before(deadline) {
+		deadline = limit
+	}
+	_ = tc.conn.SetWriteDeadline(deadline)
 	return protocol.WriteFrame(tc.conn, pkt)
 }
 
 // TCPDriver multiplexes length-prefixed wire frames over pooled full-duplex TCP connections.
 type TCPDriver struct {
+	proto  types.TransportProto
 	ln     net.Listener
 	dial   StreamDialFunc
 	onRecv PacketHandler
 
 	mu        sync.RWMutex
 	conns     map[string]*tcpPeerConn
+	dials     map[string]*peerStreamDial
 	closeOnce sync.Once
 	closed    chan struct{}
 }
 
 func NewTCPDriver(ln net.Listener, dial StreamDialFunc, onRecv PacketHandler) *TCPDriver {
-	if dial == nil {
-		var d net.Dialer
-		dial = d.DialContext
-	}
+	return newStreamDriver(types.ProtoTCP, ln, dial, onRecv)
+}
+
+func newStreamDriver(proto types.TransportProto, ln net.Listener, dial StreamDialFunc, onRecv PacketHandler) *TCPDriver {
 	td := &TCPDriver{
+		proto:  proto,
 		ln:     ln,
-		dial:   dial,
+		dial:   streamDialer(dial),
 		onRecv: onRecv,
 		conns:  make(map[string]*tcpPeerConn),
+		dials:  make(map[string]*peerStreamDial),
 		closed: make(chan struct{}),
 	}
 	if ln != nil {
@@ -64,7 +82,7 @@ func NewTCPDriver(ln net.Listener, dial StreamDialFunc, onRecv PacketHandler) *T
 	return td
 }
 
-func (d *TCPDriver) Proto() types.TransportProto { return types.ProtoTCP }
+func (d *TCPDriver) Proto() types.TransportProto { return d.proto }
 
 func (d *TCPDriver) LocalAddr() string {
 	if d.ln == nil || d.ln.Addr() == nil {
@@ -74,34 +92,103 @@ func (d *TCPDriver) LocalAddr() string {
 }
 
 func (d *TCPDriver) Send(ctx context.Context, addr string, pkt []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	d.mu.RLock()
 	existing := d.conns[addr]
 	d.mu.RUnlock()
 
 	if existing != nil {
-		if err := existing.send(pkt); err == nil {
+		err := existing.send(ctx, pkt)
+		if err == nil {
 			return nil
 		}
+		if err == context.Canceled || err == context.DeadlineExceeded {
+			return err
+		}
 		d.removeConn(addr, existing)
+		if existing.inbound {
+			// An accepted stream's source port is usually not a listener.
+			return err
+		}
 	}
 
-	dialCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	conn, err := d.dial(dialCtx, "tcp", addr)
-	cancel()
+	tc, err := d.dialPeer(ctx, addr)
 	if err != nil {
 		return err
 	}
-
-	tc, ok := d.registerConn(addr, conn, false)
-	if !ok {
-		_ = conn.Close()
-		return errors.New("tcp connection pool at capacity")
-	}
-	if err := tc.send(pkt); err != nil {
-		d.removeConn(addr, tc)
+	if err := tc.send(ctx, pkt); err != nil {
+		if err != context.Canceled && err != context.DeadlineExceeded {
+			d.removeConn(addr, tc)
+		}
 		return err
 	}
 	return nil
+}
+
+func (d *TCPDriver) dialPeer(ctx context.Context, addr string) (*tcpPeerConn, error) {
+	d.mu.Lock()
+	select {
+	case <-d.closed:
+		d.mu.Unlock()
+		return nil, net.ErrClosed
+	default:
+	}
+	if tc := d.conns[addr]; tc != nil {
+		d.mu.Unlock()
+		return tc, nil
+	}
+	if dial := d.dials[addr]; dial != nil {
+		d.mu.Unlock()
+		select {
+		case <-dial.done:
+			return dial.conn, dial.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if len(d.conns)+len(d.dials) >= maxTCPPeerConns {
+		d.mu.Unlock()
+		return nil, errors.New("peer connection pool at capacity")
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	dial := &peerStreamDial{done: make(chan struct{}), cancel: cancel}
+	d.dials[addr] = dial
+	d.mu.Unlock()
+
+	conn, err := d.dial(dialCtx, "tcp", addr)
+	if err == nil {
+		err = dialCtx.Err()
+	}
+	cancel()
+
+	d.mu.Lock()
+	installed := false
+	switch {
+	case d.dials[addr] != dial:
+		// ResetConnections detached the dial before it returned.
+		dial.err = net.ErrClosed
+	default:
+		delete(d.dials, addr)
+		if tc := d.conns[addr]; tc != nil {
+			dial.conn = tc
+		} else if err == nil {
+			dial.conn = &tcpPeerConn{addr: addr, conn: conn}
+			d.conns[addr] = dial.conn
+			installed = true
+		} else {
+			dial.err = err
+		}
+	}
+	close(dial.done)
+	d.mu.Unlock()
+	if installed {
+		go d.readConnLoop(dial.conn)
+	} else if conn != nil {
+		_ = conn.Close()
+	}
+	return dial.conn, dial.err
 }
 
 func (d *TCPDriver) acceptLoop() {
@@ -115,26 +202,29 @@ func (d *TCPDriver) acceptLoop() {
 				continue
 			}
 		}
-		if _, ok := d.registerConn(conn.RemoteAddr().String(), conn, true); !ok {
+		if !d.acceptConn(conn.RemoteAddr().String(), conn) {
 			_ = conn.Close()
 		}
 	}
 }
 
-func (d *TCPDriver) registerConn(addr string, conn net.Conn, inbound bool) (*tcpPeerConn, bool) {
-	tc := &tcpPeerConn{addr: addr, conn: conn, inbound: inbound}
+func (d *TCPDriver) acceptConn(addr string, conn net.Conn) bool {
+	tc := &tcpPeerConn{addr: addr, conn: conn, inbound: true}
 	d.mu.Lock()
-	if old, ok := d.conns[addr]; ok {
-		_ = old.conn.Close()
-	} else if len(d.conns) >= maxTCPPeerConns {
+	select {
+	case <-d.closed:
 		d.mu.Unlock()
-		return nil, false
+		return false
+	default:
+	}
+	if d.conns[addr] != nil || len(d.conns)+len(d.dials) >= maxTCPPeerConns {
+		d.mu.Unlock()
+		return false
 	}
 	d.conns[addr] = tc
 	d.mu.Unlock()
-
 	go d.readConnLoop(tc)
-	return tc, true
+	return true
 }
 
 func (d *TCPDriver) readConnLoop(tc *tcpPeerConn) {
@@ -155,7 +245,7 @@ func (d *TCPDriver) readConnLoop(tc *tcpPeerConn) {
 		first = false
 		if d.onRecv != nil {
 			d.onRecv(frame, types.Endpoint{
-				Proto: types.ProtoTCP,
+				Proto: d.proto,
 				Addr:  tc.addr,
 			})
 		}
@@ -163,22 +253,28 @@ func (d *TCPDriver) readConnLoop(tc *tcpPeerConn) {
 }
 
 func (d *TCPDriver) removeConn(addr string, tc *tcpPeerConn) {
-	_ = tc.conn.Close()
 	d.mu.Lock()
 	if cur, ok := d.conns[addr]; ok && cur == tc {
 		delete(d.conns, addr)
 	}
 	d.mu.Unlock()
+	_ = tc.conn.Close()
 }
 
-// ResetConnections terminates all active pooled TCP peer streams while keeping the listener open.
+// ResetConnections closes peer streams and cancels pending dials without closing the listener.
 func (d *TCPDriver) ResetConnections() {
 	d.mu.Lock()
-	for k, tc := range d.conns {
-		_ = tc.conn.Close()
-		delete(d.conns, k)
-	}
+	conns := d.conns
+	dials := d.dials
+	d.conns = make(map[string]*tcpPeerConn)
+	d.dials = make(map[string]*peerStreamDial)
 	d.mu.Unlock()
+	for _, dial := range dials {
+		dial.cancel()
+	}
+	for _, tc := range conns {
+		_ = tc.conn.Close()
+	}
 }
 
 func (d *TCPDriver) Close() error {

@@ -31,10 +31,8 @@ func keyFor(ep types.Endpoint) endpointKey {
 
 // SanitizeCandidateEndpoint validates that ep carries a safe literal IP:Port (rejecting hostnames,
 // port 0, overlay IPs, multicast/unspecified/link-local, and loopback unless allowLoopback is true).
-func SanitizeCandidateEndpoint(ep types.Endpoint, allowLoopback bool) (types.Endpoint, bool) {
-	switch ep.Proto {
-	case types.ProtoUDP, types.ProtoTCP, types.ProtoQUIC, types.ProtoWSS:
-	default:
+func sanitizeCandidateEndpoint(ep types.Endpoint, allowLoopback bool, overlay types.Overlay) (types.Endpoint, bool) {
+	if !ep.Proto.Valid() {
 		return types.Endpoint{}, false
 	}
 	host, portStr, err := net.SplitHostPort(ep.Addr)
@@ -50,7 +48,7 @@ func SanitizeCandidateEndpoint(ep types.Endpoint, allowLoopback bool) (types.End
 		return types.Endpoint{}, false
 	}
 	ip = ip.Unmap()
-	if types.IsOverlayAddr(ip) || (types.IsSpecialNonRoutableAddr(ip) && !(allowLoopback && ip.IsLoopback())) {
+	if overlay.Contains(ip) || (types.IsSpecialNonRoutableAddr(ip) && !(allowLoopback && ip.IsLoopback())) {
 		return types.Endpoint{}, false
 	}
 	return types.Endpoint{
@@ -133,11 +131,11 @@ func (pm *PathMetrics) Quality(now time.Time, blackholeTimeout time.Duration) (P
 	switch pm.Endpoint.Proto {
 	case types.ProtoUDP:
 		protoAdjust = 0.0
-	case types.ProtoQUIC:
+	case types.ProtoHY2:
 		protoAdjust = 1.0
 	case types.ProtoTCP:
 		protoAdjust = 3.0
-	case types.ProtoWSS:
+	case types.ProtoAnyTLS:
 		protoAdjust = 5.0
 	}
 	if pm.Endpoint.IsLAN {
@@ -162,6 +160,7 @@ type Selector struct {
 	fastProbeAfter   time.Duration
 	blackholeTimeout time.Duration
 	allowLoopback    bool
+	overlay          types.Overlay
 }
 
 func NewSelector() *Selector {
@@ -179,10 +178,18 @@ func (s *Selector) SetAllowLoopback(allow bool) {
 	s.mu.Unlock()
 }
 
+func (s *Selector) SetOverlay(overlay types.Overlay) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.overlay = overlay
+	s.peers = make(map[types.PublicKey]map[endpointKey]*PathMetrics)
+	s.authHosts = make(map[types.PublicKey]map[string]bool)
+}
+
 func (s *Selector) SanitizeEndpoint(ep types.Endpoint) (types.Endpoint, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return SanitizeCandidateEndpoint(ep, s.allowLoopback)
+	return sanitizeCandidateEndpoint(ep, s.allowLoopback, s.overlay)
 }
 
 // Reset clears all peer candidate tables and active path metrics (e.g. on `acktier down`).
@@ -236,7 +243,7 @@ func (s *Selector) SyncCandidates(peer types.PublicKey, authoritative []types.En
 	cleanList := make([]types.Endpoint, 0, len(authoritative))
 	activeHosts := make(map[string]bool, len(authoritative))
 	for _, rawEp := range authoritative {
-		ep, ok := SanitizeCandidateEndpoint(rawEp, s.allowLoopback)
+		ep, ok := sanitizeCandidateEndpoint(rawEp, s.allowLoopback, s.overlay)
 		if !ok {
 			continue
 		}
@@ -285,7 +292,7 @@ func (s *Selector) SetCandidates(peer types.PublicKey, endpoints []types.Endpoin
 		s.peers[peer] = m
 	}
 	for _, rawEp := range endpoints {
-		ep, ok := SanitizeCandidateEndpoint(rawEp, s.allowLoopback)
+		ep, ok := sanitizeCandidateEndpoint(rawEp, s.allowLoopback, s.overlay)
 		if !ok {
 			continue
 		}
@@ -307,7 +314,7 @@ func (s *Selector) RecordProbeSent(peer types.PublicKey, rawEp types.Endpoint, p
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ep, ok := SanitizeCandidateEndpoint(rawEp, s.allowLoopback)
+	ep, ok := sanitizeCandidateEndpoint(rawEp, s.allowLoopback, s.overlay)
 	if !ok {
 		return
 	}
@@ -401,11 +408,21 @@ func (s *Selector) RefreshVerifiedRx(peer types.PublicKey, ep types.Endpoint) bo
 func (s *Selector) RecordRx(peer types.PublicKey, rawEp types.Endpoint, rttSample time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ep, ok := SanitizeCandidateEndpoint(rawEp, s.allowLoopback)
+	ep, ok := sanitizeCandidateEndpoint(rawEp, s.allowLoopback, s.overlay)
 	if !ok {
 		return
 	}
 	s.recordVerifiedLocked(peer, ep, rttSample)
+}
+
+// RecordSendFailure makes a failed path ineligible until a new verified reply.
+func (s *Selector) RecordSendFailure(peer types.PublicKey, ep types.Endpoint) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if pm := s.peers[peer][keyFor(ep)]; pm != nil {
+		pm.LastRx = time.Time{}
+		pm.UnansweredTxSince = time.Time{}
+	}
 }
 
 // ValidateAndRecordProbeRx verifies that probeID matches an unacknowledged outbound probe sent to peer on rawEp
@@ -416,7 +433,7 @@ func (s *Selector) ValidateAndRecordProbeRx(peer types.PublicKey, rawEp types.En
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ep, ok := SanitizeCandidateEndpoint(rawEp, s.allowLoopback)
+	ep, ok := sanitizeCandidateEndpoint(rawEp, s.allowLoopback, s.overlay)
 	if !ok {
 		return 0, false
 	}

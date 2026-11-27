@@ -30,8 +30,9 @@ var ErrRollback = errors.New("owner authorization version was rolled back or reu
 // Trust is provisioned out of band. MinimumVersion also protects a new node,
 // which otherwise has no locally recorded version to detect a replay.
 type Trust struct {
-	PublicKey      string `json:"publicKey"` // Hex-encoded Ed25519 public key, not a NodeKey.
-	MinimumVersion uint64 `json:"minimumVersion"`
+	PublicKey      string        `json:"publicKey"` // Hex-encoded Ed25519 public key, not a NodeKey.
+	MinimumVersion uint64        `json:"minimumVersion"`
+	Overlay        types.Overlay `json:"overlay,omitzero"` // Initial draft defaults; active pools are signed.
 }
 
 func NewTrust(key ed25519.PublicKey, minimumVersion uint64) Trust {
@@ -48,8 +49,10 @@ func (t Trust) key() (ed25519.PublicKey, error) {
 }
 
 func (t Trust) Validate() error {
-	_, err := t.key()
-	return err
+	if _, err := t.key(); err != nil {
+		return err
+	}
+	return t.Overlay.Validate()
 }
 
 // NetworkID identifies a network by the SHA-256 fingerprint of its owner key.

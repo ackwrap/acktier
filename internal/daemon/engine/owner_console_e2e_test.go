@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/net/dns/dnsmessage"
+
 	"github.com/ackwrap/acktier/internal/daemon/engine"
 	"github.com/ackwrap/acktier/internal/daemon/pktutil"
 	"github.com/ackwrap/acktier/internal/daemon/state"
@@ -35,6 +37,10 @@ func TestConsoleDraftSignPublishAndLiveACL(t *testing.T) {
 		t.Fatal(err)
 	}
 	trust := owner.NewTrust(ownerPub, 1)
+	trust.Overlay, err = owner.NewOverlay(types.DefaultPrivateIPv4Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
 	trustPath := filepath.Join(temp, "trust.json")
 	trustBytes, _ := json.Marshal(trust)
 	if err := os.WriteFile(trustPath, trustBytes, 0o600); err != nil {
@@ -145,13 +151,13 @@ func TestConsoleDraftSignPublishAndLiveACL(t *testing.T) {
 	webCall(http.MethodPost, "/admin/api/drafts", map[string]any{"name": "prod-v1", "fromActive": true}, http.StatusCreated, &draftWrap)
 	draftID := draftWrap.Draft.ID
 
-	ipA := netip.MustParseAddr("100.64.0.41")
-	ipB := netip.MustParseAddr("100.64.0.42")
+	ipA := netip.MustParseAddr("10.77.77.1")
+	ipB := netip.MustParseAddr("10.77.77.2")
 	webCall(http.MethodPost, "/admin/api/drafts/"+draftID+"/members", map[string]any{
-		"nodeKey": keyA.String(), "name": "client-a", "ipv4": ipA.String(), "tags": []string{"tag:client"},
+		"nodeKey": keyA.String(), "name": "client-a", "tags": []string{"tag:client"},
 	}, http.StatusOK, nil)
 	webCall(http.MethodPost, "/admin/api/drafts/"+draftID+"/members", map[string]any{
-		"nodeKey": keyB.String(), "name": "server-b", "ipv4": ipB.String(), "tags": []string{"tag:backend"},
+		"nodeKey": keyB.String(), "name": "server-b", "tags": []string{"tag:backend"},
 	}, http.StatusOK, nil)
 
 	webCall(http.MethodPost, "/admin/api/drafts/"+draftID+"/acl", types.ACLPolicy{
@@ -170,6 +176,12 @@ func TestConsoleDraftSignPublishAndLiveACL(t *testing.T) {
 	var exported owner.Policy
 	if err := owner.DecodeJSON(bytes.NewReader(exportedRaw), &exported); err != nil {
 		t.Fatal(err)
+	}
+	ip6A, ip6B := trust.Overlay.PairedIPv6(ipA), trust.Overlay.PairedIPv6(ipB)
+	if exported.Overlay != trust.Overlay || len(exported.Members) != 2 ||
+		exported.Members[0].IPv4 != ipA || exported.Members[0].IPv6 != ip6A ||
+		exported.Members[1].IPv4 != ipB || exported.Members[1].IPv6 != ip6B {
+		t.Fatalf("unexpected exported members or address pools: %+v", exported)
 	}
 	snapV1, err := exported.Snapshot(1, time.Now().UTC().Add(time.Hour))
 	if err != nil {
@@ -201,6 +213,47 @@ func TestConsoleDraftSignPublishAndLiveACL(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("timed out waiting for allowed packet")
+	}
+
+	allowed6 := pktutil.BuildUDPPacket(ip6A, ip6B, 40002, 9000, []byte("allowed-ipv6"))
+	if err := tunA.InjectOutbound(allowed6); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-tunB.ReceiveInbound():
+		if !bytes.Equal(got, allowed6) {
+			t.Fatal("received unexpected IPv6 packet")
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for IPv6 packet")
+	}
+
+	dns4, dns6 := trust.Overlay.DNSAddrs()
+	query := dnsmessage.Message{
+		Header:    dnsmessage.Header{ID: 11},
+		Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName("server-b.ack.internal."), Type: dnsmessage.TypeAAAA, Class: dnsmessage.ClassINET}},
+	}
+	rawDNS, err := query.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range [][2]netip.Addr{{ipA, dns4}, {ip6A, dns6}} {
+		if err := tunA.InjectOutbound(pktutil.BuildUDPPacket(pair[0], pair[1], 53000, 53, rawDNS)); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case raw := <-tunA.ReceiveInbound():
+			p, err := pktutil.Parse(raw)
+			var reply dnsmessage.Message
+			if err != nil || p.SrcIP != pair[1] || reply.Unpack(p.Payload) != nil || len(reply.Answers) != 1 {
+				t.Fatalf("missing answer from MagicDNS %s: %v", pair[1], err)
+			}
+			if addr, ok := reply.Answers[0].Body.(*dnsmessage.AAAAResource); !ok || netip.AddrFrom16(addr.AAAA) != ip6B {
+				t.Fatalf("unexpected MagicDNS answer: %v", reply.Answers)
+			}
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for MagicDNS at %s", pair[1])
+		}
 	}
 
 	// 6. Publish v2 removing server-b -> immediate live revocation!

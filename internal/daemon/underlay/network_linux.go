@@ -4,6 +4,7 @@ package underlay
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/ackwrap/acktier/internal/daemon/dns"
 	"golang.org/x/sys/unix"
 )
 
@@ -52,7 +54,7 @@ func discover(ctx context.Context, tunnel string) (*Snapshot, error) {
 	}
 	s := new(Snapshot)
 	for _, family := range []string{"-4", "-6"} {
-		out, err := exec.CommandContext(ctx, "ip", "-j", family, "route", "show", "table", "main").Output()
+		out, err := exec.CommandContext(ctx, "ip", "-j", family, "route", "show", "table", "all").Output()
 		if err != nil {
 			// The IPv6 main table can be absent with IPv6 disabled.
 			if e, ok := err.(*exec.ExitError); ok && strings.Contains(string(e.Stderr), "FIB table does not exist") {
@@ -63,6 +65,7 @@ func discover(ctx context.Context, tunnel string) (*Snapshot, error) {
 		var routes []struct {
 			Dst     string `json:"dst"`
 			Dev     string `json:"dev"`
+			Table   string `json:"table"`
 			Gateway string `json:"gateway"`
 			Metric  uint64 `json:"metric"`
 		}
@@ -89,17 +92,29 @@ func discover(ctx context.Context, tunnel string) (*Snapshot, error) {
 				prefix = netip.PrefixFrom(addr, addr.BitLen())
 			}
 			gateway, _ := netip.ParseAddr(route.Gateway)
-			s.Routes = append(s.Routes, Route{prefix, index[route.Dev], gateway, route.Metric})
+			r := Route{prefix, index[route.Dev], gateway, route.Metric}
+			switch route.Table {
+			case "", "main", "254":
+				s.Routes = append(s.Routes, r)
+			default:
+				s.OtherRoutes = append(s.OtherRoutes, r)
+			}
 		}
 	}
 	// The first file contains real upstreams on systemd-resolved hosts;
 	// /etc/resolv.conf often contains only the loopback stub.
 	for _, path := range []string{"/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"} {
-		file, err := os.Open(path)
+		var data []byte
+		var err error
+		if path == "/etc/resolv.conf" {
+			data, err = dns.ReadPhysicalResolvConf()
+		} else {
+			data, err = os.ReadFile(path)
+		}
 		if err != nil {
 			continue
 		}
-		scanner := bufio.NewScanner(file)
+		scanner := bufio.NewScanner(bytes.NewReader(data))
 		for scanner.Scan() {
 			fields := strings.Fields(scanner.Text())
 			if len(fields) >= 2 && fields[0] == "nameserver" {
@@ -112,7 +127,6 @@ func discover(ctx context.Context, tunnel string) (*Snapshot, error) {
 				}
 			}
 		}
-		_ = file.Close()
 	}
 	return s, nil
 }

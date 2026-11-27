@@ -148,12 +148,17 @@ func parseNodeIDSelector(sel string) (types.NodeID, bool) {
 // returns nil so callers can choose the default for their authorization mode.
 // Overly complex policies return an error without exposing a partial filter.
 func Compile(pol types.ACLPolicy, allNodes []types.PeerNode) ([]types.FilterRule, error) {
+	return CompileOverlay(pol, allNodes, types.Overlay{})
+}
+
+// CompileOverlay uses the owning network's pools when expanding node routes.
+func CompileOverlay(pol types.ACLPolicy, allNodes []types.PeerNode, overlay types.Overlay) ([]types.FilterRule, error) {
 	if len(pol.ACLs) == 0 {
 		return nil, nil
 	}
 
 	var out []types.FilterRule
-	resolver := selectorResolver{policy: pol, nodes: allNodes, work: maxCompileWork}
+	resolver := selectorResolver{policy: pol, nodes: allNodes, overlay: overlay, work: maxCompileWork}
 	resolver.internet = sync.OnceValues(func() ([]netip.Prefix, error) {
 		return internetPrefixes(allNodes, &resolver.work)
 	})
@@ -337,6 +342,7 @@ func (s *prefixSet) add(p netip.Prefix) error {
 type selectorResolver struct {
 	policy   types.ACLPolicy
 	nodes    []types.PeerNode
+	overlay  types.Overlay
 	work     compileWork
 	internet func() ([]netip.Prefix, error)
 }
@@ -455,7 +461,7 @@ func (r *selectorResolver) addNode(out *prefixSet, n types.PeerNode, isSrc bool)
 		}
 		for _, rt := range n.ApprovedRoutes {
 			// Exit routes require an explicit wildcard or Internet grant.
-			if rt.Bits() > 0 && !types.OverlapsOverlayOrSpecial(rt) {
+			if rt.Bits() > 0 && !r.overlay.OverlapsOrSpecial(rt) {
 				if err := out.add(rt); err != nil {
 					return err
 				}

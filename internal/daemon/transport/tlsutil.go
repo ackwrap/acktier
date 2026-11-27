@@ -10,13 +10,8 @@ import (
 	"time"
 )
 
-const (
-	alpnQUIC = "acktier-quic-v1"
-	alpnWSS  = "http/1.1"
-)
-
 // GenerateEphemeralTLSConfig creates an in-memory Ed25519 TLS 1.3 configuration
-// for QUIC and WSS transports. Peer identity & payload authenticity are enforced
+// for HY2 and AnyTLS. Peer identity & payload authenticity are enforced
 // end-to-end by AckTier's X25519 + AES-256-GCM Noise layer.
 func GenerateEphemeralTLSConfig(nextProtos ...string) (*tls.Config, error) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)

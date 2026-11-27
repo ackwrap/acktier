@@ -103,6 +103,20 @@ func (s *FileStore) OwnerTrust() (owner.Trust, bool) {
 	return s.data.Owner.Trust, true
 }
 
+// Overlay returns the published network pools, or the initial plan while the
+// owner has yet to issue a snapshot.
+func (s *FileStore) Overlay() types.Overlay {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.owner.verified != nil {
+		return s.owner.verified.Snapshot.Overlay
+	}
+	if s.data.Owner != nil {
+		return s.data.Owner.Trust.Overlay
+	}
+	return types.Overlay{}
+}
+
 // OwnerTopology returns a consistent publication and its coordination records.
 // Callers must treat returned snapshots as read-only.
 func (s *FileStore) OwnerTopology() (*types.OwnerAuthorization, *owner.Verified, []StoredNode) {

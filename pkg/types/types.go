@@ -12,13 +12,28 @@ type NodeID uint64
 type TransportProto string
 
 const (
-	ProtoUDP  TransportProto = "udp"
-	ProtoTCP  TransportProto = "tcp"
-	ProtoQUIC TransportProto = "quic"
-	ProtoWSS  TransportProto = "wss"
+	ProtoUDP    TransportProto = "udp"
+	ProtoTCP    TransportProto = "tcp"
+	ProtoHY2    TransportProto = "hy2"
+	ProtoAnyTLS TransportProto = "anytls"
 )
 
-// TransportPorts maps an enabled transport protocol (udp, tcp, quic, wss) to its local listening port (1-65535).
+// PeerTransports returns the supported direct transports.
+func PeerTransports() [4]TransportProto {
+	return [...]TransportProto{ProtoUDP, ProtoHY2, ProtoTCP, ProtoAnyTLS}
+}
+
+// Valid reports whether p is a supported peer transport.
+func (p TransportProto) Valid() bool {
+	return p == ProtoUDP || p == ProtoTCP || p == ProtoHY2 || p == ProtoAnyTLS
+}
+
+// UsesUDP reports whether p needs UDP sockets between peers.
+func (p TransportProto) UsesUDP() bool {
+	return p == ProtoUDP || p == ProtoHY2
+}
+
+// TransportPorts maps an enabled peer transport to its local listening port (1-65535).
 type TransportPorts map[TransportProto]uint16
 
 // Endpoint describes a reachable network address and transport protocol for a peer.
@@ -68,16 +83,9 @@ var (
 	thisNetIPv4Prefix   = netip.MustParsePrefix("0.0.0.0/8")
 )
 
-// IsOverlayAddr reports whether ip belongs to AckTier's virtual CGNAT or ULA address space.
+// IsOverlayAddr reports whether ip belongs to the legacy overlay pools.
 func IsOverlayAddr(ip netip.Addr) bool {
-	if !ip.IsValid() {
-		return false
-	}
-	ip = ip.Unmap()
-	if ip.Is4() {
-		return OverlayIPv4Prefix.Contains(ip)
-	}
-	return OverlayIPv6Prefix.Contains(ip)
+	return (Overlay{}).Contains(ip)
 }
 
 // IsSpecialNonRoutableAddr reports whether ip is loopback, unspecified, link-local, multicast, or broadcast.
@@ -101,6 +109,12 @@ func IsSpecialNonRoutableAddr(ip netip.Addr) bool {
 // OverlapsOverlayOrSpecial reports whether a non-default CIDR (pfx.Bits() > 0) overlaps overlay,
 // loopback, link-local, unspecified, or multicast space and therefore must not be approved as a subnet route.
 func OverlapsOverlayOrSpecial(pfx netip.Prefix) bool {
+	return (Overlay{}).OverlapsOrSpecial(pfx)
+}
+
+// OverlapsOrSpecial rejects non-default subnet routes that overlap this
+// network's pools or addresses inappropriate for subnet routing.
+func (o Overlay) OverlapsOrSpecial(pfx netip.Prefix) bool {
 	if !pfx.IsValid() {
 		return true
 	}
@@ -111,14 +125,15 @@ func OverlapsOverlayOrSpecial(pfx netip.Prefix) bool {
 	if pfx.Bits() == 0 {
 		return false
 	}
+	v4, v6 := o.Pools()
 	if pfx.Addr().Is4() {
-		return pfx.Overlaps(OverlayIPv4Prefix) ||
+		return pfx.Overlaps(v4) ||
 			pfx.Overlaps(loopbackIPv4Prefix) ||
 			pfx.Overlaps(linkLocalIPv4Prefix) ||
 			pfx.Overlaps(multicastIPv4Prefix) ||
 			pfx.Overlaps(thisNetIPv4Prefix)
 	}
-	return pfx.Overlaps(OverlayIPv6Prefix) ||
+	return pfx.Overlaps(v6) ||
 		pfx.Overlaps(loopbackIPv6Prefix) ||
 		pfx.Overlaps(linkLocalIPv6Prefix) ||
 		pfx.Overlaps(multicastIPv6Prefix)
@@ -209,6 +224,7 @@ type NetMap struct {
 	Relays       []RelayNode  `json:"relays"`
 	PacketFilter []FilterRule `json:"packetFilter,omitempty"`
 	DNS          DNSConfig    `json:"dns"`
+	Overlay      Overlay      `json:"overlay,omitzero"`
 	UpdatedAt    time.Time    `json:"updatedAt"`
 
 	// In owner-locked networks, only the signed authorization supplies

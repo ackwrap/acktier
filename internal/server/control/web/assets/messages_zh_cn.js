@@ -565,7 +565,7 @@ export const chineseMessages = Object.freeze({
   "Transports and reports": "传输与上报",
   "Trust file validated": "格式校验通过 · 公开信任根预览",
   "Type and uses": "类型与使用次数",
-  "UDP, TCP, QUIC, and WSS listeners show how the encrypted tunnel can be reached. Access to a service such as TCP 8443 requires a separate signed ACL rule.": "说明：传输监听端口（UDP/TCP/QUIC/WSS）仅代表底层加密隧道可达性；业务流量访问权限（如 TCP 8443）仅由已签 ACL 策略决定，绝不从传输端口自动放行。",
+  "UDP, TCP, HY2, and AnyTLS listeners show how the encrypted tunnel can be reached. Access to a service such as TCP 8443 requires a separate signed ACL rule.": "说明：传输监听端口（UDP/TCP/HY2/AnyTLS）仅代表底层加密隧道可达性；业务流量访问权限（如 TCP 8443）仅由已签 ACL 策略决定，绝不从传输端口自动放行。",
   "Unapproved subnets advertised by {0}": "节点 {0} 新申报的未批准网段",
   "Unchanged ({0} rule(s))": "无变化（{0} 条）",
   "Unique DNS name": "唯一 DNS 名称",

@@ -143,7 +143,7 @@ func (ld *LANDiscovery) readLoop(conn net.PacketConn) {
 			continue
 		}
 		var eps []types.Endpoint
-		for _, proto := range []types.TransportProto{types.ProtoUDP, types.ProtoQUIC, types.ProtoTCP, types.ProtoWSS} {
+		for _, proto := range types.PeerTransports() {
 			portStr := b.Ports[proto]
 			port, pErr := strconv.Atoi(portStr)
 			if pErr == nil && port > 0 && port <= 65535 {

@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/ackwrap/acktier/internal/secfile"
@@ -16,10 +17,20 @@ import (
 const darwinDNSJournal = "/var/db/acktier/exit-dns.json"
 
 type SystemDNS struct {
-	previous map[string][]string
+	resolverTarget
+	previous map[string]darwinDNSBackup
 	lock     *os.File
 	journal  string
 	command  func(...string) (string, error)
+}
+
+type darwinDNSBackup struct {
+	Before    []string `json:"before"`
+	Overrides []string `json:"overrides"`
+}
+
+func (b darwinDNSBackup) owns(servers []string) bool {
+	return len(servers) == 1 && slices.Contains(b.Overrides, servers[0])
 }
 
 func (d *SystemDNS) Enable(_ string) error {
@@ -38,6 +49,7 @@ func (d *SystemDNS) Refresh() error {
 		return err
 	}
 	var errs error
+	want := d.resolverAddr().String()
 	for service, enabled := range services {
 		if !enabled {
 			continue
@@ -47,11 +59,18 @@ func (d *SystemDNS) Refresh() error {
 			errs = errors.Join(errs, err)
 			continue
 		}
-		if isDarwinMagicDNS(current) {
+		if len(current) == 1 && current[0] == want {
 			continue
 		}
 		before, hadBackup := d.previous[service]
-		d.previous[service] = current
+		backup := darwinDNSBackup{Before: current, Overrides: []string{want}}
+		if before.owns(current) {
+			// A crash during an address change may leave either address
+			// installed. Preserve the original physical DNS in both cases.
+			backup.Before = before.Before
+			backup.Overrides = append(backup.Overrides, current[0])
+		}
+		d.previous[service] = backup
 		// Save before writing to SystemConfiguration, including for a
 		// network service that appears after the exit was enabled.
 		if err := d.saveJournal(); err != nil {
@@ -62,7 +81,7 @@ func (d *SystemDNS) Refresh() error {
 			}
 			return errors.Join(errs, err)
 		}
-		errs = errors.Join(errs, d.setServiceDNS(service, []string{MagicDNSIPv4.String()}))
+		errs = errors.Join(errs, d.setServiceDNS(service, []string{want}))
 	}
 	return errs
 }
@@ -101,8 +120,8 @@ func (d *SystemDNS) Disable() (err error) {
 			continue
 		}
 		current, err := d.serviceDNS(service)
-		if err == nil && isDarwinMagicDNS(current) {
-			err = d.setServiceDNS(service, before)
+		if err == nil && before.owns(current) {
+			err = d.setServiceDNS(service, before.Before)
 		}
 		if err != nil {
 			errs = errors.Join(errs, err)
@@ -140,8 +159,8 @@ func (d *SystemDNS) openJournal() error {
 	return nil
 }
 
-func readDarwinDNSJournal(path string) (map[string][]string, error) {
-	previous := make(map[string][]string)
+func readDarwinDNSJournal(path string) (map[string]darwinDNSBackup, error) {
+	previous := make(map[string]darwinDNSBackup)
 	if err := secfile.CheckPrivateFile(path); err != nil {
 		if os.IsNotExist(err) {
 			return previous, nil
@@ -152,15 +171,29 @@ func readDarwinDNSJournal(path string) (map[string][]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(data, &previous); err != nil || previous == nil {
+	var entries map[string]json.RawMessage
+	if err := json.Unmarshal(data, &entries); err != nil || entries == nil {
 		return nil, errors.Join(fmt.Errorf("invalid macOS exit DNS backup %s", path), err)
 	}
-	for service, servers := range previous {
-		for _, server := range servers {
+	for service, raw := range entries {
+		var backup darwinDNSBackup
+		if len(raw) > 0 && raw[0] == '{' {
+			err := json.Unmarshal(raw, &backup)
+			if err != nil || len(backup.Overrides) == 0 {
+				return nil, errors.Join(fmt.Errorf("invalid DNS backup for %q in %s", service, path), err)
+			}
+		} else {
+			if err := json.Unmarshal(raw, &backup.Before); err != nil {
+				return nil, fmt.Errorf("invalid old DNS backup for %q in %s: %w", service, path, err)
+			}
+			backup.Overrides = []string{MagicDNSIPv4.String()}
+		}
+		for _, server := range append(slices.Clone(backup.Before), backup.Overrides...) {
 			if _, err := netip.ParseAddr(server); err != nil {
 				return nil, fmt.Errorf("invalid original DNS server for %q in %s: %w", service, path, err)
 			}
 		}
+		previous[service] = backup
 	}
 	return previous, nil
 }
@@ -238,8 +271,4 @@ func (d *SystemDNS) serviceDNS(service string) ([]string, error) {
 		addresses = append(addresses, field)
 	}
 	return addresses, nil
-}
-
-func isDarwinMagicDNS(servers []string) bool {
-	return len(servers) == 1 && servers[0] == MagicDNSIPv4.String()
 }

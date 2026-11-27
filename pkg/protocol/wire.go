@@ -474,7 +474,7 @@ func DecodeAndVerifyMeshForward(pkt []byte, local types.PublicKey, verify func(t
 	return frame, nil
 }
 
-// WriteFrame writes a length-prefixed wire packet to a stream (TCP / WebSocket / Relay).
+// WriteFrame writes a length-prefixed wire packet to a byte stream.
 func WriteFrame(w io.Writer, payload []byte) error {
 	if len(payload) > MaxFrameSize {
 		return ErrFrameTooLarge

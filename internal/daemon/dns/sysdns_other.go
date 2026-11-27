@@ -4,7 +4,7 @@ package dns
 
 import "errors"
 
-type SystemDNS struct{}
+type SystemDNS struct{ resolverTarget }
 
 func (*SystemDNS) Enable(string) error { return errors.New("system DNS configuration is unsupported") }
 func (*SystemDNS) Disable() error      { return nil }

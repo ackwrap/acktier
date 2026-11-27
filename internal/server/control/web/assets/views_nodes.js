@@ -90,7 +90,7 @@ function openInventoryModal(nodeKey, currentInv, onSaved) {
       note: currentInv.note || '',
     }
     : {
-      transports: [{ proto: 'udp', port: 51820 }, { proto: 'quic', port: 51821 }],
+      transports: [{ proto: 'udp', port: 51820 }, { proto: 'hy2', port: 51821 }],
       endpoints: [{ proto: 'udp', addr: '203.0.113.15:51820' }],
       routes: ['192.168.10.0/24'],
       note: translateMessage("Datacenter inventory verification"),
@@ -390,7 +390,7 @@ async function renderNodeDetailCard(nodeKey, navTo, onRefresh) {
     ...mismatchAlerts,
     el('div', { class: 'three-col' }, signedCol, reportedCol, invCol),
     el('p', { class: 'field-hint' },
-      translateMessage("UDP, TCP, QUIC, and WSS listeners show how the encrypted tunnel can be reached. Access to a service such as TCP 8443 requires a separate signed ACL rule.")),
+      translateMessage("UDP, TCP, HY2, and AnyTLS listeners show how the encrypted tunnel can be reached. Access to a service such as TCP 8443 requires a separate signed ACL rule.")),
   );
 }
 

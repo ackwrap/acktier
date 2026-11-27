@@ -29,6 +29,7 @@ type RoutePlan struct {
 	Exit     bool
 	AllowLAN bool
 	Physical []underlay.Route
+	Overlay  types.Overlay
 }
 
 type routeTarget struct {
@@ -92,7 +93,7 @@ func captureRoutes(plan RoutePlan) routeSet {
 	}
 	for _, physical := range plan.Physical {
 		p := physical.Prefix
-		if p.Bits() <= 0 || types.IsSpecialNonRoutableAddr(p.Addr()) || types.IsOverlayAddr(p.Addr()) || lan[p] {
+		if p.Bits() <= 0 || types.IsSpecialNonRoutableAddr(p.Addr()) || plan.Overlay.Contains(p.Addr()) || lan[p] {
 			continue
 		}
 		if p.IsSingleIP() {

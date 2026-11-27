@@ -195,7 +195,7 @@ func buildAllowedIPs(n types.PeerNode) []netip.Prefix {
 	return out
 }
 
-func sanitizeEndpoints(in []types.Endpoint) []types.Endpoint {
+func sanitizeEndpoints(in []types.Endpoint, overlay types.Overlay) []types.Endpoint {
 	if len(in) == 0 {
 		return nil
 	}
@@ -204,9 +204,7 @@ func sanitizeEndpoints(in []types.Endpoint) []types.Endpoint {
 	}
 	out := make([]types.Endpoint, 0, len(in))
 	for _, ep := range in {
-		switch ep.Proto {
-		case types.ProtoUDP, types.ProtoTCP, types.ProtoQUIC, types.ProtoWSS:
-		default:
+		if !ep.Proto.Valid() {
 			continue
 		}
 		host, portStr, err := net.SplitHostPort(strings.TrimSpace(ep.Addr))
@@ -222,7 +220,7 @@ func sanitizeEndpoints(in []types.Endpoint) []types.Endpoint {
 			continue // Only literal IP endpoints allowed (no DNS SSRF/amplification)
 		}
 		ip = ip.Unmap()
-		if ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || types.IsOverlayAddr(ip) {
+		if ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || overlay.Contains(ip) {
 			continue
 		}
 		out = append(out, types.Endpoint{
@@ -367,7 +365,7 @@ func (s *Server) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 		req.AdvertisedRoutes = req.AdvertisedRoutes[:maxRoutesPerNode]
 	}
 	req.TransportPorts = sanitizeTransportPorts(req.TransportPorts)
-	req.Endpoints = sanitizeEndpoints(req.Endpoints)
+	req.Endpoints = sanitizeEndpoints(req.Endpoints, s.store.Overlay())
 	req.Hostname = sanitizeHostnameMeta(req.Hostname)
 	req.OS = sanitizeHostnameMeta(req.OS)
 	req.AuthKey = strings.TrimSpace(req.AuthKey)
@@ -424,7 +422,7 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cleanPorts := sanitizeTransportPorts(req.TransportPorts)
-	cleanEps := sanitizeEndpoints(req.Endpoints)
+	cleanEps := sanitizeEndpoints(req.Endpoints, s.store.Overlay())
 	links := req.Links
 	if len(links) > maxLinksPerNode {
 		links = links[:maxLinksPerNode]

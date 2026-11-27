@@ -11,7 +11,7 @@ See the [architecture and roadmap](docs/PROJECT_PLAN.md), [capability matrix and
 - `pkg/acknet` embeds an unprivileged, userspace virtual network in an application. It provides `Listen`, `Dial`, `ListenPacket`, `HTTPClient`, and `ListenSOCKS5`.
 - `pkg/client` embeds full nodes and provides SDKs for the local daemon (`DaemonClient`) and center administration (`AdminClient`). See the [Go SDK guide](docs/SDK_GUIDE.md).
 - `cmd/acktier-server` provides the center, including Web setup and administration, join requests, distribution of signed authorizations and connection hints, STUN, and relaying.
-- `cmd/acktierd` runs the node daemon. It supports system TUN devices, X25519 and AES-256-GCM end-to-end encryption, UDP/TCP/QUIC/WSS, multi-hop peer relays, MagicDNS, subnet routing, and exit nodes.
+- `cmd/acktierd` runs the node daemon. It supports system TUN devices, X25519 and AES-256-GCM end-to-end encryption, UDP/TCP/HY2/AnyTLS, multi-hop peer relays, MagicDNS, subnet routing, and exit nodes.
 - `cmd/acktier` provides node control and diagnostics as well as the `owner` commands for local signing and publication.
 
 ## Install prebuilt packages
@@ -71,7 +71,7 @@ After binding the owner, create an enrollment key in the console. This example r
 ```bash
 # 4. Start a node in a separate terminal. Give each instance its own -state and -api.
 ./bin/acktierd -owner-trust ./data/owner/trust.json -state ./data/node1.json -tun memory -upnp=false -lan-discovery=false \
-  -udp 127.0.0.1:0 -tcp= -quic= -wss=
+  -udp 127.0.0.1:0 -tcp= -hy2= -anytls=
 
 # 5. Submit a join request and wait for the owner to approve it.
 ./bin/acktier up --server http://127.0.0.1:8080 --auth-key "<PRE_AUTH_KEY>"

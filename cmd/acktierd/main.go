@@ -39,8 +39,8 @@ func main() {
 		allowRemoteAPI    = flag.Bool("insecure-remote-api", false, "Allow binding LocalAPI on non-loopback address (UNSAFE)")
 		udpAddr           = flag.String("udp", "0.0.0.0:0", "UDP direct data-plane bind address (empty to disable)")
 		tcpAddr           = flag.String("tcp", "0.0.0.0:0", "TCP direct data-plane bind address (empty to disable)")
-		quicAddr          = flag.String("quic", "0.0.0.0:0", "QUIC v1 direct data-plane bind address (empty to disable)")
-		wssAddr           = flag.String("wss", "0.0.0.0:0", "WebSocket over TLS (WSS) bind address (empty to disable)")
+		hy2Addr           = flag.String("hy2", "0.0.0.0:0", "Hysteria 2 direct UDP listener (empty to disable)")
+		anyTLSAddr        = flag.String("anytls", "0.0.0.0:0", "AnyTLS direct TCP listener (empty to disable)")
 		enableUPnP        = flag.Bool("upnp", true, "Enable UPnP IGD & NAT-PMP automatic port mapping")
 		enableLANDis      = flag.Bool("lan-discovery", true, "Enable L2 LAN peer discovery beacons")
 		tunMode           = flag.String("tun", "auto", "TUN device mode: auto | os | memory")
@@ -77,8 +77,8 @@ func main() {
 	cfg.KernelForwarding = *exitForwarding == "kernel"
 	cfg.UDPListenAddr = *udpAddr
 	cfg.TCPListenAddr = *tcpAddr
-	cfg.QUICListenAddr = *quicAddr
-	cfg.WSSListenAddr = *wssAddr
+	cfg.HY2ListenAddr = *hy2Addr
+	cfg.AnyTLSListenAddr = *anyTLSAddr
 	cfg.EnableUPnP = *enableUPnP
 	cfg.EnableLANDiscovery = *enableLANDis
 	cfg.TLSCAFile = *tlsCAFile

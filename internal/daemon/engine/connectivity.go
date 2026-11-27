@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net"
 	"net/netip"
-	"strconv"
 	"time"
 
 	"github.com/ackwrap/acktier/internal/daemon/nat"
@@ -31,8 +30,8 @@ func cryptoRandUint64() uint64 {
 	return v
 }
 
-// NotifyNetworkChange immediately refreshes STUN/port-mappings, pushes a new Heartbeat to Control,
-// and actively sends roaming probes to all online peers when the host switches Wi-Fi / cellular networks.
+// NotifyNetworkChange clears stale connection hints, starts STUN and roaming
+// probes, and requests a heartbeat when the host changes networks.
 func (e *Engine) NotifyNetworkChange() {
 	if e.underlay != nil {
 		e.refreshSystemNetwork(nil, true, false)
@@ -54,6 +53,7 @@ func (e *Engine) restartEndpointDiscovery() {
 	e.mu.RUnlock()
 
 	e.natDetector.ResetObservations()
+	e.portMapper.Reset()
 	e.selector.OnLocalNetworkChange()
 	e.sendSTUNProbes()
 	e.relayCli.SendServerPing()
@@ -158,7 +158,7 @@ func (e *Engine) onAuthenticatedInboundDirectRx(pr *peerRuntime, peerKey types.P
 	pr.mu.Unlock()
 	if canChallenge {
 		// Send first bound challenge probe synchronously for instant 1-RTT verification, then calibrate!
-		if !(srcEp.Proto == types.ProtoUDP && e.disableUDP) && e.hub.HasProto(srcEp.Proto) {
+		if !(srcEp.Proto.UsesUDP() && e.disableUDP) && e.hub.HasProto(srcEp.Proto) {
 			probeID := cryptoRandUint64()
 			e.selector.RecordProbeSent(peerKey, srcEp, probeID)
 			if probe, err := e.buildAuthProbe(protocol.PacketPing, peerKey, probeID, time.Now().UnixNano(), ""); err == nil {
@@ -207,7 +207,7 @@ func (e *Engine) probePeerCandidates(peerKey types.PublicKey, cands []types.Endp
 		return
 	}
 	for _, ep := range e.safePeerCandidates(cands) {
-		if ep.Proto == types.ProtoUDP && e.disableUDP {
+		if ep.Proto.UsesUDP() && e.disableUDP {
 			continue
 		}
 		if !e.hub.HasProto(ep.Proto) {
@@ -233,7 +233,7 @@ func (e *Engine) sendControlOrProbeToPeer(pr *peerRuntime, pkt []byte) {
 
 	cands := e.selector.AllCandidates(peerKey)
 	for _, ep := range cands {
-		if ep.Proto == types.ProtoUDP && e.disableUDP {
+		if ep.Proto.UsesUDP() && e.disableUDP {
 			continue
 		}
 		if !e.hub.HasProto(ep.Proto) {
@@ -272,7 +272,7 @@ func (e *Engine) sendPeerPacket(ctx context.Context, raw types.Endpoint, pkt []b
 		return errors.New("data plane is not authorized")
 	}
 	ep, ok := e.selector.SanitizeEndpoint(raw)
-	if !ok || (e.disableUDP && ep.Proto == types.ProtoUDP) {
+	if !ok || (e.disableUDP && ep.Proto.UsesUDP()) {
 		return errors.New("invalid or disabled peer endpoint")
 	}
 	return e.hub.Send(ctx, ep, pkt)
@@ -294,7 +294,7 @@ func (e *Engine) collectLocalEndpoints() []types.Endpoint {
 	}
 	filtered := make([]types.Endpoint, 0, len(all))
 	for _, ep := range all {
-		if ep.Proto != types.ProtoUDP {
+		if !ep.Proto.UsesUDP() {
 			filtered = append(filtered, ep)
 		}
 	}
@@ -305,7 +305,7 @@ func (e *Engine) collectLocalTransportPorts() types.TransportPorts {
 	ports := e.hub.LocalPortNums()
 	if e.disableUDP && ports != nil {
 		delete(ports, types.ProtoUDP)
-		delete(ports, types.ProtoQUIC)
+		delete(ports, types.ProtoHY2)
 		if len(ports) == 0 {
 			return nil
 		}
@@ -382,21 +382,22 @@ func (e *Engine) refreshPortMappings(ctx context.Context) {
 		// Router discovery libraries create unmanaged multicast sockets.
 		return
 	}
-	ports := e.hub.LocalPorts()
-	uPort, _ := strconv.Atoi(ports[types.ProtoUDP])
-	tPort, _ := strconv.Atoi(ports[types.ProtoTCP])
-	var lanIP net.IP
 	for _, ip := range localInterfaceIPs() {
-		if ip.Is4() && ip.IsPrivate() {
-			a4 := ip.As4()
-			lanIP = net.IPv4(a4[0], a4[1], a4[2], a4[3])
-			break
+		if !ip.Is4() || !ip.IsPrivate() || e.isOverlayAddr(ip) {
+			continue
 		}
-	}
-	if lanIP != nil {
+		ports := e.hub.LocalPortsOn(ip)
+		if e.disableUDP {
+			delete(ports, types.ProtoUDP)
+			delete(ports, types.ProtoHY2)
+		}
+		if len(ports) == 0 {
+			continue
+		}
 		mapCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		e.portMapper.Refresh(mapCtx, lanIP, uint16(uPort), uint16(tPort))
+		e.portMapper.Refresh(mapCtx, net.IP(ip.AsSlice()), ports)
 		cancel()
+		return
 	}
 }
 

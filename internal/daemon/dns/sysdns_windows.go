@@ -21,10 +21,12 @@ type windowsDNSAdapter interface {
 }
 
 type SystemDNS struct {
+	resolverTarget
 	rule    string
 	iface   string
 	lock    windows.Handle
 	checked bool
+	applied netip.Addr
 
 	adapter windowsDNSAdapter
 	prevV4  []netip.Addr
@@ -38,8 +40,11 @@ type SystemDNS struct {
 	flushCache    func()
 }
 
+const nrptComment = "AckTier managed exit resolver"
+
 const nrptRuleMatch = `$_.DisplayName -eq 'AckTier Exit DNS' -and @($_.Namespace).Count -eq 1 -and
-    $_.Namespace -contains '.' -and [string]$_.NameServers -eq '100.100.100.100'`
+    $_.Namespace -contains '.' -and ($_.Comment -eq '` + nrptComment + `' -or
+    [string]$_.NameServers -eq '100.100.100.100')`
 
 var (
 	errNRPTInUse           = errors.New("another AckTier process owns the system DNS policy")
@@ -90,6 +95,7 @@ func (d *SystemDNS) Enable(iface string) error {
 		return errors.Join(err, d.restoreAdapter(), d.unlockFn()(lock))
 	}
 	d.rule, d.lock = name, lock
+	d.applied = d.resolverAddr()
 	d.flushFn()()
 	return nil
 }
@@ -98,8 +104,22 @@ func (d *SystemDNS) Refresh() error {
 	if d.rule == "" {
 		return nil
 	}
+	changed := d.applied != d.resolverAddr()
+	if changed {
+		name, err := d.enableNRPTFn()()
+		if err != nil {
+			return err
+		}
+		if name == "" {
+			return errors.New("updating exit DNS returned no NRPT rule name")
+		}
+		d.rule, d.applied = name, d.resolverAddr()
+	}
 	if d.adapter == nil {
 		if d.iface == "" {
+			if changed {
+				d.flushFn()()
+			}
 			return nil
 		}
 		if err := d.configureAdapter(d.iface); err != nil {
@@ -112,8 +132,11 @@ func (d *SystemDNS) Refresh() error {
 	if err != nil {
 		return err
 	}
-	wantV4 := []netip.Addr{MagicDNSIPv4}
+	wantV4 := []netip.Addr{d.resolverAddr()}
 	if slices.Equal(v4, wantV4) && len(v6) == 0 {
+		if changed {
+			d.flushFn()()
+		}
 		return nil
 	}
 	if err := d.adapter.setDNS(wantV4, nil); err != nil {
@@ -124,11 +147,18 @@ func (d *SystemDNS) Refresh() error {
 }
 
 const addExitNRPT = `$ErrorActionPreference = 'Stop'
+ $server = $env:ACKTIER_EXIT_RESOLVER
  $rules = @(Get-DnsClientNrptRule | Where-Object { $_.Namespace -contains '.' })
  $owned = @($rules | Where-Object { ` + nrptRuleMatch + ` })
  if ($rules.Count -ne $owned.Count -or $owned.Count -gt 1) { throw 'An existing NRPT rule already manages the default DNS namespace' }
- if ($owned.Count -eq 1) { $owned[0].Name; return }
- (Add-DnsClientNrptRule -Namespace '.' -NameServers '100.100.100.100' -DisplayName 'AckTier Exit DNS' -PassThru).Name`
+ if ($owned.Count -eq 1) {
+   if ([string]$owned[0].NameServers -ne $server) {
+     Set-DnsClientNrptRule -Name $owned[0].Name -NameServers $server -Comment '` + nrptComment + `'
+   }
+   $owned[0].Name
+   return
+ }
+ (Add-DnsClientNrptRule -Namespace '.' -NameServers $server -DisplayName 'AckTier Exit DNS' -Comment '` + nrptComment + `' -PassThru).Name`
 
 const removeExitNRPT = `$ErrorActionPreference = 'Stop'
 $id = $env:ACKTIER_NRPT_RULE
@@ -161,6 +191,7 @@ func (d *SystemDNS) Disable() error {
 	var closeErr error
 	if lock != 0 {
 		d.rule, d.lock = "", 0
+		d.applied = netip.Addr{}
 		closeErr = d.unlockFn()(lock)
 	}
 	if needNRPT || (hadAdapter && adapterErr == nil) {
@@ -194,7 +225,7 @@ func (d *SystemDNS) configureAdapter(iface string) error {
 	// IPv4 and IPv6 are written separately, so either may already have
 	// changed when setDNS fails.
 	d.adapter, d.prevV4, d.prevV6 = adapter, v4, v6
-	if err := adapter.setDNS([]netip.Addr{MagicDNSIPv4}, nil); err != nil {
+	if err := adapter.setDNS([]netip.Addr{d.resolverAddr()}, nil); err != nil {
 		return fmt.Errorf("configure adapter %q exit DNS: %w", iface, err)
 	}
 	return nil
@@ -275,8 +306,16 @@ func (a winipcfgAdapter) setDNS(v4, v6 []netip.Addr) error {
 	)
 }
 
-func defaultEnableNRPT() (string, error) {
-	return dnsCommand("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", addExitNRPT)
+func (d *SystemDNS) defaultEnableNRPT() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", addExitNRPT)
+	cmd.Env = append(cmd.Environ(), "ACKTIER_EXIT_RESOLVER="+d.resolverAddr().String())
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("configure AckTier DNS policy: %w: %s", err, out)
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 func defaultDisableNRPT(rule string) error {
@@ -307,7 +346,7 @@ func (d *SystemDNS) enableNRPTFn() func() (string, error) {
 	if d.enableNRPT != nil {
 		return d.enableNRPT
 	}
-	return defaultEnableNRPT
+	return d.defaultEnableNRPT
 }
 
 func (d *SystemDNS) disableNRPTFn() func(string) error {

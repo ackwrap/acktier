@@ -195,7 +195,7 @@ func snapshotDiff(active *owner.Verified, next owner.Snapshot) policyDiff {
 	d.Added, d.Removed, d.Changed = diffMembers(cur.Members, next.Members)
 	d.RulesBefore = len(cur.PacketFilter)
 	d.RulesSame = sameJSON(cur.PacketFilter, next.PacketFilter)
-	d.DNSChanged = !sameJSON(cur.DNS, next.DNS)
+	d.DNSChanged = cur.Overlay != next.Overlay || !sameJSON(cur.DNS, next.DNS)
 	d.STUNChanged = cur.STUNAddr != next.STUNAddr || cur.STUNAltAddr != next.STUNAltAddr
 	return d
 }
@@ -206,8 +206,8 @@ func friendlyPolicyError(err error) string {
 	}
 	msg := err.Error()
 	lower := strings.ToLower(msg)
-	if strings.Contains(lower, `proto "quic"`) || strings.Contains(lower, `proto "wss"`) {
-		return msg + "（QUIC/WSS 是传输方式，不是 ACL 协议；业务端口请使用 tcp 或 udp）"
+	if strings.Contains(lower, `proto "hy2"`) || strings.Contains(lower, `proto "anytls"`) {
+		return msg + "（HY2/AnyTLS 是传输方式，不是 ACL 协议；业务端口请使用 tcp 或 udp）"
 	}
 	return msg
 }
@@ -238,6 +238,10 @@ func analyzePolicy(p owner.Policy, baseVersion uint64, active *owner.Verified, r
 		a.BaseStale = baseVersion != active.Checkpoint.Version
 		if a.BaseStale {
 			warnf("草稿基于 v%d，当前生效的是 v%d。导出前请确认没有覆盖他人的变更。", baseVersion, active.Checkpoint.Version)
+		}
+		if p.Overlay != active.Snapshot.Overlay {
+			v4, v6 := p.Overlay.Pools()
+			warnf("地址池将切换到 %s 和 %s，请核对节点地址和引用 IP 的 ACL。", v4, v6)
 		}
 	}
 
@@ -398,6 +402,12 @@ func nextMember(p owner.Policy, active *owner.Verified, rec *types.PeerNode, req
 	} else if usedNames[m.Name] {
 		return owner.Member{}, fmt.Errorf("名称 %s 已被占用", m.Name)
 	}
+	if p.Overlay != (types.Overlay{}) {
+		if err := assignMemberAddrs(p.Overlay, &m, usedIPs); err != nil {
+			return owner.Member{}, err
+		}
+		return m, nil
+	}
 	if !m.IPv4.IsValid() {
 		if rec != nil && types.OverlayIPv4Prefix.Contains(rec.IPv4) && !usedIPs[rec.IPv4] {
 			m.IPv4 = rec.IPv4
@@ -417,4 +427,34 @@ func nextMember(p owner.Policy, active *owner.Verified, rec *types.PeerNode, req
 		m.IPv6 = rec.IPv6
 	}
 	return m, nil
+}
+
+func assignMemberAddrs(overlay types.Overlay, m *owner.Member, used map[netip.Addr]bool) error {
+	if err := overlay.Validate(); err != nil {
+		return err
+	}
+	if m.IPv4.IsValid() && (!overlay.IsMemberAddr(m.IPv4) || used[m.IPv4]) {
+		return fmt.Errorf("IPv4 地址 %s 不可分配或已被占用", m.IPv4)
+	}
+	if m.IPv6.IsValid() && (!overlay.IsMemberAddr(m.IPv6) || used[m.IPv6]) {
+		return fmt.Errorf("IPv6 地址 %s 不可分配或已被占用", m.IPv6)
+	}
+	if !m.IPv4.IsValid() {
+		for ip := overlay.IPv4Pool.Addr().Next(); overlay.IPv4Pool.Contains(ip); ip = ip.Next() {
+			if overlay.IsMemberAddr(ip) && !used[ip] && (m.IPv6.IsValid() || !used[overlay.PairedIPv6(ip)]) {
+				m.IPv4 = ip
+				break
+			}
+		}
+		if !m.IPv4.IsValid() {
+			return errors.New("虚拟 IPv4 地址池已用尽")
+		}
+	}
+	if !m.IPv6.IsValid() {
+		m.IPv6 = overlay.PairedIPv6(m.IPv4)
+		if used[m.IPv6] {
+			return fmt.Errorf("配对 IPv6 地址 %s 已被占用，请手动指定", m.IPv6)
+		}
+	}
+	return nil
 }

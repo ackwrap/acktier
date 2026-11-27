@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,7 +14,7 @@ import (
 func TestLocalOwnerSigningWorkflow(t *testing.T) {
 	tmp := t.TempDir()
 	dir := filepath.Join(tmp, "owner")
-	if err := initOwner(dir); err != nil {
+	if err := initOwner(dir, types.DefaultPrivateIPv4Pool); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, trustFile)
@@ -21,7 +22,13 @@ func TestLocalOwnerSigningWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := initOwner(dir); err == nil {
+	dns4, dns6 := initial.Overlay.DNSAddrs()
+	if initial.Overlay.IPv4Pool != types.DefaultPrivateIPv4Pool || initial.Overlay.IPv6Pool.Bits() != 64 ||
+		initial.Overlay.IPv6Pool.Addr().As16()[7] != 0x77 || dns4 != netip.MustParseAddr("10.77.77.53") ||
+		!initial.Overlay.IPv6Pool.Contains(dns6) || dns6.As16()[15] != 0x53 {
+		t.Fatalf("unexpected new network pools: %+v", initial.Overlay)
+	}
+	if err := initOwner(dir, types.DefaultPrivateIPv4Pool); err == nil {
 		t.Fatal("initialization could overwrite the selected owner")
 	}
 	policy := filepath.Join(tmp, "policy.json")
@@ -33,7 +40,7 @@ func TestLocalOwnerSigningWorkflow(t *testing.T) {
 			t.Fatalf("signing version: got %d, want %d (%v)", got, want, err)
 		}
 		current, err := owner.LoadTrust(path)
-		if err != nil || current.PublicKey != initial.PublicKey || current.MinimumVersion != want {
+		if err != nil || current.PublicKey != initial.PublicKey || current.MinimumVersion != want || current.Overlay != initial.Overlay {
 			t.Fatalf("trust export does not match the release: %+v (%v)", current, err)
 		}
 		var signed types.OwnerAuthorization
@@ -41,7 +48,7 @@ func TestLocalOwnerSigningWorkflow(t *testing.T) {
 			t.Fatal(err)
 		}
 		v, err := owner.Verify(initial, signed)
-		if err != nil || v.Snapshot.Version != want || len(v.Snapshot.PacketFilter) != 1 ||
+		if err != nil || v.Snapshot.Version != want || v.Snapshot.Overlay != initial.Overlay || len(v.Snapshot.PacketFilter) != 1 ||
 			v.Snapshot.PacketFilter[0].Action != types.FilterDrop {
 			t.Fatalf("empty policy did not issue a deny-by-default authorization: %+v (%v)", v, err)
 		}

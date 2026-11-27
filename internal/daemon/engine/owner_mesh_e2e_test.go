@@ -168,7 +168,7 @@ func TestOwnerLockedEnrollmentAndRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := reopened.RecordOwnerAuthorization(v.Checkpoint); !errors.Is(err, owner.ErrRollback) {
+	if err := reopened.RecordOwnerAuthorization(v.Checkpoint, v.Snapshot.Overlay); !errors.Is(err, owner.ErrRollback) {
 		t.Fatalf("persisted node accepted old authorization after restart: %v", err)
 	}
 }

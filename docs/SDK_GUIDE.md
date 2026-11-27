@@ -9,7 +9,7 @@ AckTier provides two public Go packages for integrating encrypted overlay networ
 
 ## 1. Embed userspace networking with `pkg/acknet`
 
-An AckTier application gets an overlay IP such as `100.64.x.y`, end-to-end encryption, UDP/TCP/QUIC/WSS transport, multi-hop relaying, and MagicDNS. This package keeps networking in userspace and can run without Wintun, elevated privileges, or host route changes.
+An AckTier application gets an overlay IP such as `10.77.77.2`, end-to-end encryption, UDP/TCP/HY2/AnyTLS transport, multi-hop relaying, and MagicDNS. This package keeps networking in userspace and can run without Wintun, elevated privileges, or host route changes.
 
 To join an existing center, obtain an authentic `trust.json` and submit a join request. Keep persistent node state. `AuthKey` permits a request and the owner signs the approval. See the [owner guide](OWNER_CONTROL.md).
 

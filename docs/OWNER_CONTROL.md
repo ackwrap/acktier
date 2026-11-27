@@ -34,6 +34,8 @@ acktier owner init --dir ./data/owner
 - `signer.json` holds the private seed and latest signed version. **Keep it on the owner computer.** Back it up to encrypted offline media and protect the signing directory from unauthorized writes.
 - The owner's signing key and a node's `NodeKey` have separate roles. If the owner computer also joins the data plane, include its own `NodeKey` in the signed member list.
 
+New networks use `10.77.77.0/24` and subnet `:77:` in a randomly generated IPv6 ULA prefix. The chosen pools are saved at initialization. To use another private IPv4 `/24`, pass `--ipv4-pool <prefix>` to `acktier owner init`. Choose a pool that does not overlap a participating LAN or VPN. The console assigns paired addresses such as `.1` and `::1`, and reserves `.53` and `::53` for MagicDNS.
+
 In setup, select `trust.json`, verify its provenance and fingerprint, and choose **Bind owner**. The console is available before binding. Node registration, heartbeats, control streams, and center relay open after the binding has persisted. The Web console can bind the owner once. For automated setups, use `-owner-trust ./trust.json`.
 
 Keep a persistent `-data` path in production. Running with `-data=` uses memory storage and requires fresh initialization on each start.
@@ -67,9 +69,10 @@ Treat join requests as **unverified information supplied by the center**. Confir
 
 ```json
 {
+  "overlay": {"ipv4Pool": "10.77.77.0/24", "ipv6Pool": "fd4a:9d2e:7c81:77::/64"},
   "members": [
-    {"id": 1, "name": "laptop", "nodeKey": "<LAPTOP_PUBLIC_KEY>", "ipv4": "100.64.0.1"},
-    {"id": 2, "name": "nas", "nodeKey": "<NAS_PUBLIC_KEY>", "ipv4": "100.64.0.2"}
+    {"id": 1, "name": "laptop", "nodeKey": "<LAPTOP_PUBLIC_KEY>", "ipv4": "10.77.77.1", "ipv6": "fd4a:9d2e:7c81:77::1"},
+    {"id": 2, "name": "nas", "nodeKey": "<NAS_PUBLIC_KEY>", "ipv4": "10.77.77.2", "ipv6": "fd4a:9d2e:7c81:77::2"}
   ],
   "acl": {
     "acls": [{"action": "accept", "proto": "tcp", "src": ["node:1"], "dst": ["node:2:443"]}]
@@ -78,6 +81,8 @@ Treat join requests as **unverified information supplied by the center**. Confir
 }
 ```
 
+- Use the pools from your own `trust.json` or the exported draft; the IPv6 prefix shown above is an example. Clients install host routes for authorized peers and the reserved DNS addresses, as well as explicitly approved subnet or exit routes. See `acktier status` if a LAN or VPN route conflicts with the overlay.
+- An existing signed network keeps its addresses. To renumber it, issue a new signed policy containing `overlay`, updated member addresses, and any address literals used in ACLs or host aliases.
 - The signed snapshot assigns `id`, `name`, virtual addresses, and `nodeKey`. `ipv6`, `tags`, and `routes` are optional. To authorize an exit, include `0.0.0.0/0` or `::/0` in the node's `routes` and configure the ACL. Each client selects its exit node separately. An empty ACL denies application traffic by default.
 - For NAT probing, set `stunAddr` and `stunAltAddr` to literal IP and port pairs in the signed policy. The node connects to the center relay at its locally configured control address. A NetMap cannot redirect relay tokens to an alternate host.
 - Each issuance replaces the **complete authorization**. To revoke a member, remove it. For key rotation, the node generates a key with a new state file and submits a request. After verifying it, the owner replaces the old public key and can keep the signed address. Reissue after ACL, DNS, or route changes and for renewal.

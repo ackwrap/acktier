@@ -25,7 +25,7 @@ type darwinScopedPath struct {
 // IP_BOUND_IF needs a route in the bound interface's scope on macOS.
 // Installing global utun routes can hide previously usable unscoped
 // physical paths. Mirror them inside their own scope before takeover.
-func (d *darwinTUN) syncDarwinScopes(physical []underlay.Route) error {
+func (d *darwinTUN) syncDarwinScopes(physical []underlay.Route, overlay types.Overlay) error {
 	if d.scopes == nil {
 		if d.hosts.lock == nil {
 			return nil
@@ -39,7 +39,7 @@ func (d *darwinTUN) syncDarwinScopes(physical []underlay.Route) error {
 	desired := make(map[darwinScopeKey]darwinScopedPath, len(physical))
 	for _, r := range physical {
 		addr := r.Prefix.Addr()
-		if !r.Prefix.IsValid() || (r.Prefix.Bits() != 0 && (types.IsSpecialNonRoutableAddr(addr) || types.IsOverlayAddr(addr))) {
+		if !r.Prefix.IsValid() || (r.Prefix.Bits() != 0 && (types.IsSpecialNonRoutableAddr(addr) || overlay.Contains(addr))) {
 			continue
 		}
 		iface, err := net.InterfaceByIndex(r.Interface)

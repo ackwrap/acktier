@@ -5,12 +5,14 @@ import (
 	"fmt"
 
 	"github.com/ackwrap/acktier/internal/owner"
+	"github.com/ackwrap/acktier/pkg/types"
 )
 
 // OwnerState persists the pin and monotonic authorization watermark together.
 type OwnerState struct {
 	Trust      owner.Trust      `json:"trust"`
 	Checkpoint owner.Checkpoint `json:"checkpoint"`
+	Overlay    types.Overlay    `json:"overlay,omitzero"`
 }
 
 // ConfigureOwner uses the saved pin when the flag is omitted. Replacing it
@@ -41,6 +43,9 @@ func (m *Manager) ConfigureOwner(trustFile string) (*owner.Trust, error) {
 		if err := prev.Checkpoint.Validate(); err != nil {
 			return nil, err
 		}
+		if err := prev.Overlay.Validate(); err != nil {
+			return nil, err
+		}
 		next = *prev
 		if trustFile != "" {
 			if input.PublicKey != prev.Trust.PublicKey {
@@ -62,7 +67,7 @@ func (m *Manager) ConfigureOwner(trustFile string) (*owner.Trust, error) {
 
 // RecordOwnerAuthorization persists a verified version before it may authorize
 // traffic or revoke the previous snapshot. Identical updates require no I/O.
-func (m *Manager) RecordOwnerAuthorization(next owner.Checkpoint) error {
+func (m *Manager) RecordOwnerAuthorization(next owner.Checkpoint, overlay types.Overlay) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	pinned := m.state.Owner
@@ -72,13 +77,13 @@ func (m *Manager) RecordOwnerAuthorization(next owner.Checkpoint) error {
 	if err := pinned.Checkpoint.Check(next, pinned.Trust.MinimumVersion); err != nil {
 		return err
 	}
-	if pinned.Checkpoint == next {
+	if pinned.Checkpoint == next && pinned.Overlay == overlay {
 		return nil
 	}
-	prev := pinned.Checkpoint
-	pinned.Checkpoint = next
+	prev := *pinned
+	pinned.Checkpoint, pinned.Overlay = next, overlay
 	if err := m.saveLocked(); err != nil {
-		pinned.Checkpoint = prev
+		*pinned = prev
 		return fmt.Errorf("persist owner authorization version: %w", err)
 	}
 	return nil

@@ -27,7 +27,7 @@ type exitDNSWait struct {
 func (e *Engine) newDNSGateway() *netstack.Gateway {
 	return netstack.NewGateway(netstack.GatewayOptions{
 		MTU:          e.tunDev.MTU(),
-		LocalService: []netip.Addr{dns.MagicDNSIPv4, dns.MagicDNSIPv6},
+		LocalService: e.isMagicDNS,
 		AllowFlow: func(src netip.Addr, _ uint16, _ netip.Addr, port uint16, proto uint8) bool {
 			return proto == pktutil.ProtoTCP && port == 53 && e.isSelfAddress(src)
 		},
@@ -53,7 +53,7 @@ func (e *Engine) isSelfAddress(addr netip.Addr) bool {
 
 func (e *Engine) handleMagicDNS(raw []byte) bool {
 	dst, ok := tun.ExtractDstIP(raw)
-	if !ok || (dst != dns.MagicDNSIPv4 && dst != dns.MagicDNSIPv6) {
+	if !ok || !e.isMagicDNS(dst) {
 		return false
 	}
 	pkt, err := pktutil.Parse(raw)
@@ -81,7 +81,7 @@ func (e *Engine) handleMagicDNS(raw []byte) bool {
 		ctx, cancel := context.WithTimeout(context.Background(), dns.QueryTimeout)
 		defer cancel()
 		wire, err := e.resolveMagicDNS(ctx, pkt.Payload)
-		if err != nil || !e.isSelfAddress(pkt.SrcIP) {
+		if err != nil || !e.isSelfAddress(pkt.SrcIP) || !e.isMagicDNS(pkt.DstIP) {
 			return
 		}
 		limit := e.tunDev.MTU() - 28
@@ -212,7 +212,7 @@ func (e *Engine) resolveOnExit(ctx context.Context, query []byte) ([]byte, error
 	}
 	upstreams := make([]string, 0, len(servers))
 	for _, s := range servers {
-		if name := s.String(); !slices.Contains(upstreams, name) {
+		if name := s.String(); !e.isMagicDNS(s) && !slices.Contains(upstreams, name) {
 			upstreams = append(upstreams, name)
 		}
 	}

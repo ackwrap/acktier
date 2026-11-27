@@ -20,6 +20,7 @@ import (
 	"github.com/ackwrap/acktier/internal/server/control"
 	"github.com/ackwrap/acktier/internal/server/relay"
 	"github.com/ackwrap/acktier/internal/server/store"
+	"github.com/ackwrap/acktier/pkg/types"
 )
 
 // --- Stateful Port-Restricted Cone NAT Fabric ---
@@ -196,7 +197,7 @@ func (s *e2eStreamSwitch) DialFrom(host string) transport.StreamDialFunc {
 		}
 		cAddr := e2eMemAddr(fmt.Sprintf("%s:%d", host, s.port.Add(1)))
 		sAddr := e2eMemAddr(addr)
-		// The WSS receive callback can reply synchronously. A TCP socket
+		// A receive callback can reply synchronously. A TCP socket
 		// buffers those replies even when both peers write at the same time.
 		loopback, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
@@ -224,7 +225,7 @@ func (s *e2eStreamSwitch) DialFrom(host string) transport.StreamDialFunc {
 	}
 }
 
-func TestPhase2StatefulNATHolePunchAndWSSMultiTransport(t *testing.T) {
+func TestPhase2StatefulNATHolePunchAndAnyTLS(t *testing.T) {
 	tmp := t.TempDir()
 	st, _ := store.NewFileStore("")
 	pak, _ := st.CreatePreAuthKey("p2", true, false, nil, time.Hour)
@@ -334,78 +335,65 @@ func TestPhase2StatefulNATHolePunchAndWSSMultiTransport(t *testing.T) {
 	}
 
 	// =========================================================================
-	// Scenario 2: UDP Completely Blocked -> Direct WSS (WebSocket/TLS) Tunneling!
+	// Scenario 2: UDP completely blocked -> direct AnyTLS.
 	// =========================================================================
 	streamSw := newE2EStreamSwitch()
 
-	stW1, _ := state.LoadOrCreate(filepath.Join(tmp, "wss1.json"))
-	tunW1 := tun.NewMemoryDevice("ack0", tun.DefaultMTU)
-	hubW1 := transport.NewHub()
-	engW1, _ := engine.New(engine.Options{
-		State:      stW1,
-		TUN:        tunW1,
-		Hub:        hubW1,
-		HTTPClient: httpCli,
-		RelayDial:  relayDial,
-		DisableUDP: true,
-	})
-	defer engW1.Close()
-	wssDrv1, _ := transport.NewWSSDriver(streamSw.Listen("172.16.0.10:8443"), streamSw.DialFrom("172.16.0.10"), engW1.OnTransportPacket)
-	hubW1.Register(wssDrv1)
-
-	stW2, _ := state.LoadOrCreate(filepath.Join(tmp, "wss2.json"))
-	tunW2 := tun.NewMemoryDevice("ack0", tun.DefaultMTU)
-	hubW2 := transport.NewHub()
-	engW2, _ := engine.New(engine.Options{
-		State:      stW2,
-		TUN:        tunW2,
-		Hub:        hubW2,
-		HTTPClient: httpCli,
-		RelayDial:  relayDial,
-		DisableUDP: true,
-	})
-	defer engW2.Close()
-	wssDrv2, _ := transport.NewWSSDriver(streamSw.Listen("172.16.0.20:8443"), streamSw.DialFrom("172.16.0.20"), engW2.OnTransportPacket)
-	hubW2.Register(wssDrv2)
-
-	nmW1, err := engW1.Up(ctx, engine.UpRequest{ServerURL: "http://acktier.test", AuthKey: pak.Key, Hostname: "corp-wss-1"})
-	if err != nil {
-		t.Fatalf("corp-wss-1 Up: %v", err)
+	newAnyTLSNode := func(hostname, ip string) (*engine.Engine, *tun.MemoryDevice, *types.NetMap) {
+		st, err := state.LoadOrCreate(filepath.Join(tmp, hostname+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tunDev := tun.NewMemoryDevice("ack0", tun.DefaultMTU)
+		hub := transport.NewHub()
+		eng, err := engine.New(engine.Options{
+			State: st, TUN: tunDev, Hub: hub, HTTPClient: httpCli, RelayDial: relayDial, DisableUDP: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = eng.Close() })
+		driver, err := transport.NewAnyTLSDriver(streamSw.Listen(net.JoinHostPort(ip, "8443")), streamSw.DialFrom(ip), eng.OnTransportPacket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hub.Register(driver)
+		nm, err := eng.Up(ctx, engine.UpRequest{ServerURL: "http://acktier.test", AuthKey: pak.Key, Hostname: hostname})
+		if err != nil {
+			t.Fatalf("%s Up: %v", hostname, err)
+		}
+		return eng, tunDev, nm
 	}
-	nmW2, err := engW2.Up(ctx, engine.UpRequest{ServerURL: "http://acktier.test", AuthKey: pak.Key, Hostname: "corp-wss-2"})
-	if err != nil {
-		t.Fatalf("corp-wss-2 Up: %v", err)
-	}
+	engTLS, tunTLS1, nmTLS1 := newAnyTLSNode("corp-tls-1", "172.16.0.10")
+	_, tunTLS2, nmTLS2 := newAnyTLSNode("corp-tls-2", "172.16.0.20")
 
-	// A first probe can get a relay reply while the peer map or WSS handshake
-	// settles. Require an authenticated direct WSS reply within the deadline.
-	wssCtx, cancelWSS := context.WithTimeout(ctx, 3*time.Second)
-	defer cancelWSS()
+	// A probe may get a relay reply before the direct path is verified.
+	tlsCtx, cancelTLS := context.WithTimeout(ctx, 3*time.Second)
+	defer cancelTLS()
 	var lastPath string
 	for {
-		ping, err := engW1.PingPeer(wssCtx, "corp-wss-2")
+		ping, err := engTLS.PingPeer(tlsCtx, "corp-tls-2")
 		if err == nil {
 			lastPath = ping.Via
-			if lastPath == "direct-wss" {
+			if lastPath == "direct-anytls" {
 				break
 			}
 		}
 		select {
-		case <-wssCtx.Done():
-			t.Fatalf("expected direct-wss transport when UDP is disabled, last path %q: %v", lastPath, err)
+		case <-tlsCtx.Done():
+			t.Fatalf("expected direct-anytls transport when UDP is disabled, last path %q: %v", lastPath, err)
 		case <-time.After(25 * time.Millisecond):
 		}
 	}
 
-	// Verify encrypted L3 IPv4 tunnel packet rides over Direct WSS!
-	wssPkt := buildDummyIPv4Packet(nmW1.Self.IPv4, nmW2.Self.IPv4, []byte("corporate-firewall-traversed-via-wss-tls13"))
-	_ = tunW1.InjectOutbound(wssPkt)
+	packet := buildDummyIPv4Packet(nmTLS1.Self.IPv4, nmTLS2.Self.IPv4, []byte("direct-anytls"))
+	_ = tunTLS1.InjectOutbound(packet)
 	select {
-	case got := <-tunW2.ReceiveInbound():
-		if !bytes.Equal(got, wssPkt) {
-			t.Fatalf("corrupted L3 packet over WSS")
+	case got := <-tunTLS2.ReceiveInbound():
+		if !bytes.Equal(got, packet) {
+			t.Fatal("corrupted L3 packet over AnyTLS")
 		}
 	case <-ctx.Done():
-		t.Fatalf("timeout waiting for L3 packet over Direct WSS")
+		t.Fatal("timeout waiting for L3 packet over direct AnyTLS")
 	}
 }

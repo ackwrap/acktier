@@ -5,7 +5,6 @@ import (
 	"log"
 	"net"
 	"net/netip"
-	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -31,8 +30,6 @@ const (
 	maxPendingEcho              = 64
 )
 
-var magicDNSAddrV4 = netip.MustParseAddr("100.100.100.100")
-
 // DialStreamFunc dials an outbound TCP connection on the gateway host.
 type DialStreamFunc func(ctx context.Context, network, address string) (net.Conn, error)
 
@@ -45,9 +42,10 @@ type GatewayOptions struct {
 	DialUDP       DialPacketFunc
 	Underlay      *underlay.Network
 	HostProtected func(netip.Addr) bool
+	IsOverlayAddr func(netip.Addr) bool
 	AllowFlow     func(src netip.Addr, srcPort uint16, dst netip.Addr, dstPort uint16, proto uint8) bool
 	SendBack      func([]byte)
-	LocalService  []netip.Addr // Exclusively virtual destinations, never host-proxied.
+	LocalService  func(netip.Addr) bool // Exclusively virtual destinations, never host-proxied.
 }
 
 // Gateway terminates overlay TCP and UDP in gVisor, then proxies the
@@ -86,21 +84,24 @@ func NewGateway(opts GatewayOptions) *Gateway {
 	if opts.DialUDP == nil {
 		opts.DialUDP = dialer.DialContext
 	}
+	if opts.IsOverlayAddr == nil {
+		opts.IsOverlayAddr = types.IsOverlayAddr
+	}
 	return &Gateway{opts: opts, probes: make(chan struct{}, maxPendingEcho)}
 }
 
 // IsForbiddenDestination rejects special, overlay and host-local destinations
 // independently of the route table and ACLs.
 func (g *Gateway) IsForbiddenDestination(dst netip.Addr) bool {
-	return g.forbiddenAddress(dst) || (len(g.opts.LocalService) == 0 && g.opts.HostProtected != nil && g.opts.HostProtected(dst.Unmap()))
+	return g.forbiddenAddress(dst) || (g.opts.LocalService == nil && g.opts.HostProtected != nil && g.opts.HostProtected(dst.Unmap()))
 }
 
 func (g *Gateway) forbiddenAddress(dst netip.Addr) bool {
-	if len(g.opts.LocalService) != 0 {
-		return !slices.Contains(g.opts.LocalService, dst)
+	if g.opts.LocalService != nil {
+		return !g.opts.LocalService(dst)
 	}
 	ip := dst.Unmap()
-	return types.IsSpecialNonRoutableAddr(ip) || types.IsOverlayAddr(ip) || ip == magicDNSAddrV4
+	return types.IsSpecialNonRoutableAddr(ip) || g.opts.IsOverlayAddr(ip)
 }
 
 func (g *Gateway) Stats() (packets, bytes uint64) {

@@ -9,7 +9,7 @@ Tailscale and EasyTier inspired different parts of the design. The following tab
 | Area | Tailscale-inspired design | EasyTier-inspired design | AckTier design |
 | :--- | :--- | :--- | :--- |
 | Control and policy | Central coordination, addressing, ACL, and MagicDNS | Decentralized mesh operation | A selected owner signs identities, overlay IPs, ACLs, and routes. The center collects requests and distributes signed policy and connection hints. |
-| Transport | WireGuard over UDP with relay fallback | UDP, TCP, WSS, and QUIC | Measure multiple transports and switch between UDP, TCP, QUIC, and WSS as paths change. |
+| Transport | WireGuard over UDP with relay fallback | UDP, TCP, HY2, and AnyTLS | Measure the active transports and switch as paths change. |
 | Relaying | Center-based relays | Link-state mesh routing and transit peers | Use center relay or a lower-cost one-hop or multi-hop peer route when direct connectivity is unavailable or degraded. |
 | Subnets and egress | Userspace networking for routed subnets and exits | Embedded userspace stack | Combine system TUN with gVisor netstack for subnet routers and exit nodes without host forwarding rules. |
 
@@ -40,11 +40,11 @@ flowchart TB
         subgraph Daemon["acktierd"]
             TUN["System TUN (Wintun / Linux TUN / macOS utun)"]
             Netstack["gVisor userspace stack for subnets and exit nodes"]
-            MagicDNS["MagicDNS (100.100.100.100)"]
+            MagicDNS["MagicDNS (.53 / ::53)"]
             ACLFilter["Owner signature verification and stateful packet filter"]
             CryptoRouter["End-to-end encryption and multi-hop routing"]
             NATDisco["STUN, UPnP, NAT-PMP, and hole punching"]
-            MultiTrans["UDP / TCP / QUIC / WSS"]
+            MultiTrans["UDP / TCP / HY2 / AnyTLS"]
         end
 
         GUI --> LocalAPI
@@ -69,7 +69,7 @@ flowchart TB
 ### 3.1 Owner and center (`acktier-server`)
 
 1. **Identity and keys.** Nodes generate `MachineKey` and an X25519 `NodeKey` locally. Before enabling enrollment, a center administrator imports the selected owner's Ed25519 public key through the setup console. `PreAuthKey` submits a request.
-2. **Overlay addresses and access.** The owner signs each `NodeKey`, fixed IPv4 in `100.64.0.0/10` and optional IPv6 in `fd7a:115c:a1e0::/48`, ACL, DNS, approved subnets, and exits. Nodes use only verified authorization.
+2. **Overlay addresses and access.** The owner signs the network's IPv4 and IPv6 pools, each `NodeKey` and its addresses, ACL, DNS, approved subnets, and exits. Nodes use only verified authorization.
 3. **NetMap streaming.** HTTP(S) NDJSON carries a complete signed snapshot and dynamic hints. The center updates candidates, online state, and link quality. Signing versions are separate from stream revisions and resist rollback across restarts.
 4. **Web console.** Initial binding, node and request views, enrollment keys, drafts, and publication of signed snapshots are available. The owner verifies and signs with the local CLI. The roadmap includes expanding topology and change-management tools.
 
@@ -86,8 +86,8 @@ A compromised center can observe metadata, withhold updates, affect path selecti
 A shared frame transport interface serves networks where UDP is throttled or blocked.
 
 - **UDP.** Direct low-overhead datagrams for LAN and typical broadband paths.
-- **QUIC (`quic-go`).** Multiplexing, congestion control, and connection migration for lossy paths.
-- **TCP and WSS.** Reliable streams and standard HTTPS WebSocket framing for networks or proxies that accept those transports.
+- **HY2.** The upstream Hysteria 2 implementation provides a QUIC/UDP path for AckTier streams.
+- **TCP and AnyTLS.** Direct TCP framing or a TLS/TCP path using the upstream AnyTLS implementation.
 - **Probes and switching.** Authenticated probes score RTT, jitter, and loss. An established overlay session can move from a relay to a live direct transport.
 
 ### 3.3 NAT traversal and mesh routing
@@ -132,7 +132,7 @@ sequenceDiagram
 
 ### 3.6 MagicDNS and ACLs
 
-- **MagicDNS.** The local resolver listens at `100.100.100.100`. Split resolver integrations include Windows NRPT, Linux `systemd-resolved`, and macOS `/etc/resolver/`. A name such as `nas.ack.net` can resolve inside the overlay without affecting public DNS.
+- **MagicDNS.** The local resolver uses `.53` and `::53` in the signed address pools. A name such as `nas.ack.internal` resolves inside the overlay.
 - **ACLs.** The policy format and editor define rules using authorized identities, tags, IPs, CIDRs, protocols, and ports. The owner compiles and signs the policy. Each data plane applies stateful filtering to traffic.
 
 ## 4. Desktop and cross-platform experience
@@ -164,7 +164,7 @@ acktier/
 │       ├── engine/          # Control, TUN, routes, and sessions
 │       ├── tun/             # Wintun, Linux TUN, and macOS utun
 │       ├── crypto/          # Handshake and authenticated encryption
-│       ├── transport/       # UDP, TCP, QUIC, and WSS
+│       ├── transport/       # UDP, TCP, HY2, and AnyTLS
 │       ├── nat/             # STUN, mapping, and coordinated probes
 │       ├── mesh/            # Link cost, path selection, and peer forwarding
 │       ├── netstack/        # gVisor subnet and exit networking
@@ -191,7 +191,7 @@ acktier/
 | System adapter | `golang.zx2c4.com/wireguard/tun` and Wintun | Cross-platform system TUN support |
 | Userspace stack | `gvisor.dev/gvisor/pkg/tcpip` | TCP/IP stack for subnet routes and internet exits |
 | Cryptography | Go crypto libraries and `golang.org/x/crypto` | Standard algorithms and hardware AES support |
-| Transport | `net`, `quic-go`, and `coder/websocket` | UDP, streams, QUIC, and WebSockets |
+| Transport | `net`, Hysteria 2 core, and `sing-anytls` | UDP, TCP, and embedded HY2 and AnyTLS peer sessions |
 | Storage | `modernc.org/sqlite` | Single-file center state and CGO-free cross-compilation. PostgreSQL was considered. |
 | Service integration | `kardianos/service` is a design option | Windows Service, systemd, and launchd |
 | Desktop GUI | Wails v2 or Tauri v2 with a Web front end | Native WebView and tray integration |
@@ -208,7 +208,7 @@ acktier/
 
 - Add STUN classification, LAN discovery, and UPnP/NAT-PMP mapping.
 - Add bidirectional hole punching and port prediction.
-- Support TCP, QUIC, and WSS with shared RTT measurement and path selection.
+- Support all four transports with shared RTT measurement and path selection.
 
 ### Phase 3. Multi-hop peer relays
 
@@ -218,7 +218,7 @@ acktier/
 ### Phase 4. Routing, DNS, and ACL
 
 - Implement subnet routing and exit nodes with gVisor userspace networking.
-- Provide the `100.100.100.100` MagicDNS resolver and platform split DNS.
+- Provide the per-network MagicDNS addresses and platform DNS integration.
 - Compile signed policy and enforce stateful filtering by node, tag, and port.
 
 ### Phase 5. Console and desktop GUI

@@ -41,7 +41,7 @@ import (
 type Options struct {
 	State               *state.Manager
 	TUN                 tun.Device
-	Hub                 *transport.Hub          // Optional multi-transport hub (UDP/TCP/QUIC/WSS)
+	Hub                 *transport.Hub          // Optional multi-transport hub (UDP/TCP/HY2/AnyTLS)
 	UDPConn             net.PacketConn          // Optional single UDP socket (auto-registered in Hub if Hub is nil)
 	HTTPClient          *http.Client            // Optional HTTP client for Control Plane
 	RelayDial           DialFunc                // Optional stream dialer for Relay Plane
@@ -51,7 +51,7 @@ type Options struct {
 	TLSCAFile           string                  // Optional custom Root CA PEM path for Control & Center Relay TLS verification
 	AllowInsecureHTTP   bool                    // Explicitly allow plaintext HTTP/Relay to non-loopback servers (lab testing only)
 	LocalAPIAddr        string                  // Optional LocalAPI bind address protected from Gateway SSRF
-	DisableUDP          bool                    // Force disable direct UDP (testing / strict firewall simulation)
+	DisableUDP          bool                    // Force disable UDP-based direct transports.
 	EnableLANDiscovery  bool                    // Broadcast/listen for L2 LAN peer discovery beacons
 	EnablePortMap       bool                    // Attempt UPnP IGD / NAT-PMP automatic router port mapping
 	EnableNetMonitor    bool                    // Watch host NIC/IP changes for instant roaming notification
@@ -94,6 +94,7 @@ type Engine struct {
 	dnsResolver        *dns.Resolver
 	systemDNS          dns.SystemDNS // sessionMu
 	dnsGateway         *netstack.Gateway
+	overlay            atomic.Pointer[types.Overlay]
 	exitDNSQuery       dns.ForwardQuery
 	dnsSlots           chan struct{}
 	dnsMu              sync.Mutex
@@ -269,6 +270,11 @@ func New(opts Options) (*Engine, error) {
 	}
 	if trust != nil {
 		e.ownerNetworkID = trust.NetworkID()
+		plan := trust.Overlay
+		if st.Owner.Checkpoint.Version != 0 {
+			plan = st.Owner.Overlay
+		}
+		e.setOverlay(plan)
 	}
 
 	if opts.BlackholeProbeAfter > 0 || opts.BlackholeTimeout > 0 {
@@ -301,7 +307,8 @@ func New(opts Options) (*Engine, error) {
 	e.forwardingMode = fwMode
 	e.gateway = netstack.NewGateway(netstack.GatewayOptions{
 		MTU: opts.TUN.MTU(), DialTCP: opts.GatewayTCPDial, DialUDP: opts.GatewayUDPDial, Underlay: physical,
-		HostProtected: e.isHostManagementOrLocalIP, AllowFlow: e.gatewayAllowsFlow, SendBack: e.sendPlainPacketToOverlay,
+		HostProtected: e.isHostManagementOrLocalIP, IsOverlayAddr: e.isOverlayAddr,
+		AllowFlow: e.gatewayAllowsFlow, SendBack: e.sendPlainPacketToOverlay,
 	})
 	e.dnsGateway = e.newDNSGateway()
 	switch fwMode {
@@ -426,7 +433,7 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 	// A loopback control URL alone may be a local proxy for a remote control
 	// server. Require an explicitly loopback-bound peer transport as well.
 	hasLoopTransport := false
-	for _, proto := range []types.TransportProto{types.ProtoUDP, types.ProtoTCP, types.ProtoQUIC, types.ProtoWSS} {
+	for _, proto := range types.PeerTransports() {
 		if drv := e.hub.Driver(proto); drv != nil && isLoopbackHostPort(drv.LocalAddr()) {
 			hasLoopTransport = true
 			break
@@ -647,7 +654,7 @@ func (e *Engine) Close() error {
 		e.stopSessionLocked()
 		closeErr = e.clearSystemNetworkLocked()
 		if e.kernelGateway != nil {
-			closeErr = errors.Join(closeErr, e.kernelGateway.Sync(nil, nil, netip.Addr{}))
+			closeErr = errors.Join(closeErr, e.kernelGateway.Sync(nil, nil, netip.Addr{}, types.Overlay{}))
 		}
 		_ = e.gateway.Close()
 		_ = e.dnsGateway.Close()

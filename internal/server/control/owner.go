@@ -53,7 +53,7 @@ func (s *Server) legacyPolicyOnly(next http.HandlerFunc) http.HandlerFunc {
 
 func sanitizeTransportPorts(in types.TransportPorts) types.TransportPorts {
 	var out types.TransportPorts
-	for _, proto := range []types.TransportProto{types.ProtoUDP, types.ProtoTCP, types.ProtoQUIC, types.ProtoWSS} {
+	for _, proto := range types.PeerTransports() {
 		if port := in[proto]; port != 0 {
 			if out == nil {
 				out = make(types.TransportPorts, 4)

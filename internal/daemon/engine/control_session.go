@@ -139,7 +139,7 @@ func (e *Engine) clearAuthorizationLocked() {
 	e.cancelDNSQueries()
 	e.gateway.ResetFlows()
 	if e.kernelGateway != nil {
-		if err := e.kernelGateway.Sync(nil, nil, netip.Addr{}); err != nil {
+		if err := e.kernelGateway.Sync(nil, nil, netip.Addr{}, types.Overlay{}); err != nil {
 			log.Printf("[engine] disable kernel exit forwarding: %v", err)
 		}
 	}

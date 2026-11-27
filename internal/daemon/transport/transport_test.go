@@ -1,7 +1,6 @@
 package transport_test
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,11 +11,10 @@ import (
 	"time"
 
 	"github.com/ackwrap/acktier/internal/daemon/transport"
-	"github.com/ackwrap/acktier/pkg/protocol"
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
-// --- In-memory Stream Switch (for TCP and TLS/WSS without OS sockets) ---
+// --- In-memory Stream Switch (for TCP without OS sockets) ---
 
 type memAddr string
 
@@ -108,86 +106,12 @@ func (sw *memStreamSwitch) DialFrom(clientIP string) transport.StreamDialFunc {
 	}
 }
 
-// --- In-memory Packet Switch (for UDP and QUIC v1) ---
-
-type memPktSwitch struct {
-	mu    sync.RWMutex
-	conns map[string]*memPktConn
-}
-
-func newMemPktSwitch() *memPktSwitch {
-	return &memPktSwitch{conns: make(map[string]*memPktConn)}
-}
-
-type memPkt struct {
-	from *net.UDPAddr
-	data []byte
-}
-
-type memPktConn struct {
-	sw     *memPktSwitch
-	local  *net.UDPAddr
-	rx     chan memPkt
-	closed chan struct{}
-	once   sync.Once
-}
-
-func (sw *memPktSwitch) Listen(addr string) *memPktConn {
-	u, _ := net.ResolveUDPAddr("udp", addr)
-	c := &memPktConn{
-		sw:     sw,
-		local:  u,
-		rx:     make(chan memPkt, 512),
-		closed: make(chan struct{}),
-	}
-	sw.mu.Lock()
-	sw.conns[u.String()] = c
-	sw.mu.Unlock()
-	return c
-}
-
-func (c *memPktConn) ReadFrom(p []byte) (int, net.Addr, error) {
-	select {
-	case <-c.closed:
-		return 0, nil, net.ErrClosed
-	case m := <-c.rx:
-		return copy(p, m.data), m.from, nil
-	}
-}
-
-func (c *memPktConn) WriteTo(p []byte, addr net.Addr) (int, error) {
-	u, err := net.ResolveUDPAddr("udp", addr.String())
-	if err != nil {
-		return 0, err
-	}
-	c.sw.mu.RLock()
-	dst := c.sw.conns[u.String()]
-	c.sw.mu.RUnlock()
-	if dst != nil {
-		cp := make([]byte, len(p))
-		copy(cp, p)
-		select {
-		case dst.rx <- memPkt{from: c.local, data: cp}:
-		default:
-		}
-	}
-	return len(p), nil
-}
-
-func (c *memPktConn) Close() error                       { c.once.Do(func() { close(c.closed) }); return nil }
-func (c *memPktConn) LocalAddr() net.Addr                { return c.local }
-func (c *memPktConn) SetDeadline(_ time.Time) error      { return nil }
-func (c *memPktConn) SetReadDeadline(_ time.Time) error  { return nil }
-func (c *memPktConn) SetWriteDeadline(_ time.Time) error { return nil }
-
-func TestTCPWSSAndQUICDriversBidirectional(t *testing.T) {
+func TestTCPDriverBidirectional(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 
 	streamSw := newMemStreamSwitch()
-	pktSw := newMemPktSwitch()
 
-	// 1. Test TCPDriver bidirectional reuse
 	tcpRxB := make(chan types.Endpoint, 1)
 	tcpRxA := make(chan []byte, 1)
 	tcpA := transport.NewTCPDriver(streamSw.Listen("10.0.0.1:9001"), streamSw.DialFrom("10.0.0.1"), func(pkt []byte, src types.Endpoint) {
@@ -217,79 +141,85 @@ func TestTCPWSSAndQUICDriversBidirectional(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatalf("TCP A did not receive reverse reply on pooled socket")
 	}
+}
 
-	// 2. Test WSSDriver (TLS 1.3 + WebSocket binary frames)
-	wssRxA := make(chan []byte, 1)
-	wssA, err := transport.NewWSSDriver(streamSw.Listen("10.0.0.1:9443"), streamSw.DialFrom("10.0.0.1"), func(pkt []byte, src types.Endpoint) {
-		wssRxA <- pkt
+func TestSelectorRecoversFromCarrierSendFailure(t *testing.T) {
+	selector := transport.NewSelector()
+	peer := types.PublicKey{1}
+	hy2 := types.Endpoint{Proto: types.ProtoHY2, Addr: "192.0.2.1:443"}
+	anyTLS := types.Endpoint{Proto: types.ProtoAnyTLS, Addr: "192.0.2.1:443"}
+	expect := func(want types.Endpoint) {
+		t.Helper()
+		if got, _, ok := selector.BestEndpoint(peer); !ok || got != want {
+			t.Fatalf("selected %v (%v), want %v", got, ok, want)
+		}
+	}
+	selector.RecordRx(peer, hy2, time.Millisecond)
+	selector.RecordRx(peer, anyTLS, 2*time.Millisecond)
+	expect(hy2)
+	selector.RecordSendFailure(peer, hy2)
+	expect(anyTLS)
+	selector.RecordRx(peer, hy2, time.Millisecond)
+	expect(hy2)
+}
+
+func TestTCPDriverSharesAndCancelsDial(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	sw := newMemStreamSwitch()
+	const addr = "10.0.0.2:9000"
+	received := make(chan string, 1)
+	b := transport.NewTCPDriver(sw.Listen(addr), nil, func(pkt []byte, _ types.Endpoint) {
+		received <- string(pkt)
 	})
-	if err != nil {
-		t.Fatalf("NewWSSDriver A: %v", err)
-	}
-	defer wssA.Close()
+	defer b.Close()
 
-	var wssB *transport.WSSDriver
-	wssB, err = transport.NewWSSDriver(streamSw.Listen("10.0.0.2:9443"), streamSw.DialFrom("10.0.0.2"), func(pkt []byte, src types.Endpoint) {
-		_ = wssB.Send(ctx, src.Addr, append([]byte("wss-echo:"), pkt...))
-	})
-	if err != nil {
-		t.Fatalf("NewWSSDriver B: %v", err)
-	}
-	defer wssB.Close()
+	started := make(chan struct{})
+	var calls atomic.Int32
+	dial := sw.DialFrom("10.0.0.1")
+	a := transport.NewTCPDriver(nil, func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return dial(ctx, network, addr)
+	}, nil)
+	defer a.Close()
 
-	if err := wssA.Send(ctx, "10.0.0.2:9443", []byte("hello-wss")); err != nil {
-		t.Fatalf("WSS Send A->B: %v", err)
-	}
+	first := make(chan error, 1)
+	go func() { first <- a.Send(ctx, addr, []byte("old network")) }()
 	select {
-	case got := <-wssRxA:
-		if string(got) != "wss-echo:hello-wss" {
-			t.Fatalf("unexpected WSS reply: %q", got)
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+
+	waitCtx, stop := context.WithTimeout(ctx, 30*time.Millisecond)
+	err := a.Send(waitCtx, addr, []byte("concurrent probe"))
+	stop()
+	if !errors.Is(err, context.DeadlineExceeded) || calls.Load() != 1 {
+		t.Fatalf("concurrent send should wait for the active dial: %v, %d dials", err, calls.Load())
+	}
+
+	a.ResetConnections()
+	select {
+	case err := <-first:
+		if !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("old dial after reset: %v", err)
 		}
 	case <-ctx.Done():
-		t.Fatalf("timeout waiting for WSS echo")
+		t.Fatal(ctx.Err())
 	}
-
-	// 3. Test QUICDriver (both small Datagram <= 1100B AND large 1400B UniStream frame!)
-	quicRxB := make(chan []byte, 4)
-	quicA, err := transport.NewQUICDriver(pktSw.Listen("10.0.0.1:9500"), func(pkt []byte, src types.Endpoint) {})
-	if err != nil {
-		t.Fatalf("NewQUICDriver A: %v", err)
+	if err := a.Send(ctx, addr, []byte("new network")); err != nil {
+		t.Fatal(err)
 	}
-	defer quicA.Close()
-
-	quicB, err := transport.NewQUICDriver(pktSw.Listen("10.0.0.2:9500"), func(pkt []byte, src types.Endpoint) {
-		quicRxB <- pkt
-	})
-	if err != nil {
-		t.Fatalf("NewQUICDriver B: %v", err)
-	}
-	defer quicB.Close()
-
-	smallPkt := protocol.EncodeDataPacket(types.PublicKey{1}, 1, []byte("small-quic-datagram"))
-	largePayload := bytes.Repeat([]byte{0xAB}, 1350)
-	largePkt := protocol.EncodeDataPacket(types.PublicKey{1}, 2, largePayload)
-
-	if err := quicA.Send(ctx, "10.0.0.2:9500", smallPkt); err != nil {
-		t.Fatalf("QUIC Send small: %v", err)
-	}
-	if err := quicA.Send(ctx, "10.0.0.2:9500", largePkt); err != nil {
-		t.Fatalf("QUIC Send large MTU: %v", err)
-	}
-
-	gotSmall, gotLarge := false, false
-	for i := 0; i < 2; i++ {
-		select {
-		case p := <-quicRxB:
-			if bytes.Equal(p, smallPkt) {
-				gotSmall = true
-			} else if bytes.Equal(p, largePkt) {
-				gotLarge = true
-			}
-		case <-ctx.Done():
-			t.Fatalf("timeout waiting for QUIC packets (small=%v large=%v)", gotSmall, gotLarge)
+	select {
+	case got := <-received:
+		if got != "new network" {
+			t.Fatalf("received %q after reset", got)
 		}
-	}
-	if !gotSmall || !gotLarge {
-		t.Fatalf("expected both datagram and stream QUIC frames (small=%v large=%v)", gotSmall, gotLarge)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
 	}
 }

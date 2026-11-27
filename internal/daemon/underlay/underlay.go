@@ -33,9 +33,10 @@ type Route struct {
 func (r Route) Connected() bool { return !r.Gateway.IsValid() || r.Gateway.IsUnspecified() }
 
 type Snapshot struct {
-	Routes  []Route
-	DNS     []netip.Addr
-	HostDNS []netip.Addr
+	Routes      []Route
+	OtherRoutes []Route // Additional policy-table routes used only for overlap checks.
+	DNS         []netip.Addr
+	HostDNS     []netip.Addr
 }
 
 func (s *Snapshot) index(is6 bool, dst netip.Addr) int {
@@ -77,6 +78,7 @@ type Network struct {
 	snapshot atomic.Pointer[Snapshot]
 	active   atomic.Bool
 	mu       sync.Mutex
+	overlay  types.Overlay
 	sockets  []socket
 	scoped   []scopedListener
 }
@@ -86,6 +88,18 @@ func New(tunnel string) *Network {
 }
 
 func (n *Network) Snapshot() *Snapshot { return n.snapshot.Load() }
+
+func (n *Network) SetOverlay(overlay types.Overlay) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.overlay = overlay
+	if current := n.Snapshot(); current != nil {
+		next := *current
+		next.HostDNS = slices.DeleteFunc(slices.Clone(current.HostDNS), overlay.IsDNSAddr)
+		next.DNS = slices.DeleteFunc(slices.Clone(current.DNS), overlay.IsDNSAddr)
+		n.snapshot.Store(&next)
+	}
+}
 
 func PhysicalDNSServers(ctx context.Context, tunnel string) []netip.Addr {
 	s, err := discover(ctx, tunnel)
@@ -102,16 +116,20 @@ func (n *Network) Refresh(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	slices.SortFunc(s.Routes, func(a, b Route) int {
+	s.DNS = slices.DeleteFunc(s.DNS, n.overlay.IsDNSAddr)
+	s.HostDNS = slices.DeleteFunc(s.HostDNS, n.overlay.IsDNSAddr)
+	order := func(a, b Route) int {
 		return cmp.Or(cmp.Compare(b.Prefix.Bits(), a.Prefix.Bits()), cmp.Compare(a.Metric, b.Metric),
 			a.Prefix.Addr().Compare(b.Prefix.Addr()), cmp.Compare(a.Interface, b.Interface), a.Gateway.Compare(b.Gateway))
-	})
+	}
+	slices.SortFunc(s.Routes, order)
+	slices.SortFunc(s.OtherRoutes, order)
 	old := n.Snapshot()
 	if n.active.Load() && len(s.DNS) == 0 && old != nil {
 		s.DNS = old.DNS
 	}
 	n.snapshot.Store(s)
-	changed := old == nil || !slices.Equal(s.Routes, old.Routes) ||
+	changed := old == nil || !slices.Equal(s.Routes, old.Routes) || !slices.Equal(s.OtherRoutes, old.OtherRoutes) ||
 		!slices.Equal(s.DNS, old.DNS) || !slices.Equal(s.HostDNS, old.HostDNS)
 	if !n.active.Load() {
 		return changed, nil

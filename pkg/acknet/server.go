@@ -94,10 +94,10 @@ func (s *Server) ensureNodeLocked() error {
 	if !s.DisableDefaultBind {
 		if !s.DisableUDP {
 			cfg.UDPListenAddr = "0.0.0.0:0"
-			cfg.QUICListenAddr = "0.0.0.0:0"
+			cfg.HY2ListenAddr = "0.0.0.0:0"
 		}
 		cfg.TCPListenAddr = "0.0.0.0:0"
-		cfg.WSSListenAddr = "0.0.0.0:0"
+		cfg.AnyTLSListenAddr = "0.0.0.0:0"
 	}
 
 	nd, err := client.NewNode(cfg)

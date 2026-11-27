@@ -17,7 +17,7 @@ func (d *darwinTUN) SyncNetwork(plan RoutePlan) error {
 		return err
 	}
 	if plan.Exit {
-		if err := d.syncDarwinScopes(plan.Physical); err != nil {
+		if err := d.syncDarwinScopes(plan.Physical, plan.Overlay); err != nil {
 			return err
 		}
 	}
@@ -57,7 +57,7 @@ func (d *darwinTUN) SyncNetwork(plan RoutePlan) error {
 	})
 	err = errors.Join(err, d.hosts.releaseUnused(d.routes))
 	if !plan.Exit {
-		err = errors.Join(err, d.syncDarwinScopes(nil))
+		err = errors.Join(err, d.syncDarwinScopes(nil, plan.Overlay))
 		if err == nil && d.hosts.lock != nil {
 			err = d.hosts.lock.Close()
 			d.hosts.lock = nil

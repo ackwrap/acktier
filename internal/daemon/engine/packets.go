@@ -137,7 +137,7 @@ func (e *Engine) OnTransportPacket(pkt []byte, srcEp types.Endpoint) {
 	if !e.isRunning() {
 		return
 	}
-	if e.disableUDP && srcEp.Proto == types.ProtoUDP {
+	if e.disableUDP && srcEp.Proto.UsesUDP() {
 		return
 	}
 	e.handleIncomingWirePacket(pkt, srcEp, sourceDirect, types.PublicKey{})

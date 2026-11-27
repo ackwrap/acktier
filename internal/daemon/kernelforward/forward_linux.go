@@ -47,6 +47,7 @@ type forwarder struct {
 	rule           [2]bool
 	sysctls        []sysctlChange
 	program        string
+	overlay        types.Overlay
 	fallbackReason string
 	forwarding     bool
 	v4WasOff       bool
@@ -83,13 +84,19 @@ func (f *forwarder) Active() bool {
 	return f.active
 }
 
-func (f *forwarder) Sync(routes []netip.Prefix, acl []types.FilterRule, protected netip.Addr) error {
+func (f *forwarder) Sync(routes []netip.Prefix, acl []types.FilterRule, protected netip.Addr, overlay types.Overlay) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if len(routes) == 0 {
 		f.fallbackReason = ""
 		return f.stop()
 	}
+	if f.dev != nil && f.overlay != overlay {
+		if err := f.stop(); err != nil {
+			return err
+		}
+	}
+	f.overlay = overlay
 	if f.auto && f.dev == nil {
 		if reason := checkHostForwardFirewall(f.nft); reason != "" {
 			f.logFallback(reason)
@@ -106,7 +113,7 @@ func (f *forwarder) Sync(routes []netip.Prefix, acl []types.FilterRule, protecte
 			return err
 		}
 	}
-	program := firewall(routes, acl, protected, f.v4WasOff, f.v6WasOff)
+	program := firewall(routes, acl, protected, f.overlay, f.v4WasOff, f.v6WasOff)
 	if f.active && program == f.program {
 		return nil
 	}
@@ -200,7 +207,7 @@ func (f *forwarder) start() error {
 	if err := f.sysctl("/proc/sys/net/ipv4/conf/"+dev.Name()+"/src_valid_mark", "1"); err != nil {
 		return err
 	}
-	for i, family := range families() {
+	for i, family := range f.families() {
 		if err := command("", "ip", family.flag, "route", "add", family.overlay, "dev", dev.Name(), "table", returnTable); err != nil {
 			return err
 		}
@@ -296,7 +303,7 @@ func (f *forwarder) stop() error {
 			f.table = false
 		}
 	}
-	for i, family := range families() {
+	for i, family := range f.families() {
 		if f.rule[i] {
 			err := command("", "ip", append([]string{family.flag, "rule", "del"}, returnRule()...)...)
 			if err == nil || linuxnet.Missing(err) {
@@ -326,10 +333,11 @@ func (f *forwarder) stop() error {
 	return errs
 }
 
-func families() [2]struct{ flag, overlay string } {
+func (f *forwarder) families() [2]struct{ flag, overlay string } {
+	v4, v6 := f.overlay.Pools()
 	return [2]struct{ flag, overlay string }{
-		{"-4", types.OverlayIPv4Prefix.String()},
-		{"-6", types.OverlayIPv6Prefix.String()},
+		{"-4", v4.String()},
+		{"-6", v6.String()},
 	}
 }
 

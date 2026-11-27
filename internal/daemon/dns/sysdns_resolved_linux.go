@@ -25,7 +25,8 @@ func (d *SystemDNS) syncResolved(initial bool) error {
 		return err
 	}
 	current, desired := resolvedExitDomains(scopes, iface.Index)
-	if !initial && slices.Equal(current, desired) {
+	addr := d.resolverAddr()
+	if !initial && d.resolvedAddr == addr && slices.Equal(current, desired) {
 		return nil
 	}
 
@@ -34,7 +35,7 @@ func (d *SystemDNS) syncResolved(initial bool) error {
 	// suffixes onto the TUN so it also qualifies for each query. The exit's
 	// DNS guard prevents queries from leaving on the other links.
 	for _, args := range [][]string{
-		{"dns", name, MagicDNSIPv4.String()},
+		{"dns", name, addr.String()},
 		{"default-route", name, "yes"},
 		{"dnssec", name, "no"},
 		{"dnsovertls", name, "no"},
@@ -45,6 +46,7 @@ func (d *SystemDNS) syncResolved(initial bool) error {
 			return err
 		}
 	}
+	d.resolvedAddr = addr
 	return nil
 }
 

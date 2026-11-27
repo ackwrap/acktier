@@ -16,7 +16,11 @@ import (
 )
 
 // applyNetMap is called under sessionMu.
-func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) {
+func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) error {
+	if e.ownerTrust == nil {
+		nm.Overlay = types.Overlay{}
+	}
+	e.setOverlay(nm.Overlay)
 	nm.Peers = activeMapPeers(nm.Peers)
 	authKeys := make([]types.PublicKey, 0, len(nm.Peers))
 	for _, p := range nm.Peers {
@@ -60,7 +64,7 @@ func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) {
 				continue
 			}
 			// Never allow approved subnet routes to shadow overlay IPs or loopback/link-local/multicast!
-			if types.OverlapsOverlayOrSpecial(masked) {
+			if nm.Overlay.OverlapsOrSpecial(masked) {
 				continue
 			}
 			cleanSubnets = append(cleanSubnets, masked)
@@ -127,7 +131,9 @@ func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) {
 
 	if err := e.syncNetworkLocked(nm, extraRoutes); err != nil {
 		log.Printf("[engine] configure TUN %s: %v", e.tunDev.Name(), err)
+		return err
 	}
+	return nil
 }
 
 func (e *Engine) mapStreamLoop(ctx context.Context, serverURL, token string) {

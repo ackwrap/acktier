@@ -31,7 +31,7 @@ func ParseMode(raw string) (Mode, error) {
 }
 
 type Forwarder interface {
-	Sync(routes []netip.Prefix, rules []types.FilterRule, protected netip.Addr) error
+	Sync(routes []netip.Prefix, rules []types.FilterRule, protected netip.Addr, overlay types.Overlay) error
 	HandlePacket([]byte) bool
 	Active() bool
 	Stats() uint64

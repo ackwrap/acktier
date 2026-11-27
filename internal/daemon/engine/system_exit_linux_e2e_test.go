@@ -88,7 +88,7 @@ func checkLinuxDNSRecoveryWithoutExit(t *testing.T, explicitNone bool) {
 	}
 	cfg := client.DefaultNodeConfig("")
 	cfg.TUNMode, cfg.InterfaceName = client.TUNSystem, "test-acktier"
-	cfg.UDPListenAddr, cfg.TCPListenAddr, cfg.QUICListenAddr, cfg.WSSListenAddr = "", "", "", ""
+	cfg.UDPListenAddr, cfg.TCPListenAddr, cfg.HY2ListenAddr, cfg.AnyTLSListenAddr = "", "", "", ""
 	if explicitNone {
 		dir := t.TempDir()
 		if err := os.Chmod(dir, 0o700); err != nil {
@@ -180,7 +180,7 @@ func testLinuxSystemExit(t *testing.T, splitDNS bool) {
 	cfg := client.DefaultNodeConfig("")
 	cfg.TUNMode, cfg.InterfaceName = client.TUNSystem, "test-acktier"
 	cfg.UDPListenAddr = "127.0.0.1:0"
-	cfg.TCPListenAddr, cfg.WSSListenAddr, cfg.QUICListenAddr = "", "", ""
+	cfg.TCPListenAddr, cfg.AnyTLSListenAddr, cfg.HY2ListenAddr = "", "", ""
 	cfg.EnableUPnP, cfg.EnableLANDiscovery = false, false
 	if splitDNS {
 		cfg.NetMonitorInterval = 150 * time.Millisecond

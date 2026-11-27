@@ -47,11 +47,11 @@ Use real lists, details, upload checks, empty states, and errors. Forms must wor
 
 ### 4.1 Transports, ports, and capabilities
 
-During registration and authenticated heartbeats, nodes report enabled `udp`, `tcp`, `quic`, or `wss` transports, bind ports, external IP and port candidates, and advertised routes. The console can also import an inventory attached to a specific node public key. Preview it before saving. Display reports and imports side by side with their update times. Mark missing data from older clients as unreported.
+During registration and authenticated heartbeats, nodes report enabled `udp`, `tcp`, `hy2`, or `anytls` transports, bind ports, external IP and port candidates, and advertised routes. The console can also import an inventory attached to a specific node public key. Preview it before saving. Display reports and imports side by side with their update times.
 
 | Concept | Example | Use |
 | --- | --- | --- |
-| Transport listener | QUIC `41000` or WSS `443` | Describes how the node listens for transport connections. |
+| Transport listener | HY2 `41000/udp` or AnyTLS `443/tcp` | Describes how the node listens for transport connections. |
 | Candidate address | `203.0.113.15:45000` over UDP | Suggests a dial target. NAT may map a different external port. |
 | ACL service port | `node:2:8443` over TCP | Grants overlay service access through signed policy. |
 
@@ -60,7 +60,7 @@ Validate the supported protocols, ports `1–65535`, literal IPs, IPv6 format, a
 ### 4.2 Draft, sign, and activate ACL policy
 
 1. Edit the selected draft through forms, import standalone ACL JSON, or upload a complete `policy.json` with `members`, `acl`, DNS, routes, and optional STUN settings. Rules use first match. Require an explicit save, preserve the signed base version, and keep members, DNS, and routes when editing ACL only. Saving a draft leaves active policy unchanged.
-2. Validate the schema, actions, selectors, protocol, ports, groups, host aliases, routes, and member conflicts. Trust selectors require authorized identities. Preview broad grants, unknown nodes, removals, and default denial. Match application ports with TCP or UDP. QUIC and WSS remain transport options.
+2. Validate the schema, actions, selectors, protocol, ports, groups, host aliases, routes, and member conflicts. Trust selectors require authorized identities. Preview broad grants, unknown nodes, removals, and default denial. Match application ports with TCP or UDP. HY2 and AnyTLS are peer transports.
 3. Export the complete `policy.json`. The owner verifies device public keys and policy changes through the device or another trusted channel, then runs `acktier owner sign` locally. The center and console have no signing endpoint.
 4. Upload `authorization.json` in the console or through a delegated API. Verify the pinned signature, network ID, expiry, version, and digest. Reject earlier versions, conflicting content at the same version, bad signatures, expiry, and malformed snapshots. Identical valid snapshots can be accepted idempotently. Verify the original signed bytes.
 5. Distribute only committed snapshots. Nodes verify and persist the version locally before using the membership, ACL, DNS, routes, and revocations. Removing a member takes a signed policy. Revoking an enrollment key prevents future requests with that key. While the owner is offline, administrators can prepare drafts and distribute existing signed artifacts.

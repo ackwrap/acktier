@@ -46,7 +46,7 @@ export function policyAnalysis(policy, baseVersion, active) {
   for (const entry of acl) {
     if (!entry.action || !entry.proto || !stringList(entry.src) || !entry.src.length ||
       !stringList(entry.dst) || !entry.dst.length || !entry.dst.every((d) => validBusinessPorts(splitACLTarget(d).ports))) {
-      issues.push({ level: 'error', message: `规则 #${entry.index} 的动作、协议或选择器无效，QUIC/WSS 不是 ACL 业务协议。` });
+      issues.push({ level: 'error', message: `规则 #${entry.index} 的动作、协议或选择器无效，HY2/AnyTLS 不是 ACL 业务协议。` });
     }
   }
   if (acl.length === 0) issues.push({ level: 'warning', message: 'ACL 为空：签发后默认拒绝成员间的业务流量。' });

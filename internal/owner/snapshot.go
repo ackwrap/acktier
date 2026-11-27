@@ -31,6 +31,7 @@ type Snapshot struct {
 	Members      []Member           `json:"members"`
 	PacketFilter []types.FilterRule `json:"packetFilter"`
 	DNS          types.DNSConfig    `json:"dns"`
+	Overlay      types.Overlay      `json:"overlay,omitzero"`
 	STUNAddr     string             `json:"stunAddr,omitempty"`
 	STUNAltAddr  string             `json:"stunAltAddr,omitempty"`
 }
@@ -61,6 +62,9 @@ func DenyAll() types.FilterRule {
 }
 
 func (s Snapshot) validate() error {
+	if err := s.Overlay.Validate(); err != nil {
+		return err
+	}
 	if s.Version == 0 || s.ExpiresAt.IsZero() || len(s.Members) > 512 || len(s.PacketFilter) > acl.MaxRules {
 		return errors.New("invalid authorization version, expiry, or size")
 	}
@@ -91,18 +95,16 @@ func (s Snapshot) validate() error {
 	ids := make(map[types.NodeID]bool)
 	names := make(map[string]bool)
 	ips := make(map[netip.Addr]bool)
-	magicV4 := netip.MustParseAddr("100.100.100.100")
-	magicV6 := netip.MustParseAddr("fd7a:115c:a1e0::53")
 	for _, m := range s.Members {
 		if m.ID == 0 || m.NodeKey.IsZero() || keys[m.NodeKey] || ids[m.ID] || names[m.Name] ||
 			!isDNSName(m.Name) || strings.Contains(m.Name, ".") || m.Name == "localhost" {
 			return fmt.Errorf("invalid or duplicate authorization member %q", m.Name)
 		}
-		if !types.OverlayIPv4Prefix.Contains(m.IPv4) || m.IPv4 == magicV4 || ips[m.IPv4] {
+		if !m.IPv4.Is4() || !s.Overlay.IsMemberAddr(m.IPv4) || ips[m.IPv4] {
 			return fmt.Errorf("invalid or duplicate member IPv4 for %q", m.Name)
 		}
 		if m.IPv6.IsValid() {
-			if !types.OverlayIPv6Prefix.Contains(m.IPv6) || m.IPv6 == magicV6 || ips[m.IPv6] {
+			if !m.IPv6.Is6() || !s.Overlay.IsMemberAddr(m.IPv6) || ips[m.IPv6] {
 				return fmt.Errorf("invalid or duplicate member IPv6 for %q", m.Name)
 			}
 			ips[m.IPv6] = true
@@ -112,7 +114,7 @@ func (s Snapshot) validate() error {
 			return fmt.Errorf("too many routes for %q", m.Name)
 		}
 		for _, p := range m.Routes {
-			if p != p.Masked() || types.OverlapsOverlayOrSpecial(p) {
+			if p != p.Masked() || s.Overlay.OverlapsOrSpecial(p) {
 				return fmt.Errorf("invalid approved route %s for %q", p, m.Name)
 			}
 		}
@@ -145,7 +147,7 @@ func (v *Verified) Project(hints types.NetMap, self types.PublicKey, relay types
 	nm := types.NetMap{
 		OwnerNetworkID: v.Snapshot.NetworkID,
 		Revision:       hints.Revision, UpdatedAt: hints.UpdatedAt,
-		PacketFilter: v.Snapshot.PacketFilter, DNS: v.Snapshot.DNS,
+		PacketFilter: v.Snapshot.PacketFilter, DNS: v.Snapshot.DNS, Overlay: v.Snapshot.Overlay,
 		Relays: []types.RelayNode{relay},
 	}
 	for _, m := range v.Snapshot.Members {

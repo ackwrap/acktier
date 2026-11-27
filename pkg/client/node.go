@@ -76,10 +76,10 @@ type NodeConfig struct {
 	CustomTUN     PacketDevice
 
 	// Multi-protocol listen addresses (e.g. "0.0.0.0:0" to auto-bind, or "" to disable a protocol).
-	UDPListenAddr  string
-	TCPListenAddr  string
-	QUICListenAddr string
-	WSSListenAddr  string
+	UDPListenAddr    string
+	TCPListenAddr    string
+	HY2ListenAddr    string
+	AnyTLSListenAddr string
 
 	EnableUPnP          bool
 	EnableLANDiscovery  bool
@@ -105,7 +105,7 @@ type NodeConfig struct {
 	GatewayUDPDial func(ctx context.Context, network, address string) (net.Conn, error)
 }
 
-// DefaultNodeConfig returns production-ready defaults with all four transports (UDP/TCP/QUIC/WSS) enabled.
+// DefaultNodeConfig returns production-ready defaults with UDP, TCP, HY2, and AnyTLS.
 func DefaultNodeConfig(statePath string) NodeConfig {
 	return NodeConfig{
 		StatePath:          statePath,
@@ -114,8 +114,8 @@ func DefaultNodeConfig(statePath string) NodeConfig {
 		MTU:                tun.DefaultMTU,
 		UDPListenAddr:      "0.0.0.0:0",
 		TCPListenAddr:      "0.0.0.0:0",
-		QUICListenAddr:     "0.0.0.0:0",
-		WSSListenAddr:      "0.0.0.0:0",
+		HY2ListenAddr:      "0.0.0.0:0",
+		AnyTLSListenAddr:   "0.0.0.0:0",
 		EnableUPnP:         true,
 		EnableLANDiscovery: true,
 		EnableNetMonitor:   true,
@@ -236,21 +236,21 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 			hub.Register(transport.NewTCPDriver(tLn, streamDial, eng.OnTransportPacket))
 		}
 	}
-	if cfg.QUICListenAddr != "" && !cfg.DisableUDP {
-		if qConn, qErr := listenPacket("udp", cfg.QUICListenAddr); qErr == nil {
-			if qDrv, dErr := transport.NewQUICDriver(qConn, eng.OnTransportPacket); dErr == nil {
-				hub.Register(qDrv)
+	if cfg.HY2ListenAddr != "" && !cfg.DisableUDP {
+		if conn, err := listenPacket("udp", cfg.HY2ListenAddr); err == nil {
+			if driver, err := transport.NewHY2Driver(conn, streamDial, eng.OnTransportPacket); err == nil {
+				hub.Register(driver)
 			} else {
-				_ = qConn.Close()
+				_ = conn.Close()
 			}
 		}
 	}
-	if cfg.WSSListenAddr != "" {
-		if wLn, wErr := listen("tcp", cfg.WSSListenAddr); wErr == nil {
-			if wDrv, dErr := transport.NewWSSDriver(wLn, streamDial, eng.OnTransportPacket); dErr == nil {
-				hub.Register(wDrv)
+	if cfg.AnyTLSListenAddr != "" {
+		if listener, err := listen("tcp", cfg.AnyTLSListenAddr); err == nil {
+			if driver, err := transport.NewAnyTLSDriver(listener, streamDial, eng.OnTransportPacket); err == nil {
+				hub.Register(driver)
 			} else {
-				_ = wLn.Close()
+				_ = listener.Close()
 			}
 		}
 	}

@@ -395,18 +395,18 @@ func validateInventory(key types.PublicKey, req inventoryRequest) (store.Invento
 		return inv, errors.New("备注最多 200 个字符")
 	}
 	validProto := func(p types.TransportProto) bool {
-		return p == types.ProtoUDP || p == types.ProtoTCP || p == types.ProtoQUIC || p == types.ProtoWSS
+		return p.Valid()
 	}
 	for _, t := range req.Transports {
 		if !validProto(t.Proto) || t.Port == 0 {
-			return inv, errors.New("传输必须是 udp、tcp、quic 或 wss，端口 1–65535")
+			return inv, errors.New("传输必须是 udp、tcp、hy2 或 anytls，端口 1–65535")
 		}
 		inv.Transports = append(inv.Transports, t)
 	}
 	for _, ep := range req.Endpoints {
 		ap, err := netip.ParseAddrPort(strings.TrimSpace(ep.Addr))
 		if !validProto(ep.Proto) || err != nil || ap.Port() == 0 || ap.Addr().Zone() != "" {
-			return inv, errors.New("候选地址必须是字面量 IP:端口，并指定 udp、tcp、quic 或 wss")
+			return inv, errors.New("候选地址必须是字面量 IP:端口，并指定 udp、tcp、hy2 或 anytls")
 		}
 		inv.Endpoints = append(inv.Endpoints, types.Endpoint{Proto: ep.Proto, Addr: net.JoinHostPort(ap.Addr().Unmap().String(), strconv.Itoa(int(ap.Port())))})
 	}

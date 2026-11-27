@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ackwrap/acktier/internal/daemon/dns"
 	"github.com/ackwrap/acktier/internal/daemon/pktutil"
 	"github.com/ackwrap/acktier/internal/daemon/state"
 	"github.com/ackwrap/acktier/pkg/types"
@@ -44,8 +43,13 @@ func (e *Engine) SetExitNodeOptions(target string, allowLAN *bool) error {
 			return e.clearSystemNetworkLocked()
 		}
 		if nm.Self.ID != 0 {
-			e.applyNetMap(nm, false)
-			return e.networkStatusError()
+			err := e.applyNetMap(nm, false)
+			// A colliding pool is still reported in status, but it must
+			// not prevent the user from turning an exit off.
+			if e.stateMgr.Get().ExitNode == "" && errors.Is(err, errOverlayConflict) {
+				return nil
+			}
+			return err
 		}
 		return e.syncNetworkLocked(nm, nil)
 	}
@@ -160,7 +164,7 @@ func (e *Engine) watchExitReachability(runCtx context.Context) {
 }
 
 func (e *Engine) isSelfApprovedDestination(dst netip.Addr) bool {
-	if types.IsOverlayAddr(dst) || types.IsSpecialNonRoutableAddr(dst) {
+	if e.isOverlayAddr(dst) || types.IsSpecialNonRoutableAddr(dst) {
 		return false
 	}
 	e.mu.RLock()
@@ -188,7 +192,7 @@ func (e *Engine) isAssignedPeerIP(pr *peerRuntime, ip netip.Addr) bool {
 }
 
 // validateInboundPeerSource strictly separates destination routing from source-IP authorization:
-//  1. Overlay IPs (100.64.0.0/10, fd7a:115c:a1e0::/48) are ONLY valid if they equal `pr`'s own assigned IPv4/IPv6.
+//  1. Overlay IPs are valid only if they equal the peer's assigned IPv4/IPv6.
 //  2. Non-overlay subnet IPs are valid ONLY if covered by a non-default, non-overlay ApprovedRoute of `pr`.
 //  3. External Internet source IPs via Exit Node are valid ONLY if `pr` is our actively selected Exit Node
 //     AND the packet matches an established outbound flow tracked in `e.exitFlows`!
@@ -202,7 +206,7 @@ func (e *Engine) validateInboundPeerSource(pr *peerRuntime, plainIP []byte) (pkt
 		return zero, false
 	}
 	srcIP := pkt.SrcIP.Unmap()
-	if srcIP == dns.MagicDNSIPv4 || srcIP == dns.MagicDNSIPv6 {
+	if e.isMagicDNS(srcIP) {
 		return zero, false
 	}
 	if types.IsSpecialNonRoutableAddr(srcIP) {
@@ -223,7 +227,7 @@ func (e *Engine) validateInboundPeerSource(pr *peerRuntime, plainIP []byte) (pkt
 	pr.mu.RUnlock()
 
 	// Case 1: Overlay address space — ONLY the peer's exact assigned node IP is ever valid!
-	if types.IsOverlayAddr(srcIP) {
+	if e.isOverlayAddr(srcIP) {
 		if srcIP == peerV4 || srcIP == peerV6 {
 			return pkt, true
 		}

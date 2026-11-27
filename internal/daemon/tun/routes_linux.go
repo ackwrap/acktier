@@ -12,7 +12,6 @@ import (
 
 	"github.com/ackwrap/acktier/internal/daemon/linuxnet"
 	"github.com/ackwrap/acktier/internal/daemon/underlay"
-	"github.com/ackwrap/acktier/pkg/types"
 	"golang.org/x/sys/unix"
 )
 
@@ -38,7 +37,7 @@ func (d *linuxTUN) syncNetworkLocked(plan RoutePlan) error {
 		desired[netip.PrefixFrom(netip.IPv6Unspecified(), 0)] = routeTarget{dev: d.name}
 		if plan.AllowLAN {
 			for _, r := range plan.Physical {
-				if r.Prefix.Bits() <= 0 || !r.Connected() || types.OverlapsOverlayOrSpecial(r.Prefix) || desired[r.Prefix].dev != "" {
+				if r.Prefix.Bits() <= 0 || !r.Connected() || plan.Overlay.OverlapsOrSpecial(r.Prefix) || desired[r.Prefix].dev != "" {
 					continue
 				}
 				if iface, err := net.InterfaceByIndex(r.Interface); err == nil && iface.Name != d.name {

@@ -24,7 +24,7 @@
 ## Local smoke checks
 
 - Use `acktierd -tun memory -upnp=false -lan-discovery=false` for unprivileged checks; the default `-tun auto` attempts a real device first. Use `acktier ping`, not host `ping`, with memory TUN.
-- To test same-host direct UDP using loopback candidates, use a loopback control URL and add `-udp 127.0.0.1:0 -tcp= -quic= -wss=` to both daemons. Wildcard transport binds do not opt into loopback candidates.
+- To test same-host direct UDP using loopback candidates, use a loopback control URL and add `-udp 127.0.0.1:0 -tcp= -hy2= -anytls=` to both daemons. Wildcard transport binds do not opt into loopback candidates.
 - A fresh center starts in setup mode. Run `acktier owner init` on the selected owner, sign in at `/admin/`, and upload only `trust.json`; `-owner-trust` also works for noninteractive installs. Nodes need the same trust file from a trusted channel; see `docs/OWNER_CONTROL.md`.
 - Give each daemon its own persistent `-state` file and loopback `-api` address. Set the CLI's `ACKTIER_API` to the matching HTTP URL (default `http://127.0.0.1:41920`).
 - `acktier-server` defaults HTTP to loopback but binds both STUN sockets on all interfaces. For isolated smoke runs bind both STUN listeners to loopback or disable them with `-stun= -stun-alt=`. `-data=` makes the store ephemeral, not the credentials file; set `-credentials-file` to an isolated path for temporary runs.

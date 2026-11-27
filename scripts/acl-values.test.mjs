@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { aclProtocol, usesBusinessPorts, splitACLTarget, formatACLTarget, validBusinessPorts } from '../internal/server/control/web/assets/acl_values.js';
-import { parseACLSource } from '../internal/server/control/web/assets/artifacts.js';
+import { parseACLSource, parsePolicySource, readPublicArtifact } from '../internal/server/control/web/assets/artifacts.js';
 
 test('bare destinations and IPv6 literals are not misread as port specifications', () => {
   for (const raw of ['*', 'node:19', 'ID:19', 'tag:storage', 'group:office', 'autogroup:internet', 'office-lan',
@@ -31,7 +31,7 @@ test('the visual form only treats TCP and UDP packets as having business ports',
     assert.notEqual(aclProtocol(proto), '');
     assert.equal(usesBusinessPorts(aclProtocol(proto)), false, proto);
   }
-  for (const proto of ['QUIC', 'wss', '256', ' -1', '17.0']) assert.equal(aclProtocol(proto), '', proto);
+  for (const proto of ['HY2', 'anytls', '256', ' -1', '17.0']) assert.equal(aclProtocol(proto), '', proto);
   for (const value of ['*', '443', '1-65535', '443, 5000-5010']) assert.ok(validBusinessPorts(value), value);
   for (const value of ['0', '65536', '8000-1', '443,', '*,443']) assert.equal(validBusinessPorts(value), false, value);
 });
@@ -43,4 +43,16 @@ test('ACL JSON rejects shapes that cannot be loaded into the rule table', () => 
     { acls: [{ dst: ['*'], secret: 'private' }] }, { acls: [], groups: [] }, { acls: [], hosts: { alias: 42 } }]) {
     assert.throws(() => parseACLSource(JSON.stringify(bad)), /ACL JSON/);
   }
+});
+
+test('trust and policy imports preserve the public address pools only', async () => {
+  const overlay = { ipv4Pool: '10.77.77.0/24', ipv6Pool: 'fd4a:9d2e:7c81:77::/64' };
+  const trust = { publicKey: 'a'.repeat(64), minimumVersion: 1, overlay };
+  const policy = { members: [], acl: { acls: [] }, overlay };
+  const file = (value) => new Blob([JSON.stringify(value)]);
+  assert.deepEqual(await readPublicArtifact(file(trust), 'trust'), trust);
+  assert.deepEqual(parsePolicySource(JSON.stringify(policy)), policy);
+  const invalid = { ...overlay, seed: 'private' };
+  await assert.rejects(() => readPublicArtifact(file({ ...trust, overlay: invalid }), 'trust'), /trust\.json/);
+  assert.throws(() => parsePolicySource(JSON.stringify({ ...policy, overlay: invalid })), /policy\.json/);
 });

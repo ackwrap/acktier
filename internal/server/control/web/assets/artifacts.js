@@ -5,12 +5,15 @@ const hexKey = (s) => typeof s === 'string' && /^[0-9a-f]{64}$/.test(s);
 const base64 = (s) => typeof s === 'string' && s.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(s);
 const knownFields = (v, fields) => v && typeof v === 'object' && !Array.isArray(v) &&
   Object.keys(v).every((k) => fields.includes(k));
+const overlayPools = (v) => knownFields(v, ['ipv4Pool', 'ipv6Pool']) &&
+  typeof v.ipv4Pool === 'string' && typeof v.ipv6Pool === 'string';
 
 const formats = {
   trust: {
     name: 'trust.json',
     maxBytes: 4096,
     required: { publicKey: hexKey, minimumVersion: (v) => Number.isSafeInteger(v) && v > 0 },
+    optional: { overlay: overlayPools },
   },
   authorization: {
     name: 'authorization.json',
@@ -69,7 +72,8 @@ export function parseACLSource(text) {
 
 export function parsePolicySource(text) {
   const v = JSON.parse(text);
-  if (!knownFields(v, ['members', 'acl', 'dns', 'stunAddr', 'stunAltAddr']) || !Array.isArray(v.members) ||
+  if (!knownFields(v, ['members', 'acl', 'dns', 'stunAddr', 'stunAltAddr', 'overlay']) || !Array.isArray(v.members) ||
+      (Object.hasOwn(v, 'overlay') && !overlayPools(v.overlay)) ||
       (Object.hasOwn(v, 'acl') && !knownFields(v.acl, ['acls', 'groups', 'hosts']))) {
     throw new Error(translateMessage("Choose a complete policy.json with members. Keep private key files local."));
   }

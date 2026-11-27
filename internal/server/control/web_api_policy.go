@@ -122,10 +122,12 @@ func activePolicySource(active owner.Snapshot, drafts []store.Draft) (owner.Poli
 }
 
 func (a *webAdmin) initialPolicy() owner.Policy {
+	trust, _ := a.server.store.OwnerTrust()
 	return owner.Policy{
 		Members:     []owner.Member{},
 		ACL:         types.ACLPolicy{ACLs: []types.ACLGrantEntry{}},
 		DNS:         types.DNSConfig{EnableMagicDNS: true, MagicDNSSuffix: "ack.internal"},
+		Overlay:     trust.Overlay,
 		STUNAddr:    defaultLiteralIPPort(a.server.cfg.STUNAddr),
 		STUNAltAddr: defaultLiteralIPPort(a.server.cfg.STUNAltAddr),
 	}
@@ -179,6 +181,13 @@ func (a *webAdmin) createDraft(w http.ResponseWriter, r *http.Request, actorID s
 	var pol owner.Policy
 	if req.Policy != nil {
 		pol = *req.Policy
+		if pol.Overlay == (types.Overlay{}) {
+			if verified != nil {
+				pol.Overlay = verified.Snapshot.Overlay
+			} else {
+				pol.Overlay = a.initialPolicy().Overlay
+			}
+		}
 	} else if verified == nil {
 		pol = a.initialPolicy()
 	} else {
@@ -295,6 +304,9 @@ func (a *webAdmin) updateDraft(w http.ResponseWriter, r *http.Request, actorID s
 	}
 	existing.Name, existing.Note = name, note
 	if req.Policy != nil {
+		if req.Policy.Overlay == (types.Overlay{}) {
+			req.Policy.Overlay = existing.Policy.Overlay
+		}
 		existing.Policy = *req.Policy
 		normalizePolicySlices(&existing.Policy)
 	}
@@ -431,7 +443,7 @@ func (a *webAdmin) addDraftMember(w http.ResponseWriter, r *http.Request, actorI
 			continue
 		}
 		p, pErr := netip.ParsePrefix(rt)
-		if pErr != nil || p != p.Masked() || types.OverlapsOverlayOrSpecial(p) {
+		if pErr != nil || p != p.Masked() || d.Policy.Overlay.OverlapsOrSpecial(p) {
 			apiError(w, http.StatusBadRequest, "bad_route", fmt.Sprintf("子网或出口路由 %q 不合法。", rt))
 			return
 		}

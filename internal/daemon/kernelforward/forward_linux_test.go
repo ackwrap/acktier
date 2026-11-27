@@ -62,7 +62,11 @@ func TestLinuxKernelGatewayNATAndRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	src, dst := netip.MustParseAddr("100.64.0.9"), netip.MustParseAddr("192.0.2.9")
+	overlay := types.Overlay{
+		IPv4Pool: types.DefaultPrivateIPv4Pool,
+		IPv6Pool: netip.MustParsePrefix("fd4a:9d2e:7c81:77::/64"),
+	}
+	src, dst := netip.MustParseAddr("10.77.77.9"), netip.MustParseAddr("192.0.2.9")
 	replies := make(chan []byte, 4)
 	f, err := New(1280, func(raw []byte) {
 		if p, err := pktutil.Parse(raw); err != nil || p.DstIP != src {
@@ -77,7 +81,7 @@ func TestLinuxKernelGatewayNATAndRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := f.Sync(nil, nil, netip.Addr{}); err != nil {
+		if err := f.Sync(nil, nil, netip.Addr{}, types.Overlay{}); err != nil {
 			t.Error(err)
 		}
 	})
@@ -85,7 +89,7 @@ func TestLinuxKernelGatewayNATAndRevocation(t *testing.T) {
 	routes := []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}
 	// Leave the return rule and firewall from an earlier instance in place.
 	run(append([]string{"-4", "rule", "add"}, returnRule()...)...)
-	legacy := firewall(routes, nil, netip.Addr{}, true, true)
+	legacy := firewall(routes, nil, netip.Addr{}, types.Overlay{}, true, true)
 	legacy = strings.Replace(legacy, " comment \"AckTier kernel exit forwarding\";\n", "", 1)
 	if err := command(legacy, "nft", "-f", "-"); err != nil {
 		t.Fatal(err)
@@ -95,7 +99,7 @@ func TestLinuxKernelGatewayNATAndRevocation(t *testing.T) {
 		SrcPrefixes: []netip.Prefix{netip.PrefixFrom(src, 32)}, DstPrefixes: []netip.Prefix{netip.PrefixFrom(dst, 32)},
 		DstPortStart: 4242, DstPortEnd: 4242,
 	}}
-	if err := f.Sync(routes, rules, netip.Addr{}); err != nil {
+	if err := f.Sync(routes, rules, netip.Addr{}, overlay); err != nil {
 		t.Fatal(err)
 	}
 	if os.Getenv("ACKTIER_TEST_NFT_TRACE") == "1" {
@@ -153,7 +157,7 @@ func TestLinuxKernelGatewayNATAndRevocation(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("reverse NAT did not reach forwarding TUN")
 	}
-	if err := f.Sync(routes, []types.FilterRule{{Action: types.FilterDrop}}, netip.Addr{}); err != nil {
+	if err := f.Sync(routes, []types.FilterRule{{Action: types.FilterDrop}}, netip.Addr{}, overlay); err != nil {
 		t.Fatal(err)
 	}
 	if err := unix.Sendto(fd, reply, 0, &link); err != nil {
@@ -166,7 +170,7 @@ func TestLinuxKernelGatewayNATAndRevocation(t *testing.T) {
 	}
 	forward := f.(*forwarder)
 	forward.sysctls = append(forward.sysctls, sysctlChange{Path: t.TempDir(), Before: "0", After: "1"})
-	if err := f.Sync(nil, nil, netip.Addr{}); err == nil {
+	if err := f.Sync(nil, nil, netip.Addr{}, types.Overlay{}); err == nil {
 		t.Fatal("expected the simulated sysctl restoration error")
 	}
 	if _, err := net.InterfaceByName(deviceName); err == nil || forward.dev != nil || forward.table || forward.rule[0] || forward.rule[1] {

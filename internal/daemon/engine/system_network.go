@@ -63,7 +63,7 @@ func (e *Engine) syncNetworkLocked(nm types.NetMap, subnets []netip.Prefix) erro
 		e.mu.RLock()
 		controlHost, _ := netip.ParseAddr(e.activeControlHost)
 		e.mu.RUnlock()
-		if err := e.kernelGateway.Sync(nm.Self.ApprovedRoutes, nm.PacketFilter, controlHost.Unmap()); err != nil {
+		if err := e.kernelGateway.Sync(nm.Self.ApprovedRoutes, nm.PacketFilter, controlHost.Unmap(), nm.Overlay); err != nil {
 			kernelErr = fmt.Errorf("configure kernel exit forwarding: %w", err)
 		} else if !wasActive && e.kernelGateway.Active() {
 			e.gateway.ResetFlows()
@@ -76,6 +76,7 @@ func (e *Engine) syncNetworkLocked(nm types.NetMap, subnets []netip.Prefix) erro
 		return err
 	}
 	v4, v6 := overlayAddresses(nm)
+	subnets = append(overlayHostRoutes(nm), subnets...)
 	if v4 == e.configuredV4 && v6 == e.configuredV6 && slices.Equal(subnets, e.configuredSubnets) {
 		e.setNetworkStatus(kernelErr, false)
 		return kernelErr
@@ -92,16 +93,38 @@ func (e *Engine) syncNetworkLocked(nm types.NetMap, subnets []netip.Prefix) erro
 
 func overlayAddresses(nm types.NetMap) (v4, v6 netip.Prefix) {
 	if nm.Self.IPv4.Is4() {
-		v4 = netip.PrefixFrom(nm.Self.IPv4, types.OverlayIPv4Prefix.Bits())
+		v4 = netip.PrefixFrom(nm.Self.IPv4, 32)
 	}
 	if nm.Self.IPv6.Is6() {
-		v6 = netip.PrefixFrom(nm.Self.IPv6, types.OverlayIPv6Prefix.Bits())
+		v6 = netip.PrefixFrom(nm.Self.IPv6, 128)
 	}
 	return v4, v6
 }
 
 func (e *Engine) syncSystemRoutesLocked(system tun.SystemDevice, nm types.NetMap, subnets []netip.Prefix, capture, lan bool) error {
+	addressPlan := e.overlayPlan()
+	var conflict error
+	if nm.Self.ID != 0 && addressPlan != (types.Overlay{}) && e.underlay != nil {
+		if e.underlay.Snapshot() == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_, conflict = e.underlay.Refresh(ctx)
+			cancel()
+		}
+		conflict = errors.Join(conflict, overlayConflict(addressPlan, e.underlay.Snapshot()))
+	}
 	v4, v6 := overlayAddresses(nm)
+	desired := slices.Clone(subnets)
+	if conflict == nil {
+		desired = append(desired, overlayHostRoutes(nm)...)
+	} else {
+		v4, v6 = netip.Prefix{}, netip.Prefix{}
+	}
+	dns4, dns6 := addressPlan.DNSAddrs()
+	if capture && (conflict != nil || nm.Self.ID == 0) {
+		// A LAN exception can be narrower than the exit's default routes.
+		// Keep the reserved resolvers in the tunnel even while it cannot answer.
+		desired = append(desired, netip.PrefixFrom(dns4, 32), netip.PrefixFrom(dns6, 128))
+	}
 	if nm.Self.ID == 0 && capture {
 		// Keep the address and routes while control authorization is absent.
 		v4, v6 = e.configuredV4, e.configuredV6
@@ -112,24 +135,19 @@ func (e *Engine) syncSystemRoutesLocked(system tun.SystemDevice, nm types.NetMap
 		}
 		e.configuredV4, e.configuredV6 = v4, v6
 	}
-	desired := slices.Clone(subnets)
-	if v4.IsValid() {
-		desired = append(desired, v4.Masked())
-	}
-	if v6.IsValid() {
-		desired = append(desired, v6.Masked())
-	}
-
 	if !capture {
 		dnsErr := e.systemDNS.Disable()
 		if err := system.SyncRoutes(desired); err != nil {
 			return errors.Join(dnsErr, err)
 		}
 		e.exitCaptured = false
-		return errors.Join(dnsErr, e.underlay.Deactivate())
+		if err := errors.Join(dnsErr, e.underlay.Deactivate()); err != nil {
+			return err
+		}
+		return conflict
 	}
 
-	plan := tun.RoutePlan{Prefixes: desired, Exit: true, AllowLAN: lan}
+	plan := tun.RoutePlan{Prefixes: desired, Exit: true, AllowLAN: lan, Overlay: addressPlan}
 	if !e.exitCaptured {
 		if e.unmanagedUnderlay {
 			return errors.New("system exit requires AckTier-managed underlay sockets")
@@ -157,6 +175,7 @@ func (e *Engine) syncSystemRoutesLocked(system tun.SystemDevice, nm types.NetMap
 		}
 		return err
 	}
+	e.systemDNS.SetResolver(dns4)
 	if err := e.systemDNS.Enable(system.Name()); err != nil {
 		if !e.exitCaptured {
 			cleanup := errors.Join(e.systemDNS.Disable(), system.SyncRoutes(desired))
@@ -168,7 +187,7 @@ func (e *Engine) syncSystemRoutesLocked(system tun.SystemDevice, nm types.NetMap
 		return err
 	}
 	e.exitCaptured = true
-	return nil
+	return conflict
 }
 
 func (e *Engine) clearSystemNetworkLocked() error {

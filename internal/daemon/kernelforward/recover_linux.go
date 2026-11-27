@@ -17,7 +17,7 @@ func (f *forwarder) recover() error {
 		return err
 	}
 	f.lock = lock
-	for i, family := range families() {
+	for i, family := range f.families() {
 		f.rule[i], err = linuxnet.ExistingRule(family.flag, returnRule())
 		if err != nil {
 			return err
