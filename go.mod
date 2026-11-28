@@ -8,7 +8,7 @@ require (
 	github.com/quic-go/qpack v0.6.0
 	github.com/sagernet/sing v0.6.1
 	github.com/stretchr/testify v1.11.1
-	golang.org/x/crypto v0.51.0
+	golang.org/x/crypto v0.52.0
 	golang.org/x/exp v0.0.0-20240506185415-9bf2ced13842
 	golang.org/x/net v0.55.0
 	golang.org/x/sys v0.47.0
