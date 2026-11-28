@@ -68,3 +68,24 @@ export function validBusinessPorts(ports) {
     return first >= 1 && last <= 65535 && first <= last;
   });
 }
+
+export function buildPresetRules(kind, opts = {}) {
+  const source = (opts.source ?? '*').trim() || '*';
+  const target = (opts.target ?? '').trim();
+  if (kind === 'oneway') {
+    if (!target) return { prepend: [], append: [] };
+    const prepend = [{ action: 'drop', proto: 'any', src: [target], dst: ['*:*'] }];
+    const dst = [];
+    if (opts.allowAccess !== false) dst.push(formatACLTarget(target, '*'));
+    if (opts.allowInternet) dst.push('autogroup:internet:*');
+    const append = dst.length ? [{ action: 'accept', proto: 'any', src: [source], dst }] : [];
+    return { prepend, append };
+  }
+  if (kind === 'exit') {
+    return { prepend: [], append: [{ action: 'accept', proto: 'any', src: [source], dst: ['autogroup:internet:*'] }] };
+  }
+  if (kind === 'mesh') {
+    return { prepend: [], append: [{ action: 'accept', proto: 'any', src: ['*'], dst: ['*:*'] }] };
+  }
+  return { prepend: [], append: [] };
+}

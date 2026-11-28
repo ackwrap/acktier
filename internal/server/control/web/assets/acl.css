@@ -318,3 +318,84 @@
   }
   .acl-row-actions .btn { min-inline-size: 3rem; }
 }
+
+.acl-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.acl-check-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.86rem;
+  cursor: pointer;
+}
+
+.acl-insert-top {
+  margin-block-start: 0.65rem;
+}
+
+.acl-quick-checks {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.acl-preset-options {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.acl-preset-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  padding: 0.65rem 0.8rem;
+  border: 2px solid var(--border);
+  border-radius: 0.6rem;
+  background: var(--surface);
+  cursor: pointer;
+  transition: border-color 0.12s, background-color 0.12s;
+}
+
+.acl-preset-card:hover {
+  border-color: var(--border-strong);
+}
+
+.acl-preset-card:has(> input:checked) {
+  border-color: var(--accent);
+  background: color-mix(in oklab, var(--accent), var(--surface) 92%);
+}
+
+.acl-preset-card > input {
+  margin-block-start: 0.2rem;
+}
+
+.acl-preset-copy {
+  display: grid;
+  gap: 0.15rem;
+}
+
+.acl-quick-preview-title {
+  display: block;
+  font-size: 0.84rem;
+  margin-block-end: 0.45rem;
+}
+
+.acl-quick-preview {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+}
+
+.acl-quick-preview li {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}

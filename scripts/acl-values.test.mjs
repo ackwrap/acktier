@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { aclProtocol, usesBusinessPorts, splitACLTarget, formatACLTarget, validBusinessPorts } from '../internal/server/control/web/assets/acl_values.js';
+import { aclProtocol, usesBusinessPorts, splitACLTarget, formatACLTarget, validBusinessPorts, buildPresetRules } from '../internal/server/control/web/assets/acl_values.js';
 import { parseACLSource, parsePolicySource, readPublicArtifact } from '../internal/server/control/web/assets/artifacts.js';
 
 test('bare destinations and IPv6 literals are not misread as port specifications', () => {
@@ -59,4 +59,27 @@ test('trust and policy imports preserve the public address pools only', async ()
     await assert.rejects(() => readPublicArtifact(file({ ...trust, overlay: invalid }), 'trust'), /trust\.json/);
     assert.throws(() => parsePolicySource(JSON.stringify({ ...policy, overlay: invalid })), /policy\.json/);
   }
+});
+
+test('quick ACL presets build top-priority isolation and forward rules', () => {
+  assert.deepEqual(buildPresetRules('oneway', { target: 'tag:exit', source: '*', allowAccess: true, allowInternet: true }), {
+    prepend: [{ action: 'drop', proto: 'any', src: ['tag:exit'], dst: ['*:*'] }],
+    append: [{ action: 'accept', proto: 'any', src: ['*'], dst: ['tag:exit:*', 'autogroup:internet:*'] }],
+  });
+  assert.deepEqual(buildPresetRules('oneway', { target: 'node:7', source: 'group:dev', allowAccess: true, allowInternet: false }), {
+    prepend: [{ action: 'drop', proto: 'any', src: ['node:7'], dst: ['*:*'] }],
+    append: [{ action: 'accept', proto: 'any', src: ['group:dev'], dst: ['node:7:*'] }],
+  });
+  assert.deepEqual(buildPresetRules('oneway', { target: 'node:7', allowAccess: false, allowInternet: false }), {
+    prepend: [{ action: 'drop', proto: 'any', src: ['node:7'], dst: ['*:*'] }],
+    append: [],
+  });
+  assert.deepEqual(buildPresetRules('exit', { source: 'tag:laptop' }), {
+    prepend: [],
+    append: [{ action: 'accept', proto: 'any', src: ['tag:laptop'], dst: ['autogroup:internet:*'] }],
+  });
+  assert.deepEqual(buildPresetRules('mesh'), {
+    prepend: [],
+    append: [{ action: 'accept', proto: 'any', src: ['*'], dst: ['*:*'] }],
+  });
 });

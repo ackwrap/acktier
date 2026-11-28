@@ -1,6 +1,7 @@
 import { translateMessage } from './i18n.js';
 import { api, badge, el, makeDropzone, toast } from './api.js';
 import { aclSelectorOptions, openACLRuleForm } from './acl_rule_form.js';
+import { openACLQuickRuleModal } from './acl_presets.js';
 import { aclAction, aclProtocol, splitACLTarget, usesBusinessPorts } from './acl_values.js';
 import { parseACLSource } from './artifacts.js';
 
@@ -44,6 +45,9 @@ export function renderACLEditor(draft, compiledPreview, onSaved, onPendingChange
   const empty = el('div', { class: 'empty-state' },
     el('strong', {}, translateMessage("No ACL rules yet")),
     el('p', {}, translateMessage("An empty ACL denies traffic between members by default. Select Add rule to begin.")));
+  const quickAdd = el('button', {
+    type: 'button', class: 'btn secondary', onClick: () => openQuickRule(),
+  }, translateMessage("Quick rule"));
   const add = el('button', {
     type: 'button', class: 'btn primary btn-plus icon-start', onClick: () => editRow(),
   }, translateMessage("Add rule"));
@@ -88,8 +92,8 @@ export function renderACLEditor(draft, compiledPreview, onSaved, onPendingChange
   const root = el('div', { class: 'form-stack acl-editor' },
     el('div', { class: 'toolbar-row between acl-editor-head' },
       el('div', {}, el('h3', { tabindex: '-1' }, translateMessage("Access rules"), count),
-        el('p', { class: 'field-hint' }, translateMessage("Rules match from top to bottom. The first match applies. Unmatched traffic is denied."))),
-      add,
+        el('p', { class: 'field-hint' }, translateMessage("Rules match from top to bottom. The first match applies. Unmatched traffic is denied. Return traffic for allowed connections is permitted automatically."))),
+      el('div', { class: 'acl-head-actions' }, quickAdd, add),
     ),
     table, empty,
     el('div', { class: 'acl-savebar' },
@@ -132,6 +136,7 @@ export function renderACLEditor(draft, compiledPreview, onSaved, onPendingChange
     root.toggleAttribute('data-acl-dirty', changed || jsonDirty);
     root.toggleAttribute('data-acl-saving', saving);
     lock(add, !editable);
+    lock(quickAdd, !editable);
     save.disabled = !editable || !changed;
     save.classList.toggle('primary', !save.disabled);
     discard.hidden = !changed && !jsonDirty;
@@ -229,17 +234,40 @@ export function renderACLEditor(draft, compiledPreview, onSaved, onPendingChange
     return row;
   }
 
+  function openQuickRule() {
+    if (!canEdit()) return;
+    openACLQuickRuleModal(selectors.options, selectors.names, ({ prepend, append }) => {
+      if (!root.isConnected) return;
+      const topRows = prepend.map(makeRow);
+      if (topRows.length) {
+        rows.unshift(...topRows);
+        tbody.prepend(...topRows.map((r) => r.node));
+      }
+      const bottomRows = append.map(makeRow);
+      if (bottomRows.length) {
+        rows.push(...bottomRows);
+        tbody.append(...bottomRows.map((r) => r.node));
+      }
+      rulesChanged(translateMessage("Added {0} rule(s)", topRows.length + bottomRows.length));
+    });
+  }
+
   function editRow(row) {
     if (!canEdit()) return;
-    openACLRuleForm(row ? row.rule ?? {} : null, rows.indexOf(row) + 1, selectors.options, (rule) => {
+    openACLRuleForm(row ? row.rule ?? {} : null, rows.indexOf(row) + 1, selectors.options, (rule, opts) => {
       if (!root.isConnected) return;
       if (row) {
         row.rule = rule;
         fillCells(row);
       } else {
         const added = makeRow(rule);
-        rows.push(added);
-        tbody.append(added.node);
+        if (opts?.insertTop) {
+          rows.unshift(added);
+          tbody.prepend(added.node);
+        } else {
+          rows.push(added);
+          tbody.append(added.node);
+        }
       }
       rulesChanged(row ? translateMessage("Rule changes applied") : translateMessage("Rule added"));
     });

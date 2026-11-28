@@ -50,7 +50,7 @@ function targetPicker(id, groups, isDst, initial = '') {
   const label = isDst ? translateMessage("Destination") : translateMessage("Source");
   const choices = groups.filter(([, items]) => items.length);
   const typed = el('input', {
-    type: 'text', id: `${id}-manual`, name: `${id}-manual`, spellcheck: 'false', autocapitalize: 'none',
+    type: 'text', id: `${id}-manual`, name: `${id}-manual`, spellcheck: 'false', autocapitalize: 'none', autocorrect: 'off',
     placeholder: isDst ? translateMessage("For example, 192.168.20.0/24 or node:2") : translateMessage("For example, 100.64.0.5 or node:2"),
     value: initial, onInput: () => clearValidity(typed),
   });
@@ -104,8 +104,8 @@ function selectorList(kind, groups, initial, currentProtocol) {
     const picker = targetPicker(`${id}-selector`, groups, isDst, parsed?.selector ?? raw?.trim() ?? '');
     const ports = isDst ? el('input', {
       id: `${id}-ports`, name: `${id}-ports`, type: 'text', required: true,
-      placeholder: translateMessage("443, 8000-8010, or *"), value: parsed?.ports ?? '',
-      'aria-describedby': 'acl-port-help', spellcheck: 'false',
+      placeholder: translateMessage("443, 8000-8010, or *"), value: parsed?.ports ?? '*',
+      'aria-describedby': 'acl-port-help', spellcheck: 'false', autocorrect: 'off', autocapitalize: 'none',
       onInput: () => clearValidity(ports),
     }) : null;
     const remove = el('button', {
@@ -192,7 +192,8 @@ function selectorList(kind, groups, initial, currentProtocol) {
 
 export function openACLRuleForm(rule, position, groups, onApply) {
   const action = aclAction(rule?.action);
-  const protocol = rule ? aclProtocol(rule.proto) : 'tcp';
+  const initialAction = rule ? action : 'accept';
+  const protocol = rule ? aclProtocol(rule.proto) : 'any';
   const isNumber = /^\d+$/.test(protocol);
   const proto = el('select', { id: 'acl-rule-proto', name: 'proto', required: true },
     el('option', { value: '', disabled: true }, rule && !protocol ? translateMessage("Unsupported: {0}", rule.proto) : translateMessage("Select a protocol")),
@@ -220,6 +221,12 @@ export function openACLRuleForm(rule, position, groups, onApply) {
   proto.addEventListener('change', syncProtocol);
   syncProtocol();
 
+  let topTouched = false;
+  const insertTop = !rule ? el('input', {
+    type: 'checkbox', id: 'acl-rule-insert-top', name: 'insertTop',
+    onChange: () => { topTouched = true; },
+  }) : null;
+
   const form = el('form', {
     class: 'form-stack acl-rule-form', 'aria-labelledby': 'modal-title',
     onSubmit: (event) => {
@@ -233,17 +240,24 @@ export function openACLRuleForm(rule, position, groups, onApply) {
       if (!dst) return;
       const next = { ...rule, action: rule && selectedAction === action ? rule.action : selectedAction, src, dst };
       if (!rule || selectedProto !== protocol) next.proto = selectedProto;
-      onApply(next);
+      onApply(next, { insertTop: Boolean(insertTop?.checked) });
       closeModal();
     },
   },
     el('fieldset', { class: 'acl-form-section' }, el('legend', {}, translateMessage("Action")),
       el('div', { class: 'acl-action-options' }, [['accept', translateMessage("Allow")], ['drop', translateMessage("Deny")]].map(([value, label]) =>
         el('label', {},
-          el('input', { type: 'radio', name: 'action', value, required: true, checked: !!rule && action === value,
-            autofocus: value === (rule && action ? action : 'accept') }),
+          el('input', {
+            type: 'radio', name: 'action', value, required: true, checked: initialAction === value,
+            autofocus: value === (initialAction || 'accept'),
+            onChange: () => {
+              if (insertTop && !topTouched) insertTop.checked = value === 'drop';
+            },
+          }),
           label,
         ))),
+      insertTop ? el('label', { class: 'acl-check-row acl-insert-top' }, insertTop,
+        el('span', {}, translateMessage("Insert at top (highest priority)"))) : null,
     ),
     el('div', { class: 'acl-form-protocol' }, field(translateMessage("Traffic protocol"), proto), numberField),
     sources.root,
