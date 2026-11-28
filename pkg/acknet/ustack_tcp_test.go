@@ -11,34 +11,36 @@ import (
 	"time"
 
 	"gvisor.dev/gvisor/pkg/tcpip/header"
+	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 )
+
+func newTCPTestStack(t *testing.T, ip netip.Addr) *UserspaceStack {
+	t.Helper()
+	s, err := newUserspaceStack(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	var v4, v6 netip.Prefix
+	if ip.Is4() {
+		v4 = netip.PrefixFrom(ip, 32)
+	} else {
+		v6 = netip.PrefixFrom(ip, 128)
+	}
+	if err := s.Configure(v4, v6, nil); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
 
 func TestUserspaceTCPNegotiatesWindowScaling(t *testing.T) {
 	for _, pair := range [][2]string{{"192.0.2.1", "192.0.2.2"}, {"fd00::1", "fd00::2"}} {
 		t.Run(pair[1], func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 			defer cancel()
-			connect := func(ip netip.Addr) *UserspaceStack {
-				t.Helper()
-				s, err := newUserspaceStack(0)
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = s.Close() })
-				var v4, v6 netip.Prefix
-				if ip.Is4() {
-					v4 = netip.PrefixFrom(ip, 32)
-				} else {
-					v6 = netip.PrefixFrom(ip, 128)
-				}
-				if err := s.Configure(v4, v6, nil); err != nil {
-					t.Fatal(err)
-				}
-				return s
-			}
 			remote := netip.MustParseAddr(pair[1])
-			dialer := connect(netip.MustParseAddr(pair[0]))
-			server := connect(remote)
+			dialer := newTCPTestStack(t, netip.MustParseAddr(pair[0]))
+			server := newTCPTestStack(t, remote)
 			ln, err := server.ListenTCP(0)
 			if err != nil {
 				t.Fatal(err)
@@ -84,6 +86,9 @@ func TestUserspaceTCPNegotiatesWindowScaling(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer accepted.Close()
+			if _, ok := accepted.(*ustackTCPConn); !ok {
+				t.Fatalf("accepted %T without TCP buffer tuning", accepted)
+			}
 			_ = accepted.SetReadDeadline(deadline)
 			got := make([]byte, len(want))
 			if n, err := io.ReadFull(accepted, got); err != nil || !bytes.Equal(got, want) {
@@ -93,6 +98,83 @@ func TestUserspaceTCPNegotiatesWindowScaling(t *testing.T) {
 					tx.TCP.Retransmits.Value(), rx.DroppedPackets.Value(), rx.TCP.ChecksumErrors.Value())
 			}
 		})
+	}
+}
+
+func TestUserspaceTCPBulkBufferBudget(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	remote := netip.MustParseAddr("192.0.2.2")
+	dialer := newTCPTestStack(t, netip.MustParseAddr("192.0.2.1"))
+	server := newTCPTestStack(t, remote)
+	ln, err := server.ListenTCP(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	stop := context.AfterFunc(ctx, func() { _ = ln.Close() })
+	defer stop()
+	port := uint16(ln.Addr().(*net.TCPAddr).Port)
+	advertised := make(chan int, 2)
+	go inspectTCPHandshake(dialer, server, advertised)
+	go inspectTCPHandshake(server, dialer, advertised)
+
+	var firstTx, waiting *ustackTCPConn
+	for i := range maxGrownTCPDirections + 1 {
+		client, err := dialer.DialTCP(ctx, remote, port)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		accepted, err := ln.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer accepted.Close()
+		tx, rx := client.(*ustackTCPConn), accepted.(*ustackTCPConn)
+		snd, rcv := tx.ep.SocketOptions(), rx.ep.SocketOptions()
+		if snd.GetSendBufferSize() != tcp.DefaultSendBufferSize || rcv.GetReceiveBufferSize() != tcp.DefaultReceiveBufferSize {
+			t.Fatal("an idle connection did not start with the default buffers")
+		}
+		// Simulate gVisor autotuning having reached the ordinary ceiling.
+		snd.SetSendBufferSize(tcp.MaxBufferSize, false)
+		if i == 0 {
+			firstTx = tx
+			rcv.SetReceiveBufferSize(tcp.MaxBufferSize, false)
+			deadline, _ := ctx.Deadline()
+			_ = tx.SetWriteDeadline(deadline)
+			_ = rx.SetReadDeadline(deadline)
+			data := make([]byte, tcpBufferSampleBytes)
+			if n, err := tx.Write(data); n != len(data) || err != nil {
+				t.Fatalf("write %d/%d bytes: %v", n, len(data), err)
+			}
+			if _, err := io.ReadFull(rx, data); err != nil {
+				t.Fatal(err)
+			}
+			if snd.GetSendBufferSize() != bulkTCPBufferSize || rcv.GetReceiveBufferSize() != bulkTCPBufferSize {
+				t.Fatal("bulk transfer did not expand the write and read buffers")
+			}
+			if err := rx.CloseWrite(); err != nil {
+				t.Fatal(err)
+			}
+			_ = tx.SetReadDeadline(deadline)
+			if n, err := tx.Read(data[:1]); n != 0 || err != io.EOF {
+				t.Fatalf("read after peer half-close = (%d, %v), want EOF", n, err)
+			}
+		} else {
+			want := i < maxGrownTCPDirections
+			if got := dialer.growTCPBuffer(tx.ep, tcpBufferWrite); got != want {
+				t.Fatalf("connection %d: grew=%v, want %v", i, got, want)
+			}
+			waiting = tx
+		}
+	}
+	if waiting.ep.SocketOptions().GetSendBufferSize() != tcp.MaxBufferSize {
+		t.Fatal("connection exceeded the node's buffer budget")
+	}
+	firstTx.ep.Abort()
+	if !dialer.growTCPBuffer(waiting.ep, tcpBufferWrite) {
+		t.Fatal("closed connection's budget was not reusable")
 	}
 }
 

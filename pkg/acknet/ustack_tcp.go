@@ -68,8 +68,13 @@ func (l *ustackTCPListener) Accept() (net.Conn, error) {
 			return nil, net.ErrClosed
 		default:
 		}
+		return nil, err
 	}
-	return conn, err
+	tcpConn := conn.(*gonet.TCPConn)
+	if ep := l.stack.acceptedTCPEndpoint(tcpConn); ep != nil {
+		return l.stack.wrapTCPConn(tcpConn, ep), nil
+	}
+	return conn, nil
 }
 
 func (l *ustackTCPListener) Close() error {
@@ -119,7 +124,7 @@ func (s *UserspaceStack) DialTCP(ctx context.Context, dst netip.Addr, port uint1
 		ep.Close()
 		return nil, ErrStackClosed
 	default:
-		return gonet.NewTCPConn(&wq, ep), nil
+		return s.wrapTCPConn(gonet.NewTCPConn(&wq, ep), ep.(*tcp.Endpoint)), nil
 	}
 }
 

@@ -42,6 +42,7 @@ type UserspaceStack struct {
 	selfIPv6   netip.Addr
 	ephemNext  atomic.Uint32
 	udpSockets map[uint16]*ustackUDPConn
+	tcpBuffers tcpBufferBudget
 
 	closeOnce sync.Once
 	closedCh  chan struct{}
@@ -238,6 +239,7 @@ func (s *UserspaceStack) Close() error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		close(s.closedCh)
+		s.tcpBuffers.reset()
 		s.link.Close()
 		s.tcpStack.Destroy()
 		clear(s.udpSockets)
