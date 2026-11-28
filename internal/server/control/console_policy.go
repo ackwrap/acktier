@@ -195,7 +195,9 @@ func snapshotDiff(active *owner.Verified, next owner.Snapshot) policyDiff {
 	d.Added, d.Removed, d.Changed = diffMembers(cur.Members, next.Members)
 	d.RulesBefore = len(cur.PacketFilter)
 	d.RulesSame = sameJSON(cur.PacketFilter, next.PacketFilter)
-	d.DNSChanged = cur.Overlay != next.Overlay || !sameJSON(cur.DNS, next.DNS)
+	curDNS4, curDNS6 := cur.Overlay.DNSAddrs()
+	nextDNS4, nextDNS6 := next.Overlay.DNSAddrs()
+	d.DNSChanged = curDNS4 != nextDNS4 || curDNS6 != nextDNS6 || !sameJSON(cur.DNS, next.DNS)
 	d.STUNChanged = cur.STUNAddr != next.STUNAddr || cur.STUNAltAddr != next.STUNAltAddr
 	return d
 }
@@ -240,8 +242,8 @@ func analyzePolicy(p owner.Policy, baseVersion uint64, active *owner.Verified, r
 			warnf("草稿基于 v%d，当前生效的是 v%d。导出前请确认没有覆盖他人的变更。", baseVersion, active.Checkpoint.Version)
 		}
 		if p.Overlay != active.Snapshot.Overlay {
-			v4, v6 := p.Overlay.Pools()
-			warnf("地址池将切换到 %s 和 %s，请核对节点地址和引用 IP 的 ACL。", v4, v6)
+			_, v6 := p.Overlay.Pools()
+			warnf("地址池将切换到 %s 和 %s，请核对节点地址和引用 IP 的 ACL。", p.Overlay.IPv4RangeString(), v6)
 		}
 	}
 
@@ -440,7 +442,7 @@ func assignMemberAddrs(overlay types.Overlay, m *owner.Member, used map[netip.Ad
 		return fmt.Errorf("IPv6 地址 %s 不可分配或已被占用", m.IPv6)
 	}
 	if !m.IPv4.IsValid() {
-		for ip := overlay.IPv4Pool.Addr().Next(); overlay.IPv4Pool.Contains(ip); ip = ip.Next() {
+		for ip := overlay.IPv4Pool.Addr().Next(); overlay.Contains(ip); ip = ip.Next() {
 			if overlay.IsMemberAddr(ip) && !used[ip] && (m.IPv6.IsValid() || !used[overlay.PairedIPv6(ip)]) {
 				m.IPv4 = ip
 				break

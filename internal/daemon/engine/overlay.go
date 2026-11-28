@@ -63,15 +63,14 @@ func overlayConflict(plan types.Overlay, physical *underlay.Snapshot) error {
 	}
 	for _, paths := range [][]underlay.Route{physical.Routes, physical.OtherRoutes} {
 		for _, route := range paths {
-			if route.Prefix.Bits() <= 0 {
+			if route.Prefix.Bits() <= 0 || !plan.Overlaps(route.Prefix) {
 				continue
 			}
-			if plan.IPv4Pool.Overlaps(route.Prefix) {
-				return fmt.Errorf("overlay IPv4 pool %s conflicts with an existing route %s on interface %d: %w", plan.IPv4Pool, route.Prefix, route.Interface, errOverlayConflict)
+			family, pool := "IPv6", plan.IPv6Pool.String()
+			if route.Prefix.Addr().Is4() {
+				family, pool = "IPv4", plan.IPv4RangeString()
 			}
-			if plan.IPv6Pool.Overlaps(route.Prefix) {
-				return fmt.Errorf("overlay IPv6 pool %s conflicts with an existing route %s on interface %d: %w", plan.IPv6Pool, route.Prefix, route.Interface, errOverlayConflict)
-			}
+			return fmt.Errorf("overlay %s pool %s conflicts with an existing route %s on interface %d: %w", family, pool, route.Prefix, route.Interface, errOverlayConflict)
 		}
 	}
 	return nil

@@ -44,13 +44,25 @@ func runOwner(args []string) {
 	switch args[0] {
 	case "init":
 		dir := fs.String("dir", defaultOwnerDir, "New local owner directory (never copy the signer file to the center)")
-		pool := fs.String("ipv4-pool", types.DefaultPrivateIPv4Pool.String(), "Private IPv4 /24 for this network")
+		pool := fs.String("ipv4-pool", "", "First private IPv4 /24 (omit for 10.77.77.0 through 10.77.253.255)")
+		lastSubnet := fs.String("ipv4-last-subnet", "", "Extend through this /24 network address in the same /16")
 		parseOwnerFlags(fs, args[1:])
-		ipv4, err := netip.ParsePrefix(*pool)
-		if err != nil {
-			fatalf("invalid --ipv4-pool: %v", err)
+		ipv4, last := types.DefaultPrivateIPv4Pool, types.DefaultPrivateIPv4LastSubnet
+		var err error
+		if *pool != "" {
+			ipv4, err = netip.ParsePrefix(*pool)
+			if err != nil {
+				fatalf("invalid --ipv4-pool: %v", err)
+			}
+			last = netip.Addr{} // An explicit pool by itself selects a single /24.
 		}
-		if err := initOwner(*dir, ipv4); err != nil {
+		if *lastSubnet != "" {
+			last, err = netip.ParseAddr(*lastSubnet)
+			if err != nil {
+				fatalf("invalid --ipv4-last-subnet: %v", err)
+			}
+		}
+		if err := initOwner(*dir, ipv4, last); err != nil {
 			fatalf("initialize owner: %v", err)
 		}
 		fmt.Printf("Owner initialized. Import %s in the center's /admin/ and provision it on nodes. Keep %s local.\n",
@@ -155,8 +167,8 @@ func parseOwnerFlags(fs *flag.FlagSet, args []string) {
 	}
 }
 
-func initOwner(dir string, ipv4 netip.Prefix) error {
-	overlay, err := owner.NewOverlay(ipv4)
+func initOwner(dir string, ipv4 netip.Prefix, lastSubnet netip.Addr) error {
+	overlay, err := owner.NewOverlay(ipv4, lastSubnet)
 	if err != nil {
 		return err
 	}

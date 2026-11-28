@@ -46,13 +46,17 @@ test('ACL JSON rejects shapes that cannot be loaded into the rule table', () => 
 });
 
 test('trust and policy imports preserve the public address pools only', async () => {
-  const overlay = { ipv4Pool: '10.77.77.0/24', ipv6Pool: 'fd4a:9d2e:7c81:77::/64' };
+  const overlay = {
+    ipv4Pool: '10.77.77.0/24', ipv6Pool: 'fd4a:9d2e:7c81:77::/64',
+    ipv4LastSubnet: '10.77.253.0',
+  };
   const trust = { publicKey: 'a'.repeat(64), minimumVersion: 1, overlay };
   const policy = { members: [], acl: { acls: [] }, overlay };
   const file = (value) => new Blob([JSON.stringify(value)]);
   assert.deepEqual(await readPublicArtifact(file(trust), 'trust'), trust);
   assert.deepEqual(parsePolicySource(JSON.stringify(policy)), policy);
-  const invalid = { ...overlay, seed: 'private' };
-  await assert.rejects(() => readPublicArtifact(file({ ...trust, overlay: invalid }), 'trust'), /trust\.json/);
-  assert.throws(() => parsePolicySource(JSON.stringify({ ...policy, overlay: invalid })), /policy\.json/);
+  for (const invalid of [{ ...overlay, seed: 'private' }, { ...overlay, ipv4LastSubnet: 253 }]) {
+    await assert.rejects(() => readPublicArtifact(file({ ...trust, overlay: invalid }), 'trust'), /trust\.json/);
+    assert.throws(() => parsePolicySource(JSON.stringify({ ...policy, overlay: invalid })), /policy\.json/);
+  }
 });

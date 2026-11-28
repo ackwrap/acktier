@@ -14,7 +14,7 @@ import (
 func TestLocalOwnerSigningWorkflow(t *testing.T) {
 	tmp := t.TempDir()
 	dir := filepath.Join(tmp, "owner")
-	if err := initOwner(dir, types.DefaultPrivateIPv4Pool); err != nil {
+	if err := initOwner(dir, types.DefaultPrivateIPv4Pool, types.DefaultPrivateIPv4LastSubnet); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, trustFile)
@@ -23,12 +23,13 @@ func TestLocalOwnerSigningWorkflow(t *testing.T) {
 		t.Fatal(err)
 	}
 	dns4, dns6 := initial.Overlay.DNSAddrs()
-	if initial.Overlay.IPv4Pool != types.DefaultPrivateIPv4Pool || initial.Overlay.IPv6Pool.Bits() != 64 ||
+	if initial.Overlay.IPv4Pool != types.DefaultPrivateIPv4Pool || initial.Overlay.IPv4LastSubnet != types.DefaultPrivateIPv4LastSubnet ||
+		initial.Overlay.IPv6Pool.Bits() != 64 ||
 		initial.Overlay.IPv6Pool.Addr().As16()[7] != 0x77 || dns4 != netip.MustParseAddr("10.77.77.53") ||
 		!initial.Overlay.IPv6Pool.Contains(dns6) || dns6.As16()[15] != 0x53 {
 		t.Fatalf("unexpected new network pools: %+v", initial.Overlay)
 	}
-	if err := initOwner(dir, types.DefaultPrivateIPv4Pool); err == nil {
+	if err := initOwner(dir, types.DefaultPrivateIPv4Pool, types.DefaultPrivateIPv4LastSubnet); err == nil {
 		t.Fatal("initialization could overwrite the selected owner")
 	}
 	policy := filepath.Join(tmp, "policy.json")

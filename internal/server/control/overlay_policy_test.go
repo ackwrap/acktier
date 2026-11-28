@@ -1,0 +1,67 @@
+package control
+
+import (
+	"crypto/ed25519"
+	"net/netip"
+	"testing"
+	"time"
+
+	"github.com/ackwrap/acktier/internal/owner"
+	"github.com/ackwrap/acktier/pkg/types"
+)
+
+func TestSignedPolicyExtendsIPv4AllocationBeyondOneSubnet(t *testing.T) {
+	p := owner.Policy{Overlay: types.Overlay{
+		IPv4Pool: types.DefaultPrivateIPv4Pool,
+		IPv6Pool: netip.MustParsePrefix("fd4a:9d2e:7c81:77::/64"),
+	}}
+	pub, signer, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trust := owner.NewTrust(pub, 1)
+	trust.Overlay = p.Overlay
+	want := map[int]string{
+		1: "10.77.77.1", 253: "10.77.77.254", 254: "10.77.78.1",
+		257: "10.77.78.4", 306: "10.77.78.53", 512: "10.77.79.5",
+	}
+	for n := 1; n <= 512; n++ {
+		req := owner.Member{NodeKey: types.PublicKey{byte(n >> 8), byte(n)}}
+		if n == 254 {
+			if _, err := nextMember(p, nil, nil, req); err == nil {
+				t.Fatal("a single /24 accepted more than 253 members")
+			}
+			p.Overlay.IPv4LastSubnet = types.DefaultPrivateIPv4LastSubnet
+		}
+		m, err := nextMember(p, nil, nil, req)
+		if err != nil {
+			t.Fatalf("allocating member %d: %v", n, err)
+		}
+		if ip, ok := want[n]; ok && m.IPv4.String() != ip {
+			t.Fatalf("member %d has IPv4 %v, want %s", n, m.IPv4, ip)
+		}
+		p.Members = append(p.Members, m)
+	}
+	for _, ip := range []string{"10.77.254.1", "10.77.255.1"} {
+		req := owner.Member{NodeKey: types.PublicKey{255}, IPv4: netip.MustParseAddr(ip)}
+		if _, err := nextMember(p, nil, nil, req); err == nil {
+			t.Fatalf("manually assigned reserved relay address %s", ip)
+		}
+	}
+	now := time.Now()
+	snapshot, err := p.Snapshot(2, now.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := owner.Sign(snapshot, signer, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, err := owner.Verify(trust, signed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if active.Snapshot.Overlay != p.Overlay || len(active.Snapshot.Members) != 512 {
+		t.Fatalf("published range or membership was lost: %+v, %d members", active.Snapshot.Overlay, len(active.Snapshot.Members))
+	}
+}

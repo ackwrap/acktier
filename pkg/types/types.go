@@ -125,16 +125,16 @@ func (o Overlay) OverlapsOrSpecial(pfx netip.Prefix) bool {
 	if pfx.Bits() == 0 {
 		return false
 	}
-	v4, v6 := o.Pools()
+	if o.Overlaps(pfx) {
+		return true
+	}
 	if pfx.Addr().Is4() {
-		return pfx.Overlaps(v4) ||
-			pfx.Overlaps(loopbackIPv4Prefix) ||
+		return pfx.Overlaps(loopbackIPv4Prefix) ||
 			pfx.Overlaps(linkLocalIPv4Prefix) ||
 			pfx.Overlaps(multicastIPv4Prefix) ||
 			pfx.Overlaps(thisNetIPv4Prefix)
 	}
-	return pfx.Overlaps(v6) ||
-		pfx.Overlaps(loopbackIPv6Prefix) ||
+	return pfx.Overlaps(loopbackIPv6Prefix) ||
 		pfx.Overlaps(linkLocalIPv6Prefix) ||
 		pfx.Overlaps(multicastIPv6Prefix)
 }

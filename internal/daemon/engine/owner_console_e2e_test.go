@@ -37,7 +37,7 @@ func TestConsoleDraftSignPublishAndLiveACL(t *testing.T) {
 		t.Fatal(err)
 	}
 	trust := owner.NewTrust(ownerPub, 1)
-	trust.Overlay, err = owner.NewOverlay(types.DefaultPrivateIPv4Pool)
+	trust.Overlay, err = owner.NewOverlay(types.DefaultPrivateIPv4Pool, types.DefaultPrivateIPv4LastSubnet)
 	if err != nil {
 		t.Fatal(err)
 	}

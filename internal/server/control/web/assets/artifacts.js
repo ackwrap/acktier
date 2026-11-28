@@ -5,8 +5,9 @@ const hexKey = (s) => typeof s === 'string' && /^[0-9a-f]{64}$/.test(s);
 const base64 = (s) => typeof s === 'string' && s.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(s);
 const knownFields = (v, fields) => v && typeof v === 'object' && !Array.isArray(v) &&
   Object.keys(v).every((k) => fields.includes(k));
-const overlayPools = (v) => knownFields(v, ['ipv4Pool', 'ipv6Pool']) &&
-  typeof v.ipv4Pool === 'string' && typeof v.ipv6Pool === 'string';
+const overlayPools = (v) => knownFields(v, ['ipv4Pool', 'ipv6Pool', 'ipv4LastSubnet']) &&
+  typeof v.ipv4Pool === 'string' && typeof v.ipv6Pool === 'string' &&
+  (!Object.hasOwn(v, 'ipv4LastSubnet') || typeof v.ipv4LastSubnet === 'string');
 
 const formats = {
   trust: {

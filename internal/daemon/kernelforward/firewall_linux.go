@@ -11,7 +11,8 @@ import (
 )
 
 func firewall(routes []netip.Prefix, acl []types.FilterRule, protected netip.Addr, overlay types.Overlay, v4WasOff, v6WasOff bool) string {
-	v4, v6 := overlay.Pools()
+	_, v6 := overlay.Pools()
+	v4 := matchingPrefixes(overlay.IPv4Prefixes(), false)
 	var b strings.Builder
 	fmt.Fprintf(&b, "table inet %s {\n comment %q;\n", tableName, tableOwner)
 	fmt.Fprintf(&b, `
@@ -45,10 +46,10 @@ chain nat {
 }
 chain ingress {
 	fib daddr . mark type != unicast drop
-	ip saddr != %s drop
+	ip saddr != { %s } drop
 	ip6 saddr != %s drop
-`, deviceName, v4, v6)
-	pools := [2]netip.Prefix{v4, v6}
+`, deviceName, strings.Join(v4, ", "), v6)
+	pools := [2][]string{v4, {v6.String()}}
 	writeRestrictions(&b, false, routes, protected, pools)
 	writeACL(&b, false, acl)
 	b.WriteString("}\nchain replies {\n")
@@ -58,16 +59,17 @@ chain ingress {
 	return b.String()
 }
 
-func writeRestrictions(b *strings.Builder, reply bool, routes []netip.Prefix, protected netip.Addr, pools [2]netip.Prefix) {
+func writeRestrictions(b *strings.Builder, reply bool, routes []netip.Prefix, protected netip.Addr, pools [2][]string) {
 	fields := []string{"ip daddr", "ip6 daddr"}
 	if reply {
 		fields = []string{"ct original ip daddr", "ct original ip6 daddr"}
 	}
 	for i, family := range []string{"ipv4", "ipv6"} {
-		blocked := []string{"0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/3", pools[i].String()}
+		blocked := []string{"0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/3"}
 		if i == 1 {
-			blocked = []string{"::", "::1", "::ffff:0:0/96", "fe80::/10", "ff00::/8", pools[i].String()}
+			blocked = []string{"::", "::1", "::ffff:0:0/96", "fe80::/10", "ff00::/8"}
 		}
+		blocked = append(blocked, pools[i]...)
 		if protected.IsValid() && protected.Is6() == (i == 1) {
 			blocked = append(blocked, protected.String())
 		}

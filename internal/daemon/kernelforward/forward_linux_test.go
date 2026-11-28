@@ -33,7 +33,7 @@ func TestLinuxKernelGatewayNATAndRevocation(t *testing.T) {
 	run("link", "set", "lo", "up")
 	run("link", "set", "test-uplink", "up")
 	run("link", "set", "test-remote", "up")
-	run("addr", "add", "192.0.2.2/24", "dev", "test-uplink")
+	run("addr", "add", "10.77.76.2/24", "dev", "test-uplink")
 	run("route", "add", "default", "dev", "test-uplink")
 
 	uplink, err := net.InterfaceByName("test-uplink")
@@ -44,7 +44,7 @@ func TestLinuxKernelGatewayNATAndRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run("neigh", "replace", "192.0.2.9", "lladdr", remote.HardwareAddr.String(), "nud", "permanent", "dev", uplink.Name)
+	run("neigh", "replace", "10.77.76.9", "lladdr", remote.HardwareAddr.String(), "nud", "permanent", "dev", uplink.Name)
 
 	var linkType [2]byte
 	binary.BigEndian.PutUint16(linkType[:], unix.ETH_P_IP)
@@ -63,10 +63,11 @@ func TestLinuxKernelGatewayNATAndRevocation(t *testing.T) {
 	}
 
 	overlay := types.Overlay{
-		IPv4Pool: types.DefaultPrivateIPv4Pool,
-		IPv6Pool: netip.MustParsePrefix("fd4a:9d2e:7c81:77::/64"),
+		IPv4Pool:       types.DefaultPrivateIPv4Pool,
+		IPv6Pool:       netip.MustParsePrefix("fd4a:9d2e:7c81:77::/64"),
+		IPv4LastSubnet: types.DefaultPrivateIPv4LastSubnet,
 	}
-	src, dst := netip.MustParseAddr("10.77.77.9"), netip.MustParseAddr("192.0.2.9")
+	src, dst := netip.MustParseAddr("10.77.253.9"), netip.MustParseAddr("10.77.76.9")
 	replies := make(chan []byte, 4)
 	f, err := New(1280, func(raw []byte) {
 		if p, err := pktutil.Parse(raw); err != nil || p.DstIP != src {
@@ -85,7 +86,7 @@ func TestLinuxKernelGatewayNATAndRevocation(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	public := netip.MustParseAddr("192.0.2.2")
+	public := netip.MustParseAddr("10.77.76.2")
 	routes := []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}
 	// Leave the return rule and firewall from an earlier instance in place.
 	run(append([]string{"-4", "rule", "add"}, returnRule()...)...)

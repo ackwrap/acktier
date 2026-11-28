@@ -9,7 +9,7 @@ This guide describes the implemented capability matrix, the inner and outer prot
 | **Control and identity** | Independent owner authorization | Available | Setup pins the owner's Ed25519 key. Nodes verify approvals, rotations, ACLs, and routes against it. See the [owner guide](OWNER_CONTROL.md). |
 | | Embedded console | Available | `/admin/` provides initial binding, enrollment keys, requests, members, and publication of signed authorization. Signing keys stay on the owner. |
 | | `PreAuthKey` enrollment | Available | Single-use and reusable keys support expiry and revocation. The key submits a request. Signed policy defines node identities and tags. |
-| | Stable dual-stack addresses | Available | The owner signs both address pools and member addresses. New networks default to `10.77.77.0/24` and a per-network ULA subnet. |
+| | Stable dual-stack addresses | Available | The owner signs both address pools and member addresses. New networks allocate from `10.77.77.0/24` through `10.77.253.0/24` and use a per-network IPv6 ULA. `10.77.254.0/23` is reserved for the future official relay service. |
 | | Verified TLS and origin-scoped credentials | Available | Control and center relay use verified TLS outside loopback by default. Startup redacts credentials. Clients scope `NodeToken` to the center origin. |
 | | Live `NetMap` streaming | Available | A long-lived HTTP or HTTPS NDJSON stream distributes signed authorization and connection hints. |
 | **End-to-end security** | 1-RTT mutual authentication with forward secrecy | Available | The Noise-like handshake uses static and ephemeral X25519 ECDH with HKDF-SHA256. The pending handshake is consumed once in the same critical section to prevent concurrent ACK nonce reuse. |

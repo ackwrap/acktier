@@ -65,7 +65,10 @@ func (s Snapshot) validate() error {
 	if err := s.Overlay.Validate(); err != nil {
 		return err
 	}
-	if s.Version == 0 || s.ExpiresAt.IsZero() || len(s.Members) > 512 || len(s.PacketFilter) > acl.MaxRules {
+	if len(s.Members) > 512 {
+		return errors.New("owner authorization supports at most 512 members")
+	}
+	if s.Version == 0 || s.ExpiresAt.IsZero() || len(s.PacketFilter) > acl.MaxRules {
 		return errors.New("invalid authorization version, expiry, or size")
 	}
 	if len(s.PacketFilter) == 0 { // An empty filter in the legacy engine would allow all.

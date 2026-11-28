@@ -43,7 +43,7 @@ type forwarder struct {
 	active         bool
 	table          bool
 	lock           *os.File
-	route          [2]bool
+	routeCount     [2]int
 	rule           [2]bool
 	sysctls        []sysctlChange
 	program        string
@@ -208,10 +208,12 @@ func (f *forwarder) start() error {
 		return err
 	}
 	for i, family := range f.families() {
-		if err := command("", "ip", family.flag, "route", "add", family.overlay, "dev", dev.Name(), "table", returnTable); err != nil {
-			return err
+		for _, p := range family.prefixes {
+			if err := command("", "ip", family.flag, "route", "add", p.String(), "dev", dev.Name(), "table", returnTable); err != nil {
+				return err
+			}
+			f.routeCount[i]++
 		}
-		f.route[i] = true
 		if !f.rule[i] {
 			if err := command("", "ip", append([]string{family.flag, "rule", "add"}, returnRule()...)...); err != nil {
 				return err
@@ -312,19 +314,18 @@ func (f *forwarder) stop() error {
 				errs = errors.Join(errs, err)
 			}
 		}
-		if f.route[i] && f.dev != nil {
-			err := command("", "ip", family.flag, "route", "del", family.overlay, "dev", f.dev.Name(), "table", returnTable)
-			if err == nil || linuxnet.Missing(err) {
-				f.route[i] = false
-			} else {
-				errs = errors.Join(errs, err)
+		if f.dev != nil {
+			for _, p := range family.prefixes[:f.routeCount[i]] {
+				if err := command("", "ip", family.flag, "route", "del", p.String(), "dev", f.dev.Name(), "table", returnTable); err != nil && !linuxnet.Missing(err) {
+					errs = errors.Join(errs, err)
+				}
 			}
 		}
 	}
 	if f.dev != nil {
 		errs = errors.Join(errs, f.dev.Close())
 		f.dev = nil
-		f.route = [2]bool{}
+		f.routeCount = [2]int{}
 	}
 	if errs == nil && f.lock != nil {
 		errs = f.lock.Close()
@@ -333,11 +334,16 @@ func (f *forwarder) stop() error {
 	return errs
 }
 
-func (f *forwarder) families() [2]struct{ flag, overlay string } {
-	v4, v6 := f.overlay.Pools()
-	return [2]struct{ flag, overlay string }{
-		{"-4", v4.String()},
-		{"-6", v6.String()},
+type returnFamily struct {
+	flag     string
+	prefixes []netip.Prefix
+}
+
+func (f *forwarder) families() [2]returnFamily {
+	_, v6 := f.overlay.Pools()
+	return [2]returnFamily{
+		{"-4", f.overlay.IPv4Prefixes()},
+		{"-6", []netip.Prefix{v6}},
 	}
 }
 
