@@ -178,6 +178,12 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 	case protocol.PacketMeshBind:
 		e.handleIncomingMeshBind(pkt, srcEp, srcMode, connID)
 
+	case protocol.PacketMTUProbe:
+		e.handleIncomingMTUProbe(pkt, srcEp, srcMode)
+
+	case protocol.PacketMTUProbeAck:
+		e.handleIncomingMTUProbeAck(pkt, srcEp, srcMode)
+
 	case protocol.PacketHandshakeInit:
 		if srcMode != sourceDirect && !handshakeMatchesRelay(pkt, relaySrc) {
 			return
@@ -191,6 +197,7 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 			return
 		}
 		if srcMode == sourceDirect && srcEp.Addr != "" {
+			e.hub.MarkStreamAuthenticated(srcEp, connID)
 			_ = e.sendPeerPacket(context.Background(), srcEp, ackPkt)
 			e.onAuthenticatedInboundDirectRx(pr, peerKey, srcEp)
 		} else {
@@ -229,6 +236,9 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 
 	case protocol.PacketData:
 		if plainIP := e.acceptInboundData(pkt, srcEp, srcMode, relaySrc); plainIP != nil {
+			if srcMode == sourceDirect && connID != 0 {
+				e.hub.MarkStreamAuthenticated(srcEp, connID)
+			}
 			_ = e.tunDev.WritePacket(plainIP)
 		}
 
@@ -342,11 +352,15 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 
 		if srcMode == sourceDirect && srcEp.Addr != "" {
 			_, hadBefore := e.selector.BestQuality(sender)
-			boundRTT, validProbe := e.selector.ValidateAndRecordProbeRx(sender, srcEp, probeID, connID, 15*time.Second)
+			boundRTT, validProbe, exactMatch := e.selector.ValidateAndRecordProbeRxExact(sender, srcEp, probeID, connID, 15*time.Second)
 			if !validProbe {
 				return // Reject unsolicited or replayed Pong that does not match an outbound probe!
 			}
+			e.hub.MarkStreamAuthenticated(srcEp, connID)
 			e.maybeSendMeshBind(pr, sender, srcEp)
+			if exactMatch {
+				e.maybeProbePeerMTU(pr, sender, srcEp)
+			}
 			pr.mu.Lock()
 			pr.lastRTTMicros = boundRTT.Microseconds()
 			pr.mu.Unlock()

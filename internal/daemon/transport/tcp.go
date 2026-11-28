@@ -2,9 +2,11 @@ package transport
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
+	"io"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -18,9 +20,15 @@ const (
 	tcpFirstFrameTimeout = 5 * time.Second
 	tcpIdleReadTimeout   = 90 * time.Second
 	maxTCPPeerConns      = 512
-	peerStreamBufferSize = 64 << 10
-	maxStreamRecvBatch   = 32
+	tcpPreAuthBufferSize = 4 << 10
+	peerStreamBufferSize = 256 << 10
+	maxStreamRecvBatch   = 128
+	streamRecvSlabSize   = 256 << 10
 )
+
+var streamRecvSlabPool = sync.Pool{
+	New: func() any { return new([streamRecvSlabSize]byte) },
+}
 
 // StreamDialFunc dials a stream connection (TCP or in-memory test pipe).
 type StreamDialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -38,6 +46,7 @@ type tcpPeerConn struct {
 	writer            *bufio.Writer
 	nextWriteDeadline time.Time
 	sendBuffer        tcpWriteBuffer
+	authenticated     atomic.Bool
 	rxBoundPeer       atomic.Pointer[types.PublicKey]
 	txBoundPeer       atomic.Pointer[types.PublicKey]
 }
@@ -52,7 +61,7 @@ func (d *TCPDriver) newPeerConn(addr string, conn net.Conn, inbound bool) *tcpPe
 	if cb, ok := conn.(channelBoundConn); ok {
 		tc.ekm, tc.hasEKM = cb.ChannelBinding()
 	}
-	if d.proto == types.ProtoTCP {
+	if d.proto == types.ProtoTCP || d.proto == types.ProtoAnyTLS {
 		tc.sendBuffer.init(conn, &d.writeBuffers)
 	}
 	return tc
@@ -90,6 +99,13 @@ func (tc *tcpPeerConn) sendBatch(ctx context.Context, pkts [][]byte) (int, error
 		tc.writer = bufio.NewWriterSize(tc.conn, peerStreamBufferSize)
 	}
 	n, err := protocol.WriteFrames(tc.writer, pkts)
+	if n > 0 {
+		totalBytes := 0
+		for _, p := range pkts[:n] {
+			totalBytes += len(p) + 2
+		}
+		tc.sendBuffer.sampleTx(now, totalBytes)
+	}
 	if err != nil && err != protocol.ErrFrameTooLarge {
 		_ = tc.conn.Close()
 	}
@@ -165,6 +181,20 @@ func (d *TCPDriver) StreamConnInfo(addr string) (uint64, [32]byte, bool) {
 }
 
 // BindPeerRx binds the remote peer's identity for inbound PacketMeshBound frames on exact connID.
+// MarkAuthenticated marks the stream connection as peer-authenticated so
+// readConnLoop may safely upgrade from the 4 KiB pre-auth buffer to the 256 KiB batch buffer.
+func (d *TCPDriver) MarkAuthenticated(addr string, connID uint64) {
+	if connID == 0 {
+		return
+	}
+	d.mu.RLock()
+	tc := d.conns[addr]
+	d.mu.RUnlock()
+	if tc != nil && tc.id == connID {
+		tc.authenticated.Store(true)
+	}
+}
+
 func (d *TCPDriver) BindPeerRx(addr string, connID uint64, peer types.PublicKey) bool {
 	if !d.supportsStreamBinding() || connID == 0 || peer.IsZero() {
 		return false
@@ -483,7 +513,16 @@ func (d *TCPDriver) acceptConnWith(addr string, open func() net.Conn) bool {
 func (d *TCPDriver) readConnLoop(tc *tcpPeerConn) {
 	defer d.removeConn(tc.addr, tc)
 
-	reader := bufio.NewReaderSize(tc.conn, peerStreamBufferSize)
+	// Start inbound connections with a 4 KiB buffer and never upgrade or borrow
+	// a 256 KiB batch slab until peer authentication succeeds.
+	initBufSize := peerStreamBufferSize
+	if tc.inbound {
+		initBufSize = tcpPreAuthBufferSize
+	} else {
+		tc.authenticated.Store(true)
+	}
+	reader := bufio.NewReaderSize(tc.conn, initBufSize)
+	upgraded := !tc.inbound
 	first := true
 	var nextReadDeadline time.Time
 	ep := types.Endpoint{Proto: d.proto, Addr: tc.addr}
@@ -498,34 +537,77 @@ func (d *TCPDriver) readConnLoop(tc *tcpPeerConn) {
 				nextReadDeadline = now.Add(15 * time.Second)
 			}
 		}
-		frame, err := protocol.ReadFrame(reader)
-		if err != nil {
-			return
+		if !upgraded && tc.authenticated.Load() {
+			if reader.Buffered() > 0 {
+				rem := make([]byte, reader.Buffered())
+				_, _ = io.ReadFull(reader, rem)
+				reader = bufio.NewReaderSize(io.MultiReader(bytes.NewReader(rem), tc.conn), peerStreamBufferSize)
+			} else {
+				reader = bufio.NewReaderSize(tc.conn, peerStreamBufferSize)
+			}
+			upgraded = true
 		}
-		first = false
 		if bh := d.batchHandler.Load(); bh != nil {
+			if !tc.authenticated.Load() {
+				frame, err := protocol.ReadFrame(reader)
+				if err != nil {
+					return
+				}
+				first = false
+				batch[0] = frame
+				(*bh)(batch[:1], ep, tc.id)
+				batch[0] = nil
+				continue
+			}
+			// Wait for the next frame header BEFORE borrowing a 256 KiB slab so
+			// idle connections hold 0 bytes of pooled slab memory.
+			if _, err := reader.Peek(2); err != nil {
+				return
+			}
+			slabPtr := streamRecvSlabPool.Get().(*[streamRecvSlabSize]byte)
+			slab := slabPtr[:]
+			frame, err := protocol.ReadFrameInto(reader, slab)
+			if err != nil {
+				streamRecvSlabPool.Put(slabPtr)
+				return
+			}
+			first = false
 			count := 1
 			batch[0] = frame
+			used := 0
+			if len(frame) <= len(slab) && &frame[0] == &slab[0] {
+				used = len(frame)
+			}
 			for count < maxStreamRecvBatch && reader.Buffered() >= 2 {
 				hdr, err := reader.Peek(2)
 				if err != nil {
 					break
 				}
 				need := int(binary.BigEndian.Uint16(hdr))
-				if need == 0 || reader.Buffered() < 2+need {
+				if need == 0 || reader.Buffered() < 2+need || len(slab)-used < need {
 					break
 				}
-				next, err := protocol.ReadFrame(reader)
+				next, err := protocol.ReadFrameInto(reader, slab[used:])
 				if err != nil {
 					break
 				}
+				used += len(next)
 				batch[count] = next
 				count++
 			}
 			(*bh)(batch[:count], ep, tc.id)
 			clear(batch[:count])
+			streamRecvSlabPool.Put(slabPtr)
+			if used > 0 {
+				tc.sendBuffer.sampleRx(time.Now(), used)
+			}
 			continue
 		}
+		frame, err := protocol.ReadFrame(reader)
+		if err != nil {
+			return
+		}
+		first = false
 		if d.onRecv != nil {
 			d.onRecv(frame, ep)
 		}

@@ -2,6 +2,8 @@ package relay
 
 import (
 	"bufio"
+	"bytes"
+	"encoding/binary"
 	"errors"
 	"io"
 	"log"
@@ -16,10 +18,38 @@ import (
 
 const (
 	relayIdleReadTimeout = 90 * time.Second
-	relayStreamBufSize   = 64 * 1024
+	relayPreAuthBufSize  = 4 * 1024
+	relayStreamBufSize   = 256 * 1024
 	relaySendQueueCap    = 4096
 	relaySendQueueBytes  = 4 << 20
+	relayFramePoolSize   = 2048
 )
+
+var relayFrameBufPool = sync.Pool{
+	New: func() any { return new([relayFramePoolSize]byte) },
+}
+
+type queuedFrame struct {
+	data    []byte
+	poolBuf *[relayFramePoolSize]byte
+}
+
+// memBytes charges the actual backing buffer size held by this queued frame
+// so pooled 2 KiB buffers cannot exceed the queue's byte budget.
+func (f queuedFrame) memBytes() int64 {
+	if f.poolBuf != nil {
+		return relayFramePoolSize
+	}
+	return int64(len(f.data))
+}
+
+func (f *queuedFrame) release() {
+	if f.poolBuf != nil {
+		relayFrameBufPool.Put(f.poolBuf)
+		f.poolBuf = nil
+	}
+	f.data = nil
+}
 
 // AuthFunc validates whether a nodeKey and nodeToken may bind to the relay.
 type AuthFunc func(nodeKey types.PublicKey, nodeToken string) bool
@@ -27,7 +57,7 @@ type AuthFunc func(nodeKey types.PublicKey, nodeToken string) bool
 type clientSession struct {
 	nodeKey     types.PublicKey
 	conn        net.Conn
-	sendCh      chan []byte
+	sendCh      chan queuedFrame
 	queuedBytes atomic.Int64
 	done        chan struct{}
 	closeOnce   sync.Once
@@ -41,13 +71,14 @@ func (cs *clientSession) close() {
 }
 
 // enqueue safely delivers frame without ever closing sendCh, eliminating send-on-closed-channel races.
-func (cs *clientSession) enqueue(frame []byte) bool {
+func (cs *clientSession) enqueue(frame queuedFrame) bool {
 	select {
 	case <-cs.done:
+		frame.release()
 		return false
 	default:
 	}
-	size := int64(len(frame))
+	size := frame.memBytes()
 	if cs.queuedBytes.Add(size) <= relaySendQueueBytes {
 		select {
 		case <-cs.done:
@@ -58,6 +89,7 @@ func (cs *clientSession) enqueue(frame []byte) bool {
 	}
 	// Neither a slow receiver nor a burst of large frames may grow the queue past its budget.
 	cs.queuedBytes.Add(-size)
+	frame.release()
 	return false
 }
 
@@ -99,9 +131,10 @@ func (s *Server) Disconnect(nodeKey types.PublicKey) {
 
 // ServeConn handles an upgraded TLS/TCP stream from an acktierd client.
 func (s *Server) ServeConn(conn net.Conn) {
-	br := bufio.NewReaderSize(conn, relayStreamBufSize)
+	// Use a small 4 KiB buffer prior to token authentication to limit pre-auth memory use.
+	preAuthBR := bufio.NewReaderSize(conn, relayPreAuthBufSize)
 	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
-	bindPkt, err := protocol.ReadFrame(br)
+	bindPkt, err := protocol.ReadFrame(preAuthBR)
 	if err != nil {
 		_ = conn.Close()
 		return
@@ -126,7 +159,7 @@ func (s *Server) ServeConn(conn net.Conn) {
 	sess := &clientSession{
 		nodeKey: nodeKey,
 		conn:    conn,
-		sendCh:  make(chan []byte, relaySendQueueCap),
+		sendCh:  make(chan queuedFrame, relaySendQueueCap),
 		done:    make(chan struct{}),
 	}
 	old := s.sessions[nodeKey]
@@ -150,26 +183,46 @@ func (s *Server) ServeConn(conn net.Conn) {
 	}
 	_ = conn.SetWriteDeadline(time.Time{})
 
+	// Upgrade to the 256 KiB stream buffer only after token authentication succeeds.
+	var br *bufio.Reader
+	if preAuthBR.Buffered() > 0 {
+		rem := make([]byte, preAuthBR.Buffered())
+		_, _ = io.ReadFull(preAuthBR, rem)
+		br = bufio.NewReaderSize(io.MultiReader(bytes.NewReader(rem), conn), relayStreamBufSize)
+	} else {
+		br = bufio.NewReaderSize(conn, relayStreamBufSize)
+	}
+
 	// Writer goroutine exits cleanly via sess.done without closing sendCh, coalescing bursts into buffered flushes.
 	go func() {
 		bw := bufio.NewWriterSize(conn, relayStreamBufSize)
 		var nextWriteDeadline time.Time
+		var hdr [2]byte
 		for {
 			select {
 			case <-sess.done:
 				return
-			case frame := <-sess.sendCh:
+			case qf := <-sess.sendCh:
 				if now := time.Now(); now.After(nextWriteDeadline) {
 					_ = conn.SetWriteDeadline(now.Add(10 * time.Second))
 					nextWriteDeadline = now.Add(2 * time.Second)
 				}
-				n := 1 + min(len(sess.sendCh), 64)
+				n := 1 + min(len(sess.sendCh), 127)
 				for i := range n {
 					if i != 0 {
-						frame = <-sess.sendCh
+						qf = <-sess.sendCh
 					}
-					sess.queuedBytes.Add(-int64(len(frame)))
-					if err := protocol.WriteFrame(bw, frame); err != nil {
+					sess.queuedBytes.Add(-qf.memBytes())
+					if len(qf.data) > protocol.MaxFrameSize {
+						qf.release()
+						sess.close()
+						return
+					}
+					binary.BigEndian.PutUint16(hdr[:], uint16(len(qf.data)))
+					_, err1 := bw.Write(hdr[:])
+					_, err2 := bw.Write(qf.data)
+					qf.release()
+					if err1 != nil || err2 != nil {
 						sess.close()
 						return
 					}
@@ -182,15 +235,17 @@ func (s *Server) ServeConn(conn net.Conn) {
 		}
 	}()
 
-	// Reader loop with rolling idle deadline to prevent half-open socket exhaustion.
+	// Reader loop with rolling idle deadline and pooled frame buffers.
 	var nextReadDeadline time.Time
 	for {
 		if now := time.Now(); now.After(nextReadDeadline) {
 			_ = conn.SetReadDeadline(now.Add(relayIdleReadTimeout))
 			nextReadDeadline = now.Add(15 * time.Second)
 		}
-		frame, err := protocol.ReadFrame(br)
+		pb := relayFrameBufPool.Get().(*[relayFramePoolSize]byte)
+		frame, err := protocol.ReadFrameInto(br, pb[:])
 		if err != nil {
+			relayFrameBufPool.Put(pb)
 			if !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
 				select {
 				case <-sess.done:
@@ -200,34 +255,48 @@ func (s *Server) ServeConn(conn net.Conn) {
 			}
 			return
 		}
-		pType, _, _, err := protocol.ParseHeader(frame)
+		var qf queuedFrame
+		if len(frame) <= len(pb) && &frame[0] == &pb[0] {
+			qf = queuedFrame{data: frame, poolBuf: pb}
+		} else {
+			relayFrameBufPool.Put(pb)
+			qf = queuedFrame{data: frame}
+		}
+		pType, _, _, err := protocol.ParseHeader(qf.data)
 		if err != nil {
+			qf.release()
 			continue
 		}
 		switch pType {
 		case protocol.PacketPing:
-			_, sender, probeID, txNano, _, err := protocol.DecodeProbePacket(frame)
+			_, sender, probeID, txNano, _, err := protocol.DecodeProbePacket(qf.data)
+			qf.release()
 			if err == nil && sender == nodeKey {
 				pong := protocol.EncodeProbePacket(protocol.PacketPong, nodeKey, probeID, txNano, conn.RemoteAddr().String())
-				sess.enqueue(pong)
+				sess.enqueue(queuedFrame{data: pong})
 			}
 		case protocol.PacketRelayForward:
-			ttl, src, dst, _, err := protocol.DecodeRelayForward(frame)
+			ttl, src, dst, _, err := protocol.DecodeRelayForward(qf.data)
 			if err != nil || ttl == 0 || src != nodeKey {
+				qf.release()
 				continue
 			}
 			s.mu.RLock()
 			target := s.sessions[dst]
 			s.mu.RUnlock()
 			if target == nil {
+				qf.release()
 				continue
 			}
-			// ReadFrame owns this slice; forwarding can reuse it after updating the hop limit.
-			protocol.WriteHeader(frame, protocol.PacketRelayForward, ttl-1)
-			if target.enqueue(frame) {
+			// Owned frame slice; forwarding reuses it in place after decrementing TTL.
+			protocol.WriteHeader(qf.data, protocol.PacketRelayForward, ttl-1)
+			frameLen := uint64(len(qf.data))
+			if target.enqueue(qf) {
 				s.forwardedFrames.Add(1)
-				s.forwardedBytes.Add(uint64(len(frame)))
+				s.forwardedBytes.Add(frameLen)
 			}
+		default:
+			qf.release()
 		}
 	}
 }

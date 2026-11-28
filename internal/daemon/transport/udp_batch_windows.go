@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	windowsUDPBatchSize      = 32
+	windowsUDPBatchSize      = 48
 	windowsUDPRecvMaxCoalesc = 65535
 )
 

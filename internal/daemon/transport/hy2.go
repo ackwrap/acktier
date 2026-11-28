@@ -49,7 +49,7 @@ func NewHY2Driver(pconn net.PacketConn, dial StreamDialFunc, onRecv PacketHandle
 		return d, nil
 	}
 	TunePacketConnBuffers(pconn)
-	inbound := &hy2Inbound{streams: d.TCPDriver, pending: make(map[string]hy2Pending)}
+	inbound := &hy2Inbound{streams: d.TCPDriver, localAddr: pconn.LocalAddr(), pending: make(map[string]hy2Pending)}
 	d.addr = pconn.LocalAddr().String()
 	d.server, err = hyserver.NewServer(&hyserver.Config{
 		TLSConfig: hyserver.TLSConfig{Certificates: cert.Certificates},
@@ -190,15 +190,18 @@ func (p connectedQUICSocket) WriteMsgUDP(b, oob []byte, addr *net.UDPAddr) (int,
 // key so concurrent streams cannot associate with another peer's address.
 type hy2Pending struct {
 	addr   string
+	local  net.Addr
+	remote net.Addr
 	ekm    [32]byte
 	hasEKM bool
 }
 
 type hy2Inbound struct {
-	streams *TCPDriver
-	next    atomic.Uint64
-	mu      sync.Mutex
-	pending map[string]hy2Pending
+	streams   *TCPDriver
+	localAddr net.Addr
+	next      atomic.Uint64
+	mu        sync.Mutex
+	pending   map[string]hy2Pending
 }
 
 func (h *hy2Inbound) Authenticate(_ net.Addr, auth string, _ uint64) (bool, string) {
@@ -209,6 +212,8 @@ func (h *hy2Inbound) TCPRequest(addr net.Addr, _, key string) {
 	h.mu.Lock()
 	ent := h.pending[key]
 	ent.addr = addr.String()
+	ent.local = h.localAddr
+	ent.remote = addr
 	h.pending[key] = ent
 	h.mu.Unlock()
 }
@@ -225,6 +230,39 @@ func (p connectedPacketConn) SetWriteBuffer(bytes int) error {
 		return wb.SetWriteBuffer(bytes)
 	}
 	return nil
+}
+
+type hy2ServerStream struct {
+	hyserver.HyStream
+	local  net.Addr
+	remote net.Addr
+}
+
+func (s *hy2ServerStream) LocalAddr() net.Addr  { return s.local }
+func (s *hy2ServerStream) RemoteAddr() net.Addr { return s.remote }
+
+// HijackTCP takes direct ownership of the Hysteria QUIC stream inside TCPDriver,
+// eliminating the 128 KiB buffered pipe bridge and copyTwoWay goroutine.
+func (h *hy2Inbound) HijackTCP(key string, stream hyserver.HyStream) (bool, error) {
+	h.mu.Lock()
+	ent, ok := h.pending[key]
+	delete(h.pending, key)
+	h.mu.Unlock()
+	if !ok || ent.addr == "" {
+		return true, errors.New("unrecognized HY2 peer stream")
+	}
+	var conn net.Conn = &hy2ServerStream{
+		HyStream: stream,
+		local:    ent.local,
+		remote:   ent.remote,
+	}
+	if ent.hasEKM {
+		conn = &boundStreamConn{Conn: conn, ekm: ent.ekm, hasEKM: true}
+	}
+	if !h.streams.acceptConn(ent.addr, conn) {
+		return true, errors.New("HY2 connection pool unavailable")
+	}
+	return true, nil
 }
 
 func (h *hy2Inbound) TCP(key string) (net.Conn, error) {

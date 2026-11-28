@@ -508,21 +508,29 @@ func (pm *PathMetrics) invalidate() {
 // (or another candidate of peer when NAT translates source port), consumes it once, and records RTT/Jitter
 // and the verified TCP connection instance, if available.
 func (s *Selector) ValidateAndRecordProbeRx(peer types.PublicKey, rawEp types.Endpoint, probeID, connID uint64, maxAge time.Duration) (rtt time.Duration, accepted bool) {
+	age, ok, _ := s.ValidateAndRecordProbeRxExact(peer, rawEp, probeID, connID, maxAge)
+	return age, ok
+}
+
+// ValidateAndRecordProbeRxExact matches an authenticated Pong and additionally
+// reports exact=true only when the reply came from the exact IP:Port to which
+// the outbound Ping was transmitted (excluding NAT-rebound fallback matches).
+func (s *Selector) ValidateAndRecordProbeRxExact(peer types.PublicKey, rawEp types.Endpoint, probeID, connID uint64, maxAge time.Duration) (rtt time.Duration, accepted bool, exact bool) {
 	if probeID == 0 {
-		return 0, false
+		return 0, false, false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ep, ok := sanitizeCandidateEndpoint(rawEp, s.allowLoopback, s.overlay)
 	if !ok {
-		return 0, false
+		return 0, false, false
 	}
 	if ep.Proto != types.ProtoTCP {
 		connID = 0
 	}
 	m := s.peers[peer]
 	if m == nil {
-		return 0, false
+		return 0, false, false
 	}
 	now := time.Now()
 	k := keyFor(ep)
@@ -533,12 +541,12 @@ func (s *Selector) ValidateAndRecordProbeRx(peer types.PublicKey, rawEp types.En
 			if pm.probeSlots[i].id == probeID && !pm.probeSlots[i].acked {
 				age := now.Sub(pm.probeSlots[i].sentAt)
 				if age < 0 || (maxAge > 0 && age > maxAge) {
-					return 0, false
+					return 0, false, false
 				}
 				pm.probeSlots[i].acked = true
 				s.applyMetricsLocked(pm, ep, now, age)
 				pm.tcpConnID = connID
-				return age, true
+				return age, true, true
 			}
 		}
 	}
@@ -552,15 +560,15 @@ func (s *Selector) ValidateAndRecordProbeRx(peer types.PublicKey, rawEp types.En
 			if otherPM.probeSlots[i].id == probeID && !otherPM.probeSlots[i].acked {
 				age := now.Sub(otherPM.probeSlots[i].sentAt)
 				if age < 0 || (maxAge > 0 && age > maxAge) {
-					return 0, false
+					return 0, false, false
 				}
 				otherPM.probeSlots[i].acked = true
 				s.recordVerifiedLocked(peer, ep, age).tcpConnID = connID
-				return age, true
+				return age, true, false
 			}
 		}
 	}
-	return 0, false
+	return 0, false, false
 }
 
 // RecordProbeRx preserves compatibility for unit tests that explicitly record a probe sample.

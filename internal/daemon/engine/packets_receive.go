@@ -10,10 +10,21 @@ import (
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
-// acceptInboundData decrypts one independently authenticated frame in place.
-// Returns a borrowed IP packet only for local delivery; gateway traffic is handled here.
+// acceptInboundData decrypts one independently authenticated frame.
+// Devices that opted into borrowed packets decrypt in place; other custom TUN
+// implementations receive an independent owned plaintext slice so reused
+// transport receive slabs can never overwrite data after ACL validation.
 func (e *Engine) acceptInboundData(pkt []byte, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey) []byte {
-	peerKey, plainIP, err := e.cryptoMgr.OpenPacketInPlace(pkt)
+	var (
+		peerKey types.PublicKey
+		plainIP []byte
+		err     error
+	)
+	if e.acceptsBorrowed {
+		peerKey, plainIP, err = e.cryptoMgr.OpenPacketInPlace(pkt)
+	} else {
+		peerKey, plainIP, err = e.cryptoMgr.OpenPacket(pkt)
+	}
 	return e.acceptDecryptedInboundData(peerKey, plainIP, err, srcEp, srcMode, relaySrc)
 }
 
@@ -60,7 +71,7 @@ func (e *Engine) acceptDecryptedInboundData(peerKey types.PublicKey, plainIP []b
 	e.mu.RUnlock()
 	if isSelf {
 		if parsedPkt.Proto == pktutil.ProtoTCP && parsedPkt.TCPFlags&pktutil.TCPFlagSYN != 0 {
-			pktutil.ClampTCPMSS(plainIP, e.tunDev.MTU())
+			pktutil.ClampTCPMSS(plainIP, e.effectivePeerMTU(pr))
 		}
 		return plainIP
 	}

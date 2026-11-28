@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -18,7 +19,7 @@ import (
 )
 
 const (
-	wintunRingCapacity = 0x400000 // 4 MiB ring buffer
+	wintunRingCapacity = 0x800000 // 8 MiB ring buffer
 	waitObject0        = 0x00000000
 	errorNoMoreItems   = 259
 )
@@ -153,11 +154,6 @@ func (d *windowsTUN) ReadPacket(buf []byte) (int, error) {
 }
 
 func (d *windowsTUN) TryReadPacket(buf []byte) (int, error) {
-	select {
-	case <-d.closedCh:
-		return 0, io.EOF
-	default:
-	}
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	if d.session == 0 {
@@ -182,6 +178,41 @@ func (d *windowsTUN) TryReadPacket(buf []byte) (int, error) {
 	return n, nil
 }
 
+// TryReadPacketBatch drains up to len(dsts) ready packets from the Wintun ring
+// under a single RLock acquisition, eliminating per-packet mutex overhead during bursts.
+func (d *windowsTUN) TryReadPacketBatch(dsts [][]byte, sizes []int) (int, error) {
+	limit := min(len(dsts), len(sizes))
+	if limit == 0 {
+		return 0, nil
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.session == 0 {
+		return 0, io.EOF
+	}
+	count := 0
+	for count < limit {
+		var pktSize uint32
+		ptr, _, callErr := d.procReceivePacket.Call(d.session, uintptr(unsafe.Pointer(&pktSize)))
+		if ptr == 0 {
+			if count == 0 {
+				if errno, ok := callErr.(syscall.Errno); ok && errno != errorNoMoreItems && errno != 0 {
+					return 0, fmt.Errorf("WintunReceivePacket: %w", errno)
+				}
+			}
+			break
+		}
+		n := int(pktSize)
+		if n <= len(dsts[count]) {
+			copy(dsts[count], unsafe.Slice((*byte)(unsafe.Pointer(ptr)), n))
+			sizes[count] = n
+			count++
+		}
+		_, _, _ = d.procReleaseReceive.Call(d.session, ptr)
+	}
+	return count, nil
+}
+
 func (d *windowsTUN) WritePacket(pkt []byte) error {
 	if len(pkt) == 0 {
 		return nil
@@ -199,6 +230,46 @@ func (d *windowsTUN) WritePacket(pkt []byte) error {
 	copy(dst, pkt)
 	_, _, _ = d.procSendPacket.Call(d.session, ptr)
 	return nil
+}
+
+// WritePacketBatch writes a batch of verified IP packets into the Wintun ring
+// under a single RLock acquisition, enabling the engine's async RX TUN pipeline on Windows.
+func (d *windowsTUN) WritePacketBatch(packets [][]byte, offset int) error {
+	if len(packets) == 0 {
+		return nil
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.session == 0 {
+		return io.ErrClosedPipe
+	}
+	var firstErr error
+	for _, raw := range packets {
+		if len(raw) <= offset {
+			continue
+		}
+		pkt := raw[offset:]
+		ptr, _, err := d.procAllocateSend.Call(d.session, uintptr(len(pkt)))
+		for retries := 0; ptr == 0 && retries < 2 && errors.Is(err, windows.ERROR_BUFFER_OVERFLOW); retries++ {
+			d.mu.RUnlock()
+			runtime.Gosched()
+			d.mu.RLock()
+			if d.session == 0 {
+				return io.ErrClosedPipe
+			}
+			ptr, _, err = d.procAllocateSend.Call(d.session, uintptr(len(pkt)))
+		}
+		if ptr == 0 {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("WintunAllocateSendPacket: %w", err)
+			}
+			continue
+		}
+		dst := unsafe.Slice((*byte)(unsafe.Pointer(ptr)), len(pkt))
+		copy(dst, pkt)
+		_, _, _ = d.procSendPacket.Call(d.session, ptr)
+	}
+	return firstErr
 }
 
 func (d *windowsTUN) AcceptsBorrowedPackets(dev Device) bool {

@@ -286,3 +286,68 @@ func TestMeshBoundAndFastWireRoundTrip(t *testing.T) {
 		t.Fatal("mesh bind EKM tamper was not detected")
 	}
 }
+
+func TestReadFrameIntoAndMTUProbeWire(t *testing.T) {
+	// ReadFrameInto reuses caller buffer with 0 alloc when large enough.
+	var buf bytes.Buffer
+	want := []byte("hello-zero-alloc-frame")
+	if err := protocol.WriteFrame(&buf, want); err != nil {
+		t.Fatal(err)
+	}
+	slab := make([]byte, 64)
+	got, err := protocol.ReadFrameInto(&buf, slab)
+	if err != nil || !bytes.Equal(got, want) || &got[0] != &slab[0] {
+		t.Fatalf("ReadFrameInto did not reuse slab: got=%q err=%v", got, err)
+	}
+
+	// EncodeRelayForwardInto reuses caller buffer.
+	src, dst := types.PublicKey{1}, types.PublicKey{2}
+	relayBuf := make([]byte, 256)
+	relayed := protocol.EncodeRelayForwardInto(relayBuf, protocol.DefaultHopTTL, src, dst, want)
+	if &relayed[0] != &relayBuf[0] {
+		t.Fatal("EncodeRelayForwardInto did not reuse dstBuf")
+	}
+	ttl, gSrc, gDst, gInner, err := protocol.DecodeRelayForward(relayed)
+	if err != nil || ttl != protocol.DefaultHopTTL || gSrc != src || gDst != dst || !bytes.Equal(gInner, want) {
+		t.Fatalf("DecodeRelayForward mismatch: %v", err)
+	}
+
+	// PacketMTUProbe exact padded size + Ack round-trip.
+	sign := func(next types.PublicKey, body []byte) ([protocol.ControlAuthTagSize]byte, error) {
+		mac := hmac.New(sha256.New, append([]byte("mtu-"), next[:]...))
+		_, _ = mac.Write(body)
+		return [protocol.ControlAuthTagSize]byte(mac.Sum(nil)), nil
+	}
+	verify := func(expectedSender, local types.PublicKey) func(types.PublicKey, []byte, [protocol.ControlAuthTagSize]byte) bool {
+		return func(sender types.PublicKey, body []byte, tag [protocol.ControlAuthTagSize]byte) bool {
+			wantTag, _ := sign(local, body)
+			return sender == expectedSender && hmac.Equal(wantTag[:], tag[:])
+		}
+	}
+	probe := protocol.MTUProbe{Sender: src, ProbeID: 42, TargetMTU: 1400, SentAt: 1700000000}
+	probePkt, err := protocol.EncodeMTUProbe(probe, dst, sign)
+	if err != nil {
+		t.Fatalf("EncodeMTUProbe: %v", err)
+	}
+	if len(probePkt) != 1400+protocol.DataWireOverhead {
+		t.Fatalf("MTU probe wire len=%d, want %d", len(probePkt), 1400+protocol.DataWireOverhead)
+	}
+	gotProbe, err := protocol.DecodeMTUProbeWithVerifier(probePkt, verify(src, dst))
+	if err != nil || gotProbe != probe {
+		t.Fatalf("DecodeMTUProbe mismatch: %+v err=%v", gotProbe, err)
+	}
+	ack := protocol.MTUProbe{Sender: dst, ProbeID: 42, TargetMTU: 1400, SentAt: 1700000000}
+	ackPkt, err := protocol.EncodeMTUProbeAck(ack, src, sign)
+	if err != nil {
+		t.Fatalf("EncodeMTUProbeAck: %v", err)
+	}
+	gotAck, err := protocol.DecodeMTUProbeAckWithVerifier(ackPkt, verify(dst, src))
+	if err != nil || gotAck != ack {
+		t.Fatalf("DecodeMTUProbeAck mismatch: %+v err=%v", gotAck, err)
+	}
+	// Tampering probe padding must fail auth.
+	probePkt[500] ^= 1
+	if _, err := protocol.DecodeMTUProbeWithVerifier(probePkt, verify(src, dst)); err == nil {
+		t.Fatal("tampered MTU probe padding was accepted")
+	}
+}

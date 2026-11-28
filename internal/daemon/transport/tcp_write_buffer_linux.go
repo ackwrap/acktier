@@ -49,17 +49,30 @@ type tcpWriteBuffer struct {
 	retrans    uint32
 	lossUntil  atomic.Int64
 	bulkUntil  atomic.Int64
-	stallSince time.Time
-	stallUntil atomic.Int64
-	reserved   int64
-	stopped    bool
-	closed     bool
+	stallSince  time.Time
+	stallUntil  atomic.Int64
+	reserved    int64
+	stopped     bool
+	closed      bool
+	rxMu        sync.Mutex
+	rxNextCheck time.Time
+	rxBytes     int64
+	rxReserved  int64
+	rxStopped   bool
+	rxClosed    bool
 }
 
 func (b *tcpWriteBuffer) init(conn net.Conn, budget *tcpWriteBufferBudget) {
 	if tcpConn, ok := conn.(*net.TCPConn); ok {
 		b.conn = tcpConn
 		b.budget = budget
+		return
+	}
+	if wrapped, ok := conn.(interface{ underlyingTCPConn() *net.TCPConn }); ok {
+		if tcpConn := wrapped.underlyingTCPConn(); tcpConn != nil {
+			b.conn = tcpConn
+			b.budget = budget
+		}
 	}
 }
 
@@ -160,22 +173,94 @@ func (b *tcpWriteBuffer) reuseStatus(now time.Time) (ready, bulk bool) {
 	return nano >= b.lossUntil.Load(), nano < b.bulkUntil.Load()
 }
 
+func (*tcpWriteBuffer) sampleTx(time.Time, int) {}
+
+// sampleRx mirrors sample() on the receive side for authenticated high-BDP
+// TCP/AnyTLS streams: it only grows SO_RCVBUF when rmem_max exceeds tcp_rmem[2]
+// and bulk receive traffic is observed, sharing the node-wide buffer budget.
+func (b *tcpWriteBuffer) sampleRx(now time.Time, receivedBytes int) {
+	if b.conn == nil || receivedBytes <= 0 {
+		return
+	}
+	b.rxMu.Lock()
+	defer b.rxMu.Unlock()
+	if b.rxClosed || b.rxStopped || b.rxReserved != 0 {
+		return
+	}
+	b.rxBytes += int64(receivedBytes)
+	if now.Before(b.rxNextCheck) {
+		return
+	}
+	first := b.rxNextCheck.IsZero()
+	b.rxNextCheck = now.Add(tcpWriteCheckInterval)
+	if first {
+		b.rxBytes = 0
+		return
+	}
+	rx := b.rxBytes
+	b.rxBytes = 0
+	if rx < tcpWriteCheckMinBytes {
+		return
+	}
+	raw, err := b.conn.SyscallConn()
+	if err != nil {
+		return
+	}
+	var current int
+	if err := raw.Control(func(fd uintptr) {
+		current, _ = unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUF)
+	}); err != nil || current <= 0 {
+		return
+	}
+	if current >= tcpWriteBufferTarget {
+		b.rxStopped = true
+		return
+	}
+	target := linuxTCPReadTarget(int64(current))
+	if target == 0 {
+		b.rxStopped = true
+		return
+	}
+	if !b.budget.reserve(target) {
+		return
+	}
+	if err := b.conn.SetReadBuffer(int(target / 2)); err != nil {
+		b.budget.used.Add(-target)
+		return
+	}
+	b.rxReserved = target
+}
+
 func (b *tcpWriteBuffer) release(writeMu *sync.Mutex) {
 	if b.conn == nil {
 		return
 	}
 	writeMu.Lock()
-	defer writeMu.Unlock()
 	b.closed = true
 	if b.reserved != 0 {
 		b.budget.used.Add(-b.reserved)
 		b.reserved = 0
 	}
+	writeMu.Unlock()
+
+	b.rxMu.Lock()
+	b.rxClosed = true
+	if b.rxReserved != 0 {
+		b.budget.used.Add(-b.rxReserved)
+		b.rxReserved = 0
+	}
+	b.rxMu.Unlock()
 }
 
 func linuxTCPWriteTarget(current int64) int64 {
 	userMax := readBufferLimit("/proc/sys/net/core/wmem_max", 0)
 	autoMax := readBufferLimit("/proc/sys/net/ipv4/tcp_wmem", 2)
+	return availableTCPWriteTarget(current, userMax, autoMax)
+}
+
+func linuxTCPReadTarget(current int64) int64 {
+	userMax := readBufferLimit("/proc/sys/net/core/rmem_max", 0)
+	autoMax := readBufferLimit("/proc/sys/net/ipv4/tcp_rmem", 2)
 	return availableTCPWriteTarget(current, userMax, autoMax)
 }
 

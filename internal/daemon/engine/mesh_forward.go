@@ -94,6 +94,7 @@ func (e *Engine) handleIncomingMeshBind(pkt []byte, srcEp types.Endpoint, srcMod
 		// A new peer key generation needs another confirmation of our salt.
 		pr.meshFastTxReady.Store(false)
 	}
+	e.hub.MarkStreamAuthenticated(srcEp, srcConnID)
 	e.onAuthenticatedInboundDirectRx(pr, bind.Sender, srcEp)
 
 	if bind.HasEKM {
@@ -288,6 +289,55 @@ func (e *Engine) OnTransportPacketBatch(pkts [][]byte, srcEp types.Endpoint, con
 		writer = nil
 	}
 	asyncWrite := e.tunWriteCh != nil && writer != nil
+	if asyncWrite && len(pkts) >= 16 && len(pkts) <= maxInboundBatch {
+		if !e.isRunning() {
+			return
+		}
+		allSmallData := true
+		for _, pkt := range pkts {
+			if len(pkt) < protocol.HeaderMinSize || len(pkt) > outboundWireBufSize || protocol.PacketType(pkt[2]) != protocol.PacketData {
+				allSmallData = false
+				break
+			}
+		}
+		if allSmallData {
+			rxBatch := tunWriteBatchPool.Get().(*tunWriteBatch)
+			var dsts [maxInboundBatch][]byte
+			var peers [maxInboundBatch]types.PublicKey
+			var plains [maxInboundBatch][]byte
+			var errs [maxInboundBatch]error
+			for i := range pkts {
+				dsts[i] = rxBatch.bufs[i][protocol.DataHeaderSize:protocol.DataHeaderSize]
+			}
+			e.cryptoMgr.OpenPacketBatchInto(pkts, dsts[:len(pkts)], peers[:len(pkts)], plains[:len(pkts)], errs[:len(pkts)])
+			authed := false
+			for i := range pkts {
+				if plain := e.acceptDecryptedInboundData(peers[i], plains[i], errs[i], srcEp, sourceDirect, types.PublicKey{}); plain != nil {
+					authed = true
+					end := protocol.DataHeaderSize + len(plain)
+					rxBatch.packets[rxBatch.count] = rxBatch.bufs[i][:end:end]
+					rxBatch.count++
+				}
+			}
+			if authed && connID != 0 {
+				e.hub.MarkStreamAuthenticated(srcEp, connID)
+			}
+			if rxBatch.count == 0 {
+				tunWriteBatchPool.Put(rxBatch)
+				return
+			}
+			rxBatch.lease = lease
+			select {
+			case e.tunWriteCh <- rxBatch:
+			case <-e.closedCh:
+				clear(rxBatch.packets[:rxBatch.count])
+				rxBatch.count = 0
+				rxBatch.lease = nil
+				tunWriteBatchPool.Put(rxBatch)
+			}
+			return
+		}
+	}
 	var incoming [maxInboundBatch][]byte
 	var rxBatch *tunWriteBatch
 	count := 0
@@ -400,6 +450,154 @@ func (e *Engine) OnTransportPacketBatch(pkts [][]byte, srcEp types.Endpoint, con
 	if relayCount > 0 {
 		e.flushRelayForwardBatch(relayOut[:relayCount])
 	}
+}
+
+// handleCenterRelayedBatch processes a burst of center-relayed frames, coalescing
+// verified PacketData into WritePacketBatch / tunWriteLoop just like direct UDP/TCP bursts.
+func (e *Engine) handleCenterRelayedBatch(srcs []types.PublicKey, inners [][]byte) {
+	lease := e.controlUntil.Load()
+	if len(inners) == 0 || lease == nil || !time.Now().Before(*lease) {
+		return
+	}
+	if len(inners) == 1 {
+		e.handleIncomingWirePacket(inners[0], types.Endpoint{}, sourceCenterRelay, srcs[0], 0)
+		return
+	}
+	writer, _ := e.tunDev.(tun.PacketBatchWriter)
+	if writer != nil && !tun.AcceptsBorrowedPackets(e.tunDev) {
+		writer = nil
+	}
+	asyncWrite := e.tunWriteCh != nil && writer != nil
+	if asyncWrite && len(inners) >= 16 && len(inners) <= maxInboundBatch {
+		if !e.isRunning() {
+			return
+		}
+		allSmallData := true
+		for _, pkt := range inners {
+			if len(pkt) < protocol.HeaderMinSize || len(pkt) > outboundWireBufSize || protocol.PacketType(pkt[2]) != protocol.PacketData {
+				allSmallData = false
+				break
+			}
+		}
+		if allSmallData {
+			rxBatch := tunWriteBatchPool.Get().(*tunWriteBatch)
+			var dsts [maxInboundBatch][]byte
+			var peers [maxInboundBatch]types.PublicKey
+			var plains [maxInboundBatch][]byte
+			var errs [maxInboundBatch]error
+			for i := range inners {
+				dsts[i] = rxBatch.bufs[i][protocol.DataHeaderSize:protocol.DataHeaderSize]
+			}
+			e.cryptoMgr.OpenPacketBatchInto(inners, dsts[:len(inners)], peers[:len(inners)], plains[:len(inners)], errs[:len(inners)])
+			for i := range inners {
+				if plain := e.acceptDecryptedInboundData(peers[i], plains[i], errs[i], types.Endpoint{}, sourceCenterRelay, srcs[i]); plain != nil {
+					end := protocol.DataHeaderSize + len(plain)
+					rxBatch.packets[rxBatch.count] = rxBatch.bufs[i][:end:end]
+					rxBatch.count++
+				}
+			}
+			if rxBatch.count == 0 {
+				tunWriteBatchPool.Put(rxBatch)
+				return
+			}
+			rxBatch.lease = lease
+			select {
+			case e.tunWriteCh <- rxBatch:
+			case <-e.closedCh:
+				clear(rxBatch.packets[:rxBatch.count])
+				rxBatch.count = 0
+				rxBatch.lease = nil
+				tunWriteBatchPool.Put(rxBatch)
+			}
+			return
+		}
+	}
+	var incoming [maxInboundBatch][]byte
+	var rxBatch *tunWriteBatch
+	count := 0
+	flushTUN := func() {
+		if asyncWrite {
+			if rxBatch == nil || rxBatch.count == 0 {
+				return
+			}
+			b := rxBatch
+			rxBatch = nil
+			b.lease = lease
+			select {
+			case e.tunWriteCh <- b:
+			case <-e.closedCh:
+				clear(b.packets[:b.count])
+				b.count = 0
+				b.lease = nil
+				tunWriteBatchPool.Put(b)
+			}
+			return
+		}
+		if count == 0 {
+			return
+		}
+		if e.controlUntil.Load() == lease && time.Now().Before(*lease) {
+			_ = writer.WritePacketBatch(incoming[:count], protocol.DataHeaderSize)
+		}
+		count = 0
+	}
+	defer func() {
+		if rxBatch != nil {
+			clear(rxBatch.packets[:rxBatch.count])
+			rxBatch.count = 0
+			rxBatch.lease = nil
+			tunWriteBatchPool.Put(rxBatch)
+		}
+	}()
+
+	for i, pkt := range inners {
+		pType, _, _, err := protocol.ParseHeader(pkt)
+		if err != nil {
+			continue
+		}
+		if pType == protocol.PacketData && writer != nil {
+			if !e.isRunning() {
+				return
+			}
+			if asyncWrite && len(pkt) <= outboundWireBufSize {
+				if rxBatch == nil {
+					rxBatch = tunWriteBatchPool.Get().(*tunWriteBatch)
+				}
+				slot := &rxBatch.bufs[rxBatch.count]
+				if plain := e.acceptInboundDataInto(slot[protocol.DataHeaderSize:protocol.DataHeaderSize], pkt, types.Endpoint{}, sourceCenterRelay, srcs[i]); plain != nil {
+					end := protocol.DataHeaderSize + len(plain)
+					rxBatch.packets[rxBatch.count] = slot[:end:end]
+					rxBatch.count++
+					if rxBatch.count == maxInboundBatch {
+						flushTUN()
+					}
+				}
+				continue
+			}
+			if asyncWrite {
+				flushTUN()
+				if plain := e.acceptInboundData(pkt, types.Endpoint{}, sourceCenterRelay, srcs[i]); plain != nil {
+					end := protocol.DataHeaderSize + len(plain)
+					if e.controlUntil.Load() == lease && time.Now().Before(*lease) {
+						_ = writer.WritePacketBatch([][]byte{pkt[:end:end]}, protocol.DataHeaderSize)
+					}
+				}
+				continue
+			}
+			if plain := e.acceptInboundData(pkt, types.Endpoint{}, sourceCenterRelay, srcs[i]); plain != nil {
+				end := protocol.DataHeaderSize + len(plain)
+				incoming[count] = pkt[:end:end]
+				count++
+				if count == len(incoming) {
+					flushTUN()
+				}
+			}
+			continue
+		}
+		flushTUN()
+		e.handleIncomingWirePacket(pkt, types.Endpoint{}, sourceCenterRelay, srcs[i], 0)
+	}
+	flushTUN()
 }
 
 func (e *Engine) flushRelayForwardBatch(items []queuedRelayFrame) {

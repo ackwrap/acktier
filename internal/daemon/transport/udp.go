@@ -10,7 +10,7 @@ import (
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
-const udpSocketBufferBytes = 4 * 1024 * 1024 // 4 MiB absorbs high-BDP bursts without OS UDP drops
+const udpSocketBufferBytes = 8 * 1024 * 1024 // 8 MiB absorbs high-BDP bursts without OS UDP drops (auto-halves on OS limit)
 
 const (
 	udpMaxOffloadSegment = 1500 - 40 - 8 // Larger datagrams use ordinary sends.

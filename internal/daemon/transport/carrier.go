@@ -68,6 +68,11 @@ func (c *carrierStream) ChannelBinding() ([32]byte, bool) {
 	return c.ekm, c.hasEKM
 }
 
+func (c *carrierStream) underlyingTCPConn() *net.TCPConn {
+	tcp, _ := c.socket.(*net.TCPConn)
+	return tcp
+}
+
 func (c *carrierStream) SetWriteDeadline(t time.Time) error {
 	if c.socket != nil {
 		return c.socket.SetWriteDeadline(t)

@@ -41,7 +41,7 @@ const (
 	PacketMeshForward  PacketType = 0x13 // Authenticated peer hop (full-frame HMAC-SHA256); legacy/fallback.
 	PacketMeshBound    PacketType = 0x14 // Stream-bound peer hop on mutually EKM-bound HY2/AnyTLS connections (no per-frame MAC).
 	PacketMeshFast     PacketType = 0x15 // Full-frame hardware AES-256-GMAC peer hop with directional per-boot session key.
-	PacketMeshBind     PacketType = 0x16 // Authenticated Mesh V2 session-salt & TLS EKM channel-binding handshake.
+	PacketMeshBind PacketType = 0x16 // Authenticated Mesh session-salt & TLS EKM channel-binding handshake.
 )
 
 const (
@@ -404,7 +404,18 @@ func DecodeRelayBindAck(pkt []byte) (ok bool, msg string, err error) {
 const RelayForwardHeaderSize = HeaderMinSize + 32 + 32
 
 func EncodeRelayForward(ttl byte, src, dst types.PublicKey, inner []byte) []byte {
-	out := make([]byte, RelayForwardHeaderSize+len(inner))
+	return EncodeRelayForwardInto(nil, ttl, src, dst, inner)
+}
+
+// EncodeRelayForwardInto encodes a PacketRelayForward frame into dst when capacity permits.
+func EncodeRelayForwardInto(dstBuf []byte, ttl byte, src, dst types.PublicKey, inner []byte) []byte {
+	total := RelayForwardHeaderSize + len(inner)
+	var out []byte
+	if cap(dstBuf) >= total {
+		out = dstBuf[:total]
+	} else {
+		out = make([]byte, total)
+	}
 	WriteHeader(out, PacketRelayForward, ttl)
 	copy(out[4:36], src[:])
 	copy(out[36:68], dst[:])
@@ -800,6 +811,12 @@ func writeFull(w io.Writer, b []byte) error {
 
 // ReadFrame reads a length-prefixed wire packet from a stream.
 func ReadFrame(r io.Reader) ([]byte, error) {
+	return ReadFrameInto(r, nil)
+}
+
+// ReadFrameInto reads a length-prefixed wire packet into dst when len(dst) is
+// large enough, avoiding per-frame heap allocations on hot stream loops.
+func ReadFrameInto(r io.Reader, dst []byte) ([]byte, error) {
 	var hdr [2]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		return nil, err
@@ -808,7 +825,12 @@ func ReadFrame(r io.Reader) ([]byte, error) {
 	if n == 0 {
 		return nil, ErrShortPacket
 	}
-	buf := make([]byte, n)
+	var buf []byte
+	if len(dst) >= n {
+		buf = dst[:n:n]
+	} else {
+		buf = make([]byte, n)
+	}
 	if _, err := io.ReadFull(r, buf); err != nil {
 		return nil, err
 	}

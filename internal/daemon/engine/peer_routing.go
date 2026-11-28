@@ -43,6 +43,10 @@ type peerRuntime struct {
 	tcpFlows              tcpFlowTable // Owned by the TUN read loop.
 	udpFallback           atomic.Pointer[directUDPFallback]
 	udpFallbackRetryUntil atomic.Int64
+	pathMTU               atomic.Pointer[probedPathMTU]
+	lastMTUProbeNano      atomic.Int64
+	mtuProbeMu            sync.Mutex
+	pendingMTUProbes      map[uint64]pendingMTUProbe
 }
 
 type routeEntry struct {
@@ -249,8 +253,22 @@ func (e *Engine) sendWireBatchOnPath(ctx context.Context, pr *peerRuntime, wireP
 		if !e.isRunning() {
 			return
 		}
-		sent, err := e.sendSanitizedPeerBatch(ctx, bestEp, wirePkts)
-		wirePkts = wirePkts[sent:]
+		var deferred [][]byte
+		sendPkts := wirePkts
+		if bestEp.Proto == types.ProtoUDP {
+			sendPkts, deferred = e.partitionWireBatchForMTU(pr, wirePkts, decision, bestEp)
+			if len(sendPkts) == 0 {
+				wirePkts = deferred
+				break
+			}
+		}
+		sent, err := e.sendSanitizedPeerBatch(ctx, bestEp, sendPkts)
+		remaining := sendPkts[sent:]
+		if len(deferred) > 0 {
+			wirePkts = append(remaining, deferred...)
+		} else {
+			wirePkts = remaining
+		}
 		if err != nil {
 			e.selector.RecordSendFailure(peerKey, bestEp)
 			if len(wirePkts) == 0 {
@@ -265,7 +283,10 @@ func (e *Engine) sendWireBatchOnPath(ctx context.Context, pr *peerRuntime, wireP
 		if sent > 0 && bestEp.Proto == types.ProtoUDP {
 			pr.refreshDirectUDPFallback(bestEp)
 		}
-		return
+		if len(wirePkts) == 0 {
+			return
+		}
+		break
 	}
 	if !e.isRunning() {
 		return
@@ -279,8 +300,14 @@ func (e *Engine) sendWireBatchOnPath(ctx context.Context, pr *peerRuntime, wireP
 			return
 		}
 	}
-	if sent, _ := e.sendViaPeerMeshBatch(peerKey, wirePkts); sent > 0 {
-		wirePkts = wirePkts[sent:]
+	if meshPkts, tooBig := e.partitionWireBatchForMTU(pr, wirePkts, pathDecisionPeerMesh, types.Endpoint{}); len(meshPkts) > 0 {
+		sent, _ := e.sendViaPeerMeshBatch(peerKey, meshPkts)
+		rem := meshPkts[sent:]
+		if len(tooBig) > 0 {
+			wirePkts = append(rem, tooBig...)
+		} else {
+			wirePkts = rem
+		}
 	}
 	if len(wirePkts) > 0 && e.isRunning() {
 		_, _ = e.relayCli.SendBatch(peerKey, wirePkts)

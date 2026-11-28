@@ -42,6 +42,7 @@ type batchReceiver interface {
 }
 
 type streamPeerBinder interface {
+	MarkAuthenticated(addr string, connID uint64)
 	StreamConnInfo(addr string) (uint64, [32]byte, bool)
 	BindPeerRx(addr string, connID uint64, peer types.PublicKey) bool
 	BindPeerTx(addr string, connID uint64, peer types.PublicKey) bool
@@ -99,6 +100,14 @@ func (h *Hub) SetBatchHandler(fn BatchPacketHandler) {
 		if br, ok := d.(batchReceiver); ok {
 			br.SetBatchHandler(fn)
 		}
+	}
+}
+
+// MarkStreamAuthenticated signals that ep has passed peer authentication so
+// inbound stream drivers may upgrade from their pre-auth 4 KiB buffer.
+func (h *Hub) MarkStreamAuthenticated(ep types.Endpoint, connID uint64) {
+	if b, ok := h.Driver(ep.Proto).(streamPeerBinder); ok {
+		b.MarkAuthenticated(ep.Addr, connID)
 	}
 }
 

@@ -85,6 +85,7 @@ type UpRequest struct {
 type Engine struct {
 	stateMgr           *state.Manager
 	tunDev             tun.Device
+	acceptsBorrowed    bool
 	hub                *transport.Hub
 	selector           *transport.Selector
 	meshRouter         *mesh.Router
@@ -235,9 +236,10 @@ func New(opts Options) (*Engine, error) {
 	}
 
 	e := &Engine{
-		stateMgr:     opts.State,
-		tunDev:       opts.TUN,
-		hub:          opts.Hub,
+		stateMgr:        opts.State,
+		tunDev:          opts.TUN,
+		acceptsBorrowed: tun.AcceptsBorrowedPackets(opts.TUN),
+		hub:             opts.Hub,
 		selector:     transport.NewSelector(),
 		meshRouter:   mesh.NewRouter(st.NodeKey.Public()),
 		natDetector:  nat.NewDetector(),
@@ -332,6 +334,7 @@ func New(opts Options) (*Engine, error) {
 		opts.RelayDial = dial
 	}
 	e.relayCli = NewRelayClient(opts.RelayDial, st.NodeKey.Public(), e.handleCenterRelayedPacket)
+	e.relayCli.SetBatchHandler(e.handleCenterRelayedBatch)
 
 	if _, system := opts.TUN.(tun.SystemDevice); system && (!st.WantRunning || st.ExitNode == "" || st.ServerURL == "") {
 		// Restore host networking before dialing the coordinator, including

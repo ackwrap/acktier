@@ -7,7 +7,15 @@ import (
 	"sync"
 )
 
-const DefaultMTU = 1280 // Fits within a 1500-byte IPv6/UDP packet after AEAD and authenticated mesh wrapping.
+const (
+	// MinPathMTU is the universal IPv6-safe baseline MTU used before PMTUD
+	// verifies a wider path or when forwarding over multi-hop mesh UDP.
+	MinPathMTU = 1280
+	// DefaultMTU fits within a 1500-byte IPv6/UDP packet after AEAD and
+	// authenticated multi-hop mesh wrapping. Larger configured TUN MTUs
+	// (e.g. 1400) automatically use per-endpoint PMTUD to probe safely.
+	DefaultMTU = 1280
+)
 
 // DefaultInterfaceName is the default system TUN name on Linux and Windows.
 const DefaultInterfaceName = "acktier"
@@ -33,6 +41,12 @@ type Device interface {
 // ReadPacket. TryReadPacket returns (0, nil) when no packet is ready.
 type ReadyReader interface {
 	TryReadPacket(buf []byte) (int, error)
+}
+
+// BatchReadyReader optionally drains up to len(dsts) already-queued packets in
+// a single lock acquisition, recording each packet's length in sizes.
+type BatchReadyReader interface {
+	TryReadPacketBatch(dsts [][]byte, sizes []int) (int, error)
 }
 
 // PacketBatchWriter consumes borrowed, verified IP packets before returning.

@@ -34,9 +34,10 @@ type RelayTLSConfig struct {
 // RelayClient maintains a persistent upgraded TLS/TCP stream to an acktier-server `/relay` endpoint
 // and continuously measures server relay RTT for global path cost comparison.
 type RelayClient struct {
-	dial    DialFunc
-	nodeKey types.PublicKey
-	onRecv  func(src types.PublicKey, inner []byte)
+	dial        DialFunc
+	nodeKey     types.PublicKey
+	onRecv      func(src types.PublicKey, inner []byte)
+	onRecvBatch func(srcs []types.PublicKey, inners [][]byte)
 
 	mu         sync.RWMutex
 	run        context.Context
@@ -44,6 +45,13 @@ type RelayClient struct {
 	connected  atomic.Bool
 	rttMicros  atomic.Int64
 	lastPingID atomic.Uint64
+}
+
+// SetBatchHandler attaches an optional batch receive callback for center-relayed bursts.
+func (rc *RelayClient) SetBatchHandler(fn func(srcs []types.PublicKey, inners [][]byte)) {
+	rc.mu.Lock()
+	rc.onRecvBatch = fn
+	rc.mu.Unlock()
 }
 
 type relayConnection struct {
@@ -68,7 +76,7 @@ func (c *relayConnection) writeFrames(frames [][]byte) (int, error) {
 		c.nextWriteDeadline = now.Add(time.Second)
 	}
 	if c.writer == nil {
-		c.writer = bufio.NewWriterSize(c.Conn, 64<<10)
+		c.writer = bufio.NewWriterSize(c.Conn, 256<<10)
 	}
 	n, err := protocol.WriteFrames(c.writer, frames)
 	if err != nil && err != protocol.ErrFrameTooLarge {
@@ -206,7 +214,7 @@ func (rc *RelayClient) connectAndServe(ctx context.Context, addr, token string, 
 		return err
 	}
 
-	br := bufio.NewReaderSize(conn, 64*1024)
+	br := bufio.NewReaderSize(conn, 256*1024)
 	statusLine, err := br.ReadString('\n')
 	if err != nil {
 		return err
@@ -266,39 +274,91 @@ func (rc *RelayClient) connectAndServe(ctx context.Context, addr, token string, 
 		}
 	}()
 
+	rc.mu.RLock()
+	batchFn := rc.onRecvBatch
+	rc.mu.RUnlock()
+
+	var slab []byte
+	if batchFn != nil {
+		slab = make([]byte, 256<<10)
+	}
+	var batchSrcs [maxInboundBatch]types.PublicKey
+	var batchInners [maxInboundBatch][]byte
+
+	handlePong := func(frame []byte) {
+		_, sender, probeID, txNano, _, err := protocol.DecodeProbePacket(frame)
+		if err == nil && sender == rc.nodeKey && probeID != 0 && rc.lastPingID.CompareAndSwap(probeID, 0) {
+			sampleUs := time.Since(time.Unix(0, txNano)).Microseconds()
+			if sampleUs >= 0 && sampleUs < 10_000_000 {
+				if sampleUs < 50 {
+					sampleUs = 50
+				}
+				prev := rc.rttMicros.Load()
+				if prev <= 0 {
+					rc.rttMicros.Store(sampleUs)
+				} else {
+					rc.rttMicros.Store((prev*3 + sampleUs) / 4)
+				}
+			}
+		}
+	}
+
 	for {
-		frame, err := protocol.ReadFrame(br)
+		frame, err := protocol.ReadFrameInto(br, slab)
 		if err != nil {
 			return err
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		pType, _, _, err := protocol.ParseHeader(frame)
-		if err != nil {
-			continue
+		used := 0
+		if len(frame) <= len(slab) && &frame[0] == &slab[0] {
+			used = len(frame)
 		}
-		switch pType {
-		case protocol.PacketPong:
-			_, sender, probeID, txNano, _, err := protocol.DecodeProbePacket(frame)
-			if err == nil && sender == rc.nodeKey && probeID != 0 && rc.lastPingID.CompareAndSwap(probeID, 0) {
-				sampleUs := time.Since(time.Unix(0, txNano)).Microseconds()
-				if sampleUs >= 0 && sampleUs < 10_000_000 {
-					if sampleUs < 50 {
-						sampleUs = 50
-					}
-					prev := rc.rttMicros.Load()
-					if prev <= 0 {
-						rc.rttMicros.Store(sampleUs)
-					} else {
-						rc.rttMicros.Store((prev*3 + sampleUs) / 4)
-					}
+		count := 0
+		processOne := func(f []byte) {
+			pType, _, _, err := protocol.ParseHeader(f)
+			if err != nil {
+				return
+			}
+			switch pType {
+			case protocol.PacketPong:
+				handlePong(f)
+			case protocol.PacketRelayForward:
+				_, src, dst, inner, err := protocol.DecodeRelayForward(f)
+				if err != nil || dst != rc.nodeKey {
+					return
+				}
+				if batchFn != nil {
+					batchSrcs[count] = src
+					batchInners[count] = inner
+					count++
+				} else if rc.onRecv != nil {
+					rc.onRecv(src, inner)
 				}
 			}
-		case protocol.PacketRelayForward:
-			_, src, dst, inner, err := protocol.DecodeRelayForward(frame)
-			if err == nil && dst == rc.nodeKey && rc.onRecv != nil {
-				rc.onRecv(src, inner)
+		}
+		processOne(frame)
+		if batchFn != nil {
+			for count < maxInboundBatch && br.Buffered() >= 2 {
+				hdr, err := br.Peek(2)
+				if err != nil {
+					break
+				}
+				need := int(binary.BigEndian.Uint16(hdr))
+				if need == 0 || br.Buffered() < 2+need || len(slab)-used < need {
+					break
+				}
+				next, err := protocol.ReadFrameInto(br, slab[used:])
+				if err != nil {
+					break
+				}
+				used += len(next)
+				processOne(next)
+			}
+			if count > 0 {
+				batchFn(batchSrcs[:count], batchInners[:count])
+				clear(batchInners[:count])
 			}
 		}
 	}
@@ -335,12 +395,24 @@ func (rc *RelayClient) SendBatch(dst types.PublicKey, packets [][]byte) (int, er
 	if conn == nil || !rc.connected.Load() {
 		return 0, errors.New("relay not connected")
 	}
+	bufs := relayBatchBufPool.Get().(*[maxOutboundBatch][outboundWireBufSize]byte)
+	defer relayBatchBufPool.Put(bufs)
+
 	var scratch [maxOutboundBatch][]byte
-	frames := scratch[:0]
-	for _, inner := range packets {
-		frames = append(frames, protocol.EncodeRelayForward(protocol.DefaultHopTTL, rc.nodeKey, dst, inner))
+	totalSent := 0
+	for totalSent < len(packets) {
+		chunk := min(len(packets)-totalSent, maxOutboundBatch)
+		frames := scratch[:0]
+		for i := range chunk {
+			frames = append(frames, protocol.EncodeRelayForwardInto(bufs[i][:], protocol.DefaultHopTTL, rc.nodeKey, dst, packets[totalSent+i]))
+		}
+		n, err := conn.writeFrames(frames)
+		totalSent += n
+		if err != nil {
+			return totalSent, err
+		}
 	}
-	return conn.writeFrames(frames)
+	return totalSent, nil
 }
 
 func (rc *RelayClient) CloseCurrent() {

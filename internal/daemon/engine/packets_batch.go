@@ -67,6 +67,7 @@ func (e *Engine) tunWriteLoop(writer tun.PacketBatchWriter) {
 func (e *Engine) tunReadLoop() {
 	buf := make([]byte, 65535)
 	ready, _ := e.tunDev.(tun.ReadyReader)
+	batchReady, _ := e.tunDev.(tun.BatchReadyReader)
 
 	txCh := make(chan *outboundBatch, pipelineQueueDepth)
 	txDone := make(chan struct{})
@@ -85,47 +86,166 @@ func (e *Engine) tunReadLoop() {
 		<-txDone
 	}()
 
+	var plainBufs [maxOutboundBatch][outboundWireBufSize]byte
+	var readDsts [maxOutboundBatch][]byte
+	var readSizes [maxOutboundBatch]int
+	for i := range readDsts {
+		readDsts[i] = plainBufs[i][:]
+	}
+	var plainSlice [maxOutboundBatch][]byte
+	var dstSlice [maxOutboundBatch][]byte
+	var wireOut [maxOutboundBatch][]byte
+	var peers [maxOutboundBatch]*peerRuntime
+	var flows [maxOutboundBatch]uint64
+	smallRead := e.tunDev.MTU() <= outboundWireBufSize-64
+
 	for {
-		n, err := e.tunDev.ReadPacket(buf)
-		if err != nil {
-			select {
-			case <-e.closedCh:
-				return
-			default:
+		var firstPkt []byte
+		if smallRead {
+			n, err := e.tunDev.ReadPacket(plainBufs[0][:])
+			if err != nil {
+				select {
+				case <-e.closedCh:
+					return
+				default:
+				}
+				if errors.Is(err, io.EOF) {
+					return
+				}
+				continue
 			}
-			if errors.Is(err, io.EOF) {
-				return
+			firstPkt = plainBufs[0][:n]
+		} else {
+			n, err := e.tunDev.ReadPacket(buf)
+			if err != nil {
+				select {
+				case <-e.closedCh:
+					return
+				default:
+				}
+				if errors.Is(err, io.EOF) {
+					return
+				}
+				continue
 			}
-			continue
+			firstPkt = buf[:n]
 		}
 
 		b := outboundBatchPool.Get().(*outboundBatch)
-		count, wireBytes := 0, 0
-		for reads := 1; ; reads++ {
-			if peer, flow := e.routeOutboundPacket(buf[:n]); peer != nil {
-				if wire := e.sealOutboundPacket(b.wireBuffers[count][:], peer, buf[:n]); wire != nil {
-					b.frames[count] = outboundFrame{peer: peer, wire: wire, flow: flow}
-					count++
-					wireBytes += len(wire) + 2
+		if smallRead {
+			// Collect the burst directly into plainBufs so same-peer bursts >= 16
+			// can be encrypted in parallel across CPU cores with zero extra copy.
+			count, wireBytes := 0, 0
+			samePeer := true
+			var firstPeer *peerRuntime
+			if batchReady != nil {
+				readSizes[0] = len(firstPkt)
+				extra, _ := batchReady.TryReadPacketBatch(readDsts[1:], readSizes[1:])
+				total := 1 + extra
+				for idx := 0; idx < total; idx++ {
+					pkt := plainBufs[idx][:readSizes[idx]]
+					if peer, flow := e.routeOutboundPacket(pkt); peer != nil {
+						if count == 0 {
+							firstPeer = peer
+						} else if peer != firstPeer {
+							samePeer = false
+						}
+						peers[count] = peer
+						flows[count] = flow
+						plainSlice[count] = pkt
+						dstSlice[count] = b.wireBuffers[count][:]
+						count++
+					}
+				}
+			} else {
+				pkt := firstPkt
+				for reads := 1; ; reads++ {
+					if peer, flow := e.routeOutboundPacket(pkt); peer != nil {
+						if count == 0 {
+							firstPeer = peer
+						} else if peer != firstPeer {
+							samePeer = false
+						}
+						peers[count] = peer
+						flows[count] = flow
+						plainSlice[count] = pkt
+						dstSlice[count] = b.wireBuffers[count][:]
+						count++
+						wireBytes += len(pkt) + protocol.DataWireOverhead + 2
+					}
+					if ready == nil || reads == maxOutboundBatch || count == maxOutboundBatch || wireBytes >= maxOutboundBatchBytes {
+						break
+					}
+					n, err := ready.TryReadPacket(plainBufs[count][:])
+					if err != nil || n == 0 {
+						break
+					}
+					pkt = plainBufs[count][:n]
 				}
 			}
-			if ready == nil || reads == maxOutboundBatch || wireBytes >= maxOutboundBatchBytes {
-				break
+			if count == 0 {
+				outboundBatchPool.Put(b)
+				continue
 			}
-			n, err = ready.TryReadPacket(buf)
-			if err != nil || n == 0 {
-				break
+			sealedCount := 0
+			if samePeer && count >= 4 {
+				if n, err := e.cryptoMgr.SealPacketBatchInto(firstPeer.nodeKey, plainSlice[:count], dstSlice[:count], wireOut[:count]); err == nil && n == count {
+					var totalBytes uint64
+					for i := range count {
+						totalBytes += uint64(len(plainSlice[i]))
+						b.frames[i] = outboundFrame{peer: firstPeer, wire: wireOut[i], flow: flows[i]}
+					}
+					firstPeer.txBytes.Add(totalBytes)
+					sealedCount = count
+				}
 			}
+			if sealedCount == 0 {
+				for i := range count {
+					if wire := e.sealOutboundPacket(b.wireBuffers[sealedCount][:], peers[i], plainSlice[i]); wire != nil {
+						b.frames[sealedCount] = outboundFrame{peer: peers[i], wire: wire, flow: flows[i]}
+						sealedCount++
+					}
+				}
+			}
+			clear(peers[:count])
+			clear(plainSlice[:count])
+			clear(dstSlice[:count])
+			clear(wireOut[:count])
+			if sealedCount == 0 {
+				outboundBatchPool.Put(b)
+				continue
+			}
+			b.count = sealedCount
+		} else {
+			count, wireBytes := 0, 0
+			pkt := firstPkt
+			for reads := 1; ; reads++ {
+				if peer, flow := e.routeOutboundPacket(pkt); peer != nil {
+					if wire := e.sealOutboundPacket(b.wireBuffers[count][:], peer, pkt); wire != nil {
+						b.frames[count] = outboundFrame{peer: peer, wire: wire, flow: flow}
+						count++
+						wireBytes += len(wire) + 2
+					}
+				}
+				if ready == nil || reads == maxOutboundBatch || wireBytes >= maxOutboundBatchBytes {
+					break
+				}
+				n, err := ready.TryReadPacket(buf)
+				if err != nil || n == 0 {
+					break
+				}
+				pkt = buf[:n]
+			}
+			if count == 0 {
+				outboundBatchPool.Put(b)
+				continue
+			}
+			b.count = count
 		}
-		if count == 0 {
-			outboundBatchPool.Put(b)
-			continue
-		}
-		b.count = count
 		select {
 		case txCh <- b:
 		case <-e.closedCh:
-			clear(b.frames[:count])
+			clear(b.frames[:b.count])
 			b.count = 0
 			outboundBatchPool.Put(b)
 			return
@@ -142,8 +262,20 @@ func (e *Engine) routeOutboundPacket(pkt []byte) (*peerRuntime, uint64) {
 		return nil, 0
 	}
 	peer, viaExit := e.lookupPeerByDstIP(parsed.DstIP)
+	if peer == nil {
+		return nil, 0
+	}
+	effMTU := e.effectivePeerMTU(peer)
+	if parsed.Proto == pktutil.ProtoTCP && parsed.TCPFlags&pktutil.TCPFlagSYN != 0 {
+		pktutil.ClampTCPMSS(pkt, effMTU)
+	}
+	if len(pkt) > effMTU {
+		if ptb := pktutil.BuildPacketTooBig(pkt, effMTU); len(ptb) > 0 {
+			_ = e.tunDev.WritePacket(ptb)
+		}
+		return nil, 0
+	}
 	if viaExit {
-		pktutil.ClampTCPMSS(pkt, e.tunDev.MTU())
 		e.exitFlows.RecordOutbound(peer.nodeKey, pkt)
 	}
 	return peer, tcpFlowHash(parsed)
