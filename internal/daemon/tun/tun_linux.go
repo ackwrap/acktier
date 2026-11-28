@@ -32,6 +32,7 @@ type linuxTUN struct {
 	mtu            int
 	file           *os.File
 	raw            syscall.RawConn
+	offload        *linuxTUNOffload
 	routeMu        sync.Mutex
 	routes         routeSet
 	rules          [2]bool
@@ -49,6 +50,9 @@ func CreateOSDevice(ifName string, mtu int) (Device, error) {
 	ifName = interfaceNameOrDefault(ifName)
 	if mtu <= 0 {
 		mtu = DefaultMTU
+	}
+	if dev, err := createLinuxOffloadedTUN(ifName, mtu); err == nil {
+		return dev, nil
 	}
 	fd, err := syscall.Open("/dev/net/tun", os.O_RDWR|syscall.O_CLOEXEC, 0)
 	if err != nil {
@@ -98,10 +102,16 @@ func (d *linuxTUN) Name() string { return d.name }
 func (d *linuxTUN) MTU() int     { return d.mtu }
 
 func (d *linuxTUN) ReadPacket(buf []byte) (int, error) {
+	if d.offload != nil {
+		return d.offload.readPacket(buf, true)
+	}
 	return d.file.Read(buf)
 }
 
 func (d *linuxTUN) TryReadPacket(buf []byte) (int, error) {
+	if d.offload != nil {
+		return d.offload.readPacket(buf, false)
+	}
 	var n int
 	var readErr error
 	err := d.raw.Control(func(fd uintptr) {
@@ -127,8 +137,24 @@ func (d *linuxTUN) TryReadPacket(buf []byte) (int, error) {
 }
 
 func (d *linuxTUN) WritePacket(pkt []byte) error {
+	if d.offload != nil {
+		return d.offload.writePacket(pkt)
+	}
 	_, err := d.file.Write(pkt)
 	return err
+}
+
+func (d *linuxTUN) WritePacketBatch(packets [][]byte, offset int) error {
+	if d.offload != nil {
+		return d.offload.writePacketBatch(packets, offset)
+	}
+	var errs error
+	for _, pkt := range packets {
+		if _, err := d.file.Write(pkt[offset:]); err != nil {
+			errs = errors.Join(errs, err)
+		}
+	}
+	return errs
 }
 
 func (d *linuxTUN) AcceptsBorrowedPackets(dev Device) bool {

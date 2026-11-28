@@ -65,6 +65,13 @@ type clientImpl struct {
 	udpSM *udpSessionManager
 }
 
+func (c *clientImpl) TLSConnectionState() tls.ConnectionState {
+	if c.conn == nil {
+		return tls.ConnectionState{}
+	}
+	return c.conn.ConnectionState().TLS
+}
+
 func (c *clientImpl) connect() (*HandshakeInfo, error) {
 	pktConn, err := c.config.ConnFactory.New(c.config.ServerAddr)
 	if err != nil {

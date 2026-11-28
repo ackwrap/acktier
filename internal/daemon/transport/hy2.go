@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -48,7 +49,7 @@ func NewHY2Driver(pconn net.PacketConn, dial StreamDialFunc, onRecv PacketHandle
 		return d, nil
 	}
 	TunePacketConnBuffers(pconn)
-	inbound := &hy2Inbound{streams: d.TCPDriver, pending: make(map[string]string)}
+	inbound := &hy2Inbound{streams: d.TCPDriver, pending: make(map[string]hy2Pending)}
 	d.addr = pconn.LocalAddr().String()
 	d.server, err = hyserver.NewServer(&hyserver.Config{
 		TLSConfig: hyserver.TLSConfig{Certificates: cert.Certificates},
@@ -120,7 +121,12 @@ func dialHY2(ctx context.Context, dial StreamDialFunc, addr string) (net.Conn, e
 		_ = client.Close()
 		return nil, fmt.Errorf("HY2 peer stream: %w", err)
 	}
-	return &carrierStream{Conn: stream, closeSession: client.Close}, nil
+	var ekm [32]byte
+	var hasEKM bool
+	if st, ok := client.(interface{ TLSConnectionState() tls.ConnectionState }); ok {
+		ekm, hasEKM = exportChannelBinding(st.TLSConnectionState())
+	}
+	return &carrierStream{Conn: stream, closeSession: client.Close, ekm: ekm, hasEKM: hasEKM}, nil
 }
 
 // Use the underlay's destination-bound UDP socket. The upstream QUIC stack
@@ -182,11 +188,17 @@ func (p connectedQUICSocket) WriteMsgUDP(b, oob []byte, addr *net.UDPAddr) (int,
 // Hysteria reports the actual remote address in TCPRequest, immediately
 // before calling Outbound.TCP. Give accepted requests a server-generated
 // key so concurrent streams cannot associate with another peer's address.
+type hy2Pending struct {
+	addr   string
+	ekm    [32]byte
+	hasEKM bool
+}
+
 type hy2Inbound struct {
 	streams *TCPDriver
 	next    atomic.Uint64
 	mu      sync.Mutex
-	pending map[string]string
+	pending map[string]hy2Pending
 }
 
 func (h *hy2Inbound) Authenticate(_ net.Addr, auth string, _ uint64) (bool, string) {
@@ -195,7 +207,9 @@ func (h *hy2Inbound) Authenticate(_ net.Addr, auth string, _ uint64) (bool, stri
 
 func (h *hy2Inbound) TCPRequest(addr net.Addr, _, key string) {
 	h.mu.Lock()
-	h.pending[key] = addr.String()
+	ent := h.pending[key]
+	ent.addr = addr.String()
+	h.pending[key] = ent
 	h.mu.Unlock()
 }
 
@@ -215,16 +229,19 @@ func (p connectedPacketConn) SetWriteBuffer(bytes int) error {
 
 func (h *hy2Inbound) TCP(key string) (net.Conn, error) {
 	h.mu.Lock()
-	addr, ok := h.pending[key]
+	ent, ok := h.pending[key]
 	delete(h.pending, key)
 	h.mu.Unlock()
-	if !ok {
+	if !ok || ent.addr == "" {
 		return nil, errors.New("unrecognized HY2 peer stream")
 	}
 	var outbound net.Conn
-	if !h.streams.acceptConnWith(addr, func() net.Conn {
+	if !h.streams.acceptConnWith(ent.addr, func() net.Conn {
 		var inbound net.Conn
 		inbound, outbound = newBufferedConnPair(hy2PipeBufferBytes)
+		if ent.hasEKM {
+			return &boundStreamConn{Conn: inbound, ekm: ent.ekm, hasEKM: true}
+		}
 		return inbound
 	}) {
 		return nil, errors.New("HY2 connection pool unavailable")
@@ -238,11 +255,19 @@ type hy2RequestHook struct{ inbound *hy2Inbound }
 
 func (hy2RequestHook) Check(isUDP bool, _ string) bool { return !isUDP }
 
-func (h hy2RequestHook) TCP(_ hyserver.HyStream, target *string) ([]byte, error) {
+func (h hy2RequestHook) TCP(stream hyserver.HyStream, target *string) ([]byte, error) {
 	if *target != peerCarrierService {
 		return nil, errors.New("unsupported HY2 destination")
 	}
-	*target = strconv.FormatUint(h.inbound.next.Add(1), 10)
+	key := strconv.FormatUint(h.inbound.next.Add(1), 10)
+	if st, ok := stream.(interface{ TLSConnectionState() tls.ConnectionState }); ok {
+		if ekm, ok := exportChannelBinding(st.TLSConnectionState()); ok {
+			h.inbound.mu.Lock()
+			h.inbound.pending[key] = hy2Pending{ekm: ekm, hasEKM: true}
+			h.inbound.mu.Unlock()
+		}
+	}
+	*target = key
 	return nil, nil
 }
 

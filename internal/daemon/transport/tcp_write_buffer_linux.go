@@ -1,0 +1,207 @@
+package transport
+
+import (
+	"net"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+const (
+	tcpWriteBufferTarget    = 16 << 20
+	tcpWriteBufferNodeLimit = 64 << 20
+	tcpWriteCheckInterval   = 250 * time.Millisecond
+	tcpWriteCheckMinBytes   = 512 << 10
+	tcpReuseLossHold        = 3 * time.Second
+	tcpReuseSmallWindow     = 256 // MSS-sized segments
+	tcpReuseBulkRate        = 8 << 20
+	tcpReuseBulkHold        = time.Second
+	tcpStallMinBacklog      = 128 << 10
+	tcpStallMinDuration     = 500 * time.Millisecond
+)
+
+type tcpWriteBufferBudget struct {
+	used atomic.Int64
+}
+
+func (b *tcpWriteBufferBudget) reserve(bytes int64) bool {
+	for used := b.used.Load(); used+bytes <= tcpWriteBufferNodeLimit; used = b.used.Load() {
+		if b.used.CompareAndSwap(used, used+bytes) {
+			return true
+		}
+	}
+	return false
+}
+
+// tcpWriteBuffer samples an active native TCP stream at most four times per
+// second. Mutable fields are protected by tcpPeerConn.writeMu.
+type tcpWriteBuffer struct {
+	conn       *net.TCPConn
+	budget     *tcpWriteBufferBudget
+	nextCheck  time.Time
+	lastCheck  time.Time
+	lastAcked  uint64
+	retrans    uint32
+	lossUntil  atomic.Int64
+	bulkUntil  atomic.Int64
+	stallSince time.Time
+	stallUntil atomic.Int64
+	reserved   int64
+	stopped    bool
+	closed     bool
+}
+
+func (b *tcpWriteBuffer) init(conn net.Conn, budget *tcpWriteBufferBudget) {
+	if tcpConn, ok := conn.(*net.TCPConn); ok {
+		b.conn = tcpConn
+		b.budget = budget
+	}
+}
+
+func (b *tcpWriteBuffer) sample(now time.Time) {
+	if b.conn == nil || b.closed || now.Before(b.nextCheck) {
+		return
+	}
+	first := b.nextCheck.IsZero()
+	b.nextCheck = now.Add(tcpWriteCheckInterval)
+	if first {
+		return
+	}
+	raw, err := b.conn.SyscallConn()
+	if err != nil {
+		return
+	}
+	var info *unix.TCPInfo
+	var current int
+	canGrow := !b.stopped && b.reserved == 0
+	if err := raw.Control(func(fd uintptr) {
+		info, _ = unix.GetsockoptTCPInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_INFO)
+		if canGrow {
+			current, _ = unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_SNDBUF)
+		}
+	}); err != nil || info == nil {
+		return
+	}
+	acked := b.observe(info, now)
+	if !canGrow || current <= 0 {
+		return
+	}
+	if current >= tcpWriteBufferTarget {
+		b.stopped = true
+		return
+	}
+	inFlight := uint64(info.Unacked)*uint64(info.Snd_mss) + uint64(info.Notsent_bytes)
+	if acked < tcpWriteCheckMinBytes || inFlight < uint64(current)/2 {
+		return
+	}
+	target := linuxTCPWriteTarget(int64(current))
+	if target == 0 {
+		b.stopped = true
+		return
+	}
+	if !b.budget.reserve(target) {
+		return
+	}
+	// Linux doubles a user SO_SNDBUF request for accounting. Only set it
+	// when the resulting limit is higher than kernel TCP autotuning could use.
+	if err := b.conn.SetWriteBuffer(int(target / 2)); err != nil {
+		b.budget.used.Add(-target)
+		return
+	}
+	b.reserved = target
+}
+
+func (b *tcpWriteBuffer) observe(info *unix.TCPInfo, now time.Time) uint64 {
+	// Don't split a batch across a recovering stream and a healthy one:
+	// they share the TUN writer, and extreme skew causes replay-window drops.
+	// A few retransmits on a stream with a healthy window aren't a stall.
+	acked := info.Bytes_acked - b.lastAcked
+	interval := now.Sub(b.lastCheck)
+	rateSample := interval > 0 && interval <= tcpReuseBulkHold
+	bulk := rateSample && acked >= uint64(interval)*tcpReuseBulkRate/uint64(time.Second)
+	smallWindow := info.Snd_cwnd < tcpReuseSmallWindow
+	if smallWindow {
+		b.bulkUntil.Store(0)
+		if info.Total_retrans != b.retrans {
+			b.lossUntil.Store(now.Add(tcpReuseLossHold).UnixNano())
+		}
+	} else if bulk {
+		b.bulkUntil.Store(now.Add(tcpReuseBulkHold).UnixNano())
+	}
+	// A small window or a slow ACK rate alone is normal on idle streams.
+	// Require recent loss and a persistently backlogged, slow sender.
+	if smallWindow && now.UnixNano() < b.lossUntil.Load() && info.Notsent_bytes >= tcpStallMinBacklog && rateSample && !bulk {
+		if b.stallSince.IsZero() {
+			b.stallSince = now
+		} else if now.Sub(b.stallSince) >= tcpStallMinDuration {
+			b.stallUntil.Store(now.Add(tcpReuseBulkHold).UnixNano())
+		}
+	} else {
+		b.stallSince = time.Time{}
+		b.stallUntil.Store(0)
+	}
+	b.lastCheck = now
+	b.lastAcked = info.Bytes_acked
+	b.retrans = info.Total_retrans
+	return acked
+}
+
+func (b *tcpWriteBuffer) stalled(now time.Time) bool {
+	return now.UnixNano() < b.stallUntil.Load()
+}
+
+func (b *tcpWriteBuffer) reuseStatus(now time.Time) (ready, bulk bool) {
+	nano := now.UnixNano()
+	return nano >= b.lossUntil.Load(), nano < b.bulkUntil.Load()
+}
+
+func (b *tcpWriteBuffer) release(writeMu *sync.Mutex) {
+	if b.conn == nil {
+		return
+	}
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	b.closed = true
+	if b.reserved != 0 {
+		b.budget.used.Add(-b.reserved)
+		b.reserved = 0
+	}
+}
+
+func linuxTCPWriteTarget(current int64) int64 {
+	userMax := readBufferLimit("/proc/sys/net/core/wmem_max", 0)
+	autoMax := readBufferLimit("/proc/sys/net/ipv4/tcp_wmem", 2)
+	return availableTCPWriteTarget(current, userMax, autoMax)
+}
+
+func availableTCPWriteTarget(current, userMax, autoMax int64) int64 {
+	if userMax <= 0 || autoMax <= 0 {
+		return 0
+	}
+	target := 2 * min(userMax, tcpWriteBufferTarget/2)
+	if target <= max(current, autoMax) {
+		return 0
+	}
+	return target
+}
+
+func readBufferLimit(path string, field int) int64 {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	values := strings.Fields(string(raw))
+	if len(values) <= field {
+		return 0
+	}
+	value, err := strconv.ParseInt(values[field], 10, 64)
+	if err != nil {
+		return 0
+	}
+	return value
+}

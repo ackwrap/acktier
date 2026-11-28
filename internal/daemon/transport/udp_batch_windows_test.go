@@ -5,10 +5,16 @@ package transport
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"net"
 	"net/netip"
+	"sync"
 	"testing"
 	"time"
+	"unsafe"
+
+	"github.com/ackwrap/acktier/pkg/types"
+	"golang.org/x/sys/windows"
 )
 
 func TestWindowsUDPBatchDatagramBoundaries(t *testing.T) {
@@ -97,9 +103,94 @@ func TestWindowsUDPSegmentRunShortTail(t *testing.T) {
 		{"oversize first", []int{2048, 88}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := windowsUDPSegmentRun(makePackets(tc.sizes...)); got != tc.want {
+			if got := udpSegmentRun(makePackets(tc.sizes...)); got != tc.want {
 				t.Fatalf("sizes %v: run=%d, want %d", tc.sizes, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestParseWindowsUDPCoalescedSize(t *testing.T) {
+	if sz, ok := parseWindowsUDPCoalescedSize(nil); !ok || sz != 0 {
+		t.Fatalf("empty oob: got (%d, %v), want (0, true)", sz, ok)
+	}
+	var ctrl udpSegmentControl
+	ctrl.header.Len = unsafe.Offsetof(ctrl.size) + unsafe.Sizeof(uint32(0))
+	ctrl.header.Level = windows.IPPROTO_UDP
+	ctrl.header.Type = windows.UDP_COALESCED_INFO
+	ctrl.size = 1316
+	raw := unsafe.Slice((*byte)(unsafe.Pointer(&ctrl)), int(unsafe.Sizeof(ctrl)))
+	if sz, ok := parseWindowsUDPCoalescedSize(raw); !ok || sz != 1316 {
+		t.Fatalf("valid URO cmsg: got (%d, %v), want (1316, true)", sz, ok)
+	}
+	// Truncated cmsg length must be rejected.
+	bad := append([]byte(nil), raw...)
+	binary.LittleEndian.PutUint32(bad[:4], 9999)
+	if _, ok := parseWindowsUDPCoalescedSize(bad); ok {
+		t.Fatal("truncated cmsg was accepted")
+	}
+}
+
+func TestWindowsUDPBorrowingDriverUROAndBatchReceive(t *testing.T) {
+	rxSock, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), 0)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	txSock, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), 0)))
+	if err != nil {
+		_ = rxSock.Close()
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var got [][]byte
+	done := make(chan struct{}, 1)
+	const total = 16
+	record := func(p []byte) {
+		mu.Lock()
+		got = append(got, append([]byte(nil), p...))
+		if len(got) == total {
+			select {
+			case done <- struct{}{}:
+			default:
+			}
+		}
+		mu.Unlock()
+	}
+
+	rxDrv := NewBorrowingUDPDriver(rxSock, func(pkt []byte, _ types.Endpoint) {
+		record(pkt)
+	}, func(pkts [][]byte, _ types.Endpoint, _ uint64) {
+		for _, p := range pkts {
+			record(p)
+		}
+	})
+	defer rxDrv.Close()
+	txDrv := NewUDPDriver(txSock, nil)
+	defer txDrv.Close()
+
+	want := make([][]byte, total)
+	for i := range total {
+		want[i] = bytes.Repeat([]byte{byte(i + 1)}, 1316)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if n, err := txDrv.SendBatch(ctx, rxDrv.LocalAddr(), want); err != nil || n != total {
+		t.Fatalf("SendBatch: sent %d/%d err=%v", n, total, err)
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+		mu.Lock()
+		n := len(got)
+		mu.Unlock()
+		t.Fatalf("received %d/%d datagrams before timeout", n, total)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for i := range total {
+		if !bytes.Equal(got[i], want[i]) {
+			t.Fatalf("datagram %d mismatch: got %d bytes", i, len(got[i]))
+		}
 	}
 }

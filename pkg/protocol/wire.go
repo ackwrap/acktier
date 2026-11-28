@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"bufio"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -37,7 +38,17 @@ const (
 	PacketRelayBind    PacketType = 0x10
 	PacketRelayBindAck PacketType = 0x11
 	PacketRelayForward PacketType = 0x12
-	PacketMeshForward  PacketType = 0x13 // Authenticated peer hop; never used on the center relay stream.
+	PacketMeshForward  PacketType = 0x13 // Authenticated peer hop (full-frame HMAC-SHA256); legacy/fallback.
+	PacketMeshBound    PacketType = 0x14 // Stream-bound peer hop on mutually EKM-bound HY2/AnyTLS connections (no per-frame MAC).
+	PacketMeshFast     PacketType = 0x15 // Full-frame hardware AES-256-GMAC peer hop with directional per-boot session key.
+	PacketMeshBind     PacketType = 0x16 // Authenticated Mesh V2 session-salt & TLS EKM channel-binding handshake.
+)
+
+const (
+	MeshBindFlagAck  byte = 0x01
+	MeshBindFlagEKM  byte = 0x02
+	MeshBindSaltSize      = 16
+	meshBindBodySize      = 100 // Header(4) + Sender(32) + SentAt(8) + Seq(8) + TxSalt(16) + EKMProof(32)
 )
 
 var (
@@ -493,6 +504,213 @@ func DecodeMeshForwardWithVerifier(pkt []byte, verify func(types.PublicKey, []by
 	frame.Sequence = binary.BigEndian.Uint64(pkt[108:116])
 	frame.Inner = pkt[meshForwardHeaderSize:end]
 	return frame, nil
+}
+
+const (
+	// MeshBoundHeaderSize is the compact header for stream-bound HY2/AnyTLS mesh forwarding:
+	// Header(4, flags=TTL) + Source(32) + Target(32).
+	MeshBoundHeaderSize = HeaderMinSize + 2*types.KeySize
+
+	// MeshFastAuthPrefixLen is the number of leading inner-frame bytes covered by PacketMeshFast's
+	// header-only AES-GMAC tag (covers DataHeaderSize = 20B without scanning the encrypted body).
+	MeshFastAuthPrefixLen = DataHeaderSize
+)
+
+// EncodeMeshBoundInto encodes a compact PacketMeshBound frame for an authenticated HY2/AnyTLS stream.
+func EncodeMeshBoundInto(dst []byte, frame MeshForward) ([]byte, error) {
+	total := MeshBoundHeaderSize + len(frame.Inner)
+	if total > MaxFrameSize {
+		return nil, ErrFrameTooLarge
+	}
+	var out []byte
+	if cap(dst) >= total {
+		out = dst[:total]
+	} else {
+		out = make([]byte, total)
+	}
+	WriteHeader(out, PacketMeshBound, frame.TTL)
+	copy(out[4:36], frame.Source[:])
+	copy(out[36:68], frame.Target[:])
+	copy(out[MeshBoundHeaderSize:], frame.Inner)
+	return out, nil
+}
+
+// DecodeMeshBound decodes a PacketMeshBound frame whose previous hop identity is supplied by the bound stream.
+func DecodeMeshBound(pkt []byte, boundPeer types.PublicKey) (MeshForward, error) {
+	var frame MeshForward
+	pType, ttl, _, err := ParseHeader(pkt)
+	if err != nil {
+		return frame, err
+	}
+	if pType != PacketMeshBound || ttl == 0 || ttl > DefaultHopTTL ||
+		len(pkt) < MeshBoundHeaderSize+HeaderMinSize || len(pkt) > MaxFrameSize {
+		return frame, ErrShortPacket
+	}
+	frame.TTL = ttl
+	frame.Previous = boundPeer
+	copy(frame.Source[:], pkt[4:36])
+	copy(frame.Target[:], pkt[36:68])
+	if frame.Previous.IsZero() || frame.Source.IsZero() || frame.Target.IsZero() ||
+		(ttl == DefaultHopTTL && frame.Previous != frame.Source) {
+		return frame, ErrControlUnauth
+	}
+	frame.Inner = pkt[MeshBoundHeaderSize:]
+	return frame, nil
+}
+
+// EncodeMeshFastInto encodes a PacketMeshFast frame authenticated over the full frame
+// with a directional per-boot AES-256-GMAC tag.
+func EncodeMeshFastInto(dst []byte, frame MeshForward, next types.PublicKey, sign func(next types.PublicKey, sentAt int64, seq uint64, fullFrame []byte) ([ControlAuthTagSize]byte, error)) ([]byte, error) {
+	bodyLen := meshForwardHeaderSize + len(frame.Inner)
+	total := bodyLen + ControlAuthTagSize
+	if total > MaxFrameSize {
+		return nil, ErrFrameTooLarge
+	}
+	var out []byte
+	if cap(dst) >= total {
+		out = dst[:total]
+	} else {
+		out = make([]byte, total)
+	}
+	WriteHeader(out, PacketMeshFast, frame.TTL)
+	copy(out[4:36], frame.Previous[:])
+	copy(out[36:68], frame.Source[:])
+	copy(out[68:100], frame.Target[:])
+	binary.BigEndian.PutUint64(out[100:108], uint64(frame.SentAt))
+	binary.BigEndian.PutUint64(out[108:116], frame.Sequence)
+	copy(out[meshForwardHeaderSize:bodyLen], frame.Inner)
+	tag, err := sign(next, frame.SentAt, frame.Sequence, out[:bodyLen])
+	if err != nil {
+		return nil, err
+	}
+	copy(out[bodyLen:], tag[:])
+	return out, nil
+}
+
+// ReencodeMeshFastInPlace updates hop metadata and recomputes the full-frame GMAC tag directly in pkt with zero payload copy.
+func ReencodeMeshFastInPlace(pkt []byte, frame MeshForward, next types.PublicKey, sign func(next types.PublicKey, sentAt int64, seq uint64, fullFrame []byte) ([ControlAuthTagSize]byte, error)) ([]byte, error) {
+	if len(pkt) < meshForwardHeaderSize+HeaderMinSize+ControlAuthTagSize {
+		return nil, ErrShortPacket
+	}
+	bodyLen := len(pkt) - ControlAuthTagSize
+	WriteHeader(pkt, PacketMeshFast, frame.TTL)
+	copy(pkt[4:36], frame.Previous[:])
+	binary.BigEndian.PutUint64(pkt[100:108], uint64(frame.SentAt))
+	binary.BigEndian.PutUint64(pkt[108:116], frame.Sequence)
+	tag, err := sign(next, frame.SentAt, frame.Sequence, pkt[:bodyLen])
+	if err != nil {
+		return nil, err
+	}
+	copy(pkt[bodyLen:], tag[:])
+	return pkt, nil
+}
+
+// DecodeMeshFastWithVerifier validates and decodes a full-frame authenticated PacketMeshFast frame.
+func DecodeMeshFastWithVerifier(pkt []byte, verify func(previous types.PublicKey, sentAt int64, seq uint64, fullFrame []byte, tag [ControlAuthTagSize]byte) bool) (MeshForward, error) {
+	var frame MeshForward
+	pType, ttl, _, err := ParseHeader(pkt)
+	if err != nil {
+		return frame, err
+	}
+	if pType != PacketMeshFast || ttl == 0 || ttl > DefaultHopTTL ||
+		len(pkt) < meshForwardHeaderSize+HeaderMinSize+ControlAuthTagSize || len(pkt) > MaxFrameSize {
+		return frame, ErrShortPacket
+	}
+	frame.TTL = ttl
+	copy(frame.Previous[:], pkt[4:36])
+	copy(frame.Source[:], pkt[36:68])
+	copy(frame.Target[:], pkt[68:100])
+	if frame.Previous.IsZero() || frame.Source.IsZero() || frame.Target.IsZero() ||
+		(ttl == DefaultHopTTL && frame.Previous != frame.Source) {
+		return frame, ErrControlUnauth
+	}
+	frame.SentAt = int64(binary.BigEndian.Uint64(pkt[100:108]))
+	frame.Sequence = binary.BigEndian.Uint64(pkt[108:116])
+	end := len(pkt) - ControlAuthTagSize
+	tag := [ControlAuthTagSize]byte(pkt[end:])
+	if verify == nil || !verify(frame.Previous, frame.SentAt, frame.Sequence, pkt[:end], tag) {
+		return frame, ErrControlUnauth
+	}
+	frame.Inner = pkt[meshForwardHeaderSize:end]
+	return frame, nil
+}
+
+// MeshBind negotiates the sender's per-boot MeshFast GMAC salt and (on TLS/QUIC
+// streams) proves possession of the exact connection's RFC 5705 EKM channel binding.
+type MeshBind struct {
+	IsAck    bool
+	HasEKM   bool
+	Sender   types.PublicKey
+	SentAt   int64
+	Sequence uint64
+	TxSalt   [MeshBindSaltSize]byte
+	EKMProof [32]byte
+}
+
+// HashMeshBindEKM hashes a raw TLS ExportKeyingMaterial value so the raw EKM is never placed on the wire.
+func HashMeshBindEKM(ekm [32]byte) [32]byte {
+	var buf [19 + 32]byte
+	copy(buf[:19], "acktier-mesh-ekm-v1")
+	copy(buf[19:], ekm[:])
+	return sha256.Sum256(buf[:])
+}
+
+// EncodeMeshBind encodes and authenticates a PacketMeshBind frame bound to next.
+func EncodeMeshBind(bind MeshBind, next types.PublicKey, sign func(next types.PublicKey, body []byte) ([ControlAuthTagSize]byte, error)) ([]byte, error) {
+	if sign == nil {
+		return nil, ErrControlUnauth
+	}
+	out := make([]byte, meshBindBodySize+ControlAuthTagSize)
+	var flags byte
+	if bind.IsAck {
+		flags |= MeshBindFlagAck
+	}
+	if bind.HasEKM {
+		flags |= MeshBindFlagEKM
+	}
+	WriteHeader(out, PacketMeshBind, flags)
+	copy(out[4:36], bind.Sender[:])
+	binary.BigEndian.PutUint64(out[36:44], uint64(bind.SentAt))
+	binary.BigEndian.PutUint64(out[44:52], bind.Sequence)
+	copy(out[52:68], bind.TxSalt[:])
+	if bind.HasEKM {
+		copy(out[68:100], bind.EKMProof[:])
+	}
+	tag, err := sign(next, out[:meshBindBodySize])
+	if err != nil {
+		return nil, err
+	}
+	copy(out[meshBindBodySize:], tag[:])
+	return out, nil
+}
+
+// DecodeMeshBindWithVerifier validates and decodes a PacketMeshBind frame.
+func DecodeMeshBindWithVerifier(pkt []byte, verify func(sender types.PublicKey, body []byte, tag [ControlAuthTagSize]byte) bool) (MeshBind, error) {
+	var bind MeshBind
+	pType, flags, _, err := ParseHeader(pkt)
+	if err != nil {
+		return bind, err
+	}
+	if pType != PacketMeshBind || len(pkt) != meshBindBodySize+ControlAuthTagSize {
+		return bind, ErrShortPacket
+	}
+	bind.IsAck = flags&MeshBindFlagAck != 0
+	bind.HasEKM = flags&MeshBindFlagEKM != 0
+	copy(bind.Sender[:], pkt[4:36])
+	if bind.Sender.IsZero() {
+		return bind, ErrControlUnauth
+	}
+	bind.SentAt = int64(binary.BigEndian.Uint64(pkt[36:44]))
+	bind.Sequence = binary.BigEndian.Uint64(pkt[44:52])
+	copy(bind.TxSalt[:], pkt[52:68])
+	if bind.HasEKM {
+		copy(bind.EKMProof[:], pkt[68:100])
+	}
+	tag := [ControlAuthTagSize]byte(pkt[meshBindBodySize:])
+	if verify == nil || !verify(bind.Sender, pkt[:meshBindBodySize], tag) {
+		return bind, ErrControlUnauth
+	}
+	return bind, nil
 }
 
 const pooledFrameBufSize = 2 + 4096

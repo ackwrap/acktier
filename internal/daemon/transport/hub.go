@@ -13,10 +13,49 @@ import (
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
+// BatchPacketHandler receives complete frames from a specific stream instance.
+type BatchPacketHandler func(pkts [][]byte, src types.Endpoint, connID uint64)
+
+type plainTCPStream interface {
+	TCPConnectionID(addr string) uint64
+	SendTCPConnectionBatch(ctx context.Context, addr string, connID uint64, pkts [][]byte) (int, error)
+}
+
+// TCPConnectionID returns the active plain TCP connection instance at ep.
+func (h *Hub) TCPConnectionID(ep types.Endpoint) uint64 {
+	if d, ok := h.Driver(ep.Proto).(plainTCPStream); ok && ep.Proto == types.ProtoTCP {
+		return d.TCPConnectionID(ep.Addr)
+	}
+	return 0
+}
+
+// SendTCPConnectionBatch writes to the specified plain TCP connection without redialing.
+func (h *Hub) SendTCPConnectionBatch(ctx context.Context, ep types.Endpoint, connID uint64, pkts [][]byte) (int, error) {
+	if d, ok := h.Driver(ep.Proto).(plainTCPStream); ok && ep.Proto == types.ProtoTCP {
+		return d.SendTCPConnectionBatch(ctx, ep.Addr, connID, pkts)
+	}
+	return 0, net.ErrClosed
+}
+
+type batchReceiver interface {
+	SetBatchHandler(BatchPacketHandler)
+}
+
+type streamPeerBinder interface {
+	StreamConnInfo(addr string) (uint64, [32]byte, bool)
+	BindPeerRx(addr string, connID uint64, peer types.PublicKey) bool
+	BindPeerTx(addr string, connID uint64, peer types.PublicKey) bool
+	BoundPeerRx(addr string, connID uint64) (types.PublicKey, bool)
+	BoundTxConnID(addr string, peer types.PublicKey) (uint64, bool)
+	SendBoundBatch(ctx context.Context, addr string, connID uint64, peer types.PublicKey, pkts [][]byte) (int, error)
+	DisconnectPeer(peer types.PublicKey)
+}
+
 // Hub dispatches AckTier frames through the enabled peer transports.
 type Hub struct {
-	mu      sync.Mutex // Serializes registration and close.
+	mu      sync.Mutex // Serializes registration, batch handler attachment, and close.
 	drivers atomic.Pointer[driverTable]
+	onBatch BatchPacketHandler
 }
 
 type driverTable map[types.TransportProto]Driver
@@ -37,12 +76,91 @@ func (h *Hub) Register(d Driver) {
 		return
 	}
 	h.mu.Lock()
+	if h.onBatch != nil {
+		if br, ok := d.(batchReceiver); ok {
+			br.SetBatchHandler(h.onBatch)
+		}
+	}
 	current := h.snapshot()
 	next := make(driverTable, len(current)+1)
 	maps.Copy(next, current)
 	next[d.Proto()] = d
 	h.drivers.Store(&next)
 	h.mu.Unlock()
+}
+
+// SetBatchHandler attaches an optional buffered-batch receive callback to all current and future supporting drivers.
+func (h *Hub) SetBatchHandler(fn BatchPacketHandler) {
+	h.mu.Lock()
+	h.onBatch = fn
+	drivers := h.snapshot()
+	h.mu.Unlock()
+	for _, d := range drivers {
+		if br, ok := d.(batchReceiver); ok {
+			br.SetBatchHandler(fn)
+		}
+	}
+}
+
+// StreamConnInfo returns the active encrypted stream's unique connID and TLS EKM channel binding.
+func (h *Hub) StreamConnInfo(ep types.Endpoint) (uint64, [32]byte, bool) {
+	if b, ok := h.Driver(ep.Proto).(streamPeerBinder); ok {
+		return b.StreamConnInfo(ep.Addr)
+	}
+	return 0, [32]byte{}, false
+}
+
+// BindStreamRx binds an authenticated peer NodeKey for inbound PacketMeshBound frames on exact connID.
+func (h *Hub) BindStreamRx(ep types.Endpoint, connID uint64, peer types.PublicKey) bool {
+	if b, ok := h.Driver(ep.Proto).(streamPeerBinder); ok {
+		return b.BindPeerRx(ep.Addr, connID, peer)
+	}
+	return false
+}
+
+// BindStreamTx marks exact connID as mutually confirmed for outbound PacketMeshBound frames to peer.
+func (h *Hub) BindStreamTx(ep types.Endpoint, connID uint64, peer types.PublicKey) bool {
+	if b, ok := h.Driver(ep.Proto).(streamPeerBinder); ok {
+		return b.BindPeerTx(ep.Addr, connID, peer)
+	}
+	return false
+}
+
+// BoundStreamRxPeer returns the peer NodeKey bound for inbound frames on an active encrypted stream.
+func (h *Hub) BoundStreamRxPeer(ep types.Endpoint, connID uint64) (types.PublicKey, bool) {
+	if b, ok := h.Driver(ep.Proto).(streamPeerBinder); ok {
+		return b.BoundPeerRx(ep.Addr, connID)
+	}
+	return types.PublicKey{}, false
+}
+
+// BoundStreamTxConnID returns the active connID if ep is mutually bound (rx & tx) to peer.
+func (h *Hub) BoundStreamTxConnID(ep types.Endpoint, peer types.PublicKey) (uint64, bool) {
+	if b, ok := h.Driver(ep.Proto).(streamPeerBinder); ok {
+		return b.BoundTxConnID(ep.Addr, peer)
+	}
+	return 0, false
+}
+
+// SendBoundBatch writes PacketMeshBound frames ONLY to the exact mutually-bound connID without redialing.
+func (h *Hub) SendBoundBatch(ctx context.Context, ep types.Endpoint, connID uint64, peer types.PublicKey, pkts [][]byte) (int, error) {
+	b, ok := h.Driver(ep.Proto).(streamPeerBinder)
+	if !ok {
+		return 0, fmt.Errorf("transport: protocol %q does not support bound streams", ep.Proto)
+	}
+	return b.SendBoundBatch(ctx, ep.Addr, connID, peer, pkts)
+}
+
+// DisconnectBoundPeer immediately closes any encrypted peer stream connections bound to a revoked peer.
+func (h *Hub) DisconnectBoundPeer(peer types.PublicKey) {
+	if peer.IsZero() {
+		return
+	}
+	for _, d := range h.snapshot() {
+		if b, ok := d.(streamPeerBinder); ok {
+			b.DisconnectPeer(peer)
+		}
+	}
 }
 
 func (h *Hub) Driver(proto types.TransportProto) Driver {

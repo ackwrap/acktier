@@ -5,6 +5,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hkdf"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -95,17 +96,34 @@ type pendingHandshake struct {
 	createdAt time.Time
 }
 
+type meshRxGMAC struct {
+	aead   cipher.AEAD
+	salt   [protocol.MeshBindSaltSize]byte
+	replay replayWindow
+}
+
+type meshGMACScratch struct {
+	nonce [12]byte
+	tag   [protocol.ControlAuthTagSize]byte
+}
+
 type peerEntry struct {
-	hsMu        sync.Mutex   // Serializes handshake init/ack state transitions to eliminate race windows
-	mu          sync.RWMutex // Guards active cipher, pending handshake pointer, and queued packets
-	peerPub     types.PublicKey
-	controlMACs sync.Pool // keyed to this peer; a nil New means no control key
-	lastInitTs  int64
-	lastCoordTs int64
-	meshReplay  map[int64]*replayWindow
-	pending     *pendingHandshake
-	active      *activeCipher
-	pendingPkts [][]byte
+	hsMu           sync.Mutex   // Serializes handshake init/ack state transitions to eliminate race windows
+	mu             sync.RWMutex // Guards active cipher, pending handshake pointer, and queued packets
+	peerPub        types.PublicKey
+	controlMACs    sync.Pool   // keyed to this peer; a nil New means no control key
+	txGMAC         cipher.AEAD // directional local->peer AES-256-GMAC, replaced on reauthorization
+	txGMACSalt     [protocol.MeshBindSaltSize]byte
+	txGMACSeq      atomic.Uint64              // strictly monotonic counter for txGMAC (never wraps)
+	rxGMAC         atomic.Pointer[meshRxGMAC] // directional peer->local AES-256-GMAC keyed with peer's advertised salt
+	gmacScratch    sync.Pool                  // *meshGMACScratch for zero-alloc GMAC Seal/Open
+	lastInitTs     int64
+	lastCoordTs    int64
+	lastMeshBindTs int64
+	meshReplay     map[int64]*replayWindow
+	pending        *pendingHandshake
+	active         *activeCipher
+	pendingPkts    [][]byte
 }
 
 // Manager manages Noise-style X25519 + HKDF-SHA256 + AES-256-GCM E2EE sessions
@@ -162,8 +180,19 @@ func (m *Manager) SetAuthorizedPeers(peerKeys []types.PublicKey) {
 	for k := range allowed {
 		if _, exists := m.peers[k]; !exists {
 			pe := &peerEntry{peerPub: k}
+			pe.gmacScratch.New = func() any { return new(meshGMACScratch) }
 			if ck, err := derivePeerControlKey(m.localPriv, m.localPub, k); err == nil {
 				pe.controlMACs.New = func() any { return newControlMAC(ck) }
+			}
+			// A new authorization gets a new key, even if the peer comes
+			// back with the same identity before either daemon restarts.
+			if _, err := rand.Read(pe.txGMACSalt[:]); err != nil {
+				panic("acktier/crypto: failed to generate mesh tx salt: " + err.Error())
+			}
+			if gk, err := deriveDirectionalMeshGMACKey(m.localPriv, m.localPub, k, pe.txGMACSalt); err == nil {
+				if gmac, err := newAESGCM(gk); err == nil {
+					pe.txGMAC = gmac
+				}
 			}
 			m.peers[k] = pe
 			var pfx [8]byte
@@ -565,13 +594,6 @@ func (m *Manager) sealPacket(dst []byte, peerPub types.PublicKey, plainIPPkt []b
 	}
 
 	counter := ac.txCounter.Add(1)
-	var nonce [12]byte
-	binary.BigEndian.PutUint64(nonce[4:12], counter)
-
-	var aad [16]byte
-	copy(aad[0:8], m.localPub[:8])
-	binary.BigEndian.PutUint64(aad[8:16], counter)
-
 	if size := protocol.DataHeaderSize + len(plainIPPkt) + ac.txAEAD.Overhead(); cap(dst) < size {
 		dst = make([]byte, size)
 	}
@@ -579,23 +601,36 @@ func (m *Manager) sealPacket(dst []byte, peerPub types.PublicKey, plainIPPkt []b
 	protocol.WriteHeader(out, protocol.PacketData, 0)
 	copy(out[4:12], m.localPub[:8])
 	binary.BigEndian.PutUint64(out[12:20], counter)
-	return ac.txAEAD.Seal(out, nonce[:], plainIPPkt, aad[:]), nil
+
+	nonce := borrowDataNonce(counter)
+	// The authenticated sender prefix and counter are already on the wire.
+	// Only the ciphertext destination is passed to Seal, so it cannot
+	// overlap those authenticated header bytes.
+	sealed := ac.txAEAD.Seal(dst[protocol.DataHeaderSize:protocol.DataHeaderSize], nonce[:], plainIPPkt, out[4:])
+	dataNonces.Put(nonce)
+	return dst[:protocol.DataHeaderSize+len(sealed)], nil
 }
 
 // OpenPacket authenticates, checks the anti-replay window, and decrypts an
 // incoming PacketData frame. With ErrNoActiveSession the returned key is an
 // authorized match for the header prefix, but unauthenticated by this frame.
 func (m *Manager) OpenPacket(wirePkt []byte) (senderPub types.PublicKey, plainIPPkt []byte, err error) {
-	return m.openPacket(wirePkt, false)
+	return m.openPacket(wirePkt, nil, false)
 }
 
 // OpenPacketInPlace consumes an owned wire frame and reuses its ciphertext
 // buffer for plaintext. The frame must not be used again, even on failure.
 func (m *Manager) OpenPacketInPlace(wirePkt []byte) (types.PublicKey, []byte, error) {
-	return m.openPacket(wirePkt, true)
+	return m.openPacket(wirePkt, nil, true)
 }
 
-func (m *Manager) openPacket(wirePkt []byte, inPlace bool) (senderPub types.PublicKey, plainIPPkt []byte, err error) {
+// OpenPacketInto decrypts an incoming PacketData frame directly into dst
+// (appending plaintext to dst) with zero intermediate copy.
+func (m *Manager) OpenPacketInto(dst, wirePkt []byte) (types.PublicKey, []byte, error) {
+	return m.openPacket(wirePkt, dst, false)
+}
+
+func (m *Manager) openPacket(wirePkt, dst []byte, inPlace bool) (senderPub types.PublicKey, plainIPPkt []byte, err error) {
 	prefix, counter, ct, err := protocol.DecodeDataPacket(wirePkt)
 	if err != nil {
 		return senderPub, nil, err
@@ -618,17 +653,12 @@ func (m *Manager) openPacket(wirePkt []byte, inPlace bool) (senderPub types.Publ
 		return pe.peerPub, nil, ErrNoActiveSession
 	}
 
-	var nonce [12]byte
-	binary.BigEndian.PutUint64(nonce[4:12], counter)
-	var aad [16]byte
-	copy(aad[0:8], prefix[:])
-	binary.BigEndian.PutUint64(aad[8:16], counter)
-
-	var dst []byte
 	if inPlace {
 		dst = ct[:0]
 	}
-	plain, err := ac.rxAEAD.Open(dst, nonce[:], ct, aad[:])
+	nonce := borrowDataNonce(counter)
+	plain, err := ac.rxAEAD.Open(dst, nonce[:], ct, wirePkt[4:protocol.DataHeaderSize])
+	dataNonces.Put(nonce)
 	if err != nil {
 		return senderPub, nil, fmt.Errorf("crypto: aead open failed: %w", err)
 	}
@@ -636,6 +666,16 @@ func (m *Manager) openPacket(wirePkt []byte, inPlace bool) (senderPub types.Publ
 		return senderPub, nil, ErrReplayPacket
 	}
 	return pe.peerPub, plain, nil
+}
+
+// AEAD is an interface, so a local nonce passed to it would escape on each
+// frame. Borrow one per operation; the first four bytes stay zero.
+var dataNonces = sync.Pool{New: func() any { return new([12]byte) }}
+
+func borrowDataNonce(counter uint64) *[12]byte {
+	nonce := dataNonces.Get().(*[12]byte)
+	binary.BigEndian.PutUint64(nonce[4:], counter)
+	return nonce
 }
 
 func newAESGCM(key [32]byte) (cipher.AEAD, error) {
@@ -655,6 +695,32 @@ func buildHandshakeAAD(staticPub, ephPub types.PublicKey, tsNano int64) []byte {
 }
 
 func derivePeerControlKey(localPriv types.PrivateKey, localPub, peerPub types.PublicKey) ([32]byte, error) {
+	return deriveSymmetricPeerKey(localPriv, localPub, peerPub, "acktier-ctrl-mac-salt-v1")
+}
+
+func deriveDirectionalMeshGMACKey(localPriv types.PrivateKey, senderPub, receiverPub types.PublicKey, salt [protocol.MeshBindSaltSize]byte) ([32]byte, error) {
+	var out [32]byte
+	peerPub := receiverPub
+	if peerPub == localPriv.Public() {
+		peerPub = senderPub
+	}
+	ss, err := localPriv.SharedSecret(peerPub)
+	if err != nil {
+		return out, err
+	}
+	var info [64 + protocol.MeshBindSaltSize]byte
+	copy(info[0:32], senderPub[:])
+	copy(info[32:64], receiverPub[:])
+	copy(info[64:], salt[:])
+	raw, err := hkdf.Key(sha256.New, ss[:], []byte("acktier-mesh-gmac-v2"), string(info[:]), 32)
+	if err != nil {
+		return out, err
+	}
+	copy(out[:], raw)
+	return out, nil
+}
+
+func deriveSymmetricPeerKey(localPriv types.PrivateKey, localPub, peerPub types.PublicKey, salt string) ([32]byte, error) {
 	var out [32]byte
 	ss, err := localPriv.SharedSecret(peerPub)
 	if err != nil {
@@ -668,7 +734,7 @@ func derivePeerControlKey(localPriv types.PrivateKey, localPub, peerPub types.Pu
 		copy(info[0:32], peerPub[:])
 		copy(info[32:64], localPub[:])
 	}
-	raw, err := hkdf.Key(sha256.New, ss[:], []byte("acktier-ctrl-mac-salt-v1"), string(info[:]), 32)
+	raw, err := hkdf.Key(sha256.New, ss[:], []byte(salt), string(info[:]), 32)
 	if err != nil {
 		return out, err
 	}

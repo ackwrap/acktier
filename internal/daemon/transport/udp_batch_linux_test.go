@@ -27,7 +27,10 @@ func TestLinuxUDPBatchDatagramBoundaries(t *testing.T) {
 				}
 				t.Fatal(err)
 			}
-			packets := [][]byte{{1}, bytes.Repeat([]byte{2}, 1316), bytes.Repeat([]byte{3}, 8192)}
+			packets := [][]byte{
+				{1}, bytes.Repeat([]byte{2}, 1316), bytes.Repeat([]byte{3}, 1316),
+				bytes.Repeat([]byte{4}, 91), bytes.Repeat([]byte{5}, 8192),
+			}
 			received := make(chan []byte, len(packets))
 			receiver := transport.NewUDPDriver(target, func(pkt []byte, _ types.Endpoint) {
 				received <- pkt

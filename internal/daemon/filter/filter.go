@@ -96,11 +96,20 @@ func (f *Engine) Stats() (activeRules int, droppedInbound, droppedOutbound uint6
 // AllowOutbound checks whether an outbound L3 packet is well-formed, uses a supported L4 protocol,
 // is permitted by ACLs, and records reverse conntrack state.
 func (f *Engine) AllowOutbound(raw []byte) bool {
-	if f.allowPacket(raw, false) {
-		return true
+	_, ok := f.ParseAllowedOutbound(raw)
+	return ok
+}
+
+// ParseAllowedOutbound evaluates outbound ACLs and returns the parsed packet
+// so routing can reuse the same validated header.
+func (f *Engine) ParseAllowedOutbound(raw []byte) (pktutil.ParsedPacket, bool) {
+	// Parse even without ACLs so unsupported or fragmented packets still fail closed.
+	pkt, err := pktutil.Parse(raw)
+	if err != nil || !f.allowParsedPacket(pkt, false) {
+		f.droppedOut.Add(1)
+		return pktutil.ParsedPacket{}, false
 	}
-	f.droppedOut.Add(1)
-	return false
+	return pkt, true
 }
 
 // AllowInbound checks whether an inbound decrypted L3 packet is well-formed, uses a supported L4 protocol,
@@ -121,15 +130,6 @@ func (f *Engine) AllowInboundParsed(pkt pktutil.ParsedPacket) bool {
 	}
 	f.droppedIn.Add(1)
 	return false
-}
-
-func (f *Engine) allowPacket(raw []byte, inbound bool) bool {
-	// Parse even without ACLs so unsupported or fragmented packets still fail closed.
-	pkt, err := pktutil.Parse(raw)
-	if err != nil {
-		return false
-	}
-	return f.allowParsedPacket(pkt, inbound)
 }
 
 func (f *Engine) allowParsedPacket(pkt pktutil.ParsedPacket, inbound bool) bool {

@@ -35,6 +35,13 @@ type ReadyReader interface {
 	TryReadPacket(buf []byte) (int, error)
 }
 
+// PacketBatchWriter consumes borrowed, verified IP packets before returning.
+// Each packet starts at offset; the writer can use its preceding bytes and
+// modify the packet during coalescing.
+type PacketBatchWriter interface {
+	WritePacketBatch(packets [][]byte, offset int) error
+}
+
 // AcceptsBorrowedPackets reports whether dev.WritePacket consumes or copies
 // its input before returning. Passing dev to the optional method lets an
 // embedded device distinguish itself from a wrapper overriding WritePacket.

@@ -152,3 +152,137 @@ func TestMeshFrameAuthenticatesThePreviousHopAndRecipient(t *testing.T) {
 		t.Fatal("TTL modification was not detected")
 	}
 }
+
+func TestMeshBoundAndFastWireRoundTrip(t *testing.T) {
+	hopA := types.PublicKey{1}
+	hopB := types.PublicKey{2}
+	target := types.PublicKey{3}
+	inner := bytes.Repeat([]byte{0xAB}, 64)
+
+	// PacketMeshBound: initial hop requires boundPeer == Source.
+	boundPkt, err := protocol.EncodeMeshBoundInto(nil, protocol.MeshForward{
+		TTL: protocol.DefaultHopTTL, Source: hopA, Target: target, Inner: inner,
+	})
+	if err != nil {
+		t.Fatalf("encode mesh bound: %v", err)
+	}
+	frame, err := protocol.DecodeMeshBound(boundPkt, hopA)
+	if err != nil {
+		t.Fatalf("decode mesh bound: %v", err)
+	}
+	if frame.TTL != protocol.DefaultHopTTL || frame.Previous != hopA || frame.Source != hopA || frame.Target != target || !bytes.Equal(frame.Inner, inner) {
+		t.Fatalf("unexpected bound frame: %+v", frame)
+	}
+	if _, err := protocol.DecodeMeshBound(boundPkt, hopB); err == nil {
+		t.Fatal("initial-hop bound frame accepted from mismatched bound peer")
+	}
+	// Transit hop (TTL < DefaultHopTTL) allows boundPeer != Source.
+	transitPkt, err := protocol.EncodeMeshBoundInto(nil, protocol.MeshForward{
+		TTL: protocol.DefaultHopTTL - 1, Source: hopA, Target: target, Inner: inner,
+	})
+	if err != nil {
+		t.Fatalf("encode transit mesh bound: %v", err)
+	}
+	transitFrame, err := protocol.DecodeMeshBound(transitPkt, hopB)
+	if err != nil || transitFrame.Previous != hopB || transitFrame.Source != hopA {
+		t.Fatalf("decode transit mesh bound: %v", err)
+	}
+
+	// PacketMeshFast: header + prefix authenticated, in-place re-encode preserves inner.
+	signFast := func(recipient types.PublicKey, sentAt int64, seq uint64, headerAndPrefix []byte) ([protocol.ControlAuthTagSize]byte, error) {
+		mac := hmac.New(sha256.New, append([]byte("fast-key-"), recipient[:]...))
+		_, _ = mac.Write(headerAndPrefix)
+		var tag [protocol.ControlAuthTagSize]byte
+		copy(tag[:], mac.Sum(nil))
+		return tag, nil
+	}
+	verifyFast := func(expectedPrev, localRecipient types.PublicKey) func(types.PublicKey, int64, uint64, []byte, [protocol.ControlAuthTagSize]byte) bool {
+		return func(peer types.PublicKey, sentAt int64, seq uint64, headerAndPrefix []byte, tag [protocol.ControlAuthTagSize]byte) bool {
+			if peer != expectedPrev {
+				return false
+			}
+			want, _ := signFast(localRecipient, sentAt, seq, headerAndPrefix)
+			return hmac.Equal(want[:], tag[:])
+		}
+	}
+
+	fastIn := protocol.MeshForward{
+		TTL: protocol.DefaultHopTTL, Previous: hopA, Source: hopA, Target: target,
+		SentAt: 1700000001, Sequence: 7, Inner: append([]byte(nil), inner...),
+	}
+	fastPkt, err := protocol.EncodeMeshFastInto(nil, fastIn, hopB, signFast)
+	if err != nil {
+		t.Fatalf("encode mesh fast: %v", err)
+	}
+	gotFast, err := protocol.DecodeMeshFastWithVerifier(fastPkt, verifyFast(hopA, hopB))
+	if err != nil {
+		t.Fatalf("decode mesh fast: %v", err)
+	}
+	if gotFast.TTL != fastIn.TTL || gotFast.Previous != hopA || gotFast.Source != hopA || gotFast.Target != target || !bytes.Equal(gotFast.Inner, inner) {
+		t.Fatalf("unexpected fast frame: %+v", gotFast)
+	}
+	// Tampering header TTL must fail.
+	badHdr := append([]byte(nil), fastPkt...)
+	badHdr[3]--
+	if _, err := protocol.DecodeMeshFastWithVerifier(badHdr, verifyFast(hopA, hopB)); err == nil {
+		t.Fatal("fast frame header tamper was not detected")
+	}
+	// Tampering authenticated prefix of Inner must fail.
+	badPrefix := append([]byte(nil), fastPkt...)
+	badPrefix[116] ^= 0xFF
+	if _, err := protocol.DecodeMeshFastWithVerifier(badPrefix, verifyFast(hopA, hopB)); err == nil {
+		t.Fatal("fast frame inner prefix tamper was not detected")
+	}
+	// Tampering tail byte of Inner must ALSO fail (full-frame integrity).
+	badTail := append([]byte(nil), fastPkt...)
+	badTail[len(badTail)-protocol.ControlAuthTagSize-1] ^= 0x55
+	if _, err := protocol.DecodeMeshFastWithVerifier(badTail, verifyFast(hopA, hopB)); err == nil {
+		t.Fatal("fast frame inner tail tamper was not detected")
+	}
+	// In-place re-encode for next hop B -> target.
+	reFrameIn := protocol.MeshForward{
+		TTL: protocol.DefaultHopTTL - 1, Previous: hopB, Source: hopA, Target: target,
+		SentAt: 1700000002, Sequence: 8,
+	}
+	rePkt, err := protocol.ReencodeMeshFastInPlace(fastPkt, reFrameIn, target, signFast)
+	if err != nil {
+		t.Fatalf("reencode mesh fast in-place: %v", err)
+	}
+	reFrame, err := protocol.DecodeMeshFastWithVerifier(rePkt, verifyFast(hopB, target))
+	if err != nil {
+		t.Fatalf("decode reencoded mesh fast: %v", err)
+	}
+	if reFrame.TTL != protocol.DefaultHopTTL-1 || reFrame.Previous != hopB || reFrame.Source != hopA || reFrame.Target != target || !bytes.Equal(reFrame.Inner, inner) {
+		t.Fatalf("unexpected reencoded fast frame: %+v", reFrame)
+	}
+
+	// PacketMeshBind round-trip and tamper check.
+	var salt [protocol.MeshBindSaltSize]byte
+	copy(salt[:], "0123456789abcdef")
+	ekm := [32]byte{9, 8, 7, 6}
+	signBind := func(next types.PublicKey, body []byte) ([protocol.ControlAuthTagSize]byte, error) {
+		mac := hmac.New(sha256.New, append([]byte("bind-"), next[:]...))
+		_, _ = mac.Write(body)
+		return [protocol.ControlAuthTagSize]byte(mac.Sum(nil)), nil
+	}
+	verifyBind := func(sender types.PublicKey, body []byte, tag [protocol.ControlAuthTagSize]byte) bool {
+		want, _ := signBind(hopB, body)
+		return sender == hopA && hmac.Equal(want[:], tag[:])
+	}
+	bindIn := protocol.MeshBind{
+		IsAck: true, HasEKM: true, Sender: hopA, SentAt: 1700000005, Sequence: 11,
+		TxSalt: salt, EKMProof: protocol.HashMeshBindEKM(ekm),
+	}
+	bindPkt, err := protocol.EncodeMeshBind(bindIn, hopB, signBind)
+	if err != nil {
+		t.Fatalf("encode mesh bind: %v", err)
+	}
+	gotBind, err := protocol.DecodeMeshBindWithVerifier(bindPkt, verifyBind)
+	if err != nil || !gotBind.IsAck || !gotBind.HasEKM || gotBind.TxSalt != salt || gotBind.EKMProof != bindIn.EKMProof {
+		t.Fatalf("decode mesh bind mismatch: %+v err=%v", gotBind, err)
+	}
+	bindPkt[70] ^= 1
+	if _, err := protocol.DecodeMeshBindWithVerifier(bindPkt, verifyBind); err == nil {
+		t.Fatal("mesh bind EKM tamper was not detected")
+	}
+}

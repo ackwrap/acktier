@@ -17,26 +17,32 @@ import (
 )
 
 const centerRelayPenaltyMs = 6.0
+const outboundPeerWriteTimeout = 5 * time.Second
 
 type peerRuntime struct {
-	nodeKey              types.PublicKey // Immutable; a new key gets a new peerRuntime.
-	mu                   sync.RWMutex
-	meta                 types.PeerNode
-	lastHandshake        time.Time
-	lastPunch            time.Time
-	lastDirectChallenge  time.Time
-	lastInboundPingWin   time.Time
-	inboundPingCount     int
-	lastPeerRelayRx      time.Time
-	lastRTTMicros        int64
-	lastExitProbe        time.Time
-	exitProbeMisses      int
-	hasExitV4            bool
-	hasExitV6            bool
-	nonDefaultSubnets    []netip.Prefix
-	rxBytes              atomic.Uint64
-	txBytes              atomic.Uint64
-	lastCenterRelayRTTUs atomic.Int64
+	nodeKey               types.PublicKey // Immutable; a new key gets a new peerRuntime.
+	mu                    sync.RWMutex
+	meta                  types.PeerNode
+	lastHandshake         time.Time
+	lastPunch             time.Time
+	lastDirectChallenge   time.Time
+	lastInboundPingWin    time.Time
+	inboundPingCount      int
+	lastPeerRelayRx       time.Time
+	lastRTTMicros         int64
+	lastExitProbe         time.Time
+	exitProbeMisses       int
+	hasExitV4             bool
+	hasExitV6             bool
+	nonDefaultSubnets     []netip.Prefix
+	rxBytes               atomic.Uint64
+	txBytes               atomic.Uint64
+	lastCenterRelayRTTUs  atomic.Int64
+	meshFastTxReady       atomic.Bool
+	lastMeshBindNano      atomic.Int64
+	tcpFlows              tcpFlowTable // Owned by the TUN read loop.
+	udpFallback           atomic.Pointer[directUDPFallback]
+	udpFallbackRetryUntil atomic.Int64
 }
 
 type routeEntry struct {
@@ -199,6 +205,7 @@ func (e *Engine) selectPathDecision(pr *peerRuntime, peerKey types.PublicKey) (p
 		if bestRelayKind != pathDecisionNone && bestQ.EffectiveCostMs > 0 && bestRelayCost+10.0 < bestQ.EffectiveCostMs {
 			return bestRelayKind, types.Endpoint{}, meshRt, bestRelayRTT
 		}
+		bestQ = e.preferDirectUDPFallback(pr, bestQ)
 		return pathDecisionDirect, bestQ.Endpoint, mesh.Route{}, bestQ.RTTMillis
 	}
 
@@ -209,21 +216,35 @@ func (e *Engine) selectPathDecision(pr *peerRuntime, peerKey types.PublicKey) (p
 }
 
 func (e *Engine) sendWireToPeer(pr *peerRuntime, wirePkt []byte) {
-	e.sendWireBatch(pr, [][]byte{wirePkt})
+	e.sendWireBatch(pr, [][]byte{wirePkt}, nil)
 }
 
-func (e *Engine) sendWireBatch(pr *peerRuntime, wirePkts [][]byte) {
+func (e *Engine) sendWireBatch(pr *peerRuntime, wirePkts [][]byte, flows []uint64) {
 	peerKey := pr.nodeKey
-	decision, bestEp, _, _ := e.selectPathDecision(pr, peerKey)
+	decision, bestEp, _, rtt := e.selectPathDecision(pr, peerKey)
+	if decision == pathDecisionDirect && bestEp.Proto == types.ProtoTCP && len(flows) != 0 {
+		now := time.Now()
+		concurrent := pr.tcpFlows.observe(flows, now)
+		if udp, ok := e.tryDirectUDPFallback(pr, bestEp, rtt, now, concurrent); ok {
+			bestEp = udp
+		} else if e.sendTCPFlowBatch(pr, bestEp, wirePkts, flows, now, concurrent) {
+			return
+		}
+	}
+	e.sendWireBatchOnPath(context.Background(), pr, wirePkts, decision, bestEp)
+}
 
-	ctx := context.Background()
-	var cancel context.CancelFunc
+func (e *Engine) sendWireBatchOnPath(ctx context.Context, pr *peerRuntime, wirePkts [][]byte, decision pathDecisionKind, bestEp types.Endpoint) {
+	peerKey := pr.nodeKey
+	_, hasDeadline := ctx.Deadline()
 	for attempts := 0; decision == pathDecisionDirect && ctx.Err() == nil && attempts < transport.MaxCandidatesPerPeer; attempts++ {
 		// UDP does not need a timer. Streams share one deadline across dialing,
 		// writing, and trying other candidates.
-		if bestEp.Proto != types.ProtoUDP && cancel == nil {
-			ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
+		if bestEp.Proto != types.ProtoUDP && !hasDeadline {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, outboundPeerWriteTimeout)
 			defer cancel()
+			hasDeadline = true
 		}
 		if !e.isRunning() {
 			return
@@ -241,6 +262,9 @@ func (e *Engine) sendWireBatch(pr *peerRuntime, wirePkts [][]byte) {
 		if e.selector.RecordTx(peerKey, bestEp) {
 			e.probePeerCandidates(peerKey, []types.Endpoint{bestEp})
 		}
+		if sent > 0 && bestEp.Proto == types.ProtoUDP {
+			pr.refreshDirectUDPFallback(bestEp)
+		}
 		return
 	}
 	if !e.isRunning() {
@@ -255,11 +279,8 @@ func (e *Engine) sendWireBatch(pr *peerRuntime, wirePkts [][]byte) {
 			return
 		}
 	}
-	for len(wirePkts) > 0 && e.isRunning() {
-		if err := e.sendViaPeerMesh(peerKey, wirePkts[0]); err != nil {
-			break
-		}
-		wirePkts = wirePkts[1:]
+	if sent, _ := e.sendViaPeerMeshBatch(peerKey, wirePkts); sent > 0 {
+		wirePkts = wirePkts[sent:]
 	}
 	if len(wirePkts) > 0 && e.isRunning() {
 		_, _ = e.relayCli.SendBatch(peerKey, wirePkts)
@@ -269,29 +290,34 @@ func (e *Engine) sendWireBatch(pr *peerRuntime, wirePkts [][]byte) {
 	}
 }
 
-func (e *Engine) forwardMeshRelayFrame(frame protocol.MeshForward) bool {
-	if frame.Target != frame.Previous && frame.Target != frame.Source {
-		if e.sendMeshHop(frame.Target, frame) == nil {
-			return true
-		}
-	}
-	if rt, ok := e.meshRouter.Lookup(frame.Target); ok && rt.NextHop != frame.Source && rt.NextHop != frame.Previous {
-		return e.sendMeshHop(rt.NextHop, frame) == nil
-	}
-	return false
-}
-
 func (e *Engine) sendMeshHop(next types.PublicKey, frame protocol.MeshForward) error {
 	ep, _, ok := e.selector.BestEndpoint(next)
 	if !ok {
 		return errors.New("next-hop direct endpoint unavailable")
 	}
-	frame.Previous = e.cryptoMgr.LocalPublicKey()
-	frame.SentAt = time.Now().Unix()
-	frame.Sequence = e.meshSeq.Add(1)
-	signed, err := protocol.EncodeMeshForwardWithSigner(frame, next, e.cryptoMgr.SignMeshHop)
+	signed, boundConnID, err := e.encodeMeshHopInto(nil, next, ep, frame)
 	if err != nil {
 		return err
+	}
+	if boundConnID != 0 {
+		_, err = e.sendBoundPeerBatch(context.Background(), ep, boundConnID, next, [][]byte{signed})
+		if err == nil {
+			return nil
+		}
+		// Bound connection changed or closed; fall back to an authenticated frame on the new path.
+		e.selector.RecordSendFailure(next, ep)
+		ep, _, ok = e.selector.BestEndpoint(next)
+		if !ok {
+			return err
+		}
+		signed, boundConnID, err = e.encodeMeshHopInto(nil, next, ep, frame)
+		if err != nil {
+			return err
+		}
+		if boundConnID != 0 {
+			_, err = e.sendBoundPeerBatch(context.Background(), ep, boundConnID, next, [][]byte{signed})
+			return err
+		}
 	}
 	return e.sendPeerPacket(context.Background(), ep, signed)
 }

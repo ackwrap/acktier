@@ -114,6 +114,7 @@ type PathMetrics struct {
 
 	probeSlots [16]probeSlot
 	probeIdx   uint8
+	tcpConnID  uint64 // Exact stream on which an authenticated probe was answered.
 }
 
 func newPathMetrics(ep types.Endpoint) *PathMetrics {
@@ -493,14 +494,20 @@ func (s *Selector) RecordSendFailure(peer types.PublicKey, ep types.Endpoint) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if pm := s.peers[peer][keyFor(ep)]; pm != nil {
-		pm.lastRxNano.Store(0)
-		pm.unansweredTxNano.Store(0)
+		pm.invalidate()
 	}
 }
 
+func (pm *PathMetrics) invalidate() {
+	pm.lastRxNano.Store(0)
+	pm.unansweredTxNano.Store(0)
+	pm.tcpConnID = 0
+}
+
 // ValidateAndRecordProbeRx verifies that probeID matches an unacknowledged outbound probe sent to peer on rawEp
-// (or another candidate of peer when NAT translates source port), consumes it once, and records RTT/Jitter!
-func (s *Selector) ValidateAndRecordProbeRx(peer types.PublicKey, rawEp types.Endpoint, probeID uint64, maxAge time.Duration) (rtt time.Duration, accepted bool) {
+// (or another candidate of peer when NAT translates source port), consumes it once, and records RTT/Jitter
+// and the verified TCP connection instance, if available.
+func (s *Selector) ValidateAndRecordProbeRx(peer types.PublicKey, rawEp types.Endpoint, probeID, connID uint64, maxAge time.Duration) (rtt time.Duration, accepted bool) {
 	if probeID == 0 {
 		return 0, false
 	}
@@ -509,6 +516,9 @@ func (s *Selector) ValidateAndRecordProbeRx(peer types.PublicKey, rawEp types.En
 	ep, ok := sanitizeCandidateEndpoint(rawEp, s.allowLoopback, s.overlay)
 	if !ok {
 		return 0, false
+	}
+	if ep.Proto != types.ProtoTCP {
+		connID = 0
 	}
 	m := s.peers[peer]
 	if m == nil {
@@ -527,6 +537,7 @@ func (s *Selector) ValidateAndRecordProbeRx(peer types.PublicKey, rawEp types.En
 				}
 				pm.probeSlots[i].acked = true
 				s.applyMetricsLocked(pm, ep, now, age)
+				pm.tcpConnID = connID
 				return age, true
 			}
 		}
@@ -544,7 +555,7 @@ func (s *Selector) ValidateAndRecordProbeRx(peer types.PublicKey, rawEp types.En
 					return 0, false
 				}
 				otherPM.probeSlots[i].acked = true
-				s.recordVerifiedLocked(peer, ep, age)
+				s.recordVerifiedLocked(peer, ep, age).tcpConnID = connID
 				return age, true
 			}
 		}
@@ -555,14 +566,14 @@ func (s *Selector) ValidateAndRecordProbeRx(peer types.PublicKey, rawEp types.En
 // RecordProbeRx preserves compatibility for unit tests that explicitly record a probe sample.
 func (s *Selector) RecordProbeRx(peer types.PublicKey, rawEp types.Endpoint, probeID uint64, rttSample time.Duration) {
 	if probeID != 0 {
-		if _, ok := s.ValidateAndRecordProbeRx(peer, rawEp, probeID, 15*time.Second); ok {
+		if _, ok := s.ValidateAndRecordProbeRx(peer, rawEp, probeID, 0, 15*time.Second); ok {
 			return
 		}
 	}
 	s.RecordRx(peer, rawEp, rttSample)
 }
 
-func (s *Selector) recordVerifiedLocked(peer types.PublicKey, ep types.Endpoint, rttSample time.Duration) {
+func (s *Selector) recordVerifiedLocked(peer types.PublicKey, ep types.Endpoint, rttSample time.Duration) *PathMetrics {
 	now := time.Now()
 	k := keyFor(ep)
 	m := s.peers[peer]
@@ -577,6 +588,7 @@ func (s *Selector) recordVerifiedLocked(peer types.PublicKey, ep types.Endpoint,
 		m[k] = pm
 	}
 	s.applyMetricsLocked(pm, ep, now, rttSample)
+	return pm
 }
 
 func (s *Selector) applyMetricsLocked(pm *PathMetrics, ep types.Endpoint, now time.Time, rttSample time.Duration) {
@@ -621,6 +633,12 @@ func (s *Selector) OnLocalNetworkChange() {
 
 // BestQuality returns the lowest-cost verified direct PathQuality for peer.
 func (s *Selector) BestQuality(peer types.PublicKey) (PathQuality, bool) {
+	return s.BestQualityForProto(peer, "")
+}
+
+// BestQualityForProto limits the normal verified-path search to one protocol.
+// An empty protocol allows every transport.
+func (s *Selector) BestQualityForProto(peer types.PublicKey, proto types.TransportProto) (PathQuality, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	m := s.peers[peer]
@@ -632,6 +650,9 @@ func (s *Selector) BestQuality(peer types.PublicKey) (PathQuality, bool) {
 	var bestQ PathQuality
 	found := false
 	for _, pm := range m {
+		if proto != "" && pm.Endpoint.Proto != proto {
+			continue
+		}
 		q, alive := pm.Quality(now, s.blackholeTimeout)
 		if alive && q.EffectiveCostMs < bestCost {
 			bestCost = q.EffectiveCostMs
@@ -640,6 +661,17 @@ func (s *Selector) BestQuality(peer types.PublicKey) (PathQuality, bool) {
 		}
 	}
 	return bestQ, found
+}
+
+// EndpointQuality reports the quality of an exact verified direct endpoint.
+func (s *Selector) EndpointQuality(peer types.PublicKey, ep types.Endpoint) (PathQuality, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	pm := s.peers[peer][keyFor(ep)]
+	if pm == nil {
+		return PathQuality{}, false
+	}
+	return pm.Quality(time.Now(), s.blackholeTimeout)
 }
 
 func (s *Selector) BestEndpoint(peer types.PublicKey) (types.Endpoint, float64, bool) {

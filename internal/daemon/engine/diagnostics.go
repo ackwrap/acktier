@@ -180,7 +180,7 @@ func (e *Engine) Status() StatusResponse {
 				ps.ActivePath = "direct-" + string(bestEp.Proto)
 				ps.DirectAddr = bestEp.Addr
 				ps.RTTMillis = effRTT
-				if bq, ok := e.selector.BestQuality(p.NodeKey); ok {
+				if bq, ok := e.selector.EndpointQuality(p.NodeKey, bestEp); ok {
 					ps.LossRate = bq.LossRate
 					ps.EffectiveCostMs = bq.EffectiveCostMs
 				}

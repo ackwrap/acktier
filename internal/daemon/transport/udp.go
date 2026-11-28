@@ -12,6 +12,32 @@ import (
 
 const udpSocketBufferBytes = 4 * 1024 * 1024 // 4 MiB absorbs high-BDP bursts without OS UDP drops
 
+const (
+	udpMaxOffloadSegment = 1500 - 40 - 8 // Larger datagrams use ordinary sends.
+	udpMaxOffloadPayload = 65535 - 40 - 8
+)
+
+// udpSegmentRun describes one UDP segmentation send. Only the last segment
+// can be shorter; incompatible sizes and empty datagrams start a new send.
+func udpSegmentRun(packets [][]byte) int {
+	size := len(packets[0])
+	if size == 0 || size > udpMaxOffloadSegment {
+		return 1
+	}
+	limit := min(len(packets), udpMaxOffloadPayload/size)
+	for i := 1; i < limit; i++ {
+		switch nextSize := len(packets[i]); {
+		case nextSize == size:
+			continue
+		case nextSize > 0 && nextSize < size:
+			return i + 1
+		default:
+			return i
+		}
+	}
+	return limit
+}
+
 // TunePacketConnBuffers enlarges kernel receive/send buffers on UDP-backed sockets when supported.
 func TunePacketConnBuffers(conn any) {
 	if rb, ok := conn.(interface{ SetReadBuffer(int) error }); ok {
@@ -43,10 +69,11 @@ type Driver interface {
 
 // UDPDriver transports wire frames as raw connectionless UDP datagrams.
 type UDPDriver struct {
-	conn   net.PacketConn
-	onRecv func(pkt []byte, src types.Endpoint) // consumes a borrowed datagram
-	closed chan struct{}
-	batch  *nativeUDPBatch
+	conn    net.PacketConn
+	onRecv  func(pkt []byte, src types.Endpoint) // consumes a borrowed datagram
+	onBatch BatchPacketHandler
+	closed  chan struct{}
+	batch   *nativeUDPBatch
 
 	addrMu    sync.RWMutex
 	addrCache map[string]*net.UDPAddr
@@ -54,24 +81,26 @@ type UDPDriver struct {
 
 func NewUDPDriver(conn net.PacketConn, onRecv PacketHandler) *UDPDriver {
 	if onRecv == nil {
-		return newUDPDriver(conn, nil)
+		return newUDPDriver(conn, nil, nil)
 	}
 	return newUDPDriver(conn, func(pkt []byte, src types.Endpoint) {
 		onRecv(bytes.Clone(pkt), src)
-	})
+	}, nil)
 }
 
 // NewBorrowingUDPDriver uses the socket's receive buffers directly. The
-// callback may modify pkt but must not retain it after returning.
-func NewBorrowingUDPDriver(conn *net.UDPConn, onRecv func(pkt []byte, src types.Endpoint)) *UDPDriver {
-	return newUDPDriver(conn, onRecv)
+// callbacks may modify datagrams but must not retain them after returning.
+// A batch contains individual datagrams from one endpoint, in receive order.
+func NewBorrowingUDPDriver(conn *net.UDPConn, onRecv PacketHandler, onBatch BatchPacketHandler) *UDPDriver {
+	return newUDPDriver(conn, onRecv, onBatch)
 }
 
-func newUDPDriver(conn net.PacketConn, onRecv func(pkt []byte, src types.Endpoint)) *UDPDriver {
+func newUDPDriver(conn net.PacketConn, onRecv PacketHandler, onBatch BatchPacketHandler) *UDPDriver {
 	TunePacketConnBuffers(conn)
 	d := &UDPDriver{
 		conn:      conn,
 		onRecv:    onRecv,
+		onBatch:   onBatch,
 		closed:    make(chan struct{}),
 		batch:     newNativeUDPBatch(conn),
 		addrCache: make(map[string]*net.UDPAddr, 64),

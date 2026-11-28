@@ -257,3 +257,36 @@ func TestTCPDriverSharesAndCancelsDial(t *testing.T) {
 		t.Fatal(ctx.Err())
 	}
 }
+
+func TestPlainTCPDriverRefusesStreamPeerBinding(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	sw := newMemStreamSwitch()
+	peerA := types.PublicKey{1}
+
+	plainRx := make(chan types.Endpoint, 1)
+	plainSrv := transport.NewTCPDriver(sw.Listen("10.0.1.2:9001"), sw.DialFrom("10.0.1.2"), func(_ []byte, src types.Endpoint) {
+		select {
+		case plainRx <- src:
+		default:
+		}
+	})
+	defer plainSrv.Close()
+	plainCli := transport.NewTCPDriver(nil, sw.DialFrom("10.0.1.1"), nil)
+	defer plainCli.Close()
+	if err := plainCli.Send(ctx, "10.0.1.2:9001", []byte("hello")); err != nil {
+		t.Fatalf("plain send: %v", err)
+	}
+	select {
+	case src := <-plainRx:
+		if _, _, ok := plainSrv.StreamConnInfo(src.Addr); ok {
+			t.Fatal("plain TCP driver must not expose stream channel binding")
+		}
+		if plainSrv.BindPeerRx(src.Addr, 1, peerA) {
+			t.Fatal("plain TCP driver must not allow stream peer binding")
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}

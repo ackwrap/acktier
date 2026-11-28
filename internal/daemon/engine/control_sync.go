@@ -93,6 +93,14 @@ func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) error {
 		}
 	}
 
+	var revokedPeers []types.PublicKey
+	for prevKey := range prevPeers {
+		if _, ok := newByKey[prevKey]; !ok {
+			revokedPeers = append(revokedPeers, prevKey)
+			e.meshCircuits.removePeer(prevKey)
+		}
+	}
+
 	e.netMap = nm
 	e.peersByKey = newByKey
 	e.peersByIP = newByIP
@@ -103,6 +111,10 @@ func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) error {
 		e.renewControlLeaseLocked(time.Now())
 	}
 	e.mu.Unlock()
+
+	for _, revoked := range revokedPeers {
+		e.hub.DisconnectBoundPeer(revoked)
+	}
 
 	if previousExit != selectedExit {
 		e.cancelDNSQueries()

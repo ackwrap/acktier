@@ -285,10 +285,26 @@ func (e *Engine) sendPeerPacket(ctx context.Context, raw types.Endpoint, pkt []b
 }
 
 func (e *Engine) sendSanitizedPeerBatch(ctx context.Context, ep types.Endpoint, pkts [][]byte) (int, error) {
+	if !e.isRunning() {
+		return 0, errors.New("data plane is not authorized")
+	}
 	if ep.Addr == "" || (e.disableUDP && ep.Proto.UsesUDP()) {
 		return 0, errors.New("invalid or disabled peer endpoint")
 	}
 	return e.hub.SendBatch(ctx, ep, pkts)
+}
+
+func (e *Engine) sendBoundPeerBatch(ctx context.Context, ep types.Endpoint, connID uint64, peer types.PublicKey, pkts [][]byte) (int, error) {
+	if !e.isRunning() {
+		return 0, errors.New("data plane is not authorized")
+	}
+	if ep.Addr == "" || (e.disableUDP && ep.Proto.UsesUDP()) {
+		return 0, errors.New("invalid or disabled peer endpoint")
+	}
+	if ep.Proto == types.ProtoTCP {
+		return e.hub.SendTCPConnectionBatch(ctx, ep, connID, pkts)
+	}
+	return e.hub.SendBoundBatch(ctx, ep, connID, peer, pkts)
 }
 
 func (e *Engine) collectLocalEndpoints() []types.Endpoint {

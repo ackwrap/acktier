@@ -81,7 +81,8 @@ func (d *AnyTLSDriver) acceptSessions(ctx context.Context, cert *tls.Config, ser
 				if err := conn.HandshakeContext(ctx); err != nil {
 					return
 				}
-				sessionCtx := context.WithValue(ctx, anyTLSConnKey{}, &anyTLSConn{raw: raw})
+				ekm, hasEKM := exportChannelBinding(conn.ConnectionState())
+				sessionCtx := context.WithValue(ctx, anyTLSConnKey{}, &anyTLSConn{raw: raw, ekm: ekm, hasEKM: hasEKM})
 				_ = server.NewConnection(sessionCtx, conn, M.ParseSocksaddr(raw.RemoteAddr().String()), nil)
 			})
 		default:
@@ -106,6 +107,8 @@ type anyTLSConnKey struct{}
 
 type anyTLSConn struct {
 	raw      net.Conn
+	ekm      [32]byte
+	hasEKM   bool
 	accepted atomic.Bool
 }
 
@@ -118,9 +121,15 @@ func (h anyTLSInbound) NewConnectionEx(ctx context.Context, stream net.Conn, _, 
 		return
 	}
 	_ = session.raw.SetDeadline(time.Time{})
-	conn := &carrierStream{Conn: stream, socket: session.raw, closeSession: func() error {
-		return errors.Join(session.raw.Close(), stream.Close())
-	}}
+	conn := &carrierStream{
+		Conn:   stream,
+		socket: session.raw,
+		ekm:    session.ekm,
+		hasEKM: session.hasEKM,
+		closeSession: func() error {
+			return errors.Join(session.raw.Close(), stream.Close())
+		},
+	}
 	if !h.streams.acceptConn(session.raw.RemoteAddr().String(), conn) {
 		_ = conn.Close()
 	}
@@ -138,6 +147,7 @@ func dialAnyTLS(ctx context.Context, dial StreamDialFunc, cert *tls.Config, addr
 		_ = raw.Close()
 		return nil, fmt.Errorf("AnyTLS handshake: %w", err)
 	}
+	ekm, hasEKM := exportChannelBinding(conn.ConnectionState())
 	client, err := anytls.NewClient(context.Background(), anytls.ClientConfig{
 		Password:     peerCarrierAuth,
 		Logger:       logger.NOP(),
@@ -157,8 +167,14 @@ func dialAnyTLS(ctx context.Context, dial StreamDialFunc, cert *tls.Config, addr
 		_ = client.Close()
 		return nil, fmt.Errorf("AnyTLS peer stream: %w", err)
 	}
-	return &carrierStream{Conn: stream, socket: raw, closeSession: func() error {
-		_ = raw.Close()
-		return client.Close()
-	}}, nil
+	return &carrierStream{
+		Conn:   stream,
+		socket: raw,
+		ekm:    ekm,
+		hasEKM: hasEKM,
+		closeSession: func() error {
+			_ = raw.Close()
+			return client.Close()
+		},
+	}, nil
 }

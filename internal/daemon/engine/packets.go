@@ -7,9 +7,7 @@ import (
 	"time"
 
 	"github.com/ackwrap/acktier/internal/daemon/crypto"
-	"github.com/ackwrap/acktier/internal/daemon/kernelforward"
 	"github.com/ackwrap/acktier/internal/daemon/nat"
-	"github.com/ackwrap/acktier/internal/daemon/pktutil"
 	"github.com/ackwrap/acktier/internal/daemon/transport"
 	"github.com/ackwrap/acktier/internal/daemon/tun"
 	"github.com/ackwrap/acktier/pkg/protocol"
@@ -138,7 +136,7 @@ func (e *Engine) flushQueuedPackets(pr *peerRuntime, peerKey types.PublicKey, qu
 // their receive buffers when the local packet device also supports borrowing.
 func (e *Engine) RegisterUDPConn(conn net.PacketConn) {
 	if udp, native := conn.(*net.UDPConn); native && tun.AcceptsBorrowedPackets(e.tunDev) {
-		e.hub.Register(transport.NewBorrowingUDPDriver(udp, e.OnTransportPacket))
+		e.hub.Register(transport.NewBorrowingUDPDriver(udp, e.OnTransportPacket, e.OnTransportPacketBatch))
 		return
 	}
 	e.hub.Register(transport.NewUDPDriver(conn, e.OnTransportPacket))
@@ -150,14 +148,14 @@ func (e *Engine) OnTransportPacket(pkt []byte, srcEp types.Endpoint) {
 	if e.disableUDP && srcEp.Proto.UsesUDP() {
 		return
 	}
-	e.handleIncomingWirePacket(pkt, srcEp, sourceDirect, types.PublicKey{})
+	e.handleIncomingWirePacket(pkt, srcEp, sourceDirect, types.PublicKey{}, 0)
 }
 
 func (e *Engine) handleCenterRelayedPacket(src types.PublicKey, inner []byte) {
-	e.handleIncomingWirePacket(inner, types.Endpoint{}, sourceCenterRelay, src)
+	e.handleIncomingWirePacket(inner, types.Endpoint{}, sourceCenterRelay, src, 0)
 }
 
-func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey) {
+func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey, connID uint64) {
 	if !e.isRunning() {
 		return
 	}
@@ -167,36 +165,18 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 	}
 
 	switch pType {
-	case protocol.PacketMeshForward:
-		if srcMode != sourceDirect {
-			return
+	case protocol.PacketMeshCircuitData, protocol.PacketMeshBound, protocol.PacketMeshFast, protocol.PacketMeshForward:
+		if item, ok := e.processInboundMeshFrame(pkt, pType, srcEp, srcMode, connID, nil); ok {
+			e.flushRelayForwardBatch([]queuedRelayFrame{item})
 		}
-		localPub := e.cryptoMgr.LocalPublicKey()
-		frame, err := protocol.DecodeMeshForwardWithVerifier(pkt, e.cryptoMgr.VerifyMeshHop)
-		if err != nil {
-			return
+
+	case protocol.PacketMeshCircuitSetup:
+		if srcMode == sourceDirect {
+			e.handleMeshCircuitSetup(pkt, srcEp, connID)
 		}
-		hop := e.getPeerRuntime(frame.Previous)
-		if hop == nil || e.getPeerRuntime(frame.Source) == nil ||
-			!e.cryptoMgr.AcceptMeshHop(frame.Previous, frame.SentAt, frame.Sequence) {
-			return
-		}
-		e.onAuthenticatedInboundDirectRx(hop, frame.Previous, srcEp)
-		if frame.Target == localPub {
-			e.handleIncomingWirePacket(frame.Inner, types.Endpoint{}, sourcePeerRelay, frame.Source)
-			return
-		}
-		if frame.TTL <= 1 || !e.effectiveCanRelay() || e.getPeerRuntime(frame.Target) == nil {
-			return
-		}
-		if !e.allowRelayBandwidth(len(pkt)) {
-			return
-		}
-		frame.TTL--
-		if e.forwardMeshRelayFrame(frame) {
-			e.peerRelayedFrames.Add(1)
-			e.peerRelayedBytes.Add(uint64(len(pkt)))
-		}
+
+	case protocol.PacketMeshBind:
+		e.handleIncomingMeshBind(pkt, srcEp, srcMode, connID)
 
 	case protocol.PacketHandshakeInit:
 		if srcMode != sourceDirect && !handshakeMatchesRelay(pkt, relaySrc) {
@@ -248,58 +228,8 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 		e.flushQueuedPackets(pr, peerKey, queued)
 
 	case protocol.PacketData:
-		peerKey, plainIP, err := e.cryptoMgr.OpenPacketInPlace(pkt)
-		if errors.Is(err, crypto.ErrNoActiveSession) {
-			e.recoverMissingPeerSession(peerKey, srcEp, srcMode, relaySrc)
-			return
-		}
-		if err != nil || (srcMode != sourceDirect && relaySrc != peerKey) {
-			return
-		}
-		pr := e.getPeerRuntime(peerKey)
-		if pr == nil {
-			return
-		}
-		if e.handleExitDNSFrame(pr, peerKey, plainIP) {
-			return
-		}
-		parsedPkt, okSrc := e.validateInboundPeerSource(pr, plainIP)
-		if !okSrc {
-			return // Drop spoofed overlay IP, unapproved subnet IP, or unsolicited Exit Node packet!
-		}
-
-		pr.rxBytes.Add(uint64(len(plainIP)))
-		if srcMode == sourceDirect && srcEp.Addr != "" {
-			e.onAuthenticatedInboundDirectRx(pr, peerKey, srcEp)
-		} else if srcMode == sourcePeerRelay {
-			pr.mu.Lock()
-			pr.lastPeerRelayRx = time.Now()
-			pr.mu.Unlock()
-		}
-
-		if !e.pktFilter.AllowInboundParsed(parsedPkt) {
-			return
-		}
-
-		e.mu.RLock()
-		isSelf := parsedPkt.DstIP == e.netMap.Self.IPv4 || parsedPkt.DstIP == e.netMap.Self.IPv6
-		e.mu.RUnlock()
-
-		if isSelf {
-			if parsedPkt.Proto == pktutil.ProtoTCP && parsedPkt.TCPFlags&pktutil.TCPFlagSYN != 0 {
-				pktutil.ClampTCPMSS(plainIP, e.tunDev.MTU())
-			}
+		if plainIP := e.acceptInboundData(pkt, srcEp, srcMode, relaySrc); plainIP != nil {
 			_ = e.tunDev.WritePacket(plainIP)
-			return
-		}
-		if e.isSelfApprovedDestination(parsedPkt.DstIP) {
-			if e.kernelGateway != nil && e.kernelGateway.Active() {
-				if e.isAssignedPeerIP(pr, parsedPkt.SrcIP) && !e.gateway.IsForbiddenDestination(parsedPkt.DstIP) {
-					e.kernelGateway.HandlePacket(plainIP)
-				}
-			} else if e.forwardingMode != kernelforward.ModeKernel {
-				e.gateway.HandlePacket(plainIP)
-			}
 		}
 
 	case protocol.PacketPunchCoord:
@@ -357,7 +287,6 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 		if pr == nil || !e.allowInboundPeerPing(pr) {
 			return
 		}
-
 		obs := ""
 		if srcMode == sourceDirect && srcEp.Addr != "" {
 			obs = srcEp.Addr
@@ -369,6 +298,7 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 		}
 		if srcMode == sourceDirect && srcEp.Addr != "" {
 			_ = e.sendPeerPacket(context.Background(), srcEp, pong)
+			e.maybeSendMeshBind(pr, sender, srcEp)
 		} else if !relaySrc.IsZero() {
 			e.sendReplyOverMeshOrRelay(sender, pong, srcMode)
 		}
@@ -412,10 +342,11 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 
 		if srcMode == sourceDirect && srcEp.Addr != "" {
 			_, hadBefore := e.selector.BestQuality(sender)
-			boundRTT, validProbe := e.selector.ValidateAndRecordProbeRx(sender, srcEp, probeID, 15*time.Second)
+			boundRTT, validProbe := e.selector.ValidateAndRecordProbeRx(sender, srcEp, probeID, connID, 15*time.Second)
 			if !validProbe {
 				return // Reject unsolicited or replayed Pong that does not match an outbound probe!
 			}
+			e.maybeSendMeshBind(pr, sender, srcEp)
 			pr.mu.Lock()
 			pr.lastRTTMicros = boundRTT.Microseconds()
 			pr.mu.Unlock()

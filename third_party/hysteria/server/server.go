@@ -273,7 +273,7 @@ func (h *h3sHandler) handleTCPRequest(stream *utils.QStream) {
 		if hooked {
 			streamStats.State.Store(StreamStateHooking)
 			_ = protocol.WriteTCPResponse(stream, true, "RequestHook enabled")
-			putback, err = h.config.RequestHook.TCP(stream, &reqAddr)
+			putback, err = h.config.RequestHook.TCP(tlsHyStream{HyStream: stream, conn: h.conn}, &reqAddr)
 			if err != nil {
 				_ = stream.Close()
 				return
@@ -418,4 +418,16 @@ func (l *udpEventLoggerImpl) Close(sessionID uint32, err error) {
 	if l.EventLogger != nil {
 		l.EventLogger.UDPError(l.Conn.RemoteAddr(), l.AuthID, sessionID, err)
 	}
+}
+
+type tlsHyStream struct {
+	HyStream
+	conn *quic.Conn
+}
+
+func (s tlsHyStream) TLSConnectionState() tls.ConnectionState {
+	if s.conn == nil {
+		return tls.ConnectionState{}
+	}
+	return s.conn.ConnectionState().TLS
 }

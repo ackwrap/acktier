@@ -148,9 +148,12 @@ type Engine struct {
 	selfApprovedRoutes []netip.Prefix
 
 	hbTriggerCh       chan struct{}
+	tunWriteCh        chan *tunWriteBatch
+	tunWriteDone      chan struct{}
 	peerRelayedFrames atomic.Uint64
 	peerRelayedBytes  atomic.Uint64
 	meshSeq           atomic.Uint64
+	meshCircuits      meshCircuits
 	rlMu              sync.Mutex
 	rlTokens          float64
 	rlLastRefill      time.Time
@@ -283,6 +286,8 @@ func New(opts Options) (*Engine, error) {
 	if e.hub == nil {
 		e.hub = transport.NewHub()
 	}
+	e.initMeshSeq()
+	e.hub.SetBatchHandler(e.OnTransportPacketBatch)
 	if opts.UDPConn != nil && !opts.DisableUDP && !e.hub.HasProto(types.ProtoUDP) {
 		e.RegisterUDPConn(opts.UDPConn)
 	}
@@ -333,6 +338,13 @@ func New(opts Options) (*Engine, error) {
 		// when a stopped node never calls Up.
 		if err := e.clearSystemNetworkLocked(); err != nil {
 			log.Printf("[engine] restore system network at startup: %v", err)
+		}
+	}
+	if writer, ok := opts.TUN.(tun.PacketBatchWriter); ok && tun.AcceptsBorrowedPackets(opts.TUN) {
+		if _, system := opts.TUN.(tun.SystemDevice); system {
+			e.tunWriteCh = make(chan *tunWriteBatch, pipelineQueueDepth)
+			e.tunWriteDone = make(chan struct{})
+			go e.tunWriteLoop(writer)
 		}
 	}
 	go e.tunReadLoop()
@@ -659,6 +671,9 @@ func (e *Engine) Close() error {
 		_ = e.gateway.Close()
 		_ = e.dnsGateway.Close()
 		_ = e.hub.Close()
+		if e.tunWriteDone != nil {
+			<-e.tunWriteDone
+		}
 		closeErr = errors.Join(closeErr, e.tunDev.Close())
 	})
 	return closeErr
