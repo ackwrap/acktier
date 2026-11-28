@@ -137,7 +137,7 @@ type Engine struct {
 	mapStreamCancel    context.CancelFunc
 	networkError       string
 	systemExitActive   bool
-	controlUntil       time.Time
+	controlUntil       atomic.Pointer[time.Time] // Published under sessionMu; nil means the data plane is stopped.
 	ownerExpiresAt     time.Time
 	activeControlHost  string
 	netMap             types.NetMap
@@ -284,7 +284,7 @@ func New(opts Options) (*Engine, error) {
 		e.hub = transport.NewHub()
 	}
 	if opts.UDPConn != nil && !opts.DisableUDP && !e.hub.HasProto(types.ProtoUDP) {
-		e.hub.Register(transport.NewUDPDriver(opts.UDPConn, e.OnTransportPacket))
+		e.RegisterUDPConn(opts.UDPConn)
 	}
 
 	customGatewayDial := opts.GatewayTCPDial != nil || opts.GatewayUDPDial != nil
@@ -345,9 +345,8 @@ func (e *Engine) LocalAPIToken() string {
 }
 
 func (e *Engine) isRunning() bool {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	return e.running && time.Now().Before(e.controlUntil)
+	until := e.controlUntil.Load()
+	return until != nil && time.Now().Before(*until)
 }
 
 func validateControlServerURL(rawURL string, requireTLS bool) (*url.URL, bool, error) {
@@ -629,6 +628,7 @@ func (e *Engine) Down() error {
 }
 
 func (e *Engine) stopSessionLocked() {
+	e.controlUntil.Store(nil)
 	e.controlCtx = nil
 	e.mu.Lock()
 	cancel := e.runCancel

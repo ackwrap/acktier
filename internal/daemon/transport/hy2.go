@@ -5,14 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
+	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
 
-	hyclient "github.com/apernet/hysteria/core/v2/client"
-	hyserver "github.com/apernet/hysteria/core/v2/server"
-
 	"github.com/ackwrap/acktier/pkg/types"
+	hyclient "github.com/ackwrap/acktier/third_party/hysteria/client"
+	hyserver "github.com/ackwrap/acktier/third_party/hysteria/server"
 )
 
 // HY2Driver carries length-prefixed AckTier frames on a full Hysteria 2
@@ -26,6 +27,14 @@ type HY2Driver struct {
 	closeErr  error
 }
 
+const (
+	hy2InitStreamWindow = 4 * 1024 * 1024
+	hy2MaxStreamWindow  = 16 * 1024 * 1024
+	hy2InitConnWindow   = 8 * 1024 * 1024
+	hy2MaxConnWindow    = 32 * 1024 * 1024
+	hy2PipeBufferBytes  = 128 * 1024 // Local bridge; QUIC manages the WAN receive window.
+)
+
 func NewHY2Driver(pconn net.PacketConn, dial StreamDialFunc, onRecv PacketHandler) (*HY2Driver, error) {
 	cert, err := GenerateEphemeralTLSConfig()
 	if err != nil {
@@ -38,11 +47,18 @@ func NewHY2Driver(pconn net.PacketConn, dial StreamDialFunc, onRecv PacketHandle
 	if pconn == nil {
 		return d, nil
 	}
+	TunePacketConnBuffers(pconn)
 	inbound := &hy2Inbound{streams: d.TCPDriver, pending: make(map[string]string)}
 	d.addr = pconn.LocalAddr().String()
 	d.server, err = hyserver.NewServer(&hyserver.Config{
-		TLSConfig:             hyserver.TLSConfig{Certificates: cert.Certificates},
-		QUICConfig:            hyserver.QUICConfig{MaxIncomingStreams: 8},
+		TLSConfig: hyserver.TLSConfig{Certificates: cert.Certificates},
+		QUICConfig: hyserver.QUICConfig{
+			InitialStreamReceiveWindow:     hy2InitStreamWindow,
+			MaxStreamReceiveWindow:         hy2MaxStreamWindow,
+			InitialConnectionReceiveWindow: hy2InitConnWindow,
+			MaxConnectionReceiveWindow:     hy2MaxConnWindow,
+			MaxIncomingStreams:             8,
+		},
 		Conn:                  pconn,
 		RequestHook:           hy2RequestHook{inbound},
 		Outbound:              inbound,
@@ -75,12 +91,19 @@ func dialHY2(ctx context.Context, dial StreamDialFunc, addr string) (net.Conn, e
 	if err != nil {
 		return nil, err
 	}
+	TunePacketConnBuffers(udp)
 	stop := context.AfterFunc(ctx, func() { _ = udp.Close() })
 	defer stop()
 	client, _, err := hyclient.NewClient(&hyclient.Config{
 		ServerAddr:  udp.RemoteAddr(),
 		ConnFactory: connectedPacketConn{udp},
 		Auth:        peerCarrierAuth,
+		QUICConfig: hyclient.QUICConfig{
+			InitialStreamReceiveWindow:     hy2InitStreamWindow,
+			MaxStreamReceiveWindow:         hy2MaxStreamWindow,
+			InitialConnectionReceiveWindow: hy2InitConnWindow,
+			MaxConnectionReceiveWindow:     hy2MaxConnWindow,
+		},
 		// No credential with security significance is sent before the
 		// inner AckTier handshake, which verifies the authorized NodeKey.
 		TLSConfig: hyclient.TLSConfig{InsecureSkipVerify: true},
@@ -104,7 +127,14 @@ func dialHY2(ctx context.Context, dial StreamDialFunc, addr string) (net.Conn, e
 // gets the PacketConn interface without opening an unmanaged socket.
 type connectedPacketConn struct{ net.Conn }
 
-func (p connectedPacketConn) New(net.Addr) (net.PacketConn, error) { return p, nil }
+func (p connectedPacketConn) New(net.Addr) (net.PacketConn, error) {
+	if udp, ok := p.Conn.(*net.UDPConn); ok && (runtime.GOOS == "linux" || runtime.GOOS == "windows") {
+		if remote, ok := udp.RemoteAddr().(*net.UDPAddr); ok {
+			return connectedQUICSocket{UDPConn: udp, peer: normalizeUDPAddress(remote)}, nil
+		}
+	}
+	return p, nil
+}
 
 func (p connectedPacketConn) ReadFrom(b []byte) (int, net.Addr, error) {
 	n, err := p.Read(b)
@@ -116,6 +146,37 @@ func (p connectedPacketConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 		return 0, errors.New("HY2 datagram destination changed")
 	}
 	return p.Write(b)
+}
+
+// Expose the existing UDP socket for QUIC's path MTU discovery and Linux
+// recvmmsg, ECN and GSO. Writes still go to the kernel-connected peer.
+type connectedQUICSocket struct {
+	*net.UDPConn
+	peer netip.AddrPort
+}
+
+func normalizeUDPAddress(addr *net.UDPAddr) netip.AddrPort {
+	ap := addr.AddrPort()
+	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
+}
+
+func (p connectedQUICSocket) ReadFrom(b []byte) (int, net.Addr, error) {
+	n, err := p.Read(b)
+	return n, p.RemoteAddr(), err
+}
+
+func (p connectedQUICSocket) WriteTo(b []byte, addr net.Addr) (int, error) {
+	if udpAddr, ok := addr.(*net.UDPAddr); !ok || udpAddr == nil || normalizeUDPAddress(udpAddr) != p.peer {
+		return 0, errors.New("HY2 datagram destination changed")
+	}
+	return p.Write(b)
+}
+
+func (p connectedQUICSocket) WriteMsgUDP(b, oob []byte, addr *net.UDPAddr) (int, int, error) {
+	if addr != nil && normalizeUDPAddress(addr) != p.peer {
+		return 0, 0, errors.New("HY2 datagram destination changed")
+	}
+	return p.UDPConn.WriteMsgUDP(b, oob, nil)
 }
 
 // Hysteria reports the actual remote address in TCPRequest, immediately
@@ -138,6 +199,20 @@ func (h *hy2Inbound) TCPRequest(addr net.Addr, _, key string) {
 	h.mu.Unlock()
 }
 
+func (p connectedPacketConn) SetReadBuffer(bytes int) error {
+	if rb, ok := p.Conn.(interface{ SetReadBuffer(int) error }); ok {
+		return rb.SetReadBuffer(bytes)
+	}
+	return nil
+}
+
+func (p connectedPacketConn) SetWriteBuffer(bytes int) error {
+	if wb, ok := p.Conn.(interface{ SetWriteBuffer(int) error }); ok {
+		return wb.SetWriteBuffer(bytes)
+	}
+	return nil
+}
+
 func (h *hy2Inbound) TCP(key string) (net.Conn, error) {
 	h.mu.Lock()
 	addr, ok := h.pending[key]
@@ -146,10 +221,12 @@ func (h *hy2Inbound) TCP(key string) (net.Conn, error) {
 	if !ok {
 		return nil, errors.New("unrecognized HY2 peer stream")
 	}
-	inbound, outbound := net.Pipe()
-	if !h.streams.acceptConn(addr, inbound) {
-		_ = inbound.Close()
-		_ = outbound.Close()
+	var outbound net.Conn
+	if !h.streams.acceptConnWith(addr, func() net.Conn {
+		var inbound net.Conn
+		inbound, outbound = newBufferedConnPair(hy2PipeBufferBytes)
+		return inbound
+	}) {
 		return nil, errors.New("HY2 connection pool unavailable")
 	}
 	return outbound, nil

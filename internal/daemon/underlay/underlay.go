@@ -320,7 +320,18 @@ func (n *Network) ListenPacket(ctx context.Context, network, address string) (ne
 	var lc net.ListenConfig
 	conn, err := lc.ListenPacket(ctx, network, address)
 	if err == nil {
-		err = n.ProtectListener(conn.(*net.UDPConn), conn.LocalAddr())
+		udp := conn.(*net.UDPConn)
+		for sz := 4 * 1024 * 1024; sz >= 512*1024; sz >>= 1 {
+			if udp.SetReadBuffer(sz) == nil {
+				break
+			}
+		}
+		for sz := 4 * 1024 * 1024; sz >= 512*1024; sz >>= 1 {
+			if udp.SetWriteBuffer(sz) == nil {
+				break
+			}
+		}
+		err = n.ProtectListener(udp, conn.LocalAddr())
 		if err != nil {
 			_ = conn.Close()
 		}

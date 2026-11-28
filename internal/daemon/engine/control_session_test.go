@@ -29,7 +29,9 @@ func TestPeerSendValidatesTheActualDestination(t *testing.T) {
 	driver := &recordingUDP{}
 	hub := transport.NewHub()
 	hub.Register(driver)
-	e := Engine{hub: hub, selector: transport.NewSelector(), running: true, controlUntil: time.Now().Add(time.Minute)}
+	e := Engine{hub: hub, selector: transport.NewSelector(), running: true}
+	deadline := time.Now().Add(time.Minute)
+	e.controlUntil.Store(&deadline)
 	for _, addr := range []string{"host.example.test:9", "[::ffff:127.0.0.1]:9", "100.64.0.10:9", "169.254.0.1:9"} {
 		if err := e.sendPeerPacket(t.Context(), types.Endpoint{Proto: types.ProtoUDP, Addr: addr}, nil); err == nil {
 			t.Errorf("unsafe endpoint %q was sent", addr)

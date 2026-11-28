@@ -1,15 +1,52 @@
 package protocol_test
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
+	"io"
 	"testing"
 	"time"
 
 	"github.com/ackwrap/acktier/pkg/protocol"
 	"github.com/ackwrap/acktier/pkg/types"
 )
+
+type countedFrameWriter struct {
+	bytes.Buffer
+	writes int
+	failAt int
+}
+
+func (w *countedFrameWriter) Write(p []byte) (int, error) {
+	w.writes++
+	if w.writes == w.failAt {
+		n, _ := w.Buffer.Write(p[:1])
+		return n, io.ErrClosedPipe
+	}
+	return w.Buffer.Write(p)
+}
+
+func TestWriteFrames(t *testing.T) {
+	frames := [][]byte{[]byte("first"), []byte("second"), []byte("third")}
+	out := &countedFrameWriter{}
+	n, err := protocol.WriteFrames(bufio.NewWriterSize(out, 64), frames)
+	if err != nil || n != len(frames) || out.writes != 1 {
+		t.Fatalf("batch: wrote %d frames in %d calls, err=%v", n, out.writes, err)
+	}
+	for _, want := range frames {
+		got, err := protocol.ReadFrame(out)
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("frame=%q err=%v, want %q", got, err, want)
+		}
+	}
+	out = &countedFrameWriter{failAt: 2}
+	n, err = protocol.WriteFrames(bufio.NewWriterSize(out, 15), frames)
+	if err != io.ErrClosedPipe || n != 2 || out.writes != 2 {
+		t.Fatalf("partial batch: wrote %d frames in %d calls, err=%v", n, out.writes, err)
+	}
+}
 
 func TestWireRoundTrip(t *testing.T) {
 	privA, err := types.GeneratePrivateKey()

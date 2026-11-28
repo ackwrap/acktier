@@ -136,6 +136,10 @@ func (d *darwinTUN) WritePacket(pkt []byte) error {
 	return err
 }
 
+func (d *darwinTUN) AcceptsBorrowedPackets(dev Device) bool {
+	return d == dev
+}
+
 func (d *darwinTUN) Configure(ipv4 netip.Prefix, ipv6 netip.Prefix, routes []netip.Prefix) error {
 	if err := d.ConfigureAddresses(ipv4, ipv6); err != nil {
 		return err

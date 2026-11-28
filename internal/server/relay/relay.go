@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"bufio"
 	"errors"
 	"io"
 	"log"
@@ -13,17 +14,23 @@ import (
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
-const relayIdleReadTimeout = 90 * time.Second
+const (
+	relayIdleReadTimeout = 90 * time.Second
+	relayStreamBufSize   = 64 * 1024
+	relaySendQueueCap    = 4096
+	relaySendQueueBytes  = 4 << 20
+)
 
 // AuthFunc validates whether a nodeKey and nodeToken may bind to the relay.
 type AuthFunc func(nodeKey types.PublicKey, nodeToken string) bool
 
 type clientSession struct {
-	nodeKey   types.PublicKey
-	conn      net.Conn
-	sendCh    chan []byte
-	done      chan struct{}
-	closeOnce sync.Once
+	nodeKey     types.PublicKey
+	conn        net.Conn
+	sendCh      chan []byte
+	queuedBytes atomic.Int64
+	done        chan struct{}
+	closeOnce   sync.Once
 }
 
 func (cs *clientSession) close() {
@@ -40,15 +47,18 @@ func (cs *clientSession) enqueue(frame []byte) bool {
 		return false
 	default:
 	}
-	select {
-	case <-cs.done:
-		return false
-	case cs.sendCh <- frame:
-		return true
-	default:
-		// Drop under congestion rather than blocking sender
-		return false
+	size := int64(len(frame))
+	if cs.queuedBytes.Add(size) <= relaySendQueueBytes {
+		select {
+		case <-cs.done:
+		case cs.sendCh <- frame:
+			return true
+		default:
+		}
 	}
+	// Neither a slow receiver nor a burst of large frames may grow the queue past its budget.
+	cs.queuedBytes.Add(-size)
+	return false
 }
 
 // Server provides encrypted frame relaying (DERP-like fallback) and UDP STUN endpoint reflection.
@@ -89,8 +99,9 @@ func (s *Server) Disconnect(nodeKey types.PublicKey) {
 
 // ServeConn handles an upgraded TLS/TCP stream from an acktierd client.
 func (s *Server) ServeConn(conn net.Conn) {
+	br := bufio.NewReaderSize(conn, relayStreamBufSize)
 	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
-	bindPkt, err := protocol.ReadFrame(conn)
+	bindPkt, err := protocol.ReadFrame(br)
 	if err != nil {
 		_ = conn.Close()
 		return
@@ -102,13 +113,6 @@ func (s *Server) ServeConn(conn net.Conn) {
 		_ = conn.Close()
 		return
 	}
-	sess := &clientSession{
-		nodeKey: nodeKey,
-		conn:    conn,
-		sendCh:  make(chan []byte, 256),
-		done:    make(chan struct{}),
-	}
-
 	s.mu.Lock()
 	// A bind and Disconnect must agree on ordering. Revocation updates the
 	// store before disconnecting, so no already-revoked bind can attach later.
@@ -118,6 +122,12 @@ func (s *Server) ServeConn(conn net.Conn) {
 		_ = protocol.WriteFrame(conn, protocol.EncodeRelayBindAck(false, "unauthorized"))
 		_ = conn.Close()
 		return
+	}
+	sess := &clientSession{
+		nodeKey: nodeKey,
+		conn:    conn,
+		sendCh:  make(chan []byte, relaySendQueueCap),
+		done:    make(chan struct{}),
 	}
 	old := s.sessions[nodeKey]
 	s.sessions[nodeKey] = sess
@@ -140,15 +150,31 @@ func (s *Server) ServeConn(conn net.Conn) {
 	}
 	_ = conn.SetWriteDeadline(time.Time{})
 
-	// Writer goroutine exits cleanly via sess.done without closing sendCh.
+	// Writer goroutine exits cleanly via sess.done without closing sendCh, coalescing bursts into buffered flushes.
 	go func() {
+		bw := bufio.NewWriterSize(conn, relayStreamBufSize)
+		var nextWriteDeadline time.Time
 		for {
 			select {
 			case <-sess.done:
 				return
 			case frame := <-sess.sendCh:
-				_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-				if err := protocol.WriteFrame(conn, frame); err != nil {
+				if now := time.Now(); now.After(nextWriteDeadline) {
+					_ = conn.SetWriteDeadline(now.Add(10 * time.Second))
+					nextWriteDeadline = now.Add(2 * time.Second)
+				}
+				n := 1 + min(len(sess.sendCh), 64)
+				for i := range n {
+					if i != 0 {
+						frame = <-sess.sendCh
+					}
+					sess.queuedBytes.Add(-int64(len(frame)))
+					if err := protocol.WriteFrame(bw, frame); err != nil {
+						sess.close()
+						return
+					}
+				}
+				if err := bw.Flush(); err != nil {
 					sess.close()
 					return
 				}
@@ -157,9 +183,13 @@ func (s *Server) ServeConn(conn net.Conn) {
 	}()
 
 	// Reader loop with rolling idle deadline to prevent half-open socket exhaustion.
+	var nextReadDeadline time.Time
 	for {
-		_ = conn.SetReadDeadline(time.Now().Add(relayIdleReadTimeout))
-		frame, err := protocol.ReadFrame(conn)
+		if now := time.Now(); now.After(nextReadDeadline) {
+			_ = conn.SetReadDeadline(now.Add(relayIdleReadTimeout))
+			nextReadDeadline = now.Add(15 * time.Second)
+		}
+		frame, err := protocol.ReadFrame(br)
 		if err != nil {
 			if !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
 				select {
@@ -182,7 +212,7 @@ func (s *Server) ServeConn(conn net.Conn) {
 				sess.enqueue(pong)
 			}
 		case protocol.PacketRelayForward:
-			ttl, src, dst, inner, err := protocol.DecodeRelayForward(frame)
+			ttl, src, dst, _, err := protocol.DecodeRelayForward(frame)
 			if err != nil || ttl == 0 || src != nodeKey {
 				continue
 			}
@@ -192,10 +222,11 @@ func (s *Server) ServeConn(conn net.Conn) {
 			if target == nil {
 				continue
 			}
-			outFrame := protocol.EncodeRelayForward(ttl-1, src, dst, inner)
-			if target.enqueue(outFrame) {
+			// ReadFrame owns this slice; forwarding can reuse it after updating the hop limit.
+			protocol.WriteHeader(frame, protocol.PacketRelayForward, ttl-1)
+			if target.enqueue(frame) {
 				s.forwardedFrames.Add(1)
-				s.forwardedBytes.Add(uint64(len(outFrame)))
+				s.forwardedBytes.Add(uint64(len(frame)))
 			}
 		}
 	}

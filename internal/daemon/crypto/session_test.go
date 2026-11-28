@@ -2,6 +2,7 @@ package crypto_test
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 
 	"github.com/ackwrap/acktier/internal/daemon/crypto"
@@ -20,7 +21,9 @@ func TestHandshakeAndAEADSession(t *testing.T) {
 	mgrA.SetAuthorizedPeers([]types.PublicKey{pubB})
 	mgrB.SetAuthorizedPeers([]types.PublicKey{pubA})
 
-	mgrA.QueuePendingPacket(pubB, []byte("queued-first-packet"))
+	if _, err := mgrA.SealOrQueuePacket(pubB, []byte("queued-first-packet")); !errors.Is(err, crypto.ErrNoActiveSession) {
+		t.Fatalf("packet should queue before the handshake: %v", err)
+	}
 
 	initPkt, err := mgrA.InitiateHandshake(pubB)
 	if err != nil {
@@ -53,12 +56,20 @@ func TestHandshakeAndAEADSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SealPacket A->B: %v", err)
 	}
+	if init, err := mgrB.InitiateMissingHandshake(pubA); err != nil || init != nil {
+		t.Fatalf("missing-session recovery should leave the active cipher alone: %x (%v)", init, err)
+	}
 	sender, plain, err := mgrB.OpenPacket(wire1)
 	if err != nil {
 		t.Fatalf("OpenPacket B: %v", err)
 	}
 	if sender != pubA || !bytes.Equal(plain, []byte("hello-from-A")) {
 		t.Fatalf("unexpected decrypted payload: %q", plain)
+	}
+	restarted := crypto.NewManager(privB)
+	restarted.SetAuthorizedPeers([]types.PublicKey{pubA})
+	if sender, plain, err := restarted.OpenPacket(wire1); !errors.Is(err, crypto.ErrNoActiveSession) || sender != pubA || plain != nil {
+		t.Fatalf("restart should only return the claimed peer and missing-session error: %s %x (%v)", sender, plain, err)
 	}
 
 	// Replay of wire1 must fail
@@ -74,5 +85,23 @@ func TestHandshakeAndAEADSession(t *testing.T) {
 	senderB, plainB, err := mgrA.OpenPacket(wire2)
 	if err != nil || senderB != pubB || string(plainB) != "reply-from-B" {
 		t.Fatalf("OpenPacket A failed: err=%v plain=%q", err, plainB)
+	}
+
+	// Large out-of-order burst (>64 packets, within 4032-packet replay window) must succeed
+	const burst = 512
+	frames := make([][]byte, burst)
+	for i := range burst {
+		frames[i], err = mgrA.SealPacket(pubB, []byte{byte(i), byte(i >> 8)})
+		if err != nil {
+			t.Fatalf("SealPacket burst %d: %v", i, err)
+		}
+	}
+	for i := burst - 1; i >= 0; i-- {
+		if _, _, err := mgrB.OpenPacket(frames[i]); err != nil {
+			t.Fatalf("OpenPacket reverse order %d failed: %v", i, err)
+		}
+	}
+	if _, _, err := mgrB.OpenPacket(frames[0]); !errors.Is(err, crypto.ErrReplayPacket) {
+		t.Fatalf("expected replay error after reverse burst, got %v", err)
 	}
 }

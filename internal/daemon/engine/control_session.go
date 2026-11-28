@@ -58,10 +58,11 @@ func (e *Engine) acceptControlEvent(ctx context.Context, ev types.MapStreamEvent
 		defer e.mu.Unlock()
 		// A heartbeat cannot renew a stale or missing snapshot.
 		now := time.Now()
-		if ev.Revision == 0 || ev.Revision != e.netMap.Revision || !now.Before(e.controlUntil) {
+		until := e.controlUntil.Load()
+		if ev.Revision == 0 || ev.Revision != e.netMap.Revision || until == nil || !now.Before(*until) {
 			return false
 		}
-		e.controlUntil = e.controlDeadlineLocked(now)
+		e.renewControlLeaseLocked(now)
 		return true
 	default:
 		return false
@@ -94,11 +95,18 @@ func (e *Engine) invalidateControlLease(ctx context.Context, onlyExpired bool) {
 	if e.controlCtx != ctx {
 		return
 	}
-	e.mu.RLock()
-	until := e.controlUntil
-	e.mu.RUnlock()
-	if !until.IsZero() && (!onlyExpired || !time.Now().Before(until)) {
+	until := e.controlUntil.Load()
+	if until != nil && (!onlyExpired || !time.Now().Before(*until)) {
 		e.suspendAuthorizationLocked()
+	}
+}
+
+// renewControlLeaseLocked publishes the deadline for a running session. The
+// caller holds sessionMu and mu, so a renewal cannot overtake Down.
+func (e *Engine) renewControlLeaseLocked(now time.Time) {
+	if e.running {
+		deadline := e.controlDeadlineLocked(now)
+		e.controlUntil.Store(&deadline)
 	}
 }
 
@@ -112,9 +120,9 @@ func (e *Engine) suspendAuthorizationLocked() {
 // clearAuthorizationLocked leaves the control stream free to reconnect, but
 // closes the data plane until an authenticated, current snapshot is installed.
 func (e *Engine) clearAuthorizationLocked() {
+	e.controlUntil.Store(nil)
 	e.ownerInstalled = owner.Checkpoint{}
 	e.mu.Lock()
-	e.controlUntil = time.Time{}
 	e.ownerExpiresAt = time.Time{}
 	e.peersByKey = make(map[types.PublicKey]*peerRuntime)
 	e.peersByIP = make(map[netip.Addr]*peerRuntime)

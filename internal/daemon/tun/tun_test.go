@@ -11,3 +11,15 @@ func TestInterfaceNameOrDefault(t *testing.T) {
 		t.Errorf("custom system TUN name = %q, want %q", got, custom)
 	}
 }
+
+func TestBorrowedPacketsRequireDeviceOptIn(t *testing.T) {
+	device := NewMemoryDevice("receive-buffer", DefaultMTU)
+	defer device.Close()
+	if !AcceptsBorrowedPackets(device) {
+		t.Fatal("memory device should accept borrowed packets")
+	}
+	wrapper := &struct{ *MemoryDevice }{device}
+	if AcceptsBorrowedPackets(wrapper) {
+		t.Fatal("wrapper inherited the embedded device's buffer ownership contract")
+	}
+}

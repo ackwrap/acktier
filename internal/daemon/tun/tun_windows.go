@@ -143,41 +143,43 @@ func (d *windowsTUN) MTU() int     { return d.mtu }
 
 func (d *windowsTUN) ReadPacket(buf []byte) (int, error) {
 	for {
-		select {
-		case <-d.closedCh:
-			return 0, io.EOF
-		default:
-		}
-
-		d.mu.RLock()
-		if d.session == 0 {
-			d.mu.RUnlock()
-			return 0, io.EOF
-		}
-		var pktSize uint32
-		ptr, _, callErr := d.procReceivePacket.Call(d.session, uintptr(unsafe.Pointer(&pktSize)))
-		if ptr != 0 {
-			n := int(pktSize)
-			if n <= len(buf) {
-				src := unsafe.Slice((*byte)(unsafe.Pointer(ptr)), n)
-				copy(buf[:n], src)
-			}
-			_, _, _ = d.procReleaseReceive.Call(d.session, ptr)
-			d.mu.RUnlock()
-			if n > len(buf) {
-				return 0, errors.New("wintun: packet larger than read buffer")
-			}
-			return n, nil
-		}
-		d.mu.RUnlock()
-
-		if errno, ok := callErr.(syscall.Errno); ok && errno != errorNoMoreItems && errno != 0 {
-			return 0, fmt.Errorf("WintunReceivePacket: %w", errno)
+		if n, err := d.TryReadPacket(buf); n != 0 || err != nil {
+			return n, err
 		}
 
 		// Wait up to 200ms on Wintun kernel event so Close() stays responsive
 		_, _ = syscall.WaitForSingleObject(d.readEvent, 200)
 	}
+}
+
+func (d *windowsTUN) TryReadPacket(buf []byte) (int, error) {
+	select {
+	case <-d.closedCh:
+		return 0, io.EOF
+	default:
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.session == 0 {
+		return 0, io.EOF
+	}
+	var pktSize uint32
+	ptr, _, callErr := d.procReceivePacket.Call(d.session, uintptr(unsafe.Pointer(&pktSize)))
+	if ptr == 0 {
+		if errno, ok := callErr.(syscall.Errno); ok && errno != errorNoMoreItems && errno != 0 {
+			return 0, fmt.Errorf("WintunReceivePacket: %w", errno)
+		}
+		return 0, nil
+	}
+	n := int(pktSize)
+	if n <= len(buf) {
+		copy(buf, unsafe.Slice((*byte)(unsafe.Pointer(ptr)), n))
+	}
+	_, _, _ = d.procReleaseReceive.Call(d.session, ptr)
+	if n > len(buf) {
+		return 0, errors.New("wintun: packet larger than read buffer")
+	}
+	return n, nil
 }
 
 func (d *windowsTUN) WritePacket(pkt []byte) error {
@@ -197,6 +199,10 @@ func (d *windowsTUN) WritePacket(pkt []byte) error {
 	copy(dst, pkt)
 	_, _, _ = d.procSendPacket.Call(d.session, ptr)
 	return nil
+}
+
+func (d *windowsTUN) AcceptsBorrowedPackets(dev Device) bool {
+	return d == dev
 }
 
 func (d *windowsTUN) Configure(ipv4 netip.Prefix, ipv6 netip.Prefix, routes []netip.Prefix) error {

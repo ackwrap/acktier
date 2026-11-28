@@ -5,6 +5,7 @@ package tun
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"os"
 	"strconv"
@@ -30,6 +31,7 @@ type linuxTUN struct {
 	name           string
 	mtu            int
 	file           *os.File
+	raw            syscall.RawConn
 	routeMu        sync.Mutex
 	routes         routeSet
 	rules          [2]bool
@@ -69,10 +71,17 @@ func CreateOSDevice(ifName string, mtu int) (Device, error) {
 		return nil, err
 	}
 
+	file := os.NewFile(uintptr(fd), "/dev/net/tun")
+	raw, err := file.SyscallConn()
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
 	return &linuxTUN{
 		name: actualName,
 		mtu:  mtu,
-		file: os.NewFile(uintptr(fd), "/dev/net/tun"),
+		file: file,
+		raw:  raw,
 	}, nil
 }
 
@@ -92,9 +101,38 @@ func (d *linuxTUN) ReadPacket(buf []byte) (int, error) {
 	return d.file.Read(buf)
 }
 
+func (d *linuxTUN) TryReadPacket(buf []byte) (int, error) {
+	var n int
+	var readErr error
+	err := d.raw.Control(func(fd uintptr) {
+		for {
+			n, readErr = syscall.Read(int(fd), buf)
+			if readErr != syscall.EINTR {
+				break
+			}
+		}
+	})
+	switch {
+	case err != nil:
+		return 0, err
+	case readErr == syscall.EAGAIN:
+		return 0, nil
+	case readErr != nil:
+		return 0, readErr
+	case n == 0:
+		return 0, io.EOF
+	default:
+		return n, nil
+	}
+}
+
 func (d *linuxTUN) WritePacket(pkt []byte) error {
 	_, err := d.file.Write(pkt)
 	return err
+}
+
+func (d *linuxTUN) AcceptsBorrowedPackets(dev Device) bool {
+	return d == dev
 }
 
 func (d *linuxTUN) Configure(ipv4 netip.Prefix, ipv6 netip.Prefix, routes []netip.Prefix) error {

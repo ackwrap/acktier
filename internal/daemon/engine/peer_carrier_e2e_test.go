@@ -5,7 +5,9 @@ package engine_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/netip"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -67,16 +69,41 @@ func TestPeerTransportsDirect(t *testing.T) {
 }
 
 func TestPeerRelayAcrossHY2AndAnyTLS(t *testing.T) {
+	testPeerRelayAcrossCarriers(t, types.ProtoHY2, types.ProtoAnyTLS)
+}
+
+func TestPeerRelayAcrossUDPAndTCP(t *testing.T) {
+	testPeerRelayAcrossCarriers(t, types.ProtoUDP, types.ProtoTCP)
+}
+
+func testPeerRelayAcrossCarriers(t *testing.T, left, right types.TransportProto) {
+	t.Helper()
 	ctrl := startSystemExitControl(t) // No center relay address advertised.
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	defer cancel()
-	start := func(name string, mode types.RelayMode, hy2, anyTLS string) (*client.Node, *tun.MemoryDevice, netip.Addr) {
+	start := func(name string, mode types.RelayMode, statePath string, carriers ...types.TransportProto) (*client.Node, *tun.MemoryDevice, netip.Addr) {
 		t.Helper()
 		device := tun.NewMemoryDevice(name, tun.DefaultMTU)
-		node, err := client.NewNode(client.NodeConfig{
-			TUNMode: client.TUNCustom, CustomTUN: device,
-			HY2ListenAddr: hy2, AnyTLSListenAddr: anyTLS, DisableUDP: hy2 == "",
-		})
+		cfg := client.NodeConfig{
+			StatePath: statePath, TUNMode: client.TUNCustom, CustomTUN: device,
+			DisableUDP: true,
+		}
+		const listen = "127.0.0.1:0"
+		for _, carrier := range carriers {
+			switch carrier {
+			case types.ProtoUDP:
+				cfg.UDPListenAddr = listen
+				cfg.DisableUDP = false
+			case types.ProtoTCP:
+				cfg.TCPListenAddr = listen
+			case types.ProtoHY2:
+				cfg.HY2ListenAddr = listen
+				cfg.DisableUDP = false
+			case types.ProtoAnyTLS:
+				cfg.AnyTLSListenAddr = listen
+			}
+		}
+		node, err := client.NewNode(cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -90,16 +117,18 @@ func TestPeerRelayAcrossHY2AndAnyTLS(t *testing.T) {
 		return node, device, nm.Self.IPv4
 	}
 
-	const listen = "127.0.0.1:0"
-	a, ta, ipA := start("hy2-edge", types.RelayModeOff, listen, "")
-	relay, _, _ := start("carrier-relay", types.RelayModeOn, listen, listen)
-	c, tc, ipC := start("anytls-edge", types.RelayModeOff, "", listen)
-	awaitPeerPath(t, ctx, a, "carrier-relay", "direct-hy2")
-	awaitPeerPath(t, ctx, c, "carrier-relay", "direct-anytls")
-	if got := awaitPeerPath(t, ctx, a, "anytls-edge", "peer-relay").Endpoint; got != "carrier-relay -> anytls-edge" {
+	const relayName = "carrier-relay"
+	aName, cName := string(left)+"-edge", string(right)+"-edge"
+	a, ta, ipA := start(aName, types.RelayModeOff, "", left)
+	relay, _, _ := start(relayName, types.RelayModeOn, "", left, right)
+	receiverState := filepath.Join(t.TempDir(), cName+".json")
+	c, tc, ipC := start(cName, types.RelayModeOff, receiverState, right)
+	awaitPeerPath(t, ctx, a, relayName, "direct-"+string(left))
+	awaitPeerPath(t, ctx, c, relayName, "direct-"+string(right))
+	if got := awaitPeerPath(t, ctx, a, cName, "peer-relay").Endpoint; got != relayName+" -> "+cName {
 		t.Fatalf("unexpected forward path: %s", got)
 	}
-	if got := awaitPeerPath(t, ctx, c, "hy2-edge", "peer-relay").Endpoint; got != "carrier-relay -> hy2-edge" {
+	if got := awaitPeerPath(t, ctx, c, aName, "peer-relay").Endpoint; got != relayName+" -> "+aName {
 		t.Fatalf("unexpected reverse path: %s", got)
 	}
 
@@ -111,6 +140,24 @@ func TestPeerRelayAcrossHY2AndAnyTLS(t *testing.T) {
 	}
 	if got := relay.Status().PeerRelayedFrames; got < 2 {
 		t.Fatalf("expected relay to forward in both directions, got %d frames", got)
+	}
+
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	receiver, after, sameIP := start(cName, types.RelayModeOff, receiverState, right)
+	if sameIP != ipC {
+		t.Fatalf("receiver address changed after restart: got %s, want %s", sameIP, ipC)
+	}
+	awaitPeerPath(t, ctx, a, cName, "peer-relay")
+	recoverCtx, stop := context.WithTimeout(ctx, 3*time.Second)
+	defer stop()
+	pkt := pktutil.BuildUDPPacket(ipA, ipC, 34000, 38200, []byte("after relayed restart"))
+	if err := retryPeerCarrierPacket(recoverCtx, ta, after, pkt); err != nil {
+		t.Fatalf("peer-relayed data did not recover: %v", err)
+	}
+	if receiver.Status().RelayConnected {
+		t.Fatal("the restarted peer unexpectedly connected to the center relay")
 	}
 }
 
@@ -143,5 +190,25 @@ func checkPeerCarrierPacket(t *testing.T, ctx context.Context, from, to *tun.Mem
 		}
 	case <-ctx.Done():
 		t.Fatal("timed out waiting for tunneled packet")
+	}
+}
+
+func retryPeerCarrierPacket(ctx context.Context, from, to *tun.MemoryDevice, want []byte) error {
+	retry := time.NewTicker(100 * time.Millisecond)
+	defer retry.Stop()
+	for {
+		if err := from.InjectOutbound(want); err != nil {
+			return err
+		}
+		select {
+		case got := <-to.ReceiveInbound():
+			if !bytes.Equal(got, want) {
+				return fmt.Errorf("tunneled packet differs: got %d bytes, want %d", len(got), len(want))
+			}
+			return nil
+		case <-retry.C:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 }

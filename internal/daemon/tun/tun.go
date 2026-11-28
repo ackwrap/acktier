@@ -29,6 +29,20 @@ type Device interface {
 	Close() error
 }
 
+// ReadyReader optionally lets the engine drain packets queued after a blocking
+// ReadPacket. TryReadPacket returns (0, nil) when no packet is ready.
+type ReadyReader interface {
+	TryReadPacket(buf []byte) (int, error)
+}
+
+// AcceptsBorrowedPackets reports whether dev.WritePacket consumes or copies
+// its input before returning. Passing dev to the optional method lets an
+// embedded device distinguish itself from a wrapper overriding WritePacket.
+func AcceptsBorrowedPackets(dev Device) bool {
+	receiver, ok := dev.(interface{ AcceptsBorrowedPackets(Device) bool })
+	return ok && receiver.AcceptsBorrowedPackets(dev)
+}
+
 // ExtractDstIP extracts the destination IPv4 or IPv6 address from a raw L3 IP packet.
 func ExtractDstIP(pkt []byte) (netip.Addr, bool) {
 	if len(pkt) < 20 {
@@ -98,8 +112,8 @@ func NewMemoryDevice(name string, mtu int) *MemoryDevice {
 	return &MemoryDevice{
 		name:       name,
 		mtu:        mtu,
-		txToEngine: make(chan []byte, 512),
-		rxFromNet:  make(chan []byte, 512),
+		txToEngine: make(chan []byte, 4096),
+		rxFromNet:  make(chan []byte, 4096),
 		doneCh:     make(chan struct{}),
 	}
 }
@@ -121,12 +135,26 @@ func (m *MemoryDevice) ReadPacket(buf []byte) (int, error) {
 	case <-m.doneCh:
 		return 0, io.EOF
 	case pkt := <-m.txToEngine:
-		if len(pkt) > len(buf) {
-			return 0, errors.New("tun: buffer too small")
-		}
-		copy(buf, pkt)
-		return len(pkt), nil
+		return copyMemoryPacket(buf, pkt)
 	}
+}
+
+func (m *MemoryDevice) TryReadPacket(buf []byte) (int, error) {
+	select {
+	case <-m.doneCh:
+		return 0, io.EOF
+	case pkt := <-m.txToEngine:
+		return copyMemoryPacket(buf, pkt)
+	default:
+		return 0, nil
+	}
+}
+
+func copyMemoryPacket(buf, pkt []byte) (int, error) {
+	if len(pkt) > len(buf) {
+		return 0, errors.New("tun: buffer too small")
+	}
+	return copy(buf, pkt), nil
 }
 
 func (m *MemoryDevice) WritePacket(pkt []byte) error {
@@ -140,6 +168,10 @@ func (m *MemoryDevice) WritePacket(pkt []byte) error {
 	default:
 		return nil
 	}
+}
+
+func (m *MemoryDevice) AcceptsBorrowedPackets(dev Device) bool {
+	return m == dev
 }
 
 // InjectOutbound injects a simulated application L3 packet into the local virtual NIC (to be encrypted and sent).

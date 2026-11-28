@@ -2,8 +2,10 @@ package mesh
 
 import (
 	"container/heap"
+	"maps"
 	"math"
-	"sync"
+	"slices"
+	"sync/atomic"
 
 	"github.com/ackwrap/acktier/pkg/types"
 )
@@ -30,20 +32,18 @@ type edge struct {
 
 // Router computes loop-free shortest-delay multi-hop routes across CanRelay-enabled mesh peers using Dijkstra.
 type Router struct {
-	mu          sync.RWMutex
-	selfKey     types.PublicKey
+	selfKey types.PublicKey
+	current atomic.Pointer[routeSnapshot]
+}
+
+type routeSnapshot struct {
 	routes      map[types.PublicKey]Route
 	relayRoutes map[types.PublicKey]Route // Best stepping-stone route with len(Hops) >= 2
 	names       map[types.PublicKey]string
 }
 
 func NewRouter(selfKey types.PublicKey) *Router {
-	return &Router{
-		selfKey:     selfKey,
-		routes:      make(map[types.PublicKey]Route),
-		relayRoutes: make(map[types.PublicKey]Route),
-		names:       make(map[types.PublicKey]string),
-	}
+	return &Router{selfKey: selfKey}
 }
 
 // Recompute rebuilds the link-state graph from self's live direct links and peers' advertised PeerLinks,
@@ -223,42 +223,43 @@ func (r *Router) Recompute(selfDirect []types.PeerLink, peers []types.PeerNode) 
 		}
 	}
 
-	r.mu.Lock()
-	r.routes = computed
-	r.relayRoutes = computedRelay
-	r.names = names
-	r.mu.Unlock()
+	r.current.Store(&routeSnapshot{routes: computed, relayRoutes: computedRelay, names: names})
 }
 
 // Lookup returns the optimal computed route to dst (direct or multi-hop peer relay).
+// The returned Hops slice is read-only.
 func (r *Router) Lookup(dst types.PublicKey) (Route, bool) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	rt, ok := r.routes[dst]
+	snapshot := r.current.Load()
+	if snapshot == nil {
+		return Route{}, false
+	}
+	rt, ok := snapshot.routes[dst]
 	return rt, ok
 }
 
 // LookupRelay returns the lowest-cost multi-hop Peer-Relay stepping-stone route (len(Hops) >= 2) to dst.
+// The returned Hops slice is read-only.
 func (r *Router) LookupRelay(dst types.PublicKey) (Route, bool) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	rt, ok := r.relayRoutes[dst]
+	snapshot := r.current.Load()
+	if snapshot == nil {
+		return Route{}, false
+	}
+	rt, ok := snapshot.relayRoutes[dst]
 	return rt, ok
 }
 
 // AllRoutes returns a snapshot of all computed mesh routes and node display names.
 func (r *Router) AllRoutes() ([]Route, map[types.PublicKey]string) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	out := make([]Route, 0, len(r.routes))
-	for _, rt := range r.routes {
+	snapshot := r.current.Load()
+	if snapshot == nil {
+		return []Route{}, map[types.PublicKey]string{}
+	}
+	out := make([]Route, 0, len(snapshot.routes))
+	for _, rt := range snapshot.routes {
+		rt.Hops = slices.Clone(rt.Hops)
 		out = append(out, rt)
 	}
-	nm := make(map[types.PublicKey]string, len(r.names))
-	for k, v := range r.names {
-		nm[k] = v
-	}
-	return out, nm
+	return out, maps.Clone(snapshot.names)
 }
 
 func containsKey(list []types.PublicKey, target types.PublicKey) bool {
@@ -278,10 +279,10 @@ type dijkstraItem struct {
 
 type dijkstraHeap []dijkstraItem
 
-func (h dijkstraHeap) Len() int            { return len(h) }
-func (h dijkstraHeap) Less(i, j int) bool  { return h[i].cost < h[j].cost }
-func (h dijkstraHeap) Swap(i, j int)       { h[i], h[j] = h[j], h[i] }
-func (h *dijkstraHeap) Push(x any)         { *h = append(*h, x.(dijkstraItem)) }
+func (h dijkstraHeap) Len() int           { return len(h) }
+func (h dijkstraHeap) Less(i, j int) bool { return h[i].cost < h[j].cost }
+func (h dijkstraHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *dijkstraHeap) Push(x any)        { *h = append(*h, x.(dijkstraItem)) }
 func (h *dijkstraHeap) Pop() any {
 	old := *h
 	n := len(old)

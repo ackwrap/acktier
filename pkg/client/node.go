@@ -225,10 +225,10 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 	}
 
 	if cfg.CustomUDPConn != nil && !cfg.DisableUDP {
-		hub.Register(transport.NewUDPDriver(cfg.CustomUDPConn, eng.OnTransportPacket))
+		eng.RegisterUDPConn(cfg.CustomUDPConn)
 	} else if cfg.UDPListenAddr != "" && !cfg.DisableUDP {
 		if uConn, uErr := listenPacket("udp", cfg.UDPListenAddr); uErr == nil {
-			hub.Register(transport.NewUDPDriver(uConn, eng.OnTransportPacket))
+			eng.RegisterUDPConn(uConn)
 		}
 	}
 	if cfg.TCPListenAddr != "" {
@@ -276,7 +276,7 @@ func (n *Node) AttachUDPConn(conn net.PacketConn) {
 				}
 			}
 		}
-		n.hub.Register(transport.NewUDPDriver(conn, n.eng.OnTransportPacket))
+		n.eng.RegisterUDPConn(conn)
 	}
 }
 

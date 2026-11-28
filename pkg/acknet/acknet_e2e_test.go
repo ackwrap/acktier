@@ -203,8 +203,8 @@ func TestSDK_AckNetHTTP_UDP_SOCKS5_And_EmbeddedClientInterop(t *testing.T) {
 	}
 	defer tcpLn.Close()
 
-	// 24 KB payload exercises multi-segment TCP splitting and sliding-window ACKs.
-	largeBanner := bytes.Repeat([]byte("ACKNET-SDK-STREAM-OK-"), 1150)
+	// Exercise a response much larger than a single TCP window in the legacy SDK.
+	largeBanner := bytes.Repeat([]byte("ACKNET-SDK-STREAM-OK-"), 10000)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/large", func(w http.ResponseWriter, r *http.Request) {
 		reqBytes, _ := io.ReadAll(r.Body)
@@ -246,11 +246,15 @@ func TestSDK_AckNetHTTP_UDP_SOCKS5_And_EmbeddedClientInterop(t *testing.T) {
 		t.Fatalf("srvCaller.Up: %v", err)
 	}
 
-	resp, err := srvCaller.HTTPClient().Post(
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		"http://payment-api.ack.internal:8080/v1/large",
-		"text/plain",
 		strings.NewReader("hello-from-sdk"),
 	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "text/plain")
+	resp, err := srvCaller.HTTPClient().Do(req)
 	if err != nil {
 		t.Fatalf("srvCaller.HTTPClient().Post over MagicDNS failed: %v", err)
 	}
@@ -279,7 +283,11 @@ func TestSDK_AckNetHTTP_UDP_SOCKS5_And_EmbeddedClientInterop(t *testing.T) {
 
 	// 5. Test `srvCaller.ServeSOCKS5` with MagicDNS ATYP=0x03 domain name!
 	socksClientConn, socksServerConn := net.Pipe()
+	defer socksClientConn.Close()
+	deadline, _ := ctx.Deadline()
+	_ = socksClientConn.SetDeadline(deadline)
 	socksLn := &singleConnListener{conn: socksServerConn, done: make(chan struct{})}
+	defer socksLn.Close()
 	go func() { _ = srvCaller.ServeSOCKS5(socksLn) }()
 
 	// Perform RFC 1928 SOCKS5 handshake for "payment-api.ack.internal:8080"
@@ -354,7 +362,7 @@ func TestSDK_AckNetHTTP_UDP_SOCKS5_And_EmbeddedClientInterop(t *testing.T) {
 	}
 
 	// Wait for route propagation to srvCaller
-	deadline := time.Now().Add(3 * time.Second)
+	deadline = time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		stCaller := srvCaller.Node().Status()
 		if len(stCaller.Peers) >= 2 {

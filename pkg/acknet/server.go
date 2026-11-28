@@ -66,7 +66,10 @@ func (s *Server) ensureNodeLocked() error {
 		return nil
 	}
 
-	s.ustack = newUserspaceStack(0)
+	us, err := newUserspaceStack(0)
+	if err != nil {
+		return err
+	}
 	var statePath string
 	if s.StateDir != "" {
 		statePath = filepath.Join(s.StateDir, "acknet-state.json")
@@ -76,7 +79,7 @@ func (s *Server) ensureNodeLocked() error {
 		StatePath:          statePath,
 		Hostname:           s.Hostname,
 		TUNMode:            client.TUNCustom,
-		CustomTUN:          s.ustack,
+		CustomTUN:          us,
 		EnableUPnP:         s.EnableUPnP,
 		EnableLANDiscovery: s.EnableLANDiscovery,
 		DisableUDP:         s.DisableUDP,
@@ -102,9 +105,10 @@ func (s *Server) ensureNodeLocked() error {
 
 	nd, err := client.NewNode(cfg)
 	if err != nil {
-		_ = s.ustack.Close()
+		_ = us.Close()
 		return err
 	}
+	s.ustack = us
 	s.node = nd
 	return nil
 }

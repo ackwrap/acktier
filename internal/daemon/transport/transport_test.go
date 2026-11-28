@@ -163,6 +163,40 @@ func TestSelectorRecoversFromCarrierSendFailure(t *testing.T) {
 	expect(hy2)
 }
 
+func TestSelectorRevalidatesReplacedTransport(t *testing.T) {
+	s := transport.NewSelector()
+	peer := types.PublicKey{1}
+	old := types.Endpoint{Proto: types.ProtoHY2, Addr: "192.0.2.1:8000"}
+	stream := types.Endpoint{Proto: types.ProtoHY2, Addr: "192.0.2.1:38000"}
+	replacement := types.Endpoint{Proto: types.ProtoHY2, Addr: "192.0.2.1:8001"}
+	tcp := types.Endpoint{Proto: types.ProtoTCP, Addr: "192.0.2.1:8000"}
+
+	s.SyncCandidates(peer, []types.Endpoint{old, tcp})
+	s.RecordRx(peer, old, time.Millisecond)
+	s.RecordRx(peer, stream, time.Millisecond)
+	s.RecordRx(peer, tcp, 15*time.Millisecond)
+	if !s.SyncCandidates(peer, []types.Endpoint{old, replacement, tcp}) ||
+		!s.HasVerifiedEndpoint(peer, old) || !s.HasVerifiedEndpoint(peer, stream) {
+		t.Fatal("adding a candidate should preserve verified paths")
+	}
+
+	// This time every advertised HY2 address has changed, despite the same host.
+	replacement.Addr = "192.0.2.1:8002"
+	if !s.SyncCandidates(peer, []types.Endpoint{replacement, tcp}) {
+		t.Fatal("replacement should prompt a new probe")
+	}
+	if s.HasVerifiedEndpoint(peer, old) || s.HasVerifiedEndpoint(peer, stream) || s.HasVerifiedEndpoint(peer, replacement) {
+		t.Fatal("HY2 must be re-verified after its candidates are replaced")
+	}
+	if got, _, ok := s.BestEndpoint(peer); !ok || got != tcp {
+		t.Fatalf("unaffected TCP path should still work: %v (%t)", got, ok)
+	}
+	s.RecordRx(peer, replacement, 2*time.Millisecond)
+	if s.SyncCandidates(peer, []types.Endpoint{replacement, tcp}) || !s.HasVerifiedEndpoint(peer, replacement) {
+		t.Fatal("an unchanged map should preserve the newly verified path")
+	}
+}
+
 func TestTCPDriverSharesAndCancelsDial(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()

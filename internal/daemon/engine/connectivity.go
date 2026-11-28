@@ -143,8 +143,14 @@ func (e *Engine) buildAuthProbe(pktType protocol.PacketType, peerKey types.Publi
 // onAuthenticatedInboundDirectRx refreshes LastRx if srcEp is ALREADY round-trip verified;
 // otherwise it dispatches an immediate bound Ping probe so dynamic NAT pinholes verify in 1 RTT without trusting spoofed source IPs!
 func (e *Engine) onAuthenticatedInboundDirectRx(pr *peerRuntime, peerKey types.PublicKey, srcEp types.Endpoint) {
+	if pr == nil {
+		return
+	}
+	if e.selector.RefreshVerifiedRx(peerKey, srcEp) {
+		return
+	}
 	srcEp, ok := e.selector.SanitizeEndpoint(srcEp)
-	if !ok || pr == nil {
+	if !ok {
 		return
 	}
 	if e.selector.RefreshVerifiedRx(peerKey, srcEp) {
@@ -276,6 +282,13 @@ func (e *Engine) sendPeerPacket(ctx context.Context, raw types.Endpoint, pkt []b
 		return errors.New("invalid or disabled peer endpoint")
 	}
 	return e.hub.Send(ctx, ep, pkt)
+}
+
+func (e *Engine) sendSanitizedPeerBatch(ctx context.Context, ep types.Endpoint, pkts [][]byte) (int, error) {
+	if ep.Addr == "" || (e.disableUDP && ep.Proto.UsesUDP()) {
+		return 0, errors.New("invalid or disabled peer endpoint")
+	}
+	return e.hub.SendBatch(ctx, ep, pkts)
 }
 
 func (e *Engine) collectLocalEndpoints() []types.Endpoint {

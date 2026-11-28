@@ -19,6 +19,7 @@ import (
 const centerRelayPenaltyMs = 6.0
 
 type peerRuntime struct {
+	nodeKey              types.PublicKey // Immutable; a new key gets a new peerRuntime.
 	mu                   sync.RWMutex
 	meta                 types.PeerNode
 	lastHandshake        time.Time
@@ -28,7 +29,6 @@ type peerRuntime struct {
 	inboundPingCount     int
 	lastPeerRelayRx      time.Time
 	lastRTTMicros        int64
-	lastCenterRelayRTTUs int64
 	lastExitProbe        time.Time
 	exitProbeMisses      int
 	hasExitV4            bool
@@ -36,6 +36,7 @@ type peerRuntime struct {
 	nonDefaultSubnets    []netip.Prefix
 	rxBytes              atomic.Uint64
 	txBytes              atomic.Uint64
+	lastCenterRelayRTTUs atomic.Int64
 }
 
 type routeEntry struct {
@@ -139,9 +140,7 @@ func (e *Engine) estimateCenterRelayCostMs(pr *peerRuntime) (rttMs float64, cost
 		return 0, 0, false
 	}
 	if pr != nil {
-		pr.mu.RLock()
-		peerRelayUs := pr.lastCenterRelayRTTUs
-		pr.mu.RUnlock()
+		peerRelayUs := pr.lastCenterRelayRTTUs.Load()
 		if peerRelayUs > 0 {
 			rttMs = float64(peerRelayUs) / 1000.0
 			return rttMs, rttMs + centerRelayPenaltyMs, true
@@ -210,49 +209,64 @@ func (e *Engine) selectPathDecision(pr *peerRuntime, peerKey types.PublicKey) (p
 }
 
 func (e *Engine) sendWireToPeer(pr *peerRuntime, wirePkt []byte) {
+	e.sendWireBatch(pr, [][]byte{wirePkt})
+}
+
+func (e *Engine) sendWireBatch(pr *peerRuntime, wirePkts [][]byte) {
+	peerKey := pr.nodeKey
+	decision, bestEp, _, _ := e.selectPathDecision(pr, peerKey)
+
+	ctx := context.Background()
+	var cancel context.CancelFunc
+	for attempts := 0; decision == pathDecisionDirect && ctx.Err() == nil && attempts < transport.MaxCandidatesPerPeer; attempts++ {
+		// UDP does not need a timer. Streams share one deadline across dialing,
+		// writing, and trying other candidates.
+		if bestEp.Proto != types.ProtoUDP && cancel == nil {
+			ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+		}
+		if !e.isRunning() {
+			return
+		}
+		sent, err := e.sendSanitizedPeerBatch(ctx, bestEp, wirePkts)
+		wirePkts = wirePkts[sent:]
+		if err != nil {
+			e.selector.RecordSendFailure(peerKey, bestEp)
+			if len(wirePkts) == 0 {
+				return
+			}
+			decision, bestEp, _, _ = e.selectPathDecision(pr, peerKey)
+			continue
+		}
+		if e.selector.RecordTx(peerKey, bestEp) {
+			e.probePeerCandidates(peerKey, []types.Endpoint{bestEp})
+		}
+		return
+	}
 	if !e.isRunning() {
 		return
 	}
-	pr.mu.RLock()
-	peerKey := pr.meta.NodeKey
-	pr.mu.RUnlock()
 
-	decision, bestEp, _, _ := e.selectPathDecision(pr, peerKey)
-
-	if decision == pathDecisionDirect {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		for attempts := 0; decision == pathDecisionDirect && ctx.Err() == nil && attempts < transport.MaxCandidatesPerPeer; attempts++ {
-			if err := e.sendPeerPacket(ctx, bestEp, wirePkt); err != nil {
-				e.selector.RecordSendFailure(peerKey, bestEp)
-				decision, bestEp, _, _ = e.selectPathDecision(pr, peerKey)
-				continue
-			}
-			if e.selector.RecordTx(peerKey, bestEp) {
-				e.probePeerCandidates(peerKey, []types.Endpoint{bestEp})
-			}
-			return
-		}
-	}
-	switch decision {
-	case pathDecisionPeerMesh:
-		if e.sendViaPeerMesh(peerKey, wirePkt) == nil {
-			return
-		}
-
-	case pathDecisionCenterRelay:
-		if e.relayCli.Send(peerKey, wirePkt) == nil {
+	if decision == pathDecisionCenterRelay {
+		sent, _ := e.relayCli.SendBatch(peerKey, wirePkts)
+		wirePkts = wirePkts[sent:]
+		if len(wirePkts) == 0 {
 			e.triggerCoordinatedHolePunch(pr)
 			return
 		}
 	}
-
-	if e.sendViaPeerMesh(peerKey, wirePkt) == nil {
-		e.triggerCoordinatedHolePunch(pr)
-		return
+	for len(wirePkts) > 0 && e.isRunning() {
+		if err := e.sendViaPeerMesh(peerKey, wirePkts[0]); err != nil {
+			break
+		}
+		wirePkts = wirePkts[1:]
 	}
-	_ = e.relayCli.Send(peerKey, wirePkt)
-	e.triggerCoordinatedHolePunch(pr)
+	if len(wirePkts) > 0 && e.isRunning() {
+		_, _ = e.relayCli.SendBatch(peerKey, wirePkts)
+	}
+	if e.isRunning() && (decision != pathDecisionPeerMesh || len(wirePkts) > 0) {
+		e.triggerCoordinatedHolePunch(pr)
+	}
 }
 
 func (e *Engine) forwardMeshRelayFrame(frame protocol.MeshForward) bool {
@@ -275,9 +289,7 @@ func (e *Engine) sendMeshHop(next types.PublicKey, frame protocol.MeshForward) e
 	frame.Previous = e.cryptoMgr.LocalPublicKey()
 	frame.SentAt = time.Now().Unix()
 	frame.Sequence = e.meshSeq.Add(1)
-	signed, err := protocol.EncodeMeshForward(frame, next, func(pkt []byte) ([protocol.ControlAuthTagSize]byte, error) {
-		return e.cryptoMgr.SignControl(next, pkt)
-	})
+	signed, err := protocol.EncodeMeshForwardWithSigner(frame, next, e.cryptoMgr.SignMeshHop)
 	if err != nil {
 		return err
 	}

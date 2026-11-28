@@ -47,7 +47,7 @@ func (e *Engine) newDNSGateway() *netstack.Gateway {
 func (e *Engine) isSelfAddress(addr netip.Addr) bool {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	return e.running && time.Now().Before(e.controlUntil) && addr.IsValid() &&
+	return e.isRunning() && addr.IsValid() &&
 		(addr == e.netMap.Self.IPv4 || addr == e.netMap.Self.IPv6)
 }
 
@@ -222,7 +222,7 @@ func (e *Engine) resolveOnExit(ctx context.Context, query []byte) ([]byte, error
 func (e *Engine) allowExitDNS(pr *peerRuntime, kind byte, inbound bool) bool {
 	e.mu.RLock()
 	self, selected := e.netMap.Self, e.exitNodePeer
-	running := e.running && time.Now().Before(e.controlUntil)
+	running := e.isRunning()
 	pr.mu.RLock()
 	peer := pr.meta
 	pr.mu.RUnlock()

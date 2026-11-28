@@ -39,12 +39,42 @@ type RelayClient struct {
 	onRecv  func(src types.PublicKey, inner []byte)
 
 	mu         sync.RWMutex
-	writeMu    sync.Mutex
 	run        context.Context
-	conn       net.Conn
+	conn       *relayConnection
 	connected  atomic.Bool
 	rttMicros  atomic.Int64
 	lastPingID atomic.Uint64
+}
+
+type relayConnection struct {
+	net.Conn
+	writeMu           sync.Mutex
+	writer            *bufio.Writer
+	nextWriteDeadline time.Time
+}
+
+func (c *relayConnection) writeFrame(frame []byte) error {
+	_, err := c.writeFrames([][]byte{frame})
+	return err
+}
+
+func (c *relayConnection) writeFrames(frames [][]byte) (int, error) {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if now := time.Now(); !now.Before(c.nextWriteDeadline) {
+		if err := c.SetWriteDeadline(now.Add(5 * time.Second)); err != nil {
+			return 0, err
+		}
+		c.nextWriteDeadline = now.Add(time.Second)
+	}
+	if c.writer == nil {
+		c.writer = bufio.NewWriterSize(c.Conn, 64<<10)
+	}
+	n, err := protocol.WriteFrames(c.writer, frames)
+	if err != nil && err != protocol.ErrFrameTooLarge {
+		_ = c.Conn.Close()
+	}
+	return n, err
 }
 
 func NewRelayClient(dial DialFunc, nodeKey types.PublicKey, onRecv func(src types.PublicKey, inner []byte)) *RelayClient {
@@ -159,9 +189,10 @@ func (rc *RelayClient) connectAndServe(ctx context.Context, addr, token string, 
 	}
 	cancel()
 
+	relay := &relayConnection{Conn: conn}
 	defer func() {
 		rc.mu.Lock()
-		if rc.conn == conn {
+		if rc.conn == relay {
 			rc.conn = nil
 			rc.connected.Store(false)
 		}
@@ -175,7 +206,7 @@ func (rc *RelayClient) connectAndServe(ctx context.Context, addr, token string, 
 		return err
 	}
 
-	br := bufio.NewReader(conn)
+	br := bufio.NewReaderSize(conn, 64*1024)
 	statusLine, err := br.ReadString('\n')
 	if err != nil {
 		return err
@@ -211,7 +242,7 @@ func (rc *RelayClient) connectAndServe(ctx context.Context, addr, token string, 
 		rc.mu.Unlock()
 		return context.Canceled
 	}
-	rc.conn = conn
+	rc.conn = relay
 	rc.connected.Store(true)
 	rc.mu.Unlock()
 
@@ -289,25 +320,27 @@ func (rc *RelayClient) SendServerPing() {
 	}
 	rc.lastPingID.Store(pid)
 	ping := protocol.EncodeProbePacket(protocol.PacketPing, rc.nodeKey, pid, time.Now().UnixNano(), "")
-	rc.writeMu.Lock()
-	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	_ = protocol.WriteFrame(conn, ping)
-	rc.writeMu.Unlock()
+	_ = conn.writeFrame(ping)
 }
 
 func (rc *RelayClient) Send(dst types.PublicKey, inner []byte) error {
+	_, err := rc.SendBatch(dst, [][]byte{inner})
+	return err
+}
+
+func (rc *RelayClient) SendBatch(dst types.PublicKey, packets [][]byte) (int, error) {
 	rc.mu.RLock()
 	conn := rc.conn
 	rc.mu.RUnlock()
 	if conn == nil || !rc.connected.Load() {
-		return errors.New("relay not connected")
+		return 0, errors.New("relay not connected")
 	}
-	frame := protocol.EncodeRelayForward(protocol.DefaultHopTTL, rc.nodeKey, dst, inner)
-	rc.writeMu.Lock()
-	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	err := protocol.WriteFrame(conn, frame)
-	rc.writeMu.Unlock()
-	return err
+	var scratch [maxOutboundBatch][]byte
+	frames := scratch[:0]
+	for _, inner := range packets {
+		frames = append(frames, protocol.EncodeRelayForward(protocol.DefaultHopTTL, rc.nodeKey, dst, inner))
+	}
+	return conn.writeFrames(frames)
 }
 
 func (rc *RelayClient) CloseCurrent() {

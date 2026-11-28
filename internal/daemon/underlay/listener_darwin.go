@@ -96,6 +96,16 @@ func (p *darwinPort) open(ctx context.Context, address string, scope int) (*darw
 			return nil, nil, err
 		}
 		socket.packet = conn.(*net.UDPConn)
+		for sz := 4 * 1024 * 1024; sz >= 512*1024; sz >>= 1 {
+			if socket.packet.SetReadBuffer(sz) == nil {
+				break
+			}
+		}
+		for sz := 4 * 1024 * 1024; sz >= 512*1024; sz >>= 1 {
+			if socket.packet.SetWriteBuffer(sz) == nil {
+				break
+			}
+		}
 		_ = socket.packet.SetWriteDeadline(p.write)
 		return socket, conn.LocalAddr(), nil
 	}

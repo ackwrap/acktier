@@ -32,7 +32,7 @@ func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) error {
 
 	wantExit := strings.ToLower(strings.TrimSpace(e.stateMgr.Get().ExitNode))
 	var extraRoutes []netip.Prefix
-	var newlyAddedPeers []types.PeerNode
+	var peersToProbe []types.PeerNode
 
 	e.mu.Lock()
 	previousExit := e.exitNodePeer
@@ -45,10 +45,7 @@ func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) error {
 	for _, p := range nm.Peers {
 		pr, exists := prevPeers[p.NodeKey]
 		if !exists {
-			pr = &peerRuntime{}
-			if p.Online {
-				newlyAddedPeers = append(newlyAddedPeers, p)
-			}
+			pr = &peerRuntime{nodeKey: p.NodeKey}
 		}
 
 		var hasDefaultV4, hasDefaultV6 bool
@@ -79,7 +76,10 @@ func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) error {
 		pr.nonDefaultSubnets = cleanSubnets
 		pr.mu.Unlock()
 
-		e.selector.SyncCandidates(p.NodeKey, p.Endpoints)
+		newCandidates := e.selector.SyncCandidates(p.NodeKey, p.Endpoints)
+		if (!exists || newCandidates) && p.Online {
+			peersToProbe = append(peersToProbe, p)
+		}
 
 		newByKey[p.NodeKey] = pr
 		if p.IPv4.IsValid() {
@@ -100,7 +100,7 @@ func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) error {
 	e.exitNodePeer = selectedExit
 	e.selfApprovedRoutes = append([]netip.Prefix(nil), nm.Self.ApprovedRoutes...)
 	if refreshLease {
-		e.controlUntil = e.controlDeadlineLocked(time.Now())
+		e.renewControlLeaseLocked(time.Now())
 	}
 	e.mu.Unlock()
 
@@ -108,10 +108,7 @@ func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) error {
 		e.cancelDNSQueries()
 	}
 	if selectedExit != nil {
-		selectedExit.mu.RLock()
-		ek := selectedExit.meta.NodeKey
-		selectedExit.mu.RUnlock()
-		e.exitFlows.SetPeer(ek)
+		e.exitFlows.SetPeer(selectedExit.nodeKey)
 	} else {
 		e.exitFlows.Reset()
 	}
@@ -125,8 +122,8 @@ func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) error {
 		e.natDetector.SetSTUNServers(nm.Relays[0].STUNAddr, nm.Relays[0].STUNAltAddr)
 	}
 
-	for _, np := range newlyAddedPeers {
-		go e.probePeerCalibrationBurst(np.NodeKey, np.Endpoints)
+	for _, p := range peersToProbe {
+		go e.probePeerCalibrationBurst(p.NodeKey, p.Endpoints)
 	}
 
 	if err := e.syncNetworkLocked(nm, extraRoutes); err != nil {

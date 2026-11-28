@@ -1,0 +1,121 @@
+package acknet
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/netip"
+	"testing"
+	"time"
+
+	"gvisor.dev/gvisor/pkg/tcpip/header"
+)
+
+func TestUserspaceTCPNegotiatesWindowScaling(t *testing.T) {
+	for _, pair := range [][2]string{{"192.0.2.1", "192.0.2.2"}, {"fd00::1", "fd00::2"}} {
+		t.Run(pair[1], func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			defer cancel()
+			connect := func(ip netip.Addr) *UserspaceStack {
+				t.Helper()
+				s, err := newUserspaceStack(0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = s.Close() })
+				var v4, v6 netip.Prefix
+				if ip.Is4() {
+					v4 = netip.PrefixFrom(ip, 32)
+				} else {
+					v6 = netip.PrefixFrom(ip, 128)
+				}
+				if err := s.Configure(v4, v6, nil); err != nil {
+					t.Fatal(err)
+				}
+				return s
+			}
+			remote := netip.MustParseAddr(pair[1])
+			dialer := connect(netip.MustParseAddr(pair[0]))
+			server := connect(remote)
+			ln, err := server.ListenTCP(0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			port := uint16(ln.Addr().(*net.TCPAddr).Port)
+			if other, err := server.ListenTCP(port); !errors.Is(err, ErrAddrInUse) {
+				if other != nil {
+					_ = other.Close()
+				}
+				t.Fatalf("duplicate listen: %v", err)
+			}
+
+			advertised := make(chan int, 2)
+			go inspectTCPHandshake(dialer, server, advertised)
+			go inspectTCPHandshake(server, dialer, advertised)
+			conn, err := dialer.DialTCP(ctx, remote, port)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			for range 2 {
+				select {
+				case scale := <-advertised:
+					if scale <= 0 {
+						t.Fatalf("TCP handshake did not enable window scaling (scale=%d)", scale)
+					}
+				case <-ctx.Done():
+					t.Fatal("TCP handshake not observed in both directions")
+				}
+			}
+			deadline, _ := ctx.Deadline()
+			_ = conn.SetWriteDeadline(deadline)
+			want := bytes.Repeat([]byte("scaled TCP window"), 8192)
+			if _, err := conn.Write(want); err != nil {
+				t.Fatal(err)
+			}
+			// Close the listener if the final handshake does not reach it.
+			stop := context.AfterFunc(ctx, func() { _ = ln.Close() })
+			defer stop()
+			accepted, err := ln.Accept()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer accepted.Close()
+			_ = accepted.SetReadDeadline(deadline)
+			got := make([]byte, len(want))
+			if n, err := io.ReadFull(accepted, got); err != nil || !bytes.Equal(got, want) {
+				tx, rx := dialer.tcpStack.Stats(), server.tcpStack.Stats()
+				t.Fatalf("TCP payload: %d/%d bytes (%v), sent=%d received=%d retransmits=%d dropped=%d checksum errors=%d",
+					n, len(want), err, tx.TCP.SegmentsSent.Value(), rx.TCP.ValidSegmentsReceived.Value(),
+					tx.TCP.Retransmits.Value(), rx.DroppedPackets.Value(), rx.TCP.ChecksumErrors.Value())
+			}
+		})
+	}
+}
+
+func inspectTCPHandshake(from, to *UserspaceStack, scale chan<- int) {
+	buf := make([]byte, from.MTU())
+	reported := false
+	for {
+		n, err := from.ReadPacket(buf)
+		if err != nil {
+			return
+		}
+		// The virtual test link emits TCP with no IP extension headers.
+		offset := header.IPv6MinimumSize
+		if buf[0]>>4 == 4 {
+			offset = header.IPv4MinimumSize
+		}
+		if !reported && n >= offset+header.TCPMinimumSize {
+			tcp := header.TCP(buf[offset:n])
+			if flags := tcp.Flags(); flags&header.TCPFlagSyn != 0 {
+				scale <- header.ParseSynOptions(tcp.Options(), flags&header.TCPFlagAck != 0).WS
+				reported = true
+			}
+		}
+		_ = to.WritePacket(buf[:n])
+	}
+}

@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ackwrap/acktier/internal/daemon/kernelforward"
 	"github.com/ackwrap/acktier/internal/daemon/nat"
 	"github.com/ackwrap/acktier/pkg/protocol"
-	"github.com/ackwrap/acktier/internal/daemon/kernelforward"
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
@@ -141,7 +141,7 @@ func (e *Engine) Status() StatusResponse {
 
 	e.mu.RLock()
 	running := e.running
-	authorized := running && time.Now().Before(e.controlUntil)
+	authorized := e.isRunning()
 	nm := e.netMap
 	exitPeer := e.exitNodePeer
 	systemExit, networkErr := e.systemExitActive, e.networkError

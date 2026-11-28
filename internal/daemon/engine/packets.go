@@ -3,12 +3,14 @@ package engine
 import (
 	"context"
 	"errors"
-	"io"
+	"net"
 	"time"
 
+	"github.com/ackwrap/acktier/internal/daemon/crypto"
 	"github.com/ackwrap/acktier/internal/daemon/kernelforward"
 	"github.com/ackwrap/acktier/internal/daemon/nat"
 	"github.com/ackwrap/acktier/internal/daemon/pktutil"
+	"github.com/ackwrap/acktier/internal/daemon/transport"
 	"github.com/ackwrap/acktier/internal/daemon/tun"
 	"github.com/ackwrap/acktier/pkg/protocol"
 	"github.com/ackwrap/acktier/pkg/types"
@@ -21,55 +23,6 @@ const (
 	sourcePeerRelay
 	sourceCenterRelay
 )
-
-func (e *Engine) tunReadLoop() {
-	buf := make([]byte, 65535)
-	for {
-		n, err := e.tunDev.ReadPacket(buf)
-		if err != nil {
-			select {
-			case <-e.closedCh:
-				return
-			default:
-			}
-			if errors.Is(err, io.EOF) {
-				return
-			}
-			continue
-		}
-		if n < 20 || !e.isRunning() {
-			continue
-		}
-		pkt := buf[:n]
-
-		// Intercept local MagicDNS before ordinary route lookup.
-		if e.handleMagicDNS(pkt) {
-			continue
-		}
-
-		// 2. Enforce outbound Zero-Trust ACL & record stateful conntrack entry
-		if !e.pktFilter.AllowOutbound(pkt) {
-			continue
-		}
-
-		dstIP, ok := tun.ExtractDstIP(pkt)
-		if !ok {
-			continue
-		}
-		pr, viaExit := e.lookupPeerByDstIP(dstIP)
-		if pr == nil {
-			continue
-		}
-		if viaExit {
-			pktutil.ClampTCPMSS(pkt, e.tunDev.MTU())
-			pr.mu.RLock()
-			ek := pr.meta.NodeKey
-			pr.mu.RUnlock()
-			e.exitFlows.RecordOutbound(ek, pkt)
-		}
-		e.encryptAndDispatchToPeer(pr, pkt)
-	}
-}
 
 // sendPlainPacketToOverlay is invoked by the userspace Subnet/Exit Gateway to return reply L3 packets to overlay peers.
 func (e *Engine) sendPlainPacketToOverlay(plainPkt []byte) {
@@ -93,18 +46,29 @@ func (e *Engine) sendPlainPacketToOverlay(plainPkt []byte) {
 }
 
 func (e *Engine) encryptAndDispatchToPeer(pr *peerRuntime, pkt []byte) {
-	pr.mu.RLock()
-	peerKey := pr.meta.NodeKey
-	pr.mu.RUnlock()
+	if wirePkt := e.sealOutboundPacket(nil, pr, pkt); wirePkt != nil {
+		e.sendWireToPeer(pr, wirePkt)
+	}
+}
 
-	wirePkt, err := e.cryptoMgr.SealPacket(peerKey, pkt)
+func (e *Engine) sealOutboundPacket(dst []byte, pr *peerRuntime, pkt []byte) []byte {
+	peerKey := pr.nodeKey
+	wirePkt, err := e.cryptoMgr.SealOrQueuePacketInto(dst, peerKey, pkt)
 	if err == nil {
 		pr.txBytes.Add(uint64(len(pkt)))
-		e.sendWireToPeer(pr, wirePkt)
-		return
+		return wirePkt
 	}
 
-	e.cryptoMgr.QueuePendingPacket(peerKey, pkt)
+	if errors.Is(err, crypto.ErrNoActiveSession) {
+		if initPkt := e.startMissingPeerHandshake(pr, peerKey); initPkt != nil {
+			e.triggerCoordinatedHolePunch(pr)
+			e.sendControlOrProbeToPeer(pr, initPkt)
+		}
+	}
+	return nil
+}
+
+func (e *Engine) startMissingPeerHandshake(pr *peerRuntime, peerKey types.PublicKey) []byte {
 	pr.mu.Lock()
 	shouldInit := time.Since(pr.lastHandshake) > 800*time.Millisecond
 	if shouldInit {
@@ -112,12 +76,50 @@ func (e *Engine) encryptAndDispatchToPeer(pr *peerRuntime, pkt []byte) {
 	}
 	pr.mu.Unlock()
 
-	if shouldInit {
-		e.triggerCoordinatedHolePunch(pr)
-		if initPkt, hsErr := e.cryptoMgr.InitiateHandshake(peerKey); hsErr == nil {
-			e.sendControlOrProbeToPeer(pr, initPkt)
+	if !shouldInit {
+		return nil
+	}
+	pkt, err := e.cryptoMgr.InitiateMissingHandshake(peerKey)
+	if err != nil {
+		return nil
+	}
+	return pkt
+}
+
+// A restarted receiver can recover even when its application only listens.
+// The undecryptable frame does not prove identity; it can only prompt the
+// ordinary authenticated handshake on a path already associated with the peer.
+func (e *Engine) recoverMissingPeerSession(peerKey types.PublicKey, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey) {
+	if srcMode != sourceDirect && relaySrc != peerKey {
+		return
+	}
+	pr := e.getPeerRuntime(peerKey)
+	if pr == nil {
+		return
+	}
+	if srcMode == sourceDirect && !e.selector.HasVerifiedEndpoint(peerKey, srcEp) {
+		// The peer's dialed stream can have a different source port
+		// from its already verified listener.
+		srcEp, _, _ = e.selector.BestEndpoint(peerKey)
+		if srcEp.Addr == "" && !e.relayCli.Connected() {
+			if _, ok := e.meshRouter.LookupRelay(peerKey); !ok {
+				return
+			}
 		}
 	}
+
+	initPkt := e.startMissingPeerHandshake(pr, peerKey)
+	if initPkt == nil {
+		return
+	}
+	if srcEp.Addr != "" && srcMode == sourceDirect {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if e.sendPeerPacket(ctx, srcEp, initPkt) == nil {
+			return
+		}
+	}
+	e.sendReplyOverMeshOrRelay(peerKey, initPkt, srcMode)
 }
 
 func (e *Engine) flushQueuedPackets(pr *peerRuntime, peerKey types.PublicKey, queued [][]byte) {
@@ -132,11 +134,19 @@ func (e *Engine) flushQueuedPackets(pr *peerRuntime, peerKey types.PublicKey, qu
 	}
 }
 
-// OnTransportPacket is the unified PacketHandler callback passed to all transport.Driver instances.
-func (e *Engine) OnTransportPacket(pkt []byte, srcEp types.Endpoint) {
-	if !e.isRunning() {
+// RegisterUDPConn installs the direct UDP transport. Native sockets can lend
+// their receive buffers when the local packet device also supports borrowing.
+func (e *Engine) RegisterUDPConn(conn net.PacketConn) {
+	if udp, native := conn.(*net.UDPConn); native && tun.AcceptsBorrowedPackets(e.tunDev) {
+		e.hub.Register(transport.NewBorrowingUDPDriver(udp, e.OnTransportPacket))
 		return
 	}
+	e.hub.Register(transport.NewUDPDriver(conn, e.OnTransportPacket))
+}
+
+// OnTransportPacket processes a direct wire frame. The device may retain its
+// decrypted packet unless it has opted in to receiving borrowed buffers.
+func (e *Engine) OnTransportPacket(pkt []byte, srcEp types.Endpoint) {
 	if e.disableUDP && srcEp.Proto.UsesUDP() {
 		return
 	}
@@ -144,12 +154,7 @@ func (e *Engine) OnTransportPacket(pkt []byte, srcEp types.Endpoint) {
 }
 
 func (e *Engine) handleCenterRelayedPacket(src types.PublicKey, inner []byte) {
-	if !e.isRunning() {
-		return
-	}
-	cp := make([]byte, len(inner))
-	copy(cp, inner)
-	e.handleIncomingWirePacket(cp, types.Endpoint{}, sourceCenterRelay, src)
+	e.handleIncomingWirePacket(inner, types.Endpoint{}, sourceCenterRelay, src)
 }
 
 func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey) {
@@ -167,7 +172,7 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 			return
 		}
 		localPub := e.cryptoMgr.LocalPublicKey()
-		frame, err := protocol.DecodeAndVerifyMeshForward(pkt, localPub, e.cryptoMgr.VerifyControl)
+		frame, err := protocol.DecodeMeshForwardWithVerifier(pkt, e.cryptoMgr.VerifyMeshHop)
 		if err != nil {
 			return
 		}
@@ -243,7 +248,11 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 		e.flushQueuedPackets(pr, peerKey, queued)
 
 	case protocol.PacketData:
-		peerKey, plainIP, err := e.cryptoMgr.OpenPacket(pkt)
+		peerKey, plainIP, err := e.cryptoMgr.OpenPacketInPlace(pkt)
+		if errors.Is(err, crypto.ErrNoActiveSession) {
+			e.recoverMissingPeerSession(peerKey, srcEp, srcMode, relaySrc)
+			return
+		}
 		if err != nil || (srcMode != sourceDirect && relaySrc != peerKey) {
 			return
 		}
@@ -268,7 +277,7 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 			pr.mu.Unlock()
 		}
 
-		if !e.pktFilter.AllowInbound(plainIP) {
+		if !e.pktFilter.AllowInboundParsed(parsedPkt) {
 			return
 		}
 
@@ -277,7 +286,9 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 		e.mu.RUnlock()
 
 		if isSelf {
-			pktutil.ClampTCPMSS(plainIP, e.tunDev.MTU())
+			if parsedPkt.Proto == pktutil.ProtoTCP && parsedPkt.TCPFlags&pktutil.TCPFlagSYN != 0 {
+				pktutil.ClampTCPMSS(plainIP, e.tunDev.MTU())
+			}
 			_ = e.tunDev.WritePacket(plainIP)
 			return
 		}
@@ -424,15 +435,11 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 			pr.mu.Lock()
 			pr.lastRTTMicros = rtt.Microseconds()
 			if srcMode == sourceCenterRelay {
-				sampleUs := rtt.Microseconds()
-				if sampleUs < 50 {
-					sampleUs = 50
+				sampleUs := max(rtt.Microseconds(), 50)
+				if previous := pr.lastCenterRelayRTTUs.Load(); previous > 0 {
+					sampleUs = (previous*3 + sampleUs) / 4
 				}
-				if pr.lastCenterRelayRTTUs <= 0 {
-					pr.lastCenterRelayRTTUs = sampleUs
-				} else {
-					pr.lastCenterRelayRTTUs = (pr.lastCenterRelayRTTUs*3 + sampleUs) / 4
-				}
+				pr.lastCenterRelayRTTUs.Store(sampleUs)
 			}
 			pr.mu.Unlock()
 		}

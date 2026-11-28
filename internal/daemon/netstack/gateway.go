@@ -196,7 +196,7 @@ func (g *Gateway) newStack() (*gatewayStack, tcpip.Error) {
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocolCUBIC, udp.NewProtocol},
 	})
 	s := &gatewayStack{
-		stack: st, link: channel.New(1024, uint32(g.opts.MTU), ""), flows: make(map[flowTuple]*proxyFlow),
+		stack: st, link: channel.New(4096, uint32(g.opts.MTU), ""), flows: make(map[flowTuple]*proxyFlow),
 	}
 	if err := st.CreateNIC(gatewayNIC, s.link); err != nil {
 		st.Destroy()
@@ -218,7 +218,7 @@ func (g *Gateway) newStack() (*gatewayStack, tcpip.Error) {
 	retries := tcpip.TCPSynRetriesOption(3)
 	_ = st.SetTransportProtocolOption(tcp.ProtocolNumber, &sack)
 	_ = st.SetTransportProtocolOption(tcp.ProtocolNumber, &retries)
-	forwardTCP := tcp.NewForwarder(st, 0, maxPendingTCP, func(req *tcp.ForwarderRequest) {
+	forwardTCP := tcp.NewForwarder(st, tcp.MaxBufferSize, maxPendingTCP, func(req *tcp.ForwarderRequest) {
 		g.forwardTCP(s, req)
 	})
 	st.SetTransportProtocolHandler(tcp.ProtocolNumber, forwardTCP.HandlePacket)

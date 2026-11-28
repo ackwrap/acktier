@@ -5,7 +5,9 @@ import (
 	"net"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ackwrap/acktier/pkg/types"
@@ -35,15 +37,40 @@ func sanitizeCandidateEndpoint(ep types.Endpoint, allowLoopback bool, overlay ty
 	if !ep.Proto.Valid() {
 		return types.Endpoint{}, false
 	}
+	var ip netip.Addr
+	var port uint16
+	if ap, err := netip.ParseAddrPort(ep.Addr); err == nil {
+		if ap.Port() == 0 || ap.Addr().Zone() != "" {
+			return types.Endpoint{}, false
+		}
+		ip = ap.Addr().Unmap()
+		port = ap.Port()
+		if overlay.Contains(ip) || (types.IsSpecialNonRoutableAddr(ip) && !(allowLoopback && ip.IsLoopback())) {
+			return types.Endpoint{}, false
+		}
+		addrStr := ep.Addr
+		// Reuse ep.Addr without allocating when already canonical IPv4 "a.b.c.d:port".
+		if !ap.Addr().Is4() {
+			addrStr = netip.AddrPortFrom(ip, port).String()
+		} else if colon := strings.LastIndexByte(ep.Addr, ':'); colon < 0 || colon+1 >= len(ep.Addr) || ep.Addr[colon+1] == '0' {
+			addrStr = netip.AddrPortFrom(ip, port).String()
+		}
+		return types.Endpoint{
+			Proto: ep.Proto,
+			Addr:  addrStr,
+			IsLAN: ep.IsLAN && ip.IsPrivate(),
+		}, true
+	}
+
 	host, portStr, err := net.SplitHostPort(ep.Addr)
 	if err != nil {
 		return types.Endpoint{}, false
 	}
-	port, err := strconv.Atoi(portStr)
-	if err != nil || port <= 0 || port > 65535 {
+	portNum, err := strconv.Atoi(portStr)
+	if err != nil || portNum <= 0 || portNum > 65535 {
 		return types.Endpoint{}, false
 	}
-	ip, err := netip.ParseAddr(host)
+	ip, err = netip.ParseAddr(host)
 	if err != nil || ip.Zone() != "" {
 		return types.Endpoint{}, false
 	}
@@ -53,7 +80,7 @@ func sanitizeCandidateEndpoint(ep types.Endpoint, allowLoopback bool, overlay ty
 	}
 	return types.Endpoint{
 		Proto: ep.Proto,
-		Addr:  net.JoinHostPort(ip.String(), strconv.Itoa(port)),
+		Addr:  netip.AddrPortFrom(ip, uint16(portNum)).String(),
 		IsLAN: ep.IsLAN && ip.IsPrivate(),
 	}, true
 }
@@ -74,22 +101,40 @@ type probeSlot struct {
 }
 
 // PathMetrics tracks live latency, jitter, 16-slot RTT-aware probe loss, and blackhole state for a (Peer, Endpoint).
+// Hot per-packet fields use atomics so RecordTx, RefreshVerifiedRx, and BestQuality run concurrently under s.mu.RLock().
 type PathMetrics struct {
 	Endpoint          types.Endpoint
-	SmoothedRTTMicros int64
-	JitterMicros      int64
-	LastRx            time.Time
-	LastProbeTx       time.Time
-	UnansweredTxSince time.Time
-	RxPackets         uint64
+	isLAN             atomic.Bool
+	smoothedRTTMicros atomic.Int64
+	jitterMicros      atomic.Int64
+	lastRxNano        atomic.Int64
+	lastProbeTxNano   atomic.Int64
+	unansweredTxNano  atomic.Int64
+	rxPackets         atomic.Uint64
 
 	probeSlots [16]probeSlot
 	probeIdx   uint8
 }
 
+func newPathMetrics(ep types.Endpoint) *PathMetrics {
+	pm := &PathMetrics{Endpoint: ep}
+	if ep.IsLAN {
+		pm.isLAN.Store(true)
+	}
+	return pm
+}
+
+func (pm *PathMetrics) endpointSnapshot() types.Endpoint {
+	ep := pm.Endpoint
+	if pm.isLAN.Load() {
+		ep.IsLAN = true
+	}
+	return ep
+}
+
 func (pm *PathMetrics) lossRateLocked(now time.Time) float64 {
 	grace := probeLossGrace
-	if rttGrace := time.Duration(pm.SmoothedRTTMicros*3) * time.Microsecond; rttGrace > grace {
+	if rttGrace := time.Duration(pm.smoothedRTTMicros.Load()*3) * time.Microsecond; rttGrace > grace {
 		grace = rttGrace
 	}
 	eligible := 0
@@ -114,21 +159,25 @@ func (pm *PathMetrics) lossRateLocked(now time.Time) float64 {
 
 // Quality computes quality-adjusted path cost (RTT + 2*Jitter + 300ms*LossRate + ProtoPenalty + LANBonus).
 func (pm *PathMetrics) Quality(now time.Time, blackholeTimeout time.Duration) (PathQuality, bool) {
-	if pm.LastRx.IsZero() || now.Sub(pm.LastRx) > PathActiveTTL {
+	nowNano := now.UnixNano()
+	lastRx := pm.lastRxNano.Load()
+	if lastRx == 0 || time.Duration(nowNano-lastRx) > PathActiveTTL {
 		return PathQuality{}, false
 	}
-	if blackholeTimeout > 0 && !pm.UnansweredTxSince.IsZero() && now.Sub(pm.UnansweredTxSince) >= blackholeTimeout {
+	unanswered := pm.unansweredTxNano.Load()
+	if blackholeTimeout > 0 && unanswered != 0 && time.Duration(nowNano-unanswered) >= blackholeTimeout {
 		return PathQuality{}, false
 	}
-	rttMs := float64(pm.SmoothedRTTMicros) / 1000.0
+	rttMs := float64(pm.smoothedRTTMicros.Load()) / 1000.0
 	if rttMs <= 0 {
 		rttMs = 15.0
 	}
-	jitterMs := float64(pm.JitterMicros) / 1000.0
+	jitterMs := float64(pm.jitterMicros.Load()) / 1000.0
 	loss := pm.lossRateLocked(now)
 
+	ep := pm.endpointSnapshot()
 	var protoAdjust float64
-	switch pm.Endpoint.Proto {
+	switch ep.Proto {
 	case types.ProtoUDP:
 		protoAdjust = 0.0
 	case types.ProtoHY2:
@@ -138,13 +187,13 @@ func (pm *PathMetrics) Quality(now time.Time, blackholeTimeout time.Duration) (P
 	case types.ProtoAnyTLS:
 		protoAdjust = 5.0
 	}
-	if pm.Endpoint.IsLAN {
+	if ep.IsLAN {
 		protoAdjust -= 4.0
 	}
 
 	effCost := rttMs + 2.0*jitterMs + 300.0*loss + protoAdjust
 	return PathQuality{
-		Endpoint:        pm.Endpoint,
+		Endpoint:        ep,
 		RTTMillis:       rttMs,
 		JitterMillis:    jitterMs,
 		LossRate:        loss,
@@ -156,7 +205,7 @@ func (pm *PathMetrics) Quality(now time.Time, blackholeTimeout time.Duration) (P
 type Selector struct {
 	mu               sync.RWMutex
 	peers            map[types.PublicKey]map[endpointKey]*PathMetrics
-	authHosts        map[types.PublicKey]map[string]bool
+	advertised       map[types.PublicKey]map[endpointKey]bool
 	fastProbeAfter   time.Duration
 	blackholeTimeout time.Duration
 	allowLoopback    bool
@@ -166,7 +215,7 @@ type Selector struct {
 func NewSelector() *Selector {
 	return &Selector{
 		peers:            make(map[types.PublicKey]map[endpointKey]*PathMetrics),
-		authHosts:        make(map[types.PublicKey]map[string]bool),
+		advertised:       make(map[types.PublicKey]map[endpointKey]bool),
 		fastProbeAfter:   DefaultFastProbeAfter,
 		blackholeTimeout: DefaultBlackholeTimeout,
 	}
@@ -183,7 +232,7 @@ func (s *Selector) SetOverlay(overlay types.Overlay) {
 	defer s.mu.Unlock()
 	s.overlay = overlay
 	s.peers = make(map[types.PublicKey]map[endpointKey]*PathMetrics)
-	s.authHosts = make(map[types.PublicKey]map[string]bool)
+	s.advertised = make(map[types.PublicKey]map[endpointKey]bool)
 }
 
 func (s *Selector) SanitizeEndpoint(ep types.Endpoint) (types.Endpoint, bool) {
@@ -196,7 +245,7 @@ func (s *Selector) SanitizeEndpoint(ep types.Endpoint) (types.Endpoint, bool) {
 func (s *Selector) Reset() {
 	s.mu.Lock()
 	s.peers = make(map[types.PublicKey]map[endpointKey]*PathMetrics)
-	s.authHosts = make(map[types.PublicKey]map[string]bool)
+	s.advertised = make(map[types.PublicKey]map[endpointKey]bool)
 	s.mu.Unlock()
 }
 
@@ -212,45 +261,55 @@ func (s *Selector) SetBlackholeThresholds(fastProbeAfter, blackholeTimeout time.
 }
 
 func trimCandidatesLocked(m map[endpointKey]*PathMetrics) {
+	nowNano := time.Now().UnixNano()
 	for len(m) >= MaxCandidatesPerPeer {
 		var victim endpointKey
 		foundUnverified := false
-		oldest := time.Now().Add(time.Hour)
+		oldest := nowNano + int64(time.Hour)
 		for k, pm := range m {
-			if pm.LastRx.IsZero() {
+			lastRx := pm.lastRxNano.Load()
+			if lastRx == 0 {
 				victim = k
 				foundUnverified = true
 				break
 			}
-			if pm.LastRx.Before(oldest) {
-				oldest = pm.LastRx
+			if lastRx < oldest {
+				oldest = lastRx
 				victim = k
 			}
 		}
-		if !foundUnverified && oldest.After(time.Now()) {
+		if !foundUnverified && oldest > nowNano {
 			break
 		}
 		delete(m, victim)
 	}
 }
 
-// SyncCandidates updates a peer's candidate list from an authoritative NetMap or authenticated CallMeMaybe announcement,
-// immediately evicting stale endpoints whose host IP the peer no longer owns.
-func (s *Selector) SyncCandidates(peer types.PublicKey, authoritative []types.Endpoint) {
+// SyncCandidates merges advertised endpoints and reports whether any are new.
+// Paths on a removed host or a completely replaced transport need fresh proof.
+func (s *Selector) SyncCandidates(peer types.PublicKey, authoritative []types.Endpoint) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	previous := s.advertised[peer]
 	cleanList := make([]types.Endpoint, 0, len(authoritative))
+	current := make(map[endpointKey]bool, len(authoritative))
 	activeHosts := make(map[string]bool, len(authoritative))
+	activeTransports := make(map[types.TransportProto]bool)
+	added := false
 	for _, rawEp := range authoritative {
 		ep, ok := sanitizeCandidateEndpoint(rawEp, s.allowLoopback, s.overlay)
 		if !ok {
 			continue
 		}
+		key := keyFor(ep)
+		added = added || !previous[key]
+		current[key] = true
 		cleanList = append(cleanList, ep)
 		if h, _, err := net.SplitHostPort(ep.Addr); err == nil && h != "" {
 			activeHosts[h] = true
 		}
+		activeTransports[ep.Proto] = true
 	}
 
 	m := s.peers[peer]
@@ -259,27 +318,38 @@ func (s *Selector) SyncCandidates(peer types.PublicKey, authoritative []types.En
 		s.peers[peer] = m
 	}
 
-	prevHosts := s.authHosts[peer]
-	if len(activeHosts) > 0 && len(prevHosts) > 0 {
+	if len(current) > 0 && (added || len(current) != len(previous)) {
+		s.advertised[peer] = current
+		prevHosts := make(map[string]bool, len(previous))
+		replaced := make(map[types.TransportProto]bool)
+		retained := make(map[types.TransportProto]bool)
+		for k := range previous {
+			host, _, _ := net.SplitHostPort(k.addr)
+			prevHosts[host] = true
+			if current[k] {
+				retained[k.proto] = true
+			} else if activeTransports[k.proto] {
+				replaced[k.proto] = true
+			}
+		}
 		for k := range m {
-			if h, _, err := net.SplitHostPort(k.addr); err == nil && prevHosts[h] && !activeHosts[h] {
+			host, _, _ := net.SplitHostPort(k.addr)
+			if (prevHosts[host] && !activeHosts[host]) || (replaced[k.proto] && !retained[k.proto]) {
 				delete(m, k)
 			}
 		}
-	}
-	if len(activeHosts) > 0 {
-		s.authHosts[peer] = activeHosts
 	}
 
 	for _, ep := range cleanList {
 		k := keyFor(ep)
 		if existing, ok := m[k]; !ok {
 			trimCandidatesLocked(m)
-			m[k] = &PathMetrics{Endpoint: ep}
+			m[k] = newPathMetrics(ep)
 		} else if ep.IsLAN {
-			existing.Endpoint.IsLAN = true
+			existing.isLAN.Store(true)
 		}
 	}
+	return added
 }
 
 // SetCandidates merges additional candidate endpoints within per-peer capacity limits without evicting existing ones.
@@ -299,9 +369,9 @@ func (s *Selector) SetCandidates(peer types.PublicKey, endpoints []types.Endpoin
 		k := keyFor(ep)
 		if existing, exists := m[k]; !exists {
 			trimCandidatesLocked(m)
-			m[k] = &PathMetrics{Endpoint: ep}
+			m[k] = newPathMetrics(ep)
 		} else if ep.IsLAN {
-			existing.Endpoint.IsLAN = true
+			existing.isLAN.Store(true)
 		}
 	}
 }
@@ -328,7 +398,7 @@ func (s *Selector) RecordProbeSent(peer types.PublicKey, rawEp types.Endpoint, p
 	pm := m[k]
 	if pm == nil {
 		trimCandidatesLocked(m)
-		pm = &PathMetrics{Endpoint: ep}
+		pm = newPathMetrics(ep)
 		m[k] = pm
 	}
 	pm.probeSlots[pm.probeIdx%16] = probeSlot{
@@ -345,25 +415,23 @@ func (s *Selector) RecordTx(peer types.PublicKey, ep types.Endpoint) (shouldFast
 	if ep.Addr == "" || ep.Proto == "" {
 		return false
 	}
-	now := time.Now()
-	k := keyFor(ep)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	m := s.peers[peer]
-	if m == nil {
-		return false
-	}
-	pm := m[k]
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	pm := s.peers[peer][keyFor(ep)]
 	if pm == nil {
 		return false
 	}
-	if pm.UnansweredTxSince.IsZero() {
-		pm.UnansweredTxSince = now
+	nowNano := time.Now().UnixNano()
+	unanswered := pm.unansweredTxNano.Load()
+	if unanswered == 0 {
+		pm.unansweredTxNano.CompareAndSwap(0, nowNano)
 		return false
 	}
-	if now.Sub(pm.UnansweredTxSince) >= s.fastProbeAfter && now.Sub(pm.LastProbeTx) >= fastProbeMinInterval {
-		pm.LastProbeTx = now
-		return true
+	if nowNano-unanswered >= int64(s.fastProbeAfter) {
+		lastProbe := pm.lastProbeTxNano.Load()
+		if nowNano-lastProbe >= int64(fastProbeMinInterval) && pm.lastProbeTxNano.CompareAndSwap(lastProbe, nowNano) {
+			return true
+		}
 	}
 	return false
 }
@@ -386,21 +454,26 @@ func (s *Selector) HasVerifiedEndpoint(peer types.PublicKey, ep types.Endpoint) 
 
 // RefreshVerifiedRx updates LastRx ONLY if ep is ALREADY verified for peer (preventing source-IP spoofing redirection).
 func (s *Selector) RefreshVerifiedRx(peer types.PublicKey, ep types.Endpoint) bool {
-	now := time.Now()
-	k := keyFor(ep)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	m := s.peers[peer]
-	if m == nil {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	pm := s.peers[peer][keyFor(ep)]
+	if pm == nil {
 		return false
 	}
-	pm := m[k]
-	if pm == nil || pm.LastRx.IsZero() || now.Sub(pm.LastRx) > PathActiveTTL {
+	nowNano := time.Now().UnixNano()
+	prevRx := pm.lastRxNano.Load()
+	if prevRx == 0 || time.Duration(nowNano-prevRx) > PathActiveTTL {
 		return false
 	}
-	pm.LastRx = now
-	pm.UnansweredTxSince = time.Time{}
-	pm.RxPackets++
+	// Keep the verification check and refresh under the same shared lock so
+	// RecordSendFailure cannot be overwritten by an in-progress refresh.
+	for nowNano > prevRx && !pm.lastRxNano.CompareAndSwap(prevRx, nowNano) {
+		prevRx = pm.lastRxNano.Load()
+	}
+	if unanswered := pm.unansweredTxNano.Load(); unanswered != 0 && unanswered <= nowNano {
+		pm.unansweredTxNano.CompareAndSwap(unanswered, 0)
+	}
+	pm.rxPackets.Add(1)
 	return true
 }
 
@@ -420,8 +493,8 @@ func (s *Selector) RecordSendFailure(peer types.PublicKey, ep types.Endpoint) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if pm := s.peers[peer][keyFor(ep)]; pm != nil {
-		pm.LastRx = time.Time{}
-		pm.UnansweredTxSince = time.Time{}
+		pm.lastRxNano.Store(0)
+		pm.unansweredTxNano.Store(0)
 	}
 }
 
@@ -500,7 +573,7 @@ func (s *Selector) recordVerifiedLocked(peer types.PublicKey, ep types.Endpoint,
 	pm, ok := m[k]
 	if !ok {
 		trimCandidatesLocked(m)
-		pm = &PathMetrics{Endpoint: ep}
+		pm = newPathMetrics(ep)
 		m[k] = pm
 	}
 	s.applyMetricsLocked(pm, ep, now, rttSample)
@@ -508,37 +581,38 @@ func (s *Selector) recordVerifiedLocked(peer types.PublicKey, ep types.Endpoint,
 
 func (s *Selector) applyMetricsLocked(pm *PathMetrics, ep types.Endpoint, now time.Time, rttSample time.Duration) {
 	if ep.IsLAN {
-		pm.Endpoint.IsLAN = true
+		pm.isLAN.Store(true)
 	}
-	pm.LastRx = now
-	pm.UnansweredTxSince = time.Time{}
-	pm.RxPackets++
+	pm.lastRxNano.Store(now.UnixNano())
+	pm.unansweredTxNano.Store(0)
+	pm.rxPackets.Add(1)
 
 	if rttSample > 0 {
 		sampleUs := rttSample.Microseconds()
 		if sampleUs < 50 {
 			sampleUs = 50
 		}
-		if pm.SmoothedRTTMicros == 0 {
-			pm.SmoothedRTTMicros = sampleUs
+		prevRTT := pm.smoothedRTTMicros.Load()
+		if prevRTT == 0 {
+			pm.smoothedRTTMicros.Store(sampleUs)
 		} else {
-			diff := sampleUs - pm.SmoothedRTTMicros
+			diff := sampleUs - prevRTT
 			if diff < 0 {
 				diff = -diff
 			}
-			pm.JitterMicros = (pm.JitterMicros*3 + diff) / 4
-			pm.SmoothedRTTMicros = (pm.SmoothedRTTMicros*3 + sampleUs) / 4
+			pm.jitterMicros.Store((pm.jitterMicros.Load()*3 + diff) / 4)
+			pm.smoothedRTTMicros.Store((prevRTT*3 + sampleUs) / 4)
 		}
 	}
 }
 
 func (s *Selector) OnLocalNetworkChange() {
-	now := time.Now()
 	s.mu.Lock()
+	backdated := time.Now().Add(-s.fastProbeAfter).UnixNano()
 	for _, m := range s.peers {
 		for _, pm := range m {
-			if !pm.LastRx.IsZero() && pm.UnansweredTxSince.IsZero() {
-				pm.UnansweredTxSince = now.Add(-s.fastProbeAfter)
+			if pm.lastRxNano.Load() != 0 && pm.unansweredTxNano.Load() == 0 {
+				pm.unansweredTxNano.Store(backdated)
 			}
 		}
 	}
@@ -582,7 +656,7 @@ func (s *Selector) AllCandidates(peer types.PublicKey) []types.Endpoint {
 	m := s.peers[peer]
 	out := make([]types.Endpoint, 0, len(m))
 	for _, pm := range m {
-		out = append(out, pm.Endpoint)
+		out = append(out, pm.endpointSnapshot())
 	}
 	return out
 }

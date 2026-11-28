@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"net"
@@ -15,16 +16,19 @@ const (
 	tcpFirstFrameTimeout = 5 * time.Second
 	tcpIdleReadTimeout   = 90 * time.Second
 	maxTCPPeerConns      = 512
+	peerStreamBufferSize = 64 << 10
 )
 
 // StreamDialFunc dials a stream connection (TCP or in-memory test pipe).
 type StreamDialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 
 type tcpPeerConn struct {
-	addr    string
-	conn    net.Conn
-	inbound bool
-	writeMu sync.Mutex
+	addr              string
+	conn              net.Conn
+	inbound           bool
+	writeMu           sync.Mutex
+	writer            *bufio.Writer
+	nextWriteDeadline time.Time
 }
 
 type peerStreamDial struct {
@@ -34,18 +38,28 @@ type peerStreamDial struct {
 	err    error
 }
 
-func (tc *tcpPeerConn) send(ctx context.Context, pkt []byte) error {
+func (tc *tcpPeerConn) sendBatch(ctx context.Context, pkts [][]byte) (int, error) {
 	tc.writeMu.Lock()
 	defer tc.writeMu.Unlock()
 	if err := ctx.Err(); err != nil {
-		return err
+		return 0, err
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	if limit, ok := ctx.Deadline(); ok && limit.Before(deadline) {
-		deadline = limit
+	now := time.Now()
+	if limit, ok := ctx.Deadline(); ok && limit.Before(now.Add(5*time.Second)) {
+		_ = tc.conn.SetWriteDeadline(limit)
+		tc.nextWriteDeadline = time.Time{}
+	} else if now.After(tc.nextWriteDeadline) {
+		_ = tc.conn.SetWriteDeadline(now.Add(5 * time.Second))
+		tc.nextWriteDeadline = now.Add(time.Second)
 	}
-	_ = tc.conn.SetWriteDeadline(deadline)
-	return protocol.WriteFrame(tc.conn, pkt)
+	if tc.writer == nil {
+		tc.writer = bufio.NewWriterSize(tc.conn, peerStreamBufferSize)
+	}
+	n, err := protocol.WriteFrames(tc.writer, pkts)
+	if err != nil && err != protocol.ErrFrameTooLarge {
+		_ = tc.conn.Close()
+	}
+	return n, err
 }
 
 // TCPDriver multiplexes length-prefixed wire frames over pooled full-duplex TCP connections.
@@ -92,39 +106,44 @@ func (d *TCPDriver) LocalAddr() string {
 }
 
 func (d *TCPDriver) Send(ctx context.Context, addr string, pkt []byte) error {
+	_, err := d.SendBatch(ctx, addr, [][]byte{pkt})
+	return err
+}
+
+func (d *TCPDriver) SendBatch(ctx context.Context, addr string, pkts [][]byte) (int, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return 0, err
+	}
+	if len(pkts) == 0 {
+		return 0, nil
 	}
 	d.mu.RLock()
 	existing := d.conns[addr]
 	d.mu.RUnlock()
 
+	sent := 0
 	if existing != nil {
-		err := existing.send(ctx, pkt)
-		if err == nil {
-			return nil
-		}
-		if err == context.Canceled || err == context.DeadlineExceeded {
-			return err
+		n, err := existing.sendBatch(ctx, pkts)
+		sent = n
+		if err == nil || err == context.Canceled || err == context.DeadlineExceeded || err == protocol.ErrFrameTooLarge {
+			return sent, err
 		}
 		d.removeConn(addr, existing)
 		if existing.inbound {
 			// An accepted stream's source port is usually not a listener.
-			return err
+			return sent, err
 		}
 	}
 
 	tc, err := d.dialPeer(ctx, addr)
 	if err != nil {
-		return err
+		return sent, err
 	}
-	if err := tc.send(ctx, pkt); err != nil {
-		if err != context.Canceled && err != context.DeadlineExceeded {
-			d.removeConn(addr, tc)
-		}
-		return err
+	n, err := tc.sendBatch(ctx, pkts[sent:])
+	if err != nil && err != context.Canceled && err != context.DeadlineExceeded && err != protocol.ErrFrameTooLarge {
+		d.removeConn(addr, tc)
 	}
-	return nil
+	return sent + n, err
 }
 
 func (d *TCPDriver) dialPeer(ctx context.Context, addr string) (*tcpPeerConn, error) {
@@ -209,7 +228,12 @@ func (d *TCPDriver) acceptLoop() {
 }
 
 func (d *TCPDriver) acceptConn(addr string, conn net.Conn) bool {
-	tc := &tcpPeerConn{addr: addr, conn: conn, inbound: true}
+	return d.acceptConnWith(addr, func() net.Conn { return conn })
+}
+
+// acceptConnWith only creates the connection after checking admission. open
+// must not block: it runs while the pool is locked.
+func (d *TCPDriver) acceptConnWith(addr string, open func() net.Conn) bool {
 	d.mu.Lock()
 	select {
 	case <-d.closed:
@@ -221,6 +245,7 @@ func (d *TCPDriver) acceptConn(addr string, conn net.Conn) bool {
 		d.mu.Unlock()
 		return false
 	}
+	tc := &tcpPeerConn{addr: addr, conn: open(), inbound: true}
 	d.conns[addr] = tc
 	d.mu.Unlock()
 	go d.readConnLoop(tc)
@@ -230,15 +255,20 @@ func (d *TCPDriver) acceptConn(addr string, conn net.Conn) bool {
 func (d *TCPDriver) readConnLoop(tc *tcpPeerConn) {
 	defer d.removeConn(tc.addr, tc)
 
+	reader := bufio.NewReaderSize(tc.conn, peerStreamBufferSize)
 	first := true
+	var nextReadDeadline time.Time
 	for {
 		if tc.inbound && first {
 			// Strict initial-frame deadline blocks slowloris / empty-connection exhaustion attacks!
 			_ = tc.conn.SetReadDeadline(time.Now().Add(tcpFirstFrameTimeout))
 		} else {
-			_ = tc.conn.SetReadDeadline(time.Now().Add(tcpIdleReadTimeout))
+			if now := time.Now(); now.After(nextReadDeadline) {
+				_ = tc.conn.SetReadDeadline(now.Add(tcpIdleReadTimeout))
+				nextReadDeadline = now.Add(15 * time.Second)
+			}
 		}
-		frame, err := protocol.ReadFrame(tc.conn)
+		frame, err := protocol.ReadFrame(reader)
 		if err != nil {
 			return
 		}

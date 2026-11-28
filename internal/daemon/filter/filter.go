@@ -106,7 +106,17 @@ func (f *Engine) AllowOutbound(raw []byte) bool {
 // AllowInbound checks whether an inbound decrypted L3 packet is well-formed, uses a supported L4 protocol,
 // and matches an established conntrack flow or an explicit accept ACL rule.
 func (f *Engine) AllowInbound(raw []byte) bool {
-	if f.allowPacket(raw, true) {
+	pkt, err := pktutil.Parse(raw)
+	if err != nil {
+		f.droppedIn.Add(1)
+		return false
+	}
+	return f.AllowInboundParsed(pkt)
+}
+
+// AllowInboundParsed evaluates inbound ACLs and conntrack on an already-parsed L3 packet.
+func (f *Engine) AllowInboundParsed(pkt pktutil.ParsedPacket) bool {
+	if f.allowParsedPacket(pkt, true) {
 		return true
 	}
 	f.droppedIn.Add(1)
@@ -119,8 +129,40 @@ func (f *Engine) allowPacket(raw []byte, inbound bool) bool {
 	if err != nil {
 		return false
 	}
+	return f.allowParsedPacket(pkt, inbound)
+}
 
-	// Authorization and conntrack are one transaction: packets evaluated
+func (f *Engine) allowParsedPacket(pkt pktutil.ParsedPacket, inbound bool) bool {
+	now := time.Now()
+
+	// Shared read-lock fast path for active flows and empty rule sets; SetRules holds f.mu.Lock().
+	f.mu.RLock()
+	if len(f.rules) == 0 {
+		f.mu.RUnlock()
+		return true
+	}
+	if matched, needsWrite := f.matchConntrackFastRLocked(pkt, inbound, now); matched && !needsWrite {
+		f.mu.RUnlock()
+		return true
+	} else if !matched && !needsWrite {
+		if !evalRules(f.rules, pkt) {
+			f.mu.RUnlock()
+			return false
+		}
+		revKey, hasRev := buildReverseKey(pkt)
+		if !hasRev {
+			f.mu.RUnlock()
+			return true
+		}
+		revKey.inbound = !inbound
+		if revMatched, revNeedsWrite := f.flows.MatchFast(revKey, now, true); revMatched && !revNeedsWrite {
+			f.mu.RUnlock()
+			return true
+		}
+	}
+	f.mu.RUnlock()
+
+	// Authorization and conntrack mutation are one write-locked transaction: packets evaluated
 	// before SetRules cannot repopulate entries after it has purged them.
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -136,6 +178,18 @@ func (f *Engine) allowPacket(raw []byte, inbound bool) bool {
 		return true
 	}
 	return false
+}
+
+func (f *Engine) matchConntrackFastRLocked(pkt pktutil.ParsedPacket, inbound bool, now time.Time) (matched, needsWrite bool) {
+	if _, isQuote := pkt.ICMPErrorQuote(); isQuote {
+		return false, true
+	}
+	key, ok := buildLookupKey(pkt)
+	if !ok {
+		return false, false
+	}
+	key.inbound = inbound
+	return f.flows.MatchFast(key, now, true)
 }
 
 func (f *Engine) matchConntrackLocked(pkt pktutil.ParsedPacket, inbound bool) bool {

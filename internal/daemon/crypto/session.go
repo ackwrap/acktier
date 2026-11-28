@@ -5,7 +5,6 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hkdf"
-	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -32,10 +31,16 @@ var (
 	ErrReplayPacket    = errors.New("crypto: replayed or out-of-window packet")
 )
 
+const (
+	replayWindowBlocks = 64 // power of two; 63 full blocks = 4,032 packets (~5 MiB at 1280 MTU)
+	replayBlockMask    = replayWindowBlocks - 1
+	replayWindowSize   = (replayWindowBlocks - 1) * 64
+)
+
 type replayWindow struct {
 	mu      sync.Mutex
 	highest uint64
-	bitmap  uint64
+	words   [replayWindowBlocks]uint64
 }
 
 func (rw *replayWindow) checkAndAccept(counter uint64) bool {
@@ -45,25 +50,34 @@ func (rw *replayWindow) checkAndAccept(counter uint64) bool {
 	if counter == 0 {
 		return false // counter starts at 1
 	}
+	mask := uint64(1) << (counter & 63)
 	if counter > rw.highest {
-		shift := counter - rw.highest
-		if shift >= 64 {
-			rw.bitmap = 1
-		} else {
-			rw.bitmap = (rw.bitmap << shift) | 1
+		curBlock := counter >> 6
+		if rw.highest == 0 {
+			rw.words[curBlock&replayBlockMask] = mask
+			rw.highest = counter
+			return true
 		}
+		prevBlock := rw.highest >> 6
+		if diffBlocks := curBlock - prevBlock; diffBlocks >= replayWindowBlocks {
+			clear(rw.words[:])
+		} else {
+			for b := prevBlock + 1; b <= curBlock; b++ {
+				rw.words[b&replayBlockMask] = 0
+			}
+		}
+		rw.words[curBlock&replayBlockMask] |= mask
 		rw.highest = counter
 		return true
 	}
-	diff := rw.highest - counter
-	if diff >= 64 {
+	if rw.highest-counter >= replayWindowSize {
 		return false
 	}
-	mask := uint64(1) << diff
-	if rw.bitmap&mask != 0 {
+	idx := (counter >> 6) & replayBlockMask
+	if rw.words[idx]&mask != 0 {
 		return false
 	}
-	rw.bitmap |= mask
+	rw.words[idx] |= mask
 	return true
 }
 
@@ -85,8 +99,7 @@ type peerEntry struct {
 	hsMu        sync.Mutex   // Serializes handshake init/ack state transitions to eliminate race windows
 	mu          sync.RWMutex // Guards active cipher, pending handshake pointer, and queued packets
 	peerPub     types.PublicKey
-	ctrlKey     [32]byte
-	hasCtrlKey  bool
+	controlMACs sync.Pool // keyed to this peer; a nil New means no control key
 	lastInitTs  int64
 	lastCoordTs int64
 	meshReplay  map[int64]*replayWindow
@@ -150,8 +163,7 @@ func (m *Manager) SetAuthorizedPeers(peerKeys []types.PublicKey) {
 		if _, exists := m.peers[k]; !exists {
 			pe := &peerEntry{peerPub: k}
 			if ck, err := derivePeerControlKey(m.localPriv, m.localPub, k); err == nil {
-				pe.ctrlKey = ck
-				pe.hasCtrlKey = true
+				pe.controlMACs.New = func() any { return newControlMAC(ck) }
 			}
 			m.peers[k] = pe
 			var pfx [8]byte
@@ -164,36 +176,6 @@ func (m *Manager) SetAuthorizedPeers(peerKeys []types.PublicKey) {
 // ResetSessions wipes all active E2EE sessions, pending handshakes, and peer authorizations (e.g. on `acktier down`).
 func (m *Manager) ResetSessions() {
 	m.SetAuthorizedPeers(nil)
-}
-
-// SignControl computes a 128-bit HMAC-SHA256 tag authenticating a control/probe packet to peerPub.
-func (m *Manager) SignControl(peerPub types.PublicKey, data []byte) ([protocol.ControlAuthTagSize]byte, error) {
-	var tag [protocol.ControlAuthTagSize]byte
-	m.mu.RLock()
-	pe := m.peers[peerPub]
-	m.mu.RUnlock()
-	if pe == nil || !pe.hasCtrlKey {
-		return tag, ErrUnknownPeer
-	}
-	mac := hmac.New(sha256.New, pe.ctrlKey[:])
-	_, _ = mac.Write(data)
-	sum := mac.Sum(nil)
-	copy(tag[:], sum[:protocol.ControlAuthTagSize])
-	return tag, nil
-}
-
-// VerifyControl validates a 128-bit HMAC-SHA256 tag from an authorized peer in constant time.
-func (m *Manager) VerifyControl(senderPub types.PublicKey, data []byte, tag [protocol.ControlAuthTagSize]byte) bool {
-	m.mu.RLock()
-	pe := m.peers[senderPub]
-	m.mu.RUnlock()
-	if pe == nil || !pe.hasCtrlKey {
-		return false
-	}
-	mac := hmac.New(sha256.New, pe.ctrlKey[:])
-	_, _ = mac.Write(data)
-	sum := mac.Sum(nil)
-	return hmac.Equal(sum[:protocol.ControlAuthTagSize], tag[:])
 }
 
 // AcceptPunchCoordTimestamp enforces freshness and anti-replay monotonicity on authenticated PunchCoord messages.
@@ -264,26 +246,25 @@ func (m *Manager) HasActiveSession(peerPub types.PublicKey) bool {
 	return ok
 }
 
-// QueuePendingPacket buffers an outbound plaintext IP packet while handshake completes (up to 32 packets).
-func (m *Manager) QueuePendingPacket(peerPub types.PublicKey, ipPkt []byte) {
-	m.mu.RLock()
-	pe := m.peers[peerPub]
-	m.mu.RUnlock()
-	if pe == nil {
-		return
-	}
-	pktCopy := make([]byte, len(ipPkt))
-	copy(pktCopy, ipPkt)
-	pe.mu.Lock()
+func (pe *peerEntry) queuePacketLocked(ipPkt []byte) {
 	if len(pe.pendingPkts) >= 32 {
 		pe.pendingPkts = pe.pendingPkts[1:]
 	}
-	pe.pendingPkts = append(pe.pendingPkts, pktCopy)
-	pe.mu.Unlock()
+	pe.pendingPkts = append(pe.pendingPkts, bytes.Clone(ipPkt))
 }
 
 // InitiateHandshake generates a forward-secret HandshakeInit packet for peerPub.
 func (m *Manager) InitiateHandshake(peerPub types.PublicKey) ([]byte, error) {
+	return m.initiateHandshake(peerPub, false)
+}
+
+// InitiateMissingHandshake leaves a session that was installed concurrently
+// alone. It returns nil when the authorized peer already has a cipher.
+func (m *Manager) InitiateMissingHandshake(peerPub types.PublicKey) ([]byte, error) {
+	return m.initiateHandshake(peerPub, true)
+}
+
+func (m *Manager) initiateHandshake(peerPub types.PublicKey, missingOnly bool) ([]byte, error) {
 	m.mu.RLock()
 	pe := m.peers[peerPub]
 	m.mu.RUnlock()
@@ -293,6 +274,15 @@ func (m *Manager) InitiateHandshake(peerPub types.PublicKey) ([]byte, error) {
 
 	pe.hsMu.Lock()
 	defer pe.hsMu.Unlock()
+
+	if missingOnly {
+		pe.mu.RLock()
+		hasSession := pe.active != nil
+		pe.mu.RUnlock()
+		if hasSession {
+			return nil, nil
+		}
+	}
 
 	ephPriv, err := types.GeneratePrivateKey()
 	if err != nil {
@@ -536,6 +526,22 @@ func (m *Manager) HandleHandshakeAck(pkt []byte) (peerPub types.PublicKey, queue
 
 // SealPacket encrypts an outbound IP packet into a wire PacketData frame.
 func (m *Manager) SealPacket(peerPub types.PublicKey, plainIPPkt []byte) ([]byte, error) {
+	return m.sealPacket(nil, peerPub, plainIPPkt, false)
+}
+
+// SealOrQueuePacket buffers the plaintext on ErrNoActiveSession under the
+// same lock used to install a cipher and drain the queue.
+func (m *Manager) SealOrQueuePacket(peerPub types.PublicKey, plainIPPkt []byte) ([]byte, error) {
+	return m.SealOrQueuePacketInto(nil, peerPub, plainIPPkt)
+}
+
+// SealOrQueuePacketInto uses dst as scratch for a complete wire frame when it
+// has enough capacity. dst must not overlap the plaintext.
+func (m *Manager) SealOrQueuePacketInto(dst []byte, peerPub types.PublicKey, plainIPPkt []byte) ([]byte, error) {
+	return m.sealPacket(dst, peerPub, plainIPPkt, true)
+}
+
+func (m *Manager) sealPacket(dst []byte, peerPub types.PublicKey, plainIPPkt []byte, queue bool) ([]byte, error) {
 	m.mu.RLock()
 	pe := m.peers[peerPub]
 	m.mu.RUnlock()
@@ -546,6 +552,14 @@ func (m *Manager) SealPacket(peerPub types.PublicKey, plainIPPkt []byte) ([]byte
 	pe.mu.RLock()
 	ac := pe.active
 	pe.mu.RUnlock()
+	if ac == nil && queue {
+		pe.mu.Lock()
+		ac = pe.active
+		if ac == nil {
+			pe.queuePacketLocked(plainIPPkt)
+		}
+		pe.mu.Unlock()
+	}
 	if ac == nil {
 		return nil, ErrNoActiveSession
 	}
@@ -558,15 +572,36 @@ func (m *Manager) SealPacket(peerPub types.PublicKey, plainIPPkt []byte) ([]byte
 	copy(aad[0:8], m.localPub[:8])
 	binary.BigEndian.PutUint64(aad[8:16], counter)
 
-	ct := ac.txAEAD.Seal(nil, nonce[:], plainIPPkt, aad[:])
-	return protocol.EncodeDataPacket(m.localPub, counter, ct), nil
+	if size := protocol.DataHeaderSize + len(plainIPPkt) + ac.txAEAD.Overhead(); cap(dst) < size {
+		dst = make([]byte, size)
+	}
+	out := dst[:protocol.DataHeaderSize]
+	protocol.WriteHeader(out, protocol.PacketData, 0)
+	copy(out[4:12], m.localPub[:8])
+	binary.BigEndian.PutUint64(out[12:20], counter)
+	return ac.txAEAD.Seal(out, nonce[:], plainIPPkt, aad[:]), nil
 }
 
-// OpenPacket authenticates, checks anti-replay window, and decrypts an incoming wire PacketData frame.
+// OpenPacket authenticates, checks the anti-replay window, and decrypts an
+// incoming PacketData frame. With ErrNoActiveSession the returned key is an
+// authorized match for the header prefix, but unauthenticated by this frame.
 func (m *Manager) OpenPacket(wirePkt []byte) (senderPub types.PublicKey, plainIPPkt []byte, err error) {
+	return m.openPacket(wirePkt, false)
+}
+
+// OpenPacketInPlace consumes an owned wire frame and reuses its ciphertext
+// buffer for plaintext. The frame must not be used again, even on failure.
+func (m *Manager) OpenPacketInPlace(wirePkt []byte) (types.PublicKey, []byte, error) {
+	return m.openPacket(wirePkt, true)
+}
+
+func (m *Manager) openPacket(wirePkt []byte, inPlace bool) (senderPub types.PublicKey, plainIPPkt []byte, err error) {
 	prefix, counter, ct, err := protocol.DecodeDataPacket(wirePkt)
 	if err != nil {
 		return senderPub, nil, err
+	}
+	if counter == 0 || len(ct) < 16 { // AES-GCM authentication tag.
+		return senderPub, nil, protocol.ErrShortPacket
 	}
 
 	m.mu.RLock()
@@ -580,7 +615,7 @@ func (m *Manager) OpenPacket(wirePkt []byte) (senderPub types.PublicKey, plainIP
 	ac := pe.active
 	pe.mu.RUnlock()
 	if ac == nil {
-		return senderPub, nil, ErrNoActiveSession
+		return pe.peerPub, nil, ErrNoActiveSession
 	}
 
 	var nonce [12]byte
@@ -589,7 +624,11 @@ func (m *Manager) OpenPacket(wirePkt []byte) (senderPub types.PublicKey, plainIP
 	copy(aad[0:8], prefix[:])
 	binary.BigEndian.PutUint64(aad[8:16], counter)
 
-	plain, err := ac.rxAEAD.Open(nil, nonce[:], ct, aad[:])
+	var dst []byte
+	if inPlace {
+		dst = ct[:0]
+	}
+	plain, err := ac.rxAEAD.Open(dst, nonce[:], ct, aad[:])
 	if err != nil {
 		return senderPub, nil, fmt.Errorf("crypto: aead open failed: %w", err)
 	}

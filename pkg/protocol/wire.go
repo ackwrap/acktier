@@ -1,10 +1,12 @@
 package protocol
 
 import (
+	"bufio"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 
 	"github.com/ackwrap/acktier/pkg/types"
 )
@@ -425,6 +427,14 @@ type MeshForward struct {
 }
 
 func EncodeMeshForward(frame MeshForward, next types.PublicKey, sign func([]byte) ([ControlAuthTagSize]byte, error)) ([]byte, error) {
+	return EncodeMeshForwardWithSigner(frame, next, func(next types.PublicKey, body []byte) ([ControlAuthTagSize]byte, error) {
+		return sign(buildControlAuthInput(next, body))
+	})
+}
+
+// EncodeMeshForwardWithSigner gives sign the recipient and the full frame
+// before its tag separately. The signer must authenticate recipient || frame.
+func EncodeMeshForwardWithSigner(frame MeshForward, next types.PublicKey, sign func(types.PublicKey, []byte) ([ControlAuthTagSize]byte, error)) ([]byte, error) {
 	if len(frame.Inner) > MaxFrameSize-meshForwardHeaderSize-ControlAuthTagSize {
 		return nil, ErrFrameTooLarge
 	}
@@ -437,7 +447,7 @@ func EncodeMeshForward(frame MeshForward, next types.PublicKey, sign func([]byte
 	binary.BigEndian.PutUint64(out[100:108], uint64(frame.SentAt))
 	binary.BigEndian.PutUint64(out[108:116], frame.Sequence)
 	copy(out[meshForwardHeaderSize:bodyLen], frame.Inner)
-	tag, err := sign(buildControlAuthInput(next, out[:bodyLen]))
+	tag, err := sign(next, out[:bodyLen])
 	if err != nil {
 		return nil, err
 	}
@@ -446,6 +456,17 @@ func EncodeMeshForward(frame MeshForward, next types.PublicKey, sign func([]byte
 }
 
 func DecodeAndVerifyMeshForward(pkt []byte, local types.PublicKey, verify func(types.PublicKey, []byte, [ControlAuthTagSize]byte) bool) (MeshForward, error) {
+	if verify == nil {
+		return DecodeMeshForwardWithVerifier(pkt, nil)
+	}
+	return DecodeMeshForwardWithVerifier(pkt, func(previous types.PublicKey, body []byte, tag [ControlAuthTagSize]byte) bool {
+		return verify(previous, buildControlAuthInput(local, body), tag)
+	})
+}
+
+// DecodeMeshForwardWithVerifier gives verify the previous hop, the full frame
+// before its tag, and the tag. The verifier must authenticate local || frame.
+func DecodeMeshForwardWithVerifier(pkt []byte, verify func(types.PublicKey, []byte, [ControlAuthTagSize]byte) bool) (MeshForward, error) {
 	var frame MeshForward
 	pType, ttl, _, err := ParseHeader(pkt)
 	if err != nil {
@@ -465,7 +486,7 @@ func DecodeAndVerifyMeshForward(pkt []byte, local types.PublicKey, verify func(t
 	}
 	end := len(pkt) - ControlAuthTagSize
 	tag := [ControlAuthTagSize]byte(pkt[end:])
-	if verify == nil || !verify(frame.Previous, buildControlAuthInput(local, pkt[:end]), tag) {
+	if verify == nil || !verify(frame.Previous, pkt[:end], tag) {
 		return frame, ErrControlUnauth
 	}
 	frame.SentAt = int64(binary.BigEndian.Uint64(pkt[100:108]))
@@ -474,18 +495,89 @@ func DecodeAndVerifyMeshForward(pkt []byte, local types.PublicKey, verify func(t
 	return frame, nil
 }
 
-// WriteFrame writes a length-prefixed wire packet to a byte stream.
+const pooledFrameBufSize = 2 + 4096
+
+var frameWritePool = sync.Pool{
+	New: func() any {
+		b := make([]byte, pooledFrameBufSize)
+		return &b
+	},
+}
+
+// WriteFrame writes a length-prefixed wire packet to a byte stream in a single Write call.
 func WriteFrame(w io.Writer, payload []byte) error {
 	if len(payload) > MaxFrameSize {
 		return ErrFrameTooLarge
 	}
-	var hdr [2]byte
-	binary.BigEndian.PutUint16(hdr[:], uint16(len(payload)))
-	if _, err := w.Write(hdr[:]); err != nil {
+	total := 2 + len(payload)
+	if total <= pooledFrameBufSize {
+		bp := frameWritePool.Get().(*[]byte)
+		buf := (*bp)[:total]
+		binary.BigEndian.PutUint16(buf[:2], uint16(len(payload)))
+		copy(buf[2:], payload)
+		err := writeFull(w, buf)
+		frameWritePool.Put(bp)
 		return err
 	}
-	_, err := w.Write(payload)
-	return err
+	buf := make([]byte, total)
+	binary.BigEndian.PutUint16(buf[:2], uint16(len(payload)))
+	copy(buf[2:], payload)
+	return writeFull(w, buf)
+}
+
+// WriteFrames writes whole length-prefixed frames through a dedicated writer.
+// It flushes when full and at the end. On error, the returned prefix counts
+// only frames in successful flushes; the caller must discard the broken stream.
+func WriteFrames(w *bufio.Writer, frames [][]byte) (int, error) {
+	for _, frame := range frames {
+		if len(frame) > MaxFrameSize {
+			return 0, ErrFrameTooLarge
+		}
+	}
+
+	sent := 0
+	for i, frame := range frames {
+		size := 2 + len(frame)
+		if size > w.Available() {
+			if err := w.Flush(); err != nil {
+				return sent, err
+			}
+			sent = i
+		}
+		if size > w.Size() {
+			if err := WriteFrame(w, frame); err != nil {
+				return sent, err
+			}
+			if err := w.Flush(); err != nil {
+				return sent, err
+			}
+			sent = i + 1
+			continue
+		}
+		encoded := binary.BigEndian.AppendUint16(w.AvailableBuffer(), uint16(len(frame)))
+		encoded = append(encoded, frame...)
+		if _, err := w.Write(encoded); err != nil {
+			return sent, err
+		}
+	}
+	if err := w.Flush(); err != nil {
+		return sent, err
+	}
+	return len(frames), nil
+}
+
+func writeFull(w io.Writer, b []byte) error {
+	for len(b) > 0 {
+		n, err := w.Write(b)
+		if err != nil {
+			return err
+		}
+		if n <= 0 {
+			return io.ErrShortWrite
+		}
+		b = b[n:]
+	}
+	return nil
 }
 
 // ReadFrame reads a length-prefixed wire packet from a stream.

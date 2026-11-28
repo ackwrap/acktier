@@ -1,13 +1,36 @@
 package transport
 
 import (
+	"bytes"
 	"context"
 	"net"
+	"net/netip"
+	"sync"
 
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
-// PacketHandler is invoked whenever a wire packet arrives over any transport protocol.
+const udpSocketBufferBytes = 4 * 1024 * 1024 // 4 MiB absorbs high-BDP bursts without OS UDP drops
+
+// TunePacketConnBuffers enlarges kernel receive/send buffers on UDP-backed sockets when supported.
+func TunePacketConnBuffers(conn any) {
+	if rb, ok := conn.(interface{ SetReadBuffer(int) error }); ok {
+		for sz := udpSocketBufferBytes; sz >= 512*1024; sz >>= 1 {
+			if rb.SetReadBuffer(sz) == nil {
+				break
+			}
+		}
+	}
+	if wb, ok := conn.(interface{ SetWriteBuffer(int) error }); ok {
+		for sz := udpSocketBufferBytes; sz >= 512*1024; sz >>= 1 {
+			if wb.SetWriteBuffer(sz) == nil {
+				break
+			}
+		}
+	}
+}
+
+// PacketHandler receives ownership of each wire packet from the transport.
 type PacketHandler func(pkt []byte, src types.Endpoint)
 
 // Driver abstracts an AckTier peer transport.
@@ -21,15 +44,37 @@ type Driver interface {
 // UDPDriver transports wire frames as raw connectionless UDP datagrams.
 type UDPDriver struct {
 	conn   net.PacketConn
-	onRecv PacketHandler
+	onRecv func(pkt []byte, src types.Endpoint) // consumes a borrowed datagram
 	closed chan struct{}
+	batch  *nativeUDPBatch
+
+	addrMu    sync.RWMutex
+	addrCache map[string]*net.UDPAddr
 }
 
 func NewUDPDriver(conn net.PacketConn, onRecv PacketHandler) *UDPDriver {
+	if onRecv == nil {
+		return newUDPDriver(conn, nil)
+	}
+	return newUDPDriver(conn, func(pkt []byte, src types.Endpoint) {
+		onRecv(bytes.Clone(pkt), src)
+	})
+}
+
+// NewBorrowingUDPDriver uses the socket's receive buffers directly. The
+// callback may modify pkt but must not retain it after returning.
+func NewBorrowingUDPDriver(conn *net.UDPConn, onRecv func(pkt []byte, src types.Endpoint)) *UDPDriver {
+	return newUDPDriver(conn, onRecv)
+}
+
+func newUDPDriver(conn net.PacketConn, onRecv func(pkt []byte, src types.Endpoint)) *UDPDriver {
+	TunePacketConnBuffers(conn)
 	d := &UDPDriver{
-		conn:   conn,
-		onRecv: onRecv,
-		closed: make(chan struct{}),
+		conn:      conn,
+		onRecv:    onRecv,
+		closed:    make(chan struct{}),
+		batch:     newNativeUDPBatch(conn),
+		addrCache: make(map[string]*net.UDPAddr, 64),
 	}
 	go d.readLoop()
 	return d
@@ -44,8 +89,41 @@ func (d *UDPDriver) LocalAddr() string {
 	return d.conn.LocalAddr().String()
 }
 
+func (d *UDPDriver) resolveAddr(addr string) (*net.UDPAddr, error) {
+	d.addrMu.RLock()
+	uaddr := d.addrCache[addr]
+	d.addrMu.RUnlock()
+	if uaddr != nil {
+		return uaddr, nil
+	}
+	if ap, err := netip.ParseAddrPort(addr); err == nil {
+		uaddr = net.UDPAddrFromAddrPort(netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()))
+	} else {
+		var rErr error
+		uaddr, rErr = net.ResolveUDPAddr("udp", addr)
+		if rErr != nil {
+			return nil, rErr
+		}
+	}
+	d.addrMu.Lock()
+	if len(d.addrCache) >= 2048 {
+		clear(d.addrCache)
+	}
+	d.addrCache[addr] = uaddr
+	d.addrMu.Unlock()
+	return uaddr, nil
+}
+
 func (d *UDPDriver) Send(_ context.Context, addr string, pkt []byte) error {
-	uaddr, err := net.ResolveUDPAddr("udp", addr)
+	// Native sockets can send literal addresses without the address cache.
+	// Custom PacketConns still receive datagrams through their WriteTo method.
+	if conn, ok := d.conn.(*net.UDPConn); ok {
+		if ap, err := netip.ParseAddrPort(addr); err == nil {
+			_, err = conn.WriteToUDPAddrPort(pkt, netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()))
+			return err
+		}
+	}
+	uaddr, err := d.resolveAddr(addr)
 	if err != nil {
 		return err
 	}
@@ -53,8 +131,39 @@ func (d *UDPDriver) Send(_ context.Context, addr string, pkt []byte) error {
 	return err
 }
 
+func (d *UDPDriver) sendDatagrams(ctx context.Context, addr string, packets [][]byte) (int, error) {
+	for i, packet := range packets {
+		if err := ctx.Err(); err != nil {
+			return i, err
+		}
+		if err := d.Send(ctx, addr, packet); err != nil {
+			return i, err
+		}
+	}
+	return len(packets), nil
+}
+
 func (d *UDPDriver) readLoop() {
+	if d.readNativeBatch() {
+		return
+	}
 	buf := make([]byte, 65535)
+	if uconn, ok := d.conn.(*net.UDPConn); ok {
+		epStrCache := make(map[netip.AddrPort]string, 64)
+		for {
+			n, ap, err := uconn.ReadFromUDPAddrPort(buf)
+			if err != nil {
+				return
+			}
+			if d.onRecv == nil || n == 0 {
+				continue
+			}
+			d.onRecv(buf[:n:n], types.Endpoint{
+				Proto: types.ProtoUDP,
+				Addr:  udpEndpointString(epStrCache, ap),
+			})
+		}
+	}
 	for {
 		n, raddr, err := d.conn.ReadFrom(buf)
 		if err != nil {
@@ -63,13 +172,24 @@ func (d *UDPDriver) readLoop() {
 		if d.onRecv == nil || n == 0 {
 			continue
 		}
-		cp := make([]byte, n)
-		copy(cp, buf[:n])
-		d.onRecv(cp, types.Endpoint{
+		d.onRecv(buf[:n:n], types.Endpoint{
 			Proto: types.ProtoUDP,
 			Addr:  raddr.String(),
 		})
 	}
+}
+
+func udpEndpointString(cache map[netip.AddrPort]string, ap netip.AddrPort) string {
+	normalized := netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
+	if addr, ok := cache[normalized]; ok {
+		return addr
+	}
+	if len(cache) >= 2048 {
+		clear(cache)
+	}
+	addr := normalized.String()
+	cache[normalized] = addr
+	return addr
 }
 
 func (d *UDPDriver) Close() error {
