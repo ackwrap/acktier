@@ -131,6 +131,7 @@ func (e *Engine) clearAuthorizationLocked() {
 	e.selfApprovedRoutes = nil
 	e.netMap = types.NetMap{}
 	e.meshCircuits.reset()
+	e.relayQueues.reset()
 	e.mu.Unlock()
 
 	e.cryptoMgr.ResetSessions()

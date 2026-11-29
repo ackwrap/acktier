@@ -151,6 +151,7 @@ type Engine struct {
 	hbTriggerCh       chan struct{}
 	tunWriteCh        chan *tunWriteBatch
 	tunWriteDone      chan struct{}
+	relayQueues       meshRelayQueues
 	peerRelayedFrames atomic.Uint64
 	peerRelayedBytes  atomic.Uint64
 	meshSeq           atomic.Uint64
@@ -677,6 +678,7 @@ func (e *Engine) Close() error {
 		if e.tunWriteDone != nil {
 			<-e.tunWriteDone
 		}
+		e.relayQueues.close()
 		closeErr = errors.Join(closeErr, e.tunDev.Close())
 	})
 	return closeErr

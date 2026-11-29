@@ -70,27 +70,47 @@ func (cs *clientSession) close() {
 	})
 }
 
-// enqueue safely delivers frame without ever closing sendCh, eliminating send-on-closed-channel races.
-func (cs *clientSession) enqueue(frame queuedFrame) bool {
+type enqueueResult uint8
+
+const (
+	enqueueOK enqueueResult = iota
+	enqueueFull
+	enqueueClosed
+)
+
+// tryEnqueue attempts to queue frame without releasing it when the session is
+// already closed, allowing callers with a cached session to retry once against
+// a freshly replaced session without dropping the first frame on reconnect.
+func (cs *clientSession) tryEnqueue(frame queuedFrame) enqueueResult {
 	select {
 	case <-cs.done:
-		frame.release()
-		return false
+		return enqueueClosed
 	default:
 	}
 	size := frame.memBytes()
 	if cs.queuedBytes.Add(size) <= relaySendQueueBytes {
 		select {
 		case <-cs.done:
+			cs.queuedBytes.Add(-size)
+			return enqueueClosed
 		case cs.sendCh <- frame:
-			return true
+			return enqueueOK
 		default:
 		}
 	}
 	// Neither a slow receiver nor a burst of large frames may grow the queue past its budget.
 	cs.queuedBytes.Add(-size)
 	frame.release()
-	return false
+	return enqueueFull
+}
+
+// enqueue safely delivers frame without ever closing sendCh, eliminating send-on-closed-channel races.
+func (cs *clientSession) enqueue(frame queuedFrame) bool {
+	res := cs.tryEnqueue(frame)
+	if res == enqueueClosed {
+		frame.release()
+	}
+	return res == enqueueOK
 }
 
 // Server provides encrypted frame relaying (DERP-like fallback) and UDP STUN endpoint reflection.
@@ -98,6 +118,8 @@ type Server struct {
 	auth            AuthFunc
 	mu              sync.RWMutex
 	sessions        map[types.PublicKey]*clientSession
+	sessionGen      atomic.Uint64
+	tcpBufBudget    relayTCPBufBudget
 	forwardedFrames atomic.Uint64
 	forwardedBytes  atomic.Uint64
 }
@@ -122,6 +144,7 @@ func (s *Server) Disconnect(nodeKey types.PublicKey) {
 	sess, ok := s.sessions[nodeKey]
 	if ok {
 		delete(s.sessions, nodeKey)
+		s.sessionGen.Add(1)
 	}
 	s.mu.Unlock()
 	if ok && sess != nil {
@@ -164,6 +187,7 @@ func (s *Server) ServeConn(conn net.Conn) {
 	}
 	old := s.sessions[nodeKey]
 	s.sessions[nodeKey] = sess
+	s.sessionGen.Add(1)
 	s.mu.Unlock()
 	if old != nil {
 		old.close()
@@ -173,6 +197,7 @@ func (s *Server) ServeConn(conn net.Conn) {
 		s.mu.Lock()
 		if cur, ok := s.sessions[nodeKey]; ok && cur == sess {
 			delete(s.sessions, nodeKey)
+			s.sessionGen.Add(1)
 		}
 		s.mu.Unlock()
 		sess.close()
@@ -183,7 +208,12 @@ func (s *Server) ServeConn(conn net.Conn) {
 	}
 	_ = conn.SetWriteDeadline(time.Time{})
 
-	// Upgrade to the 256 KiB stream buffer only after token authentication succeeds.
+	// Upgrade to the 256 KiB stream buffer and attach high-BDP TCP buffer tuning
+	// only after token authentication succeeds.
+	var tcpBuf relayTCPBuffer
+	tcpBuf.init(conn, &s.tcpBufBudget)
+	defer tcpBuf.release()
+
 	var br *bufio.Reader
 	if preAuthBR.Buffered() > 0 {
 		rem := make([]byte, preAuthBR.Buffered())
@@ -203,11 +233,13 @@ func (s *Server) ServeConn(conn net.Conn) {
 			case <-sess.done:
 				return
 			case qf := <-sess.sendCh:
-				if now := time.Now(); now.After(nextWriteDeadline) {
+				now := time.Now()
+				if now.After(nextWriteDeadline) {
 					_ = conn.SetWriteDeadline(now.Add(10 * time.Second))
 					nextWriteDeadline = now.Add(2 * time.Second)
 				}
 				n := 1 + min(len(sess.sendCh), 127)
+				flushedBytes := 0
 				for i := range n {
 					if i != 0 {
 						qf = <-sess.sendCh
@@ -218,6 +250,7 @@ func (s *Server) ServeConn(conn net.Conn) {
 						sess.close()
 						return
 					}
+					flushedBytes += 2 + len(qf.data)
 					binary.BigEndian.PutUint16(hdr[:], uint16(len(qf.data)))
 					_, err1 := bw.Write(hdr[:])
 					_, err2 := bw.Write(qf.data)
@@ -231,16 +264,45 @@ func (s *Server) ServeConn(conn net.Conn) {
 					sess.close()
 					return
 				}
+				tcpBuf.sampleTx(now, flushedBytes)
 			}
 		}
 	}()
 
-	// Reader loop with rolling idle deadline and pooled frame buffers.
+	// Reader loop with rolling idle deadline, pooled frame buffers, and per-burst
+	// destination session caching (eliminating per-frame RLock and time.Now overhead).
 	var nextReadDeadline time.Time
+	var lastDst types.PublicKey
+	var lastTarget *clientSession
+	var lastGen uint64
+	rxSampleBytes := 0
+	burstFrames := 0
 	for {
-		if now := time.Now(); now.After(nextReadDeadline) {
-			_ = conn.SetReadDeadline(now.Add(relayIdleReadTimeout))
-			nextReadDeadline = now.Add(15 * time.Second)
+		if br.Buffered() == 0 {
+			// Clear burst cache before blocking on the next socket read so session
+			// replacements or disconnects are observed immediately.
+			lastTarget = nil
+			now := time.Now()
+			if rxSampleBytes > 0 {
+				tcpBuf.sampleRx(now, rxSampleBytes)
+				rxSampleBytes = 0
+			}
+			if now.After(nextReadDeadline) {
+				_ = conn.SetReadDeadline(now.Add(relayIdleReadTimeout))
+				nextReadDeadline = now.Add(15 * time.Second)
+			}
+			burstFrames = 0
+		} else if burstFrames >= 64 {
+			now := time.Now()
+			if rxSampleBytes > 0 {
+				tcpBuf.sampleRx(now, rxSampleBytes)
+				rxSampleBytes = 0
+			}
+			if now.After(nextReadDeadline) {
+				_ = conn.SetReadDeadline(now.Add(relayIdleReadTimeout))
+				nextReadDeadline = now.Add(15 * time.Second)
+			}
+			burstFrames = 0
 		}
 		pb := relayFrameBufPool.Get().(*[relayFramePoolSize]byte)
 		frame, err := protocol.ReadFrameInto(br, pb[:])
@@ -255,8 +317,10 @@ func (s *Server) ServeConn(conn net.Conn) {
 			}
 			return
 		}
+		rxSampleBytes += 2 + len(frame)
+		burstFrames++
 		var qf queuedFrame
-		if len(frame) <= len(pb) && &frame[0] == &pb[0] {
+		if len(frame) > 0 && len(frame) <= len(pb) && &frame[0] == &pb[0] {
 			qf = queuedFrame{data: frame, poolBuf: pb}
 		} else {
 			relayFrameBufPool.Put(pb)
@@ -281,9 +345,23 @@ func (s *Server) ServeConn(conn net.Conn) {
 				qf.release()
 				continue
 			}
-			s.mu.RLock()
-			target := s.sessions[dst]
-			s.mu.RUnlock()
+			gen := s.sessionGen.Load()
+			var target *clientSession
+			if lastTarget != nil && dst == lastDst && gen == lastGen {
+				target = lastTarget
+			} else {
+				s.mu.RLock()
+				target = s.sessions[dst]
+				gen = s.sessionGen.Load()
+				s.mu.RUnlock()
+				if target != nil {
+					lastDst = dst
+					lastTarget = target
+					lastGen = gen
+				} else {
+					lastTarget = nil
+				}
+			}
 			if target == nil {
 				qf.release()
 				continue
@@ -291,7 +369,27 @@ func (s *Server) ServeConn(conn net.Conn) {
 			// Owned frame slice; forwarding reuses it in place after decrementing TTL.
 			protocol.WriteHeader(qf.data, protocol.PacketRelayForward, ttl-1)
 			frameLen := uint64(len(qf.data))
-			if target.enqueue(qf) {
+			res := target.tryEnqueue(qf)
+			if res == enqueueClosed {
+				// Target session closed/replaced right before enqueue: refresh once
+				// so the first frame after reconnect is delivered instead of dropped.
+				s.mu.RLock()
+				fresh := s.sessions[dst]
+				gen = s.sessionGen.Load()
+				s.mu.RUnlock()
+				if fresh != nil && fresh != target {
+					lastDst = dst
+					lastTarget = fresh
+					lastGen = gen
+					res = fresh.tryEnqueue(qf)
+				} else {
+					lastTarget = nil
+				}
+				if res == enqueueClosed {
+					qf.release()
+				}
+			}
+			if res == enqueueOK {
 				s.forwardedFrames.Add(1)
 				s.forwardedBytes.Add(frameLen)
 			}

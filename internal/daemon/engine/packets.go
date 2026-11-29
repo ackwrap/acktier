@@ -167,8 +167,11 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 
 	switch pType {
 	case protocol.PacketMeshCircuitData, protocol.PacketMeshBound, protocol.PacketMeshFast, protocol.PacketMeshForward:
-		if item, ok := e.processInboundMeshFrame(pkt, pType, srcEp, srcMode, connID, nil); ok {
-			e.flushRelayForwardBatch([]queuedRelayFrame{item})
+		item, relayOK, localSrc, localInner, localOK := e.processInboundMeshFrameCached(pkt, pType, srcEp, srcMode, connID, lease, nil)
+		if localOK {
+			e.handleIncomingWirePacket(localInner, types.Endpoint{}, sourcePeerRelay, localSrc, 0)
+		} else if relayOK {
+			e.relayQueues.enqueueFrames(e, item.nextPeer, []queuedRelayFrame{item})
 		}
 
 	case protocol.PacketMeshCircuitSetup:

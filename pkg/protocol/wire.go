@@ -542,7 +542,9 @@ func EncodeMeshBoundInto(dst []byte, frame MeshForward) ([]byte, error) {
 	WriteHeader(out, PacketMeshBound, frame.TTL)
 	copy(out[4:36], frame.Source[:])
 	copy(out[36:68], frame.Target[:])
-	copy(out[MeshBoundHeaderSize:], frame.Inner)
+	if len(frame.Inner) != 0 && &out[MeshBoundHeaderSize] != &frame.Inner[0] {
+		copy(out[MeshBoundHeaderSize:], frame.Inner)
+	}
 	return out, nil
 }
 
@@ -589,7 +591,9 @@ func EncodeMeshFastInto(dst []byte, frame MeshForward, next types.PublicKey, sig
 	copy(out[68:100], frame.Target[:])
 	binary.BigEndian.PutUint64(out[100:108], uint64(frame.SentAt))
 	binary.BigEndian.PutUint64(out[108:116], frame.Sequence)
-	copy(out[meshForwardHeaderSize:bodyLen], frame.Inner)
+	if len(frame.Inner) != 0 && &out[meshForwardHeaderSize] != &frame.Inner[0] {
+		copy(out[meshForwardHeaderSize:bodyLen], frame.Inner)
+	}
 	tag, err := sign(next, frame.SentAt, frame.Sequence, out[:bodyLen])
 	if err != nil {
 		return nil, err

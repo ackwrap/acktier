@@ -208,6 +208,11 @@ func (o meshCircuitOut) needsRequest(now time.Time) bool {
 }
 
 func (c *meshCircuits) outgoing(key meshCircuitKey, now time.Time) (protocol.MeshCircuitID, [16]byte) {
+	id, _, nonce := c.outgoingWithExpiry(key, now)
+	return id, nonce
+}
+
+func (c *meshCircuits) outgoingWithExpiry(key meshCircuitKey, now time.Time) (protocol.MeshCircuitID, time.Time, [16]byte) {
 	c.mu.RLock()
 	out := c.out[key]
 	c.mu.RUnlock()
@@ -227,9 +232,21 @@ func (c *meshCircuits) outgoing(key meshCircuitKey, now time.Time) (protocol.Mes
 		c.mu.Unlock()
 	}
 	if now.Before(out.expires) {
-		return out.id, nonce
+		return out.id, out.expires, nonce
 	}
-	return protocol.MeshCircuitID{}, nonce
+	return protocol.MeshCircuitID{}, time.Time{}, nonce
+}
+
+// validOutgoing returns the currently valid outbound circuit ID and expiry
+// without initiating a new setup/renewal handshake.
+func (c *meshCircuits) validOutgoing(key meshCircuitKey, now time.Time) (protocol.MeshCircuitID, time.Time) {
+	c.mu.RLock()
+	out := c.out[key]
+	c.mu.RUnlock()
+	if now.Before(out.expires) {
+		return out.id, out.expires
+	}
+	return protocol.MeshCircuitID{}, time.Time{}
 }
 
 func (c *meshCircuits) handleReply(key meshCircuitKey, reply protocol.MeshCircuitSetup, now time.Time) bool {
@@ -293,6 +310,7 @@ func (e *Engine) encodeMeshCircuit(dst []byte, next types.PublicKey, ep types.En
 			MeshCircuitRoute: key.route, Sender: e.cryptoMgr.LocalPublicKey(), SentAt: now.UnixNano(), Nonce: nonce,
 			ID: id,
 		})
+		id, _ = e.meshCircuits.validOutgoing(key, time.Now())
 	}
 	if id == (protocol.MeshCircuitID{}) {
 		return nil, 0, nil

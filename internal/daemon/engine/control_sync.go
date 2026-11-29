@@ -98,6 +98,7 @@ func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) error {
 		if _, ok := newByKey[prevKey]; !ok {
 			revokedPeers = append(revokedPeers, prevKey)
 			e.meshCircuits.removePeer(prevKey)
+			e.relayQueues.removePeer(prevKey)
 		}
 	}
 

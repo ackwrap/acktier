@@ -267,6 +267,8 @@ type queuedRelayFrame struct {
 	connID   uint64
 	wire     []byte
 	frame    protocol.MeshForward // Retained for fallback re-encoding if primary next-hop write fails.
+	poolBuf  *[outboundWireBufSize]byte
+	lease    *time.Time
 }
 
 // OnTransportPacketBatch processes complete frames from one receive endpoint.
@@ -281,9 +283,29 @@ func (e *Engine) OnTransportPacketBatch(pkts [][]byte, srcEp types.Endpoint, con
 		return
 	}
 
-	var relayOut [maxOutboundBatch]queuedRelayFrame
-	var relayBufs *[maxOutboundBatch][outboundWireBufSize]byte
+	var relayItems [maxOutboundBatch]queuedRelayFrame
+	var relayNextPeer types.PublicKey
 	relayCount := 0
+	var meshLocalSrcs [maxInboundBatch]types.PublicKey
+	var meshLocalInners [maxInboundBatch][]byte
+	meshLocalCount := 0
+	var meshCache meshRelayBatchCache
+	flushMeshLocal := func() {
+		if meshLocalCount == 0 {
+			return
+		}
+		e.deliverRelayedInnerBatch(sourcePeerRelay, meshLocalSrcs[:meshLocalCount], meshLocalInners[:meshLocalCount], lease)
+		clear(meshLocalInners[:meshLocalCount])
+		meshLocalCount = 0
+	}
+	flushRelay := func() {
+		if relayCount == 0 {
+			return
+		}
+		e.relayQueues.enqueueFrames(e, relayNextPeer, relayItems[:relayCount])
+		clear(relayItems[:relayCount])
+		relayCount = 0
+	}
 	writer, _ := e.tunDev.(tun.PacketBatchWriter)
 	if writer != nil && !tun.AcceptsBorrowedPackets(e.tunDev) {
 		writer = nil
@@ -376,8 +398,8 @@ func (e *Engine) OnTransportPacketBatch(pkts [][]byte, srcEp types.Endpoint, con
 			rxBatch.lease = nil
 			tunWriteBatchPool.Put(rxBatch)
 		}
-		if relayBufs != nil {
-			relayBatchBufPool.Put(relayBufs)
+		for i := range relayCount {
+			relayItems[i].release()
 		}
 	}()
 
@@ -387,6 +409,7 @@ func (e *Engine) OnTransportPacketBatch(pkts [][]byte, srcEp types.Endpoint, con
 			continue
 		}
 		if pType == protocol.PacketData && writer != nil {
+			flushMeshLocal()
 			if !e.isRunning() {
 				return
 			}
@@ -437,178 +460,45 @@ func (e *Engine) OnTransportPacketBatch(pkts [][]byte, srcEp types.Endpoint, con
 		flushTUN()
 		switch pType {
 		case protocol.PacketMeshCircuitData, protocol.PacketMeshBound, protocol.PacketMeshFast, protocol.PacketMeshForward:
-			if relayBufs == nil {
-				relayBufs = relayBatchBufPool.Get().(*[maxOutboundBatch][outboundWireBufSize]byte)
-			}
-			if item, ok := e.processInboundMeshFrame(pkt, pType, srcEp, sourceDirect, connID, relayBufs[relayCount][:]); ok {
-				relayOut[relayCount] = item
+			item, relayOK, localSrc, localInner, localOK := e.processInboundMeshFrameCached(
+				pkt, pType, srcEp, sourceDirect, connID, lease, &meshCache,
+			)
+			if localOK {
+				meshLocalSrcs[meshLocalCount] = localSrc
+				meshLocalInners[meshLocalCount] = localInner
+				meshLocalCount++
+				if meshLocalCount == maxInboundBatch {
+					flushMeshLocal()
+				}
+			} else if relayOK {
+				if relayCount > 0 && relayNextPeer != item.nextPeer {
+					flushRelay()
+				}
+				if relayCount == 0 {
+					relayNextPeer = item.nextPeer
+				}
+				relayItems[relayCount] = item
 				relayCount++
 				if relayCount == maxOutboundBatch {
-					e.flushRelayForwardBatch(relayOut[:relayCount])
-					relayCount = 0
+					flushRelay()
 				}
 			}
 		default:
+			flushMeshLocal()
+			flushRelay()
 			e.handleIncomingWirePacket(pkt, srcEp, sourceDirect, types.PublicKey{}, connID)
 		}
 	}
 	flushTUN()
-	if relayCount > 0 {
-		e.flushRelayForwardBatch(relayOut[:relayCount])
-	}
+	flushMeshLocal()
+	flushRelay()
 }
 
 // handleCenterRelayedBatch processes a burst of center-relayed frames, coalescing
 // verified PacketData into WritePacketBatch / tunWriteLoop just like direct UDP/TCP bursts.
 func (e *Engine) handleCenterRelayedBatch(srcs []types.PublicKey, inners [][]byte) {
 	lease := e.controlUntil.Load()
-	if len(inners) == 0 || lease == nil || !time.Now().Before(*lease) {
-		return
-	}
-	if len(inners) == 1 {
-		e.handleIncomingWirePacket(inners[0], types.Endpoint{}, sourceCenterRelay, srcs[0], 0)
-		return
-	}
-	writer, _ := e.tunDev.(tun.PacketBatchWriter)
-	if writer != nil && !tun.AcceptsBorrowedPackets(e.tunDev) {
-		writer = nil
-	}
-	asyncWrite := e.tunWriteCh != nil && writer != nil
-	if asyncWrite && len(inners) >= 16 && len(inners) <= maxInboundBatch {
-		if !e.isRunning() {
-			return
-		}
-		allSmallData := true
-		for _, pkt := range inners {
-			if len(pkt) < protocol.HeaderMinSize || len(pkt) > outboundWireBufSize || protocol.PacketType(pkt[2]) != protocol.PacketData {
-				allSmallData = false
-				break
-			}
-		}
-		if allSmallData {
-			rxBatch := tunWriteBatchPool.Get().(*tunWriteBatch)
-			var dsts [maxInboundBatch][]byte
-			var peers [maxInboundBatch]types.PublicKey
-			var plains [maxInboundBatch][]byte
-			var errs [maxInboundBatch]error
-			for i := range inners {
-				dsts[i] = rxBatch.bufs[i][protocol.DataHeaderSize:protocol.DataHeaderSize]
-			}
-			e.cryptoMgr.OpenPacketBatchInto(inners, dsts[:len(inners)], peers[:len(inners)], plains[:len(inners)], errs[:len(inners)])
-			for i := range inners {
-				if plain := e.acceptDecryptedInboundData(peers[i], plains[i], errs[i], types.Endpoint{}, sourceCenterRelay, srcs[i]); plain != nil {
-					end := protocol.DataHeaderSize + len(plain)
-					rxBatch.packets[rxBatch.count] = rxBatch.bufs[i][:end:end]
-					rxBatch.count++
-				}
-			}
-			if rxBatch.count == 0 {
-				tunWriteBatchPool.Put(rxBatch)
-				return
-			}
-			rxBatch.lease = lease
-			select {
-			case e.tunWriteCh <- rxBatch:
-			case <-e.closedCh:
-				clear(rxBatch.packets[:rxBatch.count])
-				rxBatch.count = 0
-				rxBatch.lease = nil
-				tunWriteBatchPool.Put(rxBatch)
-			}
-			return
-		}
-	}
-	var incoming [maxInboundBatch][]byte
-	var rxBatch *tunWriteBatch
-	count := 0
-	flushTUN := func() {
-		if asyncWrite {
-			if rxBatch == nil || rxBatch.count == 0 {
-				return
-			}
-			b := rxBatch
-			rxBatch = nil
-			b.lease = lease
-			select {
-			case e.tunWriteCh <- b:
-			case <-e.closedCh:
-				clear(b.packets[:b.count])
-				b.count = 0
-				b.lease = nil
-				tunWriteBatchPool.Put(b)
-			}
-			return
-		}
-		if count == 0 {
-			return
-		}
-		if e.controlUntil.Load() == lease && time.Now().Before(*lease) {
-			_ = writer.WritePacketBatch(incoming[:count], protocol.DataHeaderSize)
-		}
-		count = 0
-	}
-	defer func() {
-		if rxBatch != nil {
-			clear(rxBatch.packets[:rxBatch.count])
-			rxBatch.count = 0
-			rxBatch.lease = nil
-			tunWriteBatchPool.Put(rxBatch)
-		}
-	}()
-
-	for i, pkt := range inners {
-		pType, _, _, err := protocol.ParseHeader(pkt)
-		if err != nil {
-			continue
-		}
-		if pType == protocol.PacketData && writer != nil {
-			if !e.isRunning() {
-				return
-			}
-			if asyncWrite && len(pkt) <= outboundWireBufSize {
-				if rxBatch == nil {
-					rxBatch = tunWriteBatchPool.Get().(*tunWriteBatch)
-				}
-				slot := &rxBatch.bufs[rxBatch.count]
-				if plain := e.acceptInboundDataInto(slot[protocol.DataHeaderSize:protocol.DataHeaderSize], pkt, types.Endpoint{}, sourceCenterRelay, srcs[i]); plain != nil {
-					end := protocol.DataHeaderSize + len(plain)
-					rxBatch.packets[rxBatch.count] = slot[:end:end]
-					rxBatch.count++
-					if rxBatch.count == maxInboundBatch {
-						flushTUN()
-					}
-				}
-				continue
-			}
-			if asyncWrite {
-				if plain := e.acceptInboundData(pkt, types.Endpoint{}, sourceCenterRelay, srcs[i]); plain != nil {
-					if rxBatch == nil {
-						rxBatch = tunWriteBatchPool.Get().(*tunWriteBatch)
-					}
-					owned := make([]byte, protocol.DataHeaderSize+len(plain))
-					copy(owned[protocol.DataHeaderSize:], plain)
-					rxBatch.packets[rxBatch.count] = owned
-					rxBatch.count++
-					if rxBatch.count == maxInboundBatch {
-						flushTUN()
-					}
-				}
-				continue
-			}
-			if plain := e.acceptInboundData(pkt, types.Endpoint{}, sourceCenterRelay, srcs[i]); plain != nil {
-				end := protocol.DataHeaderSize + len(plain)
-				incoming[count] = pkt[:end:end]
-				count++
-				if count == len(incoming) {
-					flushTUN()
-				}
-			}
-			continue
-		}
-		flushTUN()
-		e.handleIncomingWirePacket(pkt, types.Endpoint{}, sourceCenterRelay, srcs[i], 0)
-	}
-	flushTUN()
+	e.deliverRelayedInnerBatch(sourceCenterRelay, srcs, inners, lease)
 }
 
 func (e *Engine) flushRelayForwardBatch(items []queuedRelayFrame) {
@@ -658,8 +548,9 @@ func (e *Engine) flushRelayForwardBatch(items []queuedRelayFrame) {
 		}
 		if err != nil && sent < len(g) {
 			e.selector.RecordSendFailure(nextPeer, ep)
+			lease := e.controlUntil.Load()
 			for k := sent; k < len(g); k++ {
-				e.retryRelayFrameFallback(items[idx[k]].frame)
+				e.retryRelayFrameFallback(items[idx[k]].frame, lease)
 			}
 		}
 		clear(g)
@@ -667,30 +558,67 @@ func (e *Engine) flushRelayForwardBatch(items []queuedRelayFrame) {
 	}
 }
 
-func (e *Engine) retryRelayFrameFallback(frame protocol.MeshForward) {
-	if !e.isRunning() || len(frame.Inner) == 0 {
+func (e *Engine) retryRelayFrameFallback(frame protocol.MeshForward, lease *time.Time) {
+	if !e.isLeaseActive(lease) || len(frame.Inner) == 0 {
 		return
 	}
 	nextPeer, ep, ok := e.nextHopForMeshFrame(frame)
 	if !ok {
 		return
 	}
-	wire, connID, err := e.encodeMeshHopInto(nil, nextPeer, ep, frame)
-	if err != nil {
+	wire, connID, circuitExp, err := e.encodeMeshHopCached(nil, nextPeer, ep, frame, lease, true, nil)
+	if err != nil || !e.isLeaseActive(lease) {
 		return
+	}
+	if !circuitExp.IsZero() && time.Until(circuitExp) < minCircuitSendMargin {
+		wire, connID, circuitExp, err = e.encodeMeshHopCached(nil, nextPeer, ep, frame, lease, false, nil)
+		if err != nil || !e.isLeaseActive(lease) {
+			return
+		}
 	}
 	ctx := context.Background()
 	var cancel context.CancelFunc
+	circuitBounded := false
 	if ep.Proto != types.ProtoUDP {
-		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
+		timeout := 5 * time.Second
+		if !circuitExp.IsZero() {
+			rem := time.Until(circuitExp)
+			if rem <= 0 {
+				return
+			}
+			if rem < timeout {
+				timeout = rem
+				circuitBounded = true
+			}
+		}
+		ctx, cancel = context.WithTimeout(ctx, timeout)
 	}
-	if connID != 0 {
-		if _, err := e.sendBoundPeerBatch(ctx, ep, connID, nextPeer, [][]byte{wire}); err != nil {
-			e.selector.RecordSendFailure(nextPeer, ep)
+	sendOnce := func(sendCtx context.Context, cID uint64, w []byte) (int, error) {
+		if cID != 0 {
+			return e.sendBoundPeerBatch(sendCtx, ep, cID, nextPeer, [][]byte{w})
+		}
+		if sErr := e.sendPeerPacket(sendCtx, ep, w); sErr != nil {
+			return 0, sErr
+		}
+		return 1, nil
+	}
+	sent, err := sendOnce(ctx, connID, wire)
+	if cancel != nil {
+		cancel()
+	}
+	if err != nil && sent == 0 && circuitBounded && errors.Is(err, context.DeadlineExceeded) {
+		if !e.isLeaseActive(lease) {
 			return
 		}
-	} else if err := e.sendPeerPacket(ctx, ep, wire); err != nil {
+		wire, connID, _, err = e.encodeMeshHopCached(nil, nextPeer, ep, frame, lease, false, nil)
+		if err != nil || !e.isLeaseActive(lease) {
+			return
+		}
+		retryCtx, retryCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		sent, err = sendOnce(retryCtx, connID, wire)
+		retryCancel()
+	}
+	if err != nil || sent == 0 {
 		e.selector.RecordSendFailure(nextPeer, ep)
 		return
 	}
