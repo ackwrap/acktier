@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	cryptoBatchParallelMin = 16
+	cryptoBatchParallelMin = 24
 	maxCryptoWorkers       = 4
 )
 

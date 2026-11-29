@@ -2,7 +2,9 @@ package engine
 
 import (
 	"bytes"
+	"encoding/binary"
 	"net/netip"
+	"sync"
 	"testing"
 	"time"
 
@@ -98,5 +100,138 @@ func TestInboundPacketBatchVerifiesEveryFrame(t *testing.T) {
 	}
 	if !bytes.Equal(dev.batches[0][0], first) || !bytes.Equal(dev.batches[0][1], last) {
 		t.Fatal("local delivery contents or order changed")
+	}
+}
+
+type asyncOrderedSystemTUN struct {
+	*tun.MemoryDevice
+	mu         sync.Mutex
+	seqs       []uint32
+	batchDelay time.Duration
+	doneCh     chan struct{}
+	wantCount  int
+}
+
+func (d *asyncOrderedSystemTUN) AcceptsBorrowedPackets(dev tun.Device) bool { return dev == d }
+func (d *asyncOrderedSystemTUN) ConfigureAddresses(netip.Prefix, netip.Prefix) error { return nil }
+func (d *asyncOrderedSystemTUN) SyncRoutes([]netip.Prefix) error                     { return nil }
+func (d *asyncOrderedSystemTUN) SyncNetwork(tun.RoutePlan) error                     { return nil }
+
+func (d *asyncOrderedSystemTUN) recordLocked(ipPkt []byte) {
+	// UDP payload starts at byte 28 for minimal IPv4/UDP.
+	if len(ipPkt) >= 32 {
+		d.seqs = append(d.seqs, binary.BigEndian.Uint32(ipPkt[28:32]))
+		if len(d.seqs) == d.wantCount {
+			close(d.doneCh)
+		}
+	}
+}
+
+func (d *asyncOrderedSystemTUN) WritePacket(pkt []byte) error {
+	d.mu.Lock()
+	d.recordLocked(pkt)
+	d.mu.Unlock()
+	return nil
+}
+
+func (d *asyncOrderedSystemTUN) WritePacketBatch(packets [][]byte, offset int) error {
+	if d.batchDelay > 0 && len(packets) > 1 {
+		time.Sleep(d.batchDelay)
+	}
+	d.mu.Lock()
+	for _, pkt := range packets {
+		d.recordLocked(pkt[offset:])
+	}
+	d.mu.Unlock()
+	return nil
+}
+
+func TestAsyncTUNWritePreservesStrictOrderAcrossBatchAndSinglePackets(t *testing.T) {
+	st, err := state.LoadOrCreate("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const totalPkts = 24
+	dev := &asyncOrderedSystemTUN{
+		MemoryDevice: tun.NewMemoryDevice("async-order", 0),
+		batchDelay:   5 * time.Millisecond,
+		doneCh:       make(chan struct{}),
+		wantCount:    totalPkts,
+	}
+	e, err := New(Options{State: st, TUN: dev})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = e.Close() })
+	if e.tunWriteCh == nil {
+		t.Fatal("expected async tunWriteCh to be active for SystemDevice + PacketBatchWriter")
+	}
+
+	priv, err := types.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx := crypto.NewManager(priv)
+	sender, receiver := tx.LocalPublicKey(), e.cryptoMgr.LocalPublicKey()
+	from := netip.MustParseAddr("100.64.0.41")
+	to := netip.MustParseAddr("100.64.0.42")
+	e.mu.Lock()
+	e.netMap.Self = types.PeerNode{NodeKey: receiver, IPv4: to}
+	e.peersByKey[sender] = &peerRuntime{nodeKey: sender, meta: types.PeerNode{NodeKey: sender, IPv4: from}}
+	e.mu.Unlock()
+	until := time.Now().Add(time.Minute)
+	e.controlUntil.Store(&until)
+	e.cryptoMgr.SetAuthorizedPeers([]types.PublicKey{sender})
+	tx.SetAuthorizedPeers([]types.PublicKey{receiver})
+	initPkt, err := tx.InitiateHandshake(receiver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ackPkt, _, err := e.cryptoMgr.HandleHandshakeInit(initPkt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := tx.HandleHandshakeAck(ackPkt); err != nil {
+		t.Fatal(err)
+	}
+	e.pktFilter.SetRules([]types.FilterRule{{
+		Action:      types.FilterAccept,
+		SrcPrefixes: []netip.Prefix{netip.MustParsePrefix("100.64.0.0/24")},
+		DstPrefixes: []netip.Prefix{netip.PrefixFrom(to, 32)},
+	}})
+
+	wires := make([][]byte, totalPkts)
+	for i := range totalPkts {
+		var payload [4]byte
+		binary.BigEndian.PutUint32(payload[:], uint32(i+1))
+		raw := pktutil.BuildUDPPacket(from, to, 44000, 48080, payload[:])
+		w, err := tx.SealPacket(receiver, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wires[i] = w
+	}
+
+	ep := types.Endpoint{Proto: types.ProtoUDP, Addr: "127.0.0.1:41000"}
+	// Deliver a 20-packet batch (hits async tunWriteCh), immediately followed by
+	// single-packet batch deliveries and direct OnTransportPacket calls.
+	e.OnTransportPacketBatch(wires[:20], ep, 0)
+	e.OnTransportPacketBatch(wires[20:21], ep, 0)
+	e.OnTransportPacket(wires[21], ep)
+	e.OnTransportPacketBatch(wires[22:24], ep, 0)
+
+	select {
+	case <-dev.doneCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for async TUN writes; got %d/%d", len(dev.seqs), totalPkts)
+	}
+
+	dev.mu.Lock()
+	defer dev.mu.Unlock()
+	for i, got := range dev.seqs {
+		want := uint32(i + 1)
+		if got != want {
+			t.Fatalf("packet reordering detected at index %d: got seq %d, want %d (full order: %v)", i, got, want, dev.seqs)
+		}
 	}
 }

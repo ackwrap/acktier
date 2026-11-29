@@ -77,7 +77,12 @@ func (d *UDPDriver) readNativeBatch() bool {
 		data := buf[:n]
 		if segSize == 0 || segSize >= len(data) {
 			ep := types.Endpoint{Proto: types.ProtoUDP, Addr: udpEndpointString(cache, addr)}
-			d.onRecv(data[:len(data):len(data)], ep)
+			if d.onBatch != nil {
+				batch[0] = data[:len(data):len(data)]
+				d.onBatch(batch[:1], ep, 0)
+			} else {
+				d.onRecv(data[:len(data):len(data)], ep)
+			}
 			continue
 		}
 		ep := types.Endpoint{Proto: types.ProtoUDP, Addr: udpEndpointString(cache, addr)}

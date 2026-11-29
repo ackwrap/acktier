@@ -19,9 +19,10 @@ import (
 )
 
 const (
-	wintunRingCapacity = 0x800000 // 8 MiB ring buffer
-	waitObject0        = 0x00000000
-	errorNoMoreItems   = 259
+	wintunRingCapacity  = 0x800000 // 8 MiB ring buffer
+	waitObject0         = 0x00000000
+	errorBufferOverflow = 111
+	errorNoMoreItems    = 259
 )
 
 type windowsTUN struct {
@@ -250,7 +251,7 @@ func (d *windowsTUN) WritePacketBatch(packets [][]byte, offset int) error {
 		}
 		pkt := raw[offset:]
 		ptr, _, err := d.procAllocateSend.Call(d.session, uintptr(len(pkt)))
-		for retries := 0; ptr == 0 && retries < 2 && errors.Is(err, windows.ERROR_BUFFER_OVERFLOW); retries++ {
+		for retries := 0; ptr == 0 && retries < 2 && isBufferOverflowErr(err); retries++ {
 			d.mu.RUnlock()
 			runtime.Gosched()
 			d.mu.RLock()
@@ -270,6 +271,13 @@ func (d *windowsTUN) WritePacketBatch(packets [][]byte, offset int) error {
 		_, _, _ = d.procSendPacket.Call(d.session, ptr)
 	}
 	return firstErr
+}
+
+func isBufferOverflowErr(err error) bool {
+	if errno, ok := err.(syscall.Errno); ok && errno == errorBufferOverflow {
+		return true
+	}
+	return errors.Is(err, windows.ERROR_BUFFER_OVERFLOW)
 }
 
 func (d *windowsTUN) AcceptsBorrowedPackets(dev Device) bool {

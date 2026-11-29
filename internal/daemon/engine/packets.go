@@ -156,7 +156,8 @@ func (e *Engine) handleCenterRelayedPacket(src types.PublicKey, inner []byte) {
 }
 
 func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey, connID uint64) {
-	if !e.isRunning() {
+	lease := e.controlUntil.Load()
+	if lease == nil || !time.Now().Before(*lease) {
 		return
 	}
 	pType, _, _, err := protocol.ParseHeader(pkt)
@@ -239,7 +240,7 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 			if srcMode == sourceDirect && connID != 0 {
 				e.hub.MarkStreamAuthenticated(srcEp, connID)
 			}
-			_ = e.tunDev.WritePacket(plainIP)
+			e.writeLocalIPPacket(plainIP, lease)
 		}
 
 	case protocol.PacketPunchCoord:

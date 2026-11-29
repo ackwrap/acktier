@@ -23,6 +23,10 @@ import (
 // DialFunc dials a stream connection (allows injecting in-memory pipes in tests).
 type DialFunc func(ctx context.Context, network, address string) (net.Conn, error)
 
+var relayClientSlabPool = sync.Pool{
+	New: func() any { return new([256 << 10]byte) },
+}
+
 // RelayTLSConfig controls certificate-verified TLS wrapping on the Center Relay stream.
 type RelayTLSConfig struct {
 	UseTLS            bool
@@ -278,10 +282,6 @@ func (rc *RelayClient) connectAndServe(ctx context.Context, addr, token string, 
 	batchFn := rc.onRecvBatch
 	rc.mu.RUnlock()
 
-	var slab []byte
-	if batchFn != nil {
-		slab = make([]byte, 256<<10)
-	}
 	var batchSrcs [maxInboundBatch]types.PublicKey
 	var batchInners [maxInboundBatch][]byte
 
@@ -304,42 +304,45 @@ func (rc *RelayClient) connectAndServe(ctx context.Context, addr, token string, 
 	}
 
 	for {
-		frame, err := protocol.ReadFrameInto(br, slab)
-		if err != nil {
-			return err
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		used := 0
-		if len(frame) <= len(slab) && &frame[0] == &slab[0] {
-			used = len(frame)
-		}
-		count := 0
-		processOne := func(f []byte) {
-			pType, _, _, err := protocol.ParseHeader(f)
-			if err != nil {
-				return
+		if batchFn != nil {
+			if _, err := br.Peek(2); err != nil {
+				return err
 			}
-			switch pType {
-			case protocol.PacketPong:
-				handlePong(f)
-			case protocol.PacketRelayForward:
-				_, src, dst, inner, err := protocol.DecodeRelayForward(f)
-				if err != nil || dst != rc.nodeKey {
+			slabPtr := relayClientSlabPool.Get().(*[256 << 10]byte)
+			slab := slabPtr[:]
+			frame, err := protocol.ReadFrameInto(br, slab)
+			if err != nil {
+				relayClientSlabPool.Put(slabPtr)
+				return err
+			}
+			if err := ctx.Err(); err != nil {
+				relayClientSlabPool.Put(slabPtr)
+				return err
+			}
+			used := 0
+			if len(frame) > 0 && len(frame) <= len(slab) && &frame[0] == &slab[0] {
+				used = len(frame)
+			}
+			count := 0
+			processOne := func(f []byte) {
+				pType, _, _, err := protocol.ParseHeader(f)
+				if err != nil {
 					return
 				}
-				if batchFn != nil {
+				switch pType {
+				case protocol.PacketPong:
+					handlePong(f)
+				case protocol.PacketRelayForward:
+					_, src, dst, inner, err := protocol.DecodeRelayForward(f)
+					if err != nil || dst != rc.nodeKey {
+						return
+					}
 					batchSrcs[count] = src
 					batchInners[count] = inner
 					count++
-				} else if rc.onRecv != nil {
-					rc.onRecv(src, inner)
 				}
 			}
-		}
-		processOne(frame)
-		if batchFn != nil {
+			processOne(frame)
 			for count < maxInboundBatch && br.Buffered() >= 2 {
 				hdr, err := br.Peek(2)
 				if err != nil {
@@ -359,6 +362,28 @@ func (rc *RelayClient) connectAndServe(ctx context.Context, addr, token string, 
 			if count > 0 {
 				batchFn(batchSrcs[:count], batchInners[:count])
 				clear(batchInners[:count])
+			}
+			relayClientSlabPool.Put(slabPtr)
+			continue
+		}
+		frame, err := protocol.ReadFrame(br)
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		pType, _, _, err := protocol.ParseHeader(frame)
+		if err != nil {
+			continue
+		}
+		switch pType {
+		case protocol.PacketPong:
+			handlePong(frame)
+		case protocol.PacketRelayForward:
+			_, src, dst, inner, err := protocol.DecodeRelayForward(frame)
+			if err == nil && dst == rc.nodeKey && rc.onRecv != nil {
+				rc.onRecv(src, inner)
 			}
 		}
 	}

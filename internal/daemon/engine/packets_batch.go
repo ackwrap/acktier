@@ -64,6 +64,36 @@ func (e *Engine) tunWriteLoop(writer tun.PacketBatchWriter) {
 	}
 }
 
+// writeLocalIPPacket delivers a single verified inbound IP packet in strict FIFO
+// order with any queued async TUN batches so single-packet deliveries can never
+// jump ahead of earlier packets in tunWriteCh and trigger TCP reordering.
+func (e *Engine) writeLocalIPPacket(plainIP []byte, lease *time.Time) {
+	if e.tunWriteCh == nil {
+		_ = e.tunDev.WritePacket(plainIP)
+		return
+	}
+	b := tunWriteBatchPool.Get().(*tunWriteBatch)
+	if len(plainIP) <= outboundWireBufSize-protocol.DataHeaderSize {
+		end := protocol.DataHeaderSize + len(plainIP)
+		copy(b.bufs[0][protocol.DataHeaderSize:end], plainIP)
+		b.packets[0] = b.bufs[0][:end:end]
+	} else {
+		owned := make([]byte, protocol.DataHeaderSize+len(plainIP))
+		copy(owned[protocol.DataHeaderSize:], plainIP)
+		b.packets[0] = owned
+	}
+	b.count = 1
+	b.lease = lease
+	select {
+	case e.tunWriteCh <- b:
+	case <-e.closedCh:
+		b.packets[0] = nil
+		b.count = 0
+		b.lease = nil
+		tunWriteBatchPool.Put(b)
+	}
+}
+
 func (e *Engine) tunReadLoop() {
 	buf := make([]byte, 65535)
 	ready, _ := e.tunDev.(tun.ReadyReader)

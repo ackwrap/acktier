@@ -286,26 +286,23 @@ func (h *h3sHandler) handleTCPRequest(stream *utils.QStream) {
 		h.config.EventLogger.TCPRequest(h.conn.RemoteAddr(), h.authID, reqAddr)
 	}
 	// Allow in-process embedders (e.g. AckTier) to take direct ownership of the
-	// QUIC stream without a copyTwoWay pipe bridge.
-	if hijacker, ok := h.config.Outbound.(interface {
-		HijackTCP(reqAddr string, stream HyStream) (bool, error)
-	}); ok {
-		if hijacked, err := hijacker.HijackTCP(reqAddr, stream); hijacked {
-			if err != nil {
-				if !hooked {
-					_ = protocol.WriteTCPResponse(stream, false, err.Error())
+	// QUIC stream without a copyTwoWay pipe bridge once the TCP response has
+	// already been written by the request hook and no putback bytes remain.
+	if hooked && len(putback) == 0 {
+		if hijacker, ok := h.config.Outbound.(interface {
+			HijackTCP(reqAddr string, stream HyStream) (bool, error)
+		}); ok {
+			if hijacked, err := hijacker.HijackTCP(reqAddr, stream); hijacked {
+				if err != nil {
+					_ = stream.Close()
+					if h.config.EventLogger != nil {
+						h.config.EventLogger.TCPError(h.conn.RemoteAddr(), h.authID, reqAddr, err)
+					}
+					return
 				}
-				_ = stream.Close()
-				if h.config.EventLogger != nil {
-					h.config.EventLogger.TCPError(h.conn.RemoteAddr(), h.authID, reqAddr, err)
-				}
+				streamStats.State.Store(StreamStateEstablished)
 				return
 			}
-			if !hooked {
-				_ = protocol.WriteTCPResponse(stream, true, "Connected")
-			}
-			streamStats.State.Store(StreamStateEstablished)
-			return
 		}
 	}
 	// Dial target

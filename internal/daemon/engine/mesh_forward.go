@@ -406,12 +406,18 @@ func (e *Engine) OnTransportPacketBatch(pkts [][]byte, srcEp types.Endpoint, con
 				continue
 			}
 			if asyncWrite {
-				// Oversized jumbo frame (> 2 KiB): flush async queue and write synchronously.
-				flushTUN()
+				// Oversized jumbo frame (> 2 KiB): keep strict FIFO order through tunWriteCh
+				// with an owned slice rather than bypassing the async queue.
 				if plain := e.acceptInboundData(pkt, srcEp, sourceDirect, types.PublicKey{}); plain != nil {
-					end := protocol.DataHeaderSize + len(plain)
-					if e.controlUntil.Load() == lease && time.Now().Before(*lease) {
-						_ = writer.WritePacketBatch([][]byte{pkt[:end:end]}, protocol.DataHeaderSize)
+					if rxBatch == nil {
+						rxBatch = tunWriteBatchPool.Get().(*tunWriteBatch)
+					}
+					owned := make([]byte, protocol.DataHeaderSize+len(plain))
+					copy(owned[protocol.DataHeaderSize:], plain)
+					rxBatch.packets[rxBatch.count] = owned
+					rxBatch.count++
+					if rxBatch.count == maxInboundBatch {
+						flushTUN()
 					}
 				}
 				continue
@@ -575,11 +581,16 @@ func (e *Engine) handleCenterRelayedBatch(srcs []types.PublicKey, inners [][]byt
 				continue
 			}
 			if asyncWrite {
-				flushTUN()
 				if plain := e.acceptInboundData(pkt, types.Endpoint{}, sourceCenterRelay, srcs[i]); plain != nil {
-					end := protocol.DataHeaderSize + len(plain)
-					if e.controlUntil.Load() == lease && time.Now().Before(*lease) {
-						_ = writer.WritePacketBatch([][]byte{pkt[:end:end]}, protocol.DataHeaderSize)
+					if rxBatch == nil {
+						rxBatch = tunWriteBatchPool.Get().(*tunWriteBatch)
+					}
+					owned := make([]byte, protocol.DataHeaderSize+len(plain))
+					copy(owned[protocol.DataHeaderSize:], plain)
+					rxBatch.packets[rxBatch.count] = owned
+					rxBatch.count++
+					if rxBatch.count == maxInboundBatch {
+						flushTUN()
 					}
 				}
 				continue
