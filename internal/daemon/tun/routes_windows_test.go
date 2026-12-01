@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/netip"
 	"testing"
+
+	"github.com/ackwrap/acktier/internal/daemon/underlay"
 )
 
 func TestWindowsSyncNetworkInstallsCaptureRoutesWhenDNSGuardFails(t *testing.T) {
@@ -36,21 +38,32 @@ func TestWindowsSyncNetworkInstallsCaptureRoutesWhenDNSGuardFails(t *testing.T) 
 		},
 	}
 
-	plan := RoutePlan{Exit: true}
+	lanPrefix := netip.MustParsePrefix("192.168.50.0/24")
+	plan := RoutePlan{
+		Exit:     true,
+		AllowLAN: true,
+		Physical: []underlay.Route{{Prefix: lanPrefix}},
+	}
 	err := dev.SyncNetwork(plan)
 	if !errors.Is(err, dnsGuardErr) {
 		t.Fatalf("SyncNetwork error = %v, want %v", err, dnsGuardErr)
 	}
 
-	// Even though WFP DNS guard failed, every fail-closed capture route must be installed.
-	wantRoutes := captureRoutes(plan)
-	if len(wantRoutes) == 0 {
+	// Even though WFP DNS guard failed (and AllowLAN was requested), all fail-closed
+	// capture routes must be installed WITHOUT LAN exclusions so physical-link DNS
+	// cannot leak.
+	failClosedRoutes := captureRoutes(RoutePlan{Exit: true, AllowLAN: false})
+	if len(failClosedRoutes) == 0 {
 		t.Fatal("expected non-empty captureRoutes for Exit=true")
 	}
-	for p := range wantRoutes {
+	for p := range failClosedRoutes {
 		if !installed[p] {
 			t.Fatalf("missing fail-closed capture route %s after DNS guard failure", p)
 		}
+	}
+	// Verify the LAN prefix itself is NOT excluded (i.e. full 0.0.0.0/1 + 128.0.0.0/1 remain intact).
+	if !installed[netip.MustParsePrefix("128.0.0.0/1")] || !installed[netip.MustParsePrefix("0.0.0.0/1")] {
+		t.Fatalf("expected full IPv4 fail-closed capture without LAN holes, got %v", installed)
 	}
 
 	// Once WFP DNS guard recovers, retrying SyncNetwork activates the guard cleanly.

@@ -129,11 +129,17 @@ func (e *Engine) syncSystemRoutesLocked(system tun.SystemDevice, nm types.NetMap
 		// Keep the address and routes while control authorization is absent.
 		v4, v6 = e.configuredV4, e.configuredV6
 	}
+	var addrErr error
 	if v4 != e.configuredV4 || v6 != e.configuredV6 || (capture && !e.exitCaptured && !v4.IsValid() && !v6.IsValid()) {
 		if err := system.ConfigureAddresses(v4, v6); err != nil {
-			return err
+			if !capture {
+				return err
+			}
+			// Keep installing fail-closed capture routes even if interface addressing fails.
+			addrErr = fmt.Errorf("configure TUN addresses: %w", err)
+		} else {
+			e.configuredV4, e.configuredV6 = v4, v6
 		}
-		e.configuredV4, e.configuredV6 = v4, v6
 	}
 	if !capture {
 		dnsErr := e.systemDNS.Disable()
@@ -148,6 +154,7 @@ func (e *Engine) syncSystemRoutesLocked(system tun.SystemDevice, nm types.NetMap
 	}
 
 	plan := tun.RoutePlan{Prefixes: desired, Exit: true, AllowLAN: lan, Overlay: addressPlan}
+	var underlayErr error
 	if !e.exitCaptured {
 		if e.unmanagedUnderlay {
 			return errors.New("system exit requires AckTier-managed underlay sockets")
@@ -156,29 +163,30 @@ func (e *Engine) syncSystemRoutesLocked(system tun.SystemDevice, nm types.NetMap
 		_, err := e.underlay.Refresh(ctx)
 		cancel()
 		if err != nil {
-			return fmt.Errorf("discover physical routes: %w", err)
+			// Cannot safely exclude physical LAN routes without verified underlay routes.
+			plan.AllowLAN = false
+			underlayErr = errors.Join(underlayErr, fmt.Errorf("discover physical routes: %w", err))
 		}
 		if !e.underlay.Active() {
 			if err := e.underlay.Activate(); err != nil {
-				return fmt.Errorf("protect underlay sockets: %w", err)
+				underlayErr = errors.Join(underlayErr, fmt.Errorf("protect underlay sockets: %w", err))
 			}
 		}
 	}
 	if physical := e.underlay.Snapshot(); physical != nil {
 		plan.Physical = physical.Routes
+	} else {
+		plan.AllowLAN = false
 	}
-	if err := system.SyncNetwork(plan); err != nil {
-		// Keep fail-closed capture routes and underlay protection active while
-		// an exit node remains selected; explicit disable (`!capture`) or
-		// SetExitNode rollback clears them.
-		return err
+	syncErr := system.SyncNetwork(plan)
+	if syncErr == nil {
+		e.exitCaptured = true
 	}
-	e.exitCaptured = true
+	// Always attempt to point system DNS into the tunnel while capture is active,
+	// even when SyncNetwork returned a partial error (such as DNS guard failure).
 	e.systemDNS.SetResolver(dns4)
-	if err := e.systemDNS.Enable(system.Name()); err != nil {
-		return err
-	}
-	return conflict
+	dnsErr := e.systemDNS.Enable(system.Name())
+	return errors.Join(addrErr, underlayErr, syncErr, dnsErr, conflict)
 }
 
 func (e *Engine) clearSystemNetworkLocked() error {

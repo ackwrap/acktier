@@ -101,6 +101,15 @@ func (d *linuxTUN) syncNetworkLocked(plan RoutePlan) error {
 		// Decouple DNS firewall guard failures from default-route capture so
 		// policy rules and fail-closed tunnel routes are still installed.
 		dnsGuardErr = d.syncDNSGuard(true)
+		if dnsGuardErr != nil {
+			// Without the nft DNS guard, physical LAN bypass routes could allow
+			// DNS queries to escape to LAN resolvers. Strip non-TUN bypasses.
+			for p, target := range desired {
+				if target.dev != d.name {
+					delete(desired, p)
+				}
+			}
+		}
 	}
 	if d.addressChanged {
 		if err := d.discardMissingRoutes(table); err != nil {

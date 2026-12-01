@@ -19,6 +19,7 @@ type recordingSystemTUN struct {
 	plans      []tun.RoutePlan
 	lastExit   bool
 	v4, v6     netip.Prefix
+	addrErr    error
 	syncErr    error
 	clearCalls int
 }
@@ -26,6 +27,9 @@ type recordingSystemTUN struct {
 func (d *recordingSystemTUN) ConfigureAddresses(v4, v6 netip.Prefix) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.addrErr != nil {
+		return d.addrErr
+	}
 	d.v4, d.v6 = v4, v6
 	return nil
 }
@@ -156,5 +160,51 @@ func TestRestoreExitNodeKeepsFailClosedBlockWhenDNSInitFails(t *testing.T) {
 	sysDev.mu.Unlock()
 	if exitCapturedOnDev {
 		t.Fatal("expected default capture routes to be cleared when user disables exit node")
+	}
+}
+
+func TestRestoreExitNodeInstallsCaptureAndDNSDespiteAddressAndGuardErrors(t *testing.T) {
+	st, err := state.LoadOrCreate(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Update(func(c *state.ConfigState) {
+		c.ExitNode = "gw-exit"
+		c.AllowLANAccess = true
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sysDev := &recordingSystemTUN{
+		MemoryDevice: tun.NewMemoryDevice("acktier-test", tun.DefaultMTU),
+		addrErr:      errors.New("transient interface address failure"),
+		syncErr:      errors.New("dns guard failed after installing routes"),
+	}
+	dnsStub := &failingSystemDNS{}
+	eng, err := New(Options{State: st, TUN: sysDev})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	eng.systemDNS = dnsStub
+
+	eng.sessionMu.Lock()
+	err = eng.syncNetworkLocked(types.NetMap{}, nil)
+	eng.sessionMu.Unlock()
+	if err == nil {
+		t.Fatal("expected joined address + sync error")
+	}
+
+	sysDev.mu.Lock()
+	captured := sysDev.lastExit
+	sysDev.mu.Unlock()
+	if !captured {
+		t.Fatal("expected SyncNetwork(Exit=true) to still be called when ConfigureAddresses fails")
+	}
+	dnsStub.mu.Lock()
+	dnsEnabled := dnsStub.enabled
+	dnsStub.mu.Unlock()
+	if !dnsEnabled {
+		t.Fatal("expected systemDNS.Enable to still be called when SyncNetwork reports a DNS guard error")
 	}
 }

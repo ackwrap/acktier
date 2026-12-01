@@ -137,6 +137,8 @@ type Node struct {
 	nextSubID   uint64
 }
 
+var createOSDevice = tun.CreateOSDevice
+
 // NewNode constructs and initializes a new embedded AckTier client Node.
 func NewNode(cfg NodeConfig) (*Node, error) {
 	stMgr, err := state.LoadOrCreate(cfg.StatePath)
@@ -164,13 +166,16 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 	case TUNMemory:
 		tunDev = tun.NewMemoryDevice("acktier-mem0", mtu)
 	case TUNSystem:
-		tunDev, err = tun.CreateOSDevice(cfg.InterfaceName, mtu)
+		tunDev, err = createOSDevice(cfg.InterfaceName, mtu)
 		if err != nil {
 			return nil, err
 		}
 	default: // TUNAuto
-		tunDev, err = tun.CreateOSDevice(cfg.InterfaceName, mtu)
+		tunDev, err = createOSDevice(cfg.InterfaceName, mtu)
 		if err != nil {
+			if savedExit := stMgr.Get().ExitNode; savedExit != "" {
+				return nil, fmt.Errorf("client: saved exit node %q requires system TUN device (refusing fallback to memory TUN): %w", savedExit, err)
+			}
 			tunDev = tun.NewMemoryDevice("acktier-mem0", mtu)
 		}
 	}
