@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/ackwrap/acktier/internal/daemon/state"
 	"github.com/ackwrap/acktier/internal/daemon/tun"
@@ -426,4 +427,127 @@ func TestUpAndSetExitNodeSucceedWithDegradedFallbackGuardAndRollbackOnHardError(
 		t.Fatalf("expected clean status after primary guard recovery, got exit=%q err=%q warn=%q",
 			status.ExitNode, status.NetworkError, status.NetworkWarning)
 	}
+}
+
+func TestUpWithDomainCenterUnderLinuxDegradedFallbackAndPeriodicGuardVerify(t *testing.T) {
+	st, err := state.LoadOrCreate(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Update(func(c *state.ConfigState) {
+		c.WantRunning = true
+		c.ExitNode = "exit-gw-domain"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var exitKey types.PublicKey
+	exitKey[0] = 0x33
+	selfKey := st.Get().NodeKey.Public()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/node/register" {
+			resp := types.RegisterResponse{
+				NodeToken: "domain-node-token",
+				NetMap: types.NetMap{
+					Revision: 1,
+					Self: types.PeerNode{
+						ID:      1,
+						Name:    "node-linux",
+						NodeKey: selfKey,
+						IPv4:    netip.MustParseAddr("100.64.0.9"),
+						Online:  true,
+					},
+					Peers: []types.PeerNode{{
+						ID:             2,
+						Name:           "exit-gw-domain",
+						NodeKey:        exitKey,
+						IPv4:           netip.MustParseAddr("100.64.0.20"),
+						Online:         true,
+						ApprovedRoutes: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")},
+					}},
+				},
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(resp)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	// Route domain control.example.test to our local httptest server while still
+	// exercising the real hostNeedsUnderlayDNS("control.example.test") == true path.
+	domainClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			cloned := req.Clone(req.Context())
+			cloned.URL.Scheme = "http"
+			cloned.URL.Host = strings.TrimPrefix(srv.URL, "http://")
+			return http.DefaultTransport.RoundTrip(cloned)
+		}),
+	}
+
+	sysDev := &recordingSystemTUN{
+		MemoryDevice: tun.NewMemoryDevice("acktier-dom-test", tun.DefaultMTU),
+		syncErr: &tun.DNSGuardDegradedError{
+			Cause:             errors.Join(errors.New("nft probe failed"), errors.New("nft install failed")),
+			AllowsUnderlayDNS: true,
+		},
+	}
+	dnsStub := &failingSystemDNS{}
+	eng, err := New(Options{
+		State:             st,
+		TUN:               sysDev,
+		AllowInsecureHTTP: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	eng.httpClient = domainClient
+	eng.systemDNS = dnsStub
+	eng.guardVerifyInterval = 30 * time.Millisecond
+	eng.underlay.SetDiscoverFunc(func(context.Context, string) (*underlay.Snapshot, error) {
+		return &underlay.Snapshot{
+			Routes: []underlay.Route{{Prefix: netip.MustParsePrefix("0.0.0.0/0"), Interface: 2}},
+			DNS:    []netip.Addr{netip.MustParseAddr("1.1.1.1")},
+		}, nil
+	})
+
+	// Full Up() using a domain center URL succeeds when degraded fallback allows underlay DNS.
+	if _, err := eng.Up(context.Background(), UpRequest{
+		ServerURL: "https://control.example.test",
+	}); err != nil {
+		t.Fatalf("Up() with domain center failed under AllowsUnderlayDNS fallback: %v", err)
+	}
+	status := eng.Status()
+	if !status.ExitSystemRoutes || status.NetworkError != "" || !strings.Contains(status.NetworkWarning, "nft probe failed") {
+		t.Fatalf("unexpected status after domain Up(): routes=%v err=%q warn=%q",
+			status.ExitSystemRoutes, status.NetworkError, status.NetworkWarning)
+	}
+
+	// Verify periodic guard verification runs even without any NIC/route changes
+	// (recovering if a host firewall reload wiped the guard).
+	sysDev.mu.Lock()
+	beforeSyncs := len(sysDev.plans)
+	sysDev.syncErr = nil // Simulate primary guard becoming available on periodic re-check.
+	sysDev.mu.Unlock()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		sysDev.mu.Lock()
+		nowSyncs := len(sysDev.plans)
+		sysDev.mu.Unlock()
+		if nowSyncs > beforeSyncs && eng.Status().NetworkWarning == "" {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("periodic exit guard verification did not run without NIC changes (before=%d, warn=%q)",
+		beforeSyncs, eng.Status().NetworkWarning)
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
 }

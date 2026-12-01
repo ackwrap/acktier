@@ -290,13 +290,59 @@ func (e *Engine) networkStatusWarning() string {
 	return e.networkWarning
 }
 
+const defaultExitGuardVerifyInterval = 15 * time.Second
+
+func (e *Engine) exitGuardVerifyInterval() time.Duration {
+	if e.guardVerifyInterval > 0 {
+		return e.guardVerifyInterval
+	}
+	return defaultExitGuardVerifyInterval
+}
+
 func (e *Engine) watchSystemNetwork(runCtx context.Context) {
+	go e.watchExitDNSGuard(runCtx)
 	fingerprint := nat.SnapshotInterfaceFingerprint(e.tunDev.Name())
 	e.underlay.Watch(runCtx, e.netMonInterval, func() {
 		now := nat.SnapshotInterfaceFingerprint(e.tunDev.Name())
 		e.refreshSystemNetwork(runCtx, false, now != fingerprint)
 		fingerprint = now
 	})
+}
+
+// watchExitDNSGuard periodically re-verifies the active system exit DNS guard
+// even when host NICs and routes have not changed (e.g. after a firewall reload).
+func (e *Engine) watchExitDNSGuard(runCtx context.Context) {
+	ticker := time.NewTicker(e.exitGuardVerifyInterval())
+	defer ticker.Stop()
+	for {
+		select {
+		case <-runCtx.Done():
+			return
+		case <-ticker.C:
+			e.verifyExitNetwork(runCtx)
+		}
+	}
+}
+
+func (e *Engine) verifyExitNetwork(runCtx context.Context) {
+	e.sessionMu.Lock()
+	defer e.sessionMu.Unlock()
+	if e.controlCtx == nil || (runCtx != nil && e.controlCtx != runCtx) {
+		return
+	}
+	if !e.exitCaptured || e.stateMgr.Get().ExitNode == "" {
+		return
+	}
+	e.mu.RLock()
+	nm := e.netMap
+	subnets := make([]netip.Prefix, 0, len(e.routeTable))
+	for _, route := range e.routeTable {
+		subnets = append(subnets, route.prefix)
+	}
+	e.mu.RUnlock()
+	if err := e.syncNetworkLocked(nm, subnets); err != nil {
+		log.Printf("[engine] periodic exit DNS guard verification failed: %v", err)
+	}
 }
 
 func (e *Engine) refreshSystemNetwork(runCtx context.Context, force, addressesChanged bool) {

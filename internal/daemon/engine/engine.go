@@ -126,6 +126,7 @@ type Engine struct {
 	enablePortMap      bool
 	enableNetMonitor   bool
 	netMonInterval     time.Duration
+	guardVerifyInterval time.Duration
 	controlLeaseTTL    time.Duration
 	ownerTrust         *owner.Trust
 	ownerNetworkID     string
