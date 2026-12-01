@@ -47,7 +47,7 @@ func (e *Engine) prepareSystemNetworkForUp(epoch uint64, capture bool) error {
 	if !capture {
 		return e.clearSystemNetworkLocked()
 	}
-	if !e.exitCaptured {
+	if !e.exitCaptured || !e.underlay.Active() || e.networkStatusError() != nil {
 		return e.syncNetworkLocked(types.NetMap{}, nil)
 	}
 	return nil
@@ -155,17 +155,19 @@ func (e *Engine) syncSystemRoutesLocked(system tun.SystemDevice, nm types.NetMap
 
 	plan := tun.RoutePlan{Prefixes: desired, Exit: true, AllowLAN: lan, Overlay: addressPlan}
 	var underlayErr error
-	if !e.exitCaptured {
+	if !e.exitCaptured || !e.underlay.Active() {
 		if e.unmanagedUnderlay {
 			return errors.New("system exit requires AckTier-managed underlay sockets")
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		_, err := e.underlay.Refresh(ctx)
-		cancel()
-		if err != nil {
-			// Cannot safely exclude physical LAN routes without verified underlay routes.
-			plan.AllowLAN = false
-			underlayErr = errors.Join(underlayErr, fmt.Errorf("discover physical routes: %w", err))
+		if !e.exitCaptured || e.underlay.Snapshot() == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_, err := e.underlay.Refresh(ctx)
+			cancel()
+			if err != nil {
+				// Cannot safely exclude physical LAN routes without verified underlay routes.
+				plan.AllowLAN = false
+				underlayErr = errors.Join(underlayErr, fmt.Errorf("discover physical routes: %w", err))
+			}
 		}
 		if !e.underlay.Active() {
 			if err := e.underlay.Activate(); err != nil {
