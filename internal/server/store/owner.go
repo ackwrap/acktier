@@ -17,8 +17,9 @@ var (
 )
 
 type storedOwner struct {
-	Trust         owner.Trust               `json:"trust"`
-	Authorization *types.OwnerAuthorization `json:"authorization,omitempty"`
+	Trust          owner.Trust               `json:"trust"`
+	Authorization  *types.OwnerAuthorization `json:"authorization,omitempty"`
+	MemberGrantEnd map[string]time.Time      `json:"memberGrantEnd,omitempty"`
 }
 
 // Stored and verified publications are immutable once installed.
@@ -35,6 +36,18 @@ func (s *FileStore) restoreOwner() error {
 	if err := pinned.Trust.Validate(); err != nil {
 		return err
 	}
+	if pinned.MemberGrantEnd == nil {
+		// Older databases only retained the signed publication history.
+		pinned.MemberGrantEnd = make(map[string]time.Time)
+		now := time.Now()
+		for _, publication := range s.data.Publications {
+			if now.Before(publication.ExpiresAt) {
+				if verified, err := owner.Verify(pinned.Trust, publication.Envelope); err == nil {
+					recordMemberGrants(pinned.MemberGrantEnd, verified)
+				}
+			}
+		}
+	}
 	if pinned.Authorization == nil {
 		return nil
 	}
@@ -45,6 +58,7 @@ func (s *FileStore) restoreOwner() error {
 	if err := (owner.Checkpoint{}).Check(verified.Checkpoint, pinned.Trust.MinimumVersion); err != nil {
 		return err
 	}
+	recordMemberGrants(pinned.MemberGrantEnd, verified)
 	s.owner = ownerPublication{envelope: pinned.Authorization, verified: verified}
 	return nil
 }
@@ -79,6 +93,7 @@ func (s *FileStore) configureOwner(trust owner.Trust, firstOnly bool, audit ...A
 		if trust.MinimumVersion <= prev.Trust.MinimumVersion {
 			return nil
 		}
+		next.MemberGrantEnd = prev.MemberGrantEnd
 		if publication.verified != nil && publication.verified.Checkpoint.Version >= trust.MinimumVersion {
 			next.Authorization = prev.Authorization
 		}
@@ -120,9 +135,20 @@ func (s *FileStore) Overlay() types.Overlay {
 // OwnerTopology returns a consistent publication and its coordination records.
 // Callers must treat returned snapshots as read-only.
 func (s *FileStore) OwnerTopology() (*types.OwnerAuthorization, *owner.Verified, []StoredNode) {
+	env, verified, _, nodes := s.OwnerMapTopology()
+	return env, verified, nodes
+}
+
+// OwnerMapTopology also returns the immutable expiration index for prior
+// grants, so a reconnecting node can receive a signed withdrawal.
+func (s *FileStore) OwnerMapTopology() (*types.OwnerAuthorization, *owner.Verified, map[string]time.Time, []StoredNode) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.owner.envelope, s.owner.verified, s.listNodesLocked()
+	var grants map[string]time.Time
+	if s.data.Owner != nil {
+		grants = s.data.Owner.MemberGrantEnd
+	}
+	return s.owner.envelope, s.owner.verified, grants, s.listNodesLocked()
 }
 
 // OwnerRelayExpiry returns the active owner authorization expiry if key may use
@@ -144,6 +170,30 @@ func (s *FileStore) OwnerRelayExpiry(key types.PublicKey, now time.Time) (time.T
 func (s *FileStore) OwnerAllowsRelay(key types.PublicKey, now time.Time) bool {
 	_, ok := s.OwnerRelayExpiry(key, now)
 	return ok
+}
+
+// OwnerWithdrawal returns the current signed publication for an excluded node
+// that may still hold an unexpired grant. It is safe to share only with that
+// authenticated node. The returned publication is immutable.
+func (s *FileStore) OwnerWithdrawal(key types.PublicKey, now time.Time) *types.OwnerAuthorization {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	v := s.owner.verified
+	if v == nil || !now.Before(s.data.Owner.MemberGrantEnd[key.String()]) ||
+		(now.Before(v.Snapshot.ExpiresAt) && v.Contains(key)) {
+		return nil
+	}
+	return s.owner.envelope
+}
+
+func recordMemberGrants(grants map[string]time.Time, v *owner.Verified) {
+	until := v.Snapshot.ExpiresAt
+	for _, member := range v.Snapshot.Members {
+		key := member.NodeKey.String()
+		if until.After(grants[key]) {
+			grants[key] = until
+		}
+	}
 }
 
 // PublishOwner validates and persists before the control server may distribute
@@ -188,6 +238,15 @@ func (s *FileStore) PublishOwner(env types.OwnerAuthorization, now time.Time, au
 		return mark.Version, nil, nil
 	}
 	copyEnv := &types.OwnerAuthorization{Payload: slices.Clone(env.Payload), Signature: slices.Clone(env.Signature)}
+	prevGrants := pinned.MemberGrantEnd
+	grants := make(map[string]time.Time)
+	for key, until := range prevGrants {
+		if now.Before(until) {
+			grants[key] = until
+		}
+	}
+	recordMemberGrants(grants, next)
+	pinned.MemberGrantEnd = grants
 	pinned.Authorization = copyEnv
 	prevHistory := s.data.Publications
 	record := publicationRecord(copyEnv, next, now)
@@ -199,6 +258,7 @@ func (s *FileStore) PublishOwner(env types.OwnerAuthorization, now time.Time, au
 	}
 	if err := s.commitLocked(change, audit...); err != nil {
 		pinned.Authorization = prev.envelope
+		pinned.MemberGrantEnd = prevGrants
 		s.data.Publications = prevHistory
 		return 0, nil, err
 	}

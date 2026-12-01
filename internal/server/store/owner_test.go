@@ -3,6 +3,7 @@ package store
 import (
 	"crypto/ed25519"
 	"errors"
+	"net/netip"
 	"path/filepath"
 	"testing"
 	"time"
@@ -61,5 +62,64 @@ func TestOwnerPublicationAndPinSurviveRestart(t *testing.T) {
 	}
 	if _, v, _ := reopened.OwnerTopology(); v != nil {
 		t.Fatal("locally raised floor did not retire older publication")
+	}
+}
+
+func TestOwnerRestoresWithdrawalsFromLegacyPublicationHistory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "private", "center.sqlite")
+	st := openTestSQLite(t, path)
+	pub, signer, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trust := owner.NewTrust(pub, 1)
+	if err := st.ConfigureOwner(trust); err != nil {
+		t.Fatal(err)
+	}
+	node, err := types.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	snap := owner.Snapshot{
+		Version: 1, ExpiresAt: now.Add(time.Hour),
+		PacketFilter: []types.FilterRule{owner.DenyAll()},
+		Members: []owner.Member{
+			{ID: 1, Name: "prev-approved", NodeKey: node.Public(), IPv4: netip.MustParseAddr("100.64.0.2")},
+		},
+	}
+	publish := func() {
+		t.Helper()
+		env, err := owner.Sign(snap, signer, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := st.PublishOwner(env, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	publish()
+	snap.Version = 2
+	snap.Members = nil
+	publish()
+	// Simulate an on-disk owner record written before the grant index existed.
+	st.data.Owner.MemberGrantEnd = nil
+	if err := st.saveLocked(stateChange{owner: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := openTestSQLite(t, path)
+	withdrawal := reopened.OwnerWithdrawal(node.Public(), now)
+	if withdrawal == nil {
+		t.Fatal("legacy history did not restore withdrawal eligibility")
+	}
+	v, err := owner.Verify(trust, *withdrawal)
+	if err != nil || v.Checkpoint.Version != 2 || v.Contains(node.Public()) {
+		t.Fatalf("unexpected restored withdrawal: %+v, %v", v, err)
+	}
+	if reopened.OwnerWithdrawal(node.Public(), now.Add(time.Hour)) != nil {
+		t.Fatal("withdrawal delivery retained beyond the previous grant's expiry")
 	}
 }

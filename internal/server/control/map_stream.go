@@ -14,10 +14,10 @@ import (
 )
 
 const (
-	defaultMaxMapStreams       = 4096
-	defaultMaxDrainingStreams  = 256
-	maxLiveStreamsPerNode      = 2 // 1 active + at most 1 draining superseded handler
-	netMapWrapperHeadroom      = 64 * 1024
+	defaultMaxMapStreams      = 4096
+	defaultMaxDrainingStreams = 256
+	maxLiveStreamsPerNode     = 2 // 1 active + at most 1 draining superseded handler
+	netMapWrapperHeadroom     = 64 * 1024
 )
 
 func (s *Server) mapStreamLimit() int {
@@ -64,20 +64,16 @@ func (s *Server) pendingStreamLimit() int {
 // topologyWave captures a consistent store snapshot once per broadcast or lookup
 // and caches per-node NetMap results so duplicate lookups for the same node and
 // revision never re-scan the store or recompile ACL rules.
-type netMapCacheKey struct {
-	nodeID          types.NodeID
-	allowRevocation bool
-}
-
 type topologyWave struct {
-	revision   uint64
-	updatedAt  time.Time
-	ownerMode  bool
-	networkID  string
-	ownerEnv   *types.OwnerAuthorization
-	verified   *owner.Verified
-	ownerNodes map[types.NodeID]types.PeerNode
-	ownerPeers []types.PeerNode
+	revision    uint64
+	updatedAt   time.Time
+	ownerMode   bool
+	networkID   string
+	ownerEnv    *types.OwnerAuthorization
+	verified    *owner.Verified
+	ownerGrants map[string]time.Time
+	ownerNodes  map[types.NodeID]types.PeerNode
+	ownerPeers  []types.PeerNode
 
 	legacyNodes map[types.NodeID]types.PeerNode
 	legacyPeers []types.PeerNode
@@ -85,21 +81,22 @@ type topologyWave struct {
 	legacyDNS   types.DNSConfig
 	relays      []types.RelayNode
 
-	cache map[netMapCacheKey]types.NetMap
+	cache map[types.NodeID]types.NetMap
 }
 
 func (s *Server) captureTopologyWave(revision uint64) *topologyWave {
 	w := &topologyWave{
 		revision:  revision,
 		updatedAt: time.Now().UTC(),
-		cache:     make(map[netMapCacheKey]types.NetMap),
+		cache:     make(map[types.NodeID]types.NetMap),
 	}
 	if trust, locked := s.store.OwnerTrust(); locked {
 		w.ownerMode = true
 		w.networkID = trust.NetworkID()
-		env, verified, nodes := s.store.OwnerTopology()
+		env, verified, grants, nodes := s.store.OwnerMapTopology()
 		w.ownerEnv = env
 		w.verified = verified
+		w.ownerGrants = grants
 		w.ownerNodes = make(map[types.NodeID]types.PeerNode, len(nodes))
 		w.ownerPeers = make([]types.PeerNode, 0, len(nodes))
 		for _, sn := range nodes {
@@ -108,7 +105,7 @@ func (s *Server) captureTopologyWave(revision uint64) *topologyWave {
 				continue
 			}
 			w.ownerNodes[n.ID] = types.PeerNode{ID: n.ID, NodeKey: n.NodeKey}
-			if verified != nil && verified.Contains(n.NodeKey) {
+			if w.ownerApproved(n.NodeKey) {
 				w.ownerPeers = append(w.ownerPeers, types.PeerNode{
 					ID: n.ID, NodeKey: n.NodeKey, Endpoints: n.Endpoints, Links: n.Links,
 					Online: n.Online, CanRelay: n.CanRelay,
@@ -182,9 +179,12 @@ func estimateFixedNetMapBytes(base types.NetMap) int {
 	return len(raw) + 16*1024
 }
 
-func (w *topologyWave) netMapFor(selfID types.NodeID, allowRevocation bool) (types.NetMap, bool) {
-	ck := netMapCacheKey{nodeID: selfID, allowRevocation: allowRevocation}
-	if cached, ok := w.cache[ck]; ok {
+func (w *topologyWave) ownerApproved(key types.PublicKey) bool {
+	return w.verified != nil && w.updatedAt.Before(w.verified.Snapshot.ExpiresAt) && w.verified.Contains(key)
+}
+
+func (w *topologyWave) netMapFor(selfID types.NodeID) (types.NetMap, bool) {
+	if cached, ok := w.cache[selfID]; ok {
 		return cached, true
 	}
 	if w.ownerMode {
@@ -192,21 +192,19 @@ func (w *topologyWave) netMapFor(selfID types.NodeID, allowRevocation bool) (typ
 		if !ok {
 			return types.NetMap{}, false
 		}
-		approved := w.verified != nil && w.verified.Contains(self.NodeKey)
-		if !approved {
-			// Pending nodes NEVER receive approved peer topology hints or the signed
-			// fleet snapshot. Only an already-running approved subscriber receives
-			// the signed withdrawal/revocation envelope (still without peer hints).
+		if !w.ownerApproved(self.NodeKey) {
+			// A prior signed grant can outlive the stream or center process.
+			// Send its withdrawal without endpoint hints even on reconnect.
 			nm := types.NetMap{
 				OwnerNetworkID: w.networkID,
 				Revision:       w.revision,
 				Self:           self,
 				UpdatedAt:      w.updatedAt,
 			}
-			if allowRevocation {
+			if w.updatedAt.Before(w.ownerGrants[self.NodeKey.String()]) {
 				nm.OwnerAuthorization = w.ownerEnv
 			}
-			w.cache[ck] = nm
+			w.cache[selfID] = nm
 			return nm, true
 		}
 		peers := make([]types.PeerNode, 0, len(w.ownerPeers))
@@ -225,7 +223,7 @@ func (w *topologyWave) netMapFor(selfID types.NodeID, allowRevocation bool) (typ
 			Peers:              peers,
 			UpdatedAt:          w.updatedAt,
 		}
-		w.cache[ck] = nm
+		w.cache[selfID] = nm
 		return nm, true
 	}
 
@@ -249,12 +247,37 @@ func (w *topologyWave) netMapFor(selfID types.NodeID, allowRevocation bool) (typ
 		DNS:          w.legacyDNS,
 		UpdatedAt:    w.updatedAt,
 	}
-	w.cache[ck] = nm
+	w.cache[selfID] = nm
 	return nm, true
 }
 
 func (s *Server) buildNetMapFor(selfID types.NodeID) (types.NetMap, bool) {
-	return s.captureTopologyWave(s.revision.Load()).netMapFor(selfID, false)
+	return s.captureTopologyWave(s.revision.Load()).netMapFor(selfID)
+}
+
+// removeSubscriberLocked releases the active slot. The handler releases its
+// draining/live slot only when it exits.
+func (s *Server) removeSubscriberLocked(id uint64) *subscriber {
+	sub := s.subscribers[id]
+	if sub != nil {
+		delete(s.subscribers, id)
+		if sub.pending {
+			s.pendingStreams--
+		}
+		if s.nodeSubscribers[sub.nodeID] == id {
+			delete(s.nodeSubscribers, sub.nodeID)
+		}
+	}
+	return sub
+}
+
+func (s *Server) releaseMapStreamLocked(id types.NodeID) {
+	s.liveStreams--
+	if s.nodeLiveStreams[id] <= 1 {
+		delete(s.nodeLiveStreams, id)
+	} else {
+		s.nodeLiveStreams[id]--
+	}
 }
 
 func (s *Server) scheduleTopologyBroadcast() {
@@ -290,9 +313,9 @@ func (s *Server) broadcastTopologyChange() {
 	s.broadcastCount.Add(1)
 	rev := s.revision.Add(1)
 	s.subMu.RLock()
-	subs := make([]*subscriber, 0, len(s.subscribers))
-	for _, sub := range s.subscribers {
-		subs = append(subs, sub)
+	subs := make(map[uint64]*subscriber, len(s.subscribers))
+	for id, sub := range s.subscribers {
+		subs[id] = sub
 	}
 	s.subMu.RUnlock()
 	if len(subs) == 0 {
@@ -300,21 +323,28 @@ func (s *Server) broadcastTopologyChange() {
 	}
 
 	wave := s.captureTopologyWave(rev)
-	for _, sub := range subs {
-		wasApproved := sub.wasApproved.Load()
-		nm, ok := wave.netMapFor(sub.nodeID, wasApproved)
-		if !ok {
+	for id, sub := range subs {
+		nm, ok := wave.netMapFor(sub.nodeID)
+		if !ok || nm.Self.NodeKey != sub.nodeKey {
+			continue
+		}
+		s.subMu.Lock()
+		if s.subscribers[id] != sub {
+			s.subMu.Unlock()
 			continue
 		}
 		if wave.ownerMode {
-			approved := wave.verified != nil && wave.verified.Contains(sub.nodeKey)
-			if approved {
-				sub.wasApproved.Store(true)
-			} else if wasApproved {
-				// Deliver the signed revocation once, then downgrade subscriber status.
-				sub.wasApproved.Store(false)
+			pending := !wave.ownerApproved(sub.nodeKey)
+			if pending != sub.pending {
+				if pending {
+					s.pendingStreams++
+				} else {
+					s.pendingStreams--
+				}
+				sub.pending = pending
 			}
 		}
+		s.subMu.Unlock()
 		select {
 		case sub.ch <- nm:
 		default:
@@ -376,10 +406,49 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 	}
 	approved := s.isOwnerApproved(sn.Node.NodeKey)
 	oldSubID, replacing := s.nodeSubscribers[sn.Node.ID]
+	oldSub = s.subscribers[oldSubID]
 	draining := s.liveStreams - len(s.subscribers)
 	if s.nodeLiveStreams[sn.Node.ID] >= maxLiveStreamsPerNode {
 		s.subMu.Unlock()
 		writeError(w, http.StatusServiceUnavailable, "too many concurrent map streams for node")
+		return
+	}
+	if !approved && (oldSub == nil || !oldSub.pending) && s.pendingStreams >= s.pendingStreamLimit() {
+		// Withdrawal delivery must not depend on free pending subscription
+		// slots. A bounded single response uses the shared draining budget.
+		env := s.store.OwnerWithdrawal(nodeKey, time.Now())
+		if env != nil && draining < s.drainingStreamLimit() {
+			s.liveStreams++
+			s.nodeLiveStreams[sn.Node.ID]++
+			s.subMu.Unlock()
+			defer func() {
+				s.subMu.Lock()
+				s.releaseMapStreamLocked(sn.Node.ID)
+				s.subMu.Unlock()
+			}()
+			if !s.authenticateNodeToken(nodeKey, bearer) {
+				writeError(w, http.StatusUnauthorized, "unauthorized node")
+				return
+			}
+			now := time.Now().UTC()
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			w.Header().Set("Cache-Control", "no-cache")
+			_ = rc.SetWriteDeadline(now.Add(10 * time.Second))
+			_ = json.NewEncoder(w).Encode(types.MapStreamEvent{
+				Type:   "netmap",
+				SentAt: now.UnixMilli(),
+				NetMap: &types.NetMap{
+					OwnerNetworkID:     r.URL.Query().Get("ownerNetworkId"),
+					OwnerAuthorization: env,
+					Revision:           s.revision.Load(),
+					Self:               types.PeerNode{ID: sn.Node.ID, NodeKey: nodeKey},
+					UpdatedAt:          now,
+				},
+			})
+			return
+		}
+		s.subMu.Unlock()
+		writeError(w, http.StatusServiceUnavailable, "too many pending map streams")
 		return
 	}
 	if replacing {
@@ -389,11 +458,6 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		if !approved && s.pendingStreams >= s.pendingStreamLimit() {
-			s.subMu.Unlock()
-			writeError(w, http.StatusServiceUnavailable, "too many pending map streams")
-			return
-		}
 		if len(s.subscribers) >= s.mapStreamLimit() || s.liveStreams >= s.mapStreamLimit()+s.drainingStreamLimit() {
 			s.subMu.Unlock()
 			writeError(w, http.StatusServiceUnavailable, "too many active map streams")
@@ -419,11 +483,7 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if replacing {
-		oldSub = s.subscribers[oldSubID]
-		if oldSub != nil && oldSub.pending {
-			s.pendingStreams--
-		}
-		delete(s.subscribers, oldSubID)
+		s.removeSubscriberLocked(oldSubID)
 	}
 	sub := &subscriber{
 		nodeID:      sn.Node.ID,
@@ -433,7 +493,6 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 		done:        make(chan struct{}),
 		cancelWrite: func() { _ = rc.SetWriteDeadline(time.Unix(1, 0)) },
 	}
-	sub.wasApproved.Store(approved)
 	s.nextSubID++
 	subID := s.nextSubID
 	s.subscribers[subID] = sub
@@ -455,21 +514,11 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		sub.close()
 		s.subMu.Lock()
-		if cur, ok := s.subscribers[subID]; ok {
-			if cur.pending {
-				s.pendingStreams--
-			}
-			delete(s.subscribers, subID)
-		}
-		s.liveStreams--
-		if s.nodeLiveStreams[sn.Node.ID] <= 1 {
-			delete(s.nodeLiveStreams, sn.Node.ID)
-		} else {
-			s.nodeLiveStreams[sn.Node.ID]--
-		}
+		wasCurrent := s.nodeSubscribers[sn.Node.ID] == subID
+		s.removeSubscriberLocked(subID)
+		s.releaseMapStreamLocked(sn.Node.ID)
 		var wentOffline bool
-		if s.nodeSubscribers[sn.Node.ID] == subID {
-			delete(s.nodeSubscribers, sn.Node.ID)
+		if wasCurrent {
 			err := s.store.UpdateAuthenticatedNode(nodeKey, bearer, func(node *types.PeerNode) bool {
 				wentOffline = node.Online
 				node.Online = false

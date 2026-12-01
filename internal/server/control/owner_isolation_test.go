@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -17,9 +18,9 @@ import (
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
-func setupOwnerControlTest(t *testing.T) (*Server, ed25519.PrivateKey, owner.Trust, string) {
+func setupOwnerControlTest(t *testing.T, database string) (*Server, ed25519.PrivateKey, owner.Trust, string) {
 	t.Helper()
-	st, err := store.NewFileStore("")
+	st, err := store.NewFileStore(database)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +46,9 @@ func setupOwnerControlTest(t *testing.T) (*Server, ed25519.PrivateKey, owner.Tru
 }
 
 func TestPendingNodeDoesNotReceiveLiveTopologyUntilApprovedAndRunningNodeGetsRevocation(t *testing.T) {
-	srv, ownerKey, trust, authKey := setupOwnerControlTest(t)
+	database := filepath.Join(t.TempDir(), "private", "center.sqlite")
+	srv, ownerKey, trust, authKey := setupOwnerControlTest(t, database)
+	defer srv.store.Close()
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -143,8 +146,8 @@ func TestPendingNodeDoesNotReceiveLiveTopologyUntilApprovedAndRunningNodeGetsRev
 	// Open P's map stream while approved, then revoke P in v3 -> P's running stream MUST receive signed v3 revocation without peer hints!
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	streamURL := ts.URL + "/api/v1/node/map/stream?nodeKey=" + url.QueryEscape(nkP.Public().String()) + "&ownerNetworkId=" + url.QueryEscape(trust.NetworkID())
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, streamURL, nil)
+	streamPath := "/api/v1/node/map/stream?nodeKey=" + url.QueryEscape(nkP.Public().String()) + "&ownerNetworkId=" + url.QueryEscape(trust.NetworkID())
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+streamPath, nil)
 	req.Header.Set("Authorization", "Bearer "+regP2.NodeToken)
 	resp, err := ts.Client().Do(req)
 	if err != nil {
@@ -179,10 +182,53 @@ func TestPendingNodeDoesNotReceiveLiveTopologyUntilApprovedAndRunningNodeGetsRev
 	if err != nil || verified.Snapshot.Version != 3 || verified.Contains(nkP.Public()) {
 		t.Fatalf("unexpected revocation snapshot: err=%v ver=%d containsP=%v", err, verified.Snapshot.Version, verified.Contains(nkP.Public()))
 	}
+
+	// Withdraw another grant while the stream is disconnected, then reopen the
+	// center database before the node has received that newer publication.
+	cancel()
+	resp.Body.Close()
+	ts.Close()
+	snap.Version = 4
+	snap.Members = snap.Members[:2]
+	publish(snap)
+	snap.Version = 5
+	snap.Members = snap.Members[:1]
+	publish(snap)
+	if err := srv.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := store.NewFileStore(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	restarted := NewServer(Config{RequireOwner: true}, reopened)
+	restarted.maxMapStreams = 1 // No pending subscription slots.
+	ts = httptest.NewServer(restarted.Handler())
+	defer ts.Close()
+	req, err = http.NewRequest(http.MethodGet, ts.URL+streamPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+regP2.NodeToken)
+	resp, err = ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var reconnect types.MapStreamEvent
+	if err := json.NewDecoder(resp.Body).Decode(&reconnect); err != nil ||
+		reconnect.NetMap == nil || reconnect.NetMap.OwnerAuthorization == nil || len(reconnect.NetMap.Peers) != 0 {
+		t.Fatalf("reconnect missing signed withdrawal: status=%d event=%+v err=%v", resp.StatusCode, reconnect, err)
+	}
+	verified, err = owner.Verify(trust, *reconnect.NetMap.OwnerAuthorization)
+	if err != nil || verified.Snapshot.Version != 5 || verified.Contains(nkP.Public()) {
+		t.Fatalf("reconnect did not receive the latest signed withdrawal: %v", err)
+	}
 }
 
 func TestHeartbeatRateLimitCoalescingAndPendingStreamReservation(t *testing.T) {
-	srv, ownerKey, trust, authKey := setupOwnerControlTest(t)
+	srv, ownerKey, trust, authKey := setupOwnerControlTest(t, "")
 	srv.maxMapStreams = 4 // Pending limit = 1, leaving 3 slots reserved for approved nodes.
 	srv.hbMinInterval = 200 * time.Millisecond
 	srv.hbBurst = 3
@@ -313,5 +359,18 @@ func TestHeartbeatRateLimitCoalescingAndPendingStreamReservation(t *testing.T) {
 	defer rA.Body.Close()
 	if rA.StatusCode != http.StatusOK {
 		t.Fatalf("approved node A must still connect when pending cap is full, got %d", rA.StatusCode)
+	}
+
+	srv.disconnectNodeSessions(nkP1.Public())
+	srv.subMu.RLock()
+	pending := srv.pendingStreams
+	srv.subMu.RUnlock()
+	if pending != 0 {
+		t.Fatalf("disconnect left %d pending slots occupied", pending)
+	}
+	rP2 = openStream(ctx2, nkP2.Public(), tokP2)
+	defer rP2.Body.Close()
+	if rP2.StatusCode != http.StatusOK {
+		t.Fatalf("pending slot not reusable after disconnect: %d", rP2.StatusCode)
 	}
 }

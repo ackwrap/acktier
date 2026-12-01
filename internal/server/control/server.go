@@ -48,7 +48,6 @@ type Config struct {
 type subscriber struct {
 	nodeID      types.NodeID
 	nodeKey     types.PublicKey
-	wasApproved atomic.Bool
 	pending     bool
 	ch          chan types.NetMap
 	done        chan struct{}
@@ -101,13 +100,13 @@ type Server struct {
 	maxDrainingStreams int
 	maxPendingStreams  int
 
-	hbMu             sync.Mutex
-	hbStates         map[types.PublicKey]*nodeHeartbeatState
-	hbMinInterval    time.Duration
-	hbBurst          float64
-	hbPersistWindow  time.Duration
-	hbPersistCount   atomic.Uint64
-	broadcastCount   atomic.Uint64
+	hbMu            sync.Mutex
+	hbStates        map[types.PublicKey]*nodeHeartbeatState
+	hbMinInterval   time.Duration
+	hbBurst         float64
+	hbPersistWindow time.Duration
+	hbPersistCount  atomic.Uint64
+	broadcastCount  atomic.Uint64
 }
 
 func NewServer(cfg Config, st *store.FileStore) *Server {
@@ -296,11 +295,7 @@ func (s *Server) disconnectNodeSessions(nodeKey types.PublicKey) {
 	var targets []*subscriber
 	for id, sub := range s.subscribers {
 		if sub.nodeKey == nodeKey {
-			targets = append(targets, sub)
-			delete(s.subscribers, id)
-			if s.nodeSubscribers[sub.nodeID] == id {
-				delete(s.nodeSubscribers, sub.nodeID)
-			}
+			targets = append(targets, s.removeSubscriberLocked(id))
 		}
 	}
 	s.subMu.Unlock()
@@ -370,11 +365,7 @@ func (s *Server) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) isOwnerApproved(key types.PublicKey) bool {
-	if _, locked := s.store.OwnerTrust(); !locked {
-		return true
-	}
-	_, verified, _ := s.store.OwnerTopology()
-	return verified != nil && verified.Contains(key)
+	return s.store.OwnerAllowsRelay(key, time.Now())
 }
 
 func (s *Server) allowHeartbeat(key types.PublicKey, now time.Time) (allowed bool, shouldPersistLastSeen bool) {
