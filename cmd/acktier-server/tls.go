@@ -94,6 +94,37 @@ func isPublicPort443(addr string) bool {
 	return true
 }
 
+const maxACMEALPNPreAuthConns = 64
+
+func serveTLSALPNListener(ln net.Listener, maxConcurrent int) {
+	if maxConcurrent <= 0 {
+		maxConcurrent = maxACMEALPNPreAuthConns
+	}
+	sem := make(chan struct{}, maxConcurrent)
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		select {
+		case sem <- struct{}{}:
+		default:
+			_ = conn.Close()
+			continue
+		}
+		go func(c net.Conn) {
+			defer func() {
+				_ = c.Close()
+				<-sem
+			}()
+			_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+			if tc, ok := c.(*tls.Conn); ok {
+				_ = tc.Handshake()
+			}
+		}(conn)
+	}
+}
+
 func defaultACMECacheDir(dataPath string) string {
 	if strings.TrimSpace(dataPath) == "" {
 		return ""
@@ -215,21 +246,7 @@ func setupServerTLS(opts tlsOptions) (*serverTLS, error) {
 		}
 		res.alpnLn = ln
 		res.cleanupFns = append(res.cleanupFns, func() { _ = ln.Close() })
-		go func() {
-			for {
-				conn, err := ln.Accept()
-				if err != nil {
-					return
-				}
-				go func(c net.Conn) {
-					defer c.Close()
-					_ = c.SetDeadline(time.Now().Add(10 * time.Second))
-					if tc, ok := c.(*tls.Conn); ok {
-						_ = tc.Handshake()
-					}
-				}(conn)
-			}
-		}()
+		go serveTLSALPNListener(ln, maxACMEALPNPreAuthConns)
 		challenges = append(challenges, "tls-alpn-01@"+ln.Addr().String())
 	} else if alpnOnMain {
 		challenges = append(challenges, "tls-alpn-01@:443")

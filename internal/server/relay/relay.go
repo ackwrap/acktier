@@ -17,12 +17,13 @@ import (
 )
 
 const (
-	relayIdleReadTimeout = 90 * time.Second
-	relayPreAuthBufSize  = 4 * 1024
-	relayStreamBufSize   = 256 * 1024
-	relaySendQueueCap    = 4096
-	relaySendQueueBytes  = 4 << 20
-	relayFramePoolSize   = 2048
+	relayIdleReadTimeout        = 90 * time.Second
+	relayPreAuthBufSize         = 4 * 1024
+	relayStreamBufSize          = 256 * 1024
+	relaySendQueueCap           = 4096
+	relaySendQueueBytes         = 4 << 20
+	relayFramePoolSize          = 2048
+	defaultMaxRelayPreAuthConns = 128
 )
 
 var relayFrameBufPool = sync.Pool{
@@ -152,6 +153,7 @@ type Server struct {
 
 	mu              sync.RWMutex
 	sessions        map[types.PublicKey]*clientSession
+	preAuthSem      chan struct{}
 	sessionGen      atomic.Uint64
 	tcpBufBudget    relayTCPBufBudget
 	forwardedFrames atomic.Uint64
@@ -164,6 +166,27 @@ func NewServer(auth AuthFunc, disableRelayData bool) *Server {
 		disableRelayData: disableRelayData,
 		nowFn:            time.Now,
 		sessions:         make(map[types.PublicKey]*clientSession),
+		preAuthSem:       make(chan struct{}, defaultMaxRelayPreAuthConns),
+	}
+}
+
+// AcquirePreAuth reserves one pre-authentication slot before hijacking or
+// reading an unauthenticated relay stream. Returns a one-shot release function.
+func (s *Server) AcquirePreAuth() (func(), bool) {
+	s.mu.RLock()
+	sem := s.preAuthSem
+	s.mu.RUnlock()
+	if sem == nil {
+		return func() {}, true
+	}
+	select {
+	case sem <- struct{}{}:
+		var once sync.Once
+		return func() {
+			once.Do(func() { <-sem })
+		}, true
+	default:
+		return nil, false
 	}
 }
 
@@ -256,6 +279,22 @@ func (s *Server) disconnectIfSessionExpired(nodeKey types.PublicKey, expected *c
 
 // ServeConn handles an upgraded TLS/TCP stream from an AckTier node.
 func (s *Server) ServeConn(conn net.Conn) {
+	releasePreAuth, ok := s.AcquirePreAuth()
+	if !ok {
+		_ = conn.Close()
+		return
+	}
+	s.ServeConnWithPreAuth(conn, releasePreAuth)
+}
+
+// ServeConnWithPreAuth handles an upgraded relay stream whose caller already
+// acquired a pre-authentication slot via AcquirePreAuth.
+func (s *Server) ServeConnWithPreAuth(conn net.Conn, releasePreAuth func()) {
+	if releasePreAuth == nil {
+		releasePreAuth = func() {}
+	}
+	defer releasePreAuth()
+
 	// Use a small 4 KiB buffer prior to token authentication to limit pre-auth memory use.
 	preAuthBR := bufio.NewReaderSize(conn, relayPreAuthBufSize)
 	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
@@ -299,6 +338,8 @@ func (s *Server) ServeConn(conn net.Conn) {
 	s.sessions[nodeKey] = sess
 	s.sessionGen.Add(1)
 	s.mu.Unlock()
+	// Release the pre-auth slot immediately once authentication succeeds.
+	releasePreAuth()
 	if old != nil {
 		old.close()
 	}

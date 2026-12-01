@@ -189,3 +189,45 @@ func TestRelayDisconnectIfSessionExpiredDoesNotCloseReconnectedSession(t *testin
 		t.Fatal("expected expired matching session to be closed")
 	}
 }
+
+func TestRelayPreAuthConcurrencyLimitProtectsCapacity(t *testing.T) {
+	srv := NewServer(nil, false)
+	srv.preAuthSem = make(chan struct{}, 2)
+
+	// Hold 2 unauthenticated connections stalled before sending a bind frame.
+	c1a, c1b := net.Pipe()
+	c2a, c2b := net.Pipe()
+	defer c1a.Close()
+	defer c2a.Close()
+	go srv.ServeConn(c1b)
+	go srv.ServeConn(c2b)
+
+	// Wait until both pre-auth slots are occupied.
+	deadline := time.Now().Add(time.Second)
+	for len(srv.preAuthSem) < 2 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if len(srv.preAuthSem) != 2 {
+		t.Fatalf("expected 2 pre-auth slots occupied, got %d", len(srv.preAuthSem))
+	}
+
+	// Third unauthenticated connection must be rejected immediately.
+	c3a, c3b := net.Pipe()
+	defer c3a.Close()
+	srv.ServeConn(c3b)
+	_ = c3a.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	var b [1]byte
+	if _, err := c3a.Read(b[:]); err == nil {
+		t.Fatal("expected 3rd unauthenticated relay connection to be closed immediately")
+	}
+
+	// Closing one stalled connection frees its pre-auth slot for a legitimate bind.
+	_ = c1a.Close()
+	deadline = time.Now().Add(time.Second)
+	for len(srv.preAuthSem) >= 2 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, ok := srv.AcquirePreAuth(); !ok {
+		t.Fatal("expected pre-auth slot to become available after stalled connection closed")
+	}
+}
