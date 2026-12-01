@@ -207,7 +207,7 @@ func (m *ACMEManager) NeedsRenewal() bool {
 		return true
 	}
 	now := m.nowFn()
-	if !now.Before(leaf.NotAfter) {
+	if now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
 		return true
 	}
 	lifetime := leaf.NotAfter.Sub(leaf.NotBefore)
@@ -292,6 +292,9 @@ func (m *ACMEManager) ObtainCert(ctx context.Context) error {
 	cert, err := parseAndVerifyCert(certPEM, keyPEM, m.ids)
 	if err != nil {
 		return err
+	}
+	if err := validateCertTimeWindow(cert.Leaf, m.nowFn()); err != nil {
+		return fmt.Errorf("issued certificate rejected: %w", err)
 	}
 	if m.cfg.CacheDir != "" {
 		bundleBytes, err := json.MarshalIndent(certBundle{
@@ -506,11 +509,24 @@ func (m *ACMEManager) loadCachedCert() error {
 	if err != nil {
 		return err
 	}
-	if !m.nowFn().Before(cert.Leaf.NotAfter) {
-		return fmt.Errorf("cached certificate expired at %s", cert.Leaf.NotAfter.UTC().Format(time.RFC3339))
+	if err := validateCertTimeWindow(cert.Leaf, m.nowFn()); err != nil {
+		return fmt.Errorf("cached certificate rejected: %w", err)
 	}
 	m.current.Store(&cert)
 	log.Printf("[acme] loaded cached certificate for %s (valid until %s)", formatIdentifiers(m.ids), cert.Leaf.NotAfter.UTC().Format(time.RFC3339))
+	return nil
+}
+
+func validateCertTimeWindow(leaf *x509.Certificate, now time.Time) error {
+	if leaf == nil {
+		return fmt.Errorf("certificate leaf is missing")
+	}
+	if now.Before(leaf.NotBefore) {
+		return fmt.Errorf("certificate is not valid before %s", leaf.NotBefore.UTC().Format(time.RFC3339))
+	}
+	if !now.Before(leaf.NotAfter) {
+		return fmt.Errorf("certificate expired at %s", leaf.NotAfter.UTC().Format(time.RFC3339))
+	}
 	return nil
 }
 

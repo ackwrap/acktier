@@ -77,6 +77,8 @@ type mockACMECA struct {
 	authzs        map[string]*mockAuthz
 	certs         map[string][]byte
 	certLifetime  time.Duration
+	notBeforeFn   func(time.Time) time.Time
+	notAfterFn    func(time.Time) time.Time
 }
 
 type mockOrder struct {
@@ -291,10 +293,18 @@ func (ca *mockACMECA) handle(w http.ResponseWriter, r *http.Request) {
 		ca.lastCSRCName = csr.Subject.CommonName
 		ca.serialSeq++
 		now := time.Now()
+		nb := now.Add(-time.Minute)
+		na := now.Add(ca.certLifetime)
+		if ca.notBeforeFn != nil {
+			nb = ca.notBeforeFn(now)
+		}
+		if ca.notAfterFn != nil {
+			na = ca.notAfterFn(now)
+		}
 		leafTpl := &x509.Certificate{
 			SerialNumber: big.NewInt(ca.serialSeq),
-			NotBefore:    now.Add(-time.Minute),
-			NotAfter:     now.Add(ca.certLifetime),
+			NotBefore:    nb,
+			NotAfter:     na,
 			KeyUsage:     x509.KeyUsageDigitalSignature,
 			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 			IPAddresses:  csr.IPAddresses,
@@ -861,5 +871,88 @@ func TestFileReloaderRejectsFutureAndExpiredCertificates(t *testing.T) {
 	}
 	if got, _ := rel.GetCertificate(nil); got.Leaf.SerialNumber.Int64() != 200 {
 		t.Fatalf("serial after expired cert rejection = %v, want 200", got.Leaf.SerialNumber)
+	}
+}
+
+func TestACMEValidatesNotBeforeNotAfterAndPreservesOldCertOnInvalidRenewal(t *testing.T) {
+	fixedNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	ca := newMockACMECA(t, 48*time.Hour, func(string, Identifier, string, string) error {
+		return nil
+	})
+	ca.notBeforeFn = func(time.Time) time.Time { return fixedNow.Add(-time.Hour) }
+	ca.notAfterFn = func(time.Time) time.Time { return fixedNow.Add(48 * time.Hour) }
+
+	cacheDir := filepath.Join(t.TempDir(), "acme-window")
+	dirURL := ca.srv.URL + "/directory"
+	mgr, err := NewACMEManager(ACMEConfig{
+		Hosts:        []string{"vpn.example.test"},
+		Email:        "ops@example.test",
+		DirectoryURL: dirURL,
+		CacheDir:     cacheDir,
+		EnableHTTP01: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr.nowFn = func() time.Time { return fixedNow }
+
+	// 1. Issue valid initial certificate.
+	if err := mgr.EnsureCert(context.Background()); err != nil {
+		t.Fatalf("initial EnsureCert failed: %v", err)
+	}
+	oldCert, err := mgr.getCertificate(&tls.ClientHelloInfo{ServerName: "vpn.example.test"})
+	if err != nil || oldCert == nil || oldCert.Leaf == nil {
+		t.Fatalf("expected valid initial cert, got cert=%v err=%v", oldCert, err)
+	}
+	oldSerial := oldCert.Leaf.SerialNumber
+	oldBundle, err := os.ReadFile(filepath.Join(cacheDir, certBundleFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Renewal receiving a not-yet-valid cert (NotBefore = fixedNow + 2h) MUST fail
+	// and preserve oldSerial both in memory and in cert-bundle.json on disk.
+	ca.mu.Lock()
+	ca.notBeforeFn = func(time.Time) time.Time { return fixedNow.Add(2 * time.Hour) }
+	ca.notAfterFn = func(time.Time) time.Time { return fixedNow.Add(72 * time.Hour) }
+	ca.mu.Unlock()
+	if err := mgr.ObtainCert(context.Background()); err == nil || !strings.Contains(err.Error(), "not valid before") {
+		t.Fatalf("expected NotBefore rejection on renewal, got %v", err)
+	}
+	if cur, _ := mgr.getCertificate(&tls.ClientHelloInfo{ServerName: "vpn.example.test"}); cur.Leaf.SerialNumber.Cmp(oldSerial) != 0 {
+		t.Fatalf("memory cert was replaced by not-yet-valid cert: serial=%v want=%v", cur.Leaf.SerialNumber, oldSerial)
+	}
+	if gotBundle, _ := os.ReadFile(filepath.Join(cacheDir, certBundleFile)); !bytes.Equal(gotBundle, oldBundle) {
+		t.Fatal("cert-bundle.json on disk was overwritten by not-yet-valid cert")
+	}
+
+	// 3. Renewal receiving an already-expired cert MUST fail and preserve oldSerial.
+	ca.mu.Lock()
+	ca.notBeforeFn = func(time.Time) time.Time { return fixedNow.Add(-48 * time.Hour) }
+	ca.notAfterFn = func(time.Time) time.Time { return fixedNow.Add(-time.Minute) }
+	ca.mu.Unlock()
+	if err := mgr.ObtainCert(context.Background()); err == nil || !strings.Contains(err.Error(), "expired") {
+		t.Fatalf("expected expired rejection on renewal, got %v", err)
+	}
+	if cur, _ := mgr.getCertificate(&tls.ClientHelloInfo{ServerName: "vpn.example.test"}); cur.Leaf.SerialNumber.Cmp(oldSerial) != 0 {
+		t.Fatalf("memory cert was replaced by expired cert: serial=%v want=%v", cur.Leaf.SerialNumber, oldSerial)
+	}
+
+	// 4. loadCachedCert rejects both not-yet-valid and expired bundles when clock is outside [NotBefore, NotAfter).
+	mgrFuture := &ACMEManager{
+		cfg:   ACMEConfig{DirectoryURL: dirURL, CacheDir: cacheDir},
+		ids:   mgr.ids,
+		nowFn: func() time.Time { return fixedNow.Add(-2 * time.Hour) }, // before NotBefore (-1h)
+	}
+	if err := mgrFuture.loadCachedCert(); err == nil || !strings.Contains(err.Error(), "not valid before") {
+		t.Fatalf("expected loadCachedCert to reject not-yet-valid cache, got %v", err)
+	}
+	mgrExpired := &ACMEManager{
+		cfg:   ACMEConfig{DirectoryURL: dirURL, CacheDir: cacheDir},
+		ids:   mgr.ids,
+		nowFn: func() time.Time { return fixedNow.Add(49 * time.Hour) }, // after NotAfter (+48h)
+	}
+	if err := mgrExpired.loadCachedCert(); err == nil || !strings.Contains(err.Error(), "expired") {
+		t.Fatalf("expected loadCachedCert to reject expired cache, got %v", err)
 	}
 }
