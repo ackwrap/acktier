@@ -3,12 +3,19 @@
 package tun
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"net/netip"
 	"os"
+	"os/exec"
 	"runtime"
+	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
+	"github.com/ackwrap/acktier/pkg/types"
 	"golang.org/x/sys/windows"
 )
 
@@ -160,18 +167,37 @@ type dnsGuardFilterSpec struct {
 	conditions []fwpmFilterCondition0
 }
 
+const (
+	winFallbackDNSRuleUDP = "AckTier Exit DNS Fallback UDP"
+	winFallbackDNSRuleTCP = "AckTier Exit DNS Fallback TCP"
+)
+
 func (d *windowsTUN) syncDNSGuard(active bool) error {
-	if active && d.dnsGuardSession != 0 || !active && d.dnsGuardSession == 0 {
+	if active && d.dnsGuardSession != 0 {
+		return nil
+	}
+	if !active && d.dnsGuardSession == 0 && !d.dnsFallbackActive {
 		return nil
 	}
 	if !active {
-		closeFn := closeDNSGuardSession
-		if d.closeDNSGuard != nil {
-			closeFn = d.closeDNSGuard
+		var wfpErr, fbErr error
+		if d.dnsGuardSession != 0 {
+			closeFn := closeDNSGuardSession
+			if d.closeDNSGuard != nil {
+				closeFn = d.closeDNSGuard
+			}
+			wfpErr = closeFn(d.dnsGuardSession)
+			d.dnsGuardSession = 0
 		}
-		err := closeFn(d.dnsGuardSession)
-		d.dnsGuardSession = 0
-		return err
+		if d.dnsFallbackActive {
+			closeFB := removeWindowsFallbackDNSGuard
+			if d.closeFallbackDNSGuard != nil {
+				closeFB = d.closeFallbackDNSGuard
+			}
+			fbErr = closeFB()
+			d.dnsFallbackActive = false
+		}
+		return errors.Join(wfpErr, fbErr)
 	}
 	openFn := openDNSGuardSession
 	if d.openDNSGuard != nil {
@@ -179,10 +205,143 @@ func (d *windowsTUN) syncDNSGuard(active bool) error {
 	}
 	session, err := openFn(uint64(d.luid))
 	if err != nil {
-		return fmt.Errorf("install WFP exit DNS guard: %w", err)
+		wfpErr := fmt.Errorf("install WFP exit DNS guard: %w", err)
+		// Activate OS firewall fallback blocking interface-bound outbound DNS/DoT
+		// (ports 53/853) to all non-loopback, non-tunnel-resolver destinations.
+		if !d.dnsFallbackActive {
+			openFB := installWindowsFallbackDNSGuard
+			if d.openFallbackDNSGuard != nil {
+				openFB = d.openFallbackDNSGuard
+			}
+			if fbErr := openFB(d.dnsOverlay); fbErr != nil {
+				return errors.Join(wfpErr, fmt.Errorf("install Windows Firewall fallback DNS guard: %w", fbErr))
+			}
+			d.dnsFallbackActive = true
+		}
+		return wfpErr
 	}
 	d.dnsGuardSession = session
+	if d.dnsFallbackActive {
+		closeFB := removeWindowsFallbackDNSGuard
+		if d.closeFallbackDNSGuard != nil {
+			closeFB = d.closeFallbackDNSGuard
+		}
+		if fbErr := closeFB(); fbErr == nil {
+			d.dnsFallbackActive = false
+		}
+	}
 	return nil
+}
+
+// fallbackDNSBlockRanges returns the IPv4+IPv6 CIDR list covering all remote
+// addresses EXCEPT loopback (127.0.0.0/8, ::1/128) and the overlay DNS resolvers.
+func fallbackDNSBlockRanges(overlay types.Overlay) []netip.Prefix {
+	excludeV4 := []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}
+	excludeV6 := []netip.Prefix{netip.MustParsePrefix("::1/128")}
+	dns4, dns6 := overlay.DNSAddrs()
+	if dns4.Is4() {
+		excludeV4 = append(excludeV4, netip.PrefixFrom(dns4, 32))
+	} else {
+		excludeV4 = append(excludeV4, netip.MustParsePrefix("10.77.77.53/32"))
+	}
+	if dns6.Is6() {
+		excludeV6 = append(excludeV6, netip.PrefixFrom(dns6, 128))
+	}
+	v4 := subtractAllPrefixes(netip.MustParsePrefix("0.0.0.0/0"), excludeV4)
+	v6 := subtractAllPrefixes(netip.MustParsePrefix("::/0"), excludeV6)
+	return append(v4, v6...)
+}
+
+func subtractAllPrefixes(base netip.Prefix, excludes []netip.Prefix) []netip.Prefix {
+	cur := []netip.Prefix{base.Masked()}
+	for _, ex := range excludes {
+		ex = ex.Masked()
+		if !ex.IsValid() || ex.Addr().Is4() != base.Addr().Is4() {
+			continue
+		}
+		next := make([]netip.Prefix, 0, len(cur))
+		for _, p := range cur {
+			next = append(next, subtractSinglePrefix(p, ex)...)
+		}
+		cur = next
+	}
+	return cur
+}
+
+func subtractSinglePrefix(base, ex netip.Prefix) []netip.Prefix {
+	if !base.Overlaps(ex) {
+		return []netip.Prefix{base}
+	}
+	if ex.Bits() <= base.Bits() && ex.Contains(base.Addr()) {
+		return nil
+	}
+	bits := base.Bits() + 1
+	left := netip.PrefixFrom(base.Addr(), bits).Masked()
+	rightAddr := flipPrefixBit(base.Addr(), base.Bits())
+	right := netip.PrefixFrom(rightAddr, bits).Masked()
+	return append(subtractSinglePrefix(left, ex), subtractSinglePrefix(right, ex)...)
+}
+
+func flipPrefixBit(addr netip.Addr, bitIndex int) netip.Addr {
+	if addr.Is4() {
+		b := addr.As4()
+		b[bitIndex/8] ^= 1 << (7 - uint(bitIndex%8))
+		return netip.AddrFrom4(b)
+	}
+	b := addr.As16()
+	b[bitIndex/8] ^= 1 << (7 - uint(bitIndex%8))
+	return netip.AddrFrom16(b)
+}
+
+func installWindowsFallbackDNSGuard(overlay types.Overlay) error {
+	_ = removeWindowsFallbackDNSGuard()
+	ranges := fallbackDNSBlockRanges(overlay)
+	parts := make([]string, len(ranges))
+	for i, r := range ranges {
+		parts[i] = r.String()
+	}
+	remoteIPs := strings.Join(parts, ",")
+	for _, rule := range []struct {
+		name  string
+		proto string
+	}{
+		{name: winFallbackDNSRuleUDP, proto: "UDP"},
+		{name: winFallbackDNSRuleTCP, proto: "TCP"},
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		cmd := exec.CommandContext(ctx, "netsh", "advfirewall", "firewall", "add", "rule",
+			"name="+rule.name,
+			"dir=out",
+			"action=block",
+			"profile=any",
+			"protocol="+rule.proto,
+			"remoteport=53,853",
+			"remoteip="+remoteIPs,
+		)
+		out, err := cmd.CombinedOutput()
+		cancel()
+		if err != nil {
+			_ = removeWindowsFallbackDNSGuard()
+			return fmt.Errorf("netsh add %s: %w (%s)", rule.name, err, strings.TrimSpace(string(out)))
+		}
+	}
+	return nil
+}
+
+func removeWindowsFallbackDNSGuard() error {
+	var firstErr error
+	for _, name := range []string{winFallbackDNSRuleUDP, winFallbackDNSRuleTCP} {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		cmd := exec.CommandContext(ctx, "netsh", "advfirewall", "firewall", "delete", "rule", "name="+name)
+		out, err := cmd.CombinedOutput()
+		cancel()
+		if err != nil && !strings.Contains(strings.ToLower(string(out)), "no rules match") {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("netsh delete %s: %w (%s)", name, err, strings.TrimSpace(string(out)))
+			}
+		}
+	}
+	return firstErr
 }
 
 func buildDNSGuardSpecs(luidPtr *uint64, appID *fwpByteBlob) []dnsGuardFilterSpec {

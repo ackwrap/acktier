@@ -16,6 +16,8 @@ import (
 
 	"golang.org/x/sys/windows"
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
+
+	"github.com/ackwrap/acktier/pkg/types"
 )
 
 const (
@@ -47,11 +49,15 @@ type windowsTUN struct {
 	routeMu         sync.Mutex
 	luid            winipcfg.LUID
 	routes          routeSet
-	dnsGuardSession uintptr
-	openDNSGuard    func(uint64) (uintptr, error)
-	closeDNSGuard   func(uintptr) error
-	addRouteFn      func(netip.Prefix, netip.Addr, uint32) error
-	deleteRouteFn   func(netip.Prefix, netip.Addr) error
+	dnsGuardSession       uintptr
+	dnsFallbackActive     bool
+	dnsOverlay            types.Overlay
+	openDNSGuard          func(uint64) (uintptr, error)
+	closeDNSGuard         func(uintptr) error
+	openFallbackDNSGuard  func(types.Overlay) error
+	closeFallbackDNSGuard func() error
+	addRouteFn            func(netip.Prefix, netip.Addr, uint32) error
+	deleteRouteFn         func(netip.Prefix, netip.Addr) error
 }
 
 // loadWintun trusts the installation directory containing the running executable.

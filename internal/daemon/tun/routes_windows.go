@@ -41,11 +41,12 @@ func (d *windowsTUN) SyncNetwork(plan RoutePlan) error {
 	defer d.routeMu.Unlock()
 	var dnsGuardErr error
 	if plan.Exit {
+		d.dnsOverlay = plan.Overlay
 		// Decouple WFP DNS guard failures from default-route capture so fail-closed
 		// tunnel routes are always installed even if DNS guard initialization fails.
 		dnsGuardErr = d.syncDNSGuard(true)
 		if dnsGuardErr != nil {
-			// Without the WFP DNS guard, physical LAN exceptions could bypass
+			// Without the primary WFP DNS guard, physical LAN exceptions could bypass
 			// tunnel DNS. Fail closed by capturing LAN ranges into the tunnel too.
 			plan.AllowLAN = false
 		}

@@ -37,8 +37,9 @@ type linuxTUN struct {
 	routes         routeSet
 	rules          [2]bool
 	marked         [2]bool
-	dnsGuard       bool
-	dnsCurrent     bool
+	dnsGuard         bool
+	dnsCurrent       bool
+	dnsGuardIPTables bool
 	routeLock      *os.File
 	routeRecovered bool
 	addressChanged bool
