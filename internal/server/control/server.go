@@ -48,12 +48,20 @@ type Config struct {
 type subscriber struct {
 	nodeID      types.NodeID
 	nodeKey     types.PublicKey
+	wasApproved atomic.Bool
+	pending     bool
 	ch          chan types.NetMap
 	done        chan struct{}
 	deadlineMu  sync.Mutex
 	closed      bool
 	cancelWrite func()
 	once        sync.Once
+}
+
+type nodeHeartbeatState struct {
+	tokens      float64
+	lastRefill  time.Time
+	lastPersist time.Time
 }
 
 func (sub *subscriber) close() {
@@ -79,14 +87,27 @@ type Server struct {
 	revision   atomic.Uint64
 
 	broadcastMu        sync.Mutex
+	broadcastSchedMu   sync.Mutex
+	broadcastTimer     *time.Timer
+	broadcastCoalesce  time.Duration
 	subMu              sync.RWMutex
 	subscribers        map[uint64]*subscriber
 	nodeSubscribers    map[types.NodeID]uint64
 	nodeLiveStreams    map[types.NodeID]int
 	liveStreams        int
+	pendingStreams     int
 	nextSubID          uint64
 	maxMapStreams      int
 	maxDrainingStreams int
+	maxPendingStreams  int
+
+	hbMu             sync.Mutex
+	hbStates         map[types.PublicKey]*nodeHeartbeatState
+	hbMinInterval    time.Duration
+	hbBurst          float64
+	hbPersistWindow  time.Duration
+	hbPersistCount   atomic.Uint64
+	broadcastCount   atomic.Uint64
 }
 
 func NewServer(cfg Config, st *store.FileStore) *Server {
@@ -96,13 +117,18 @@ func NewServer(cfg Config, st *store.FileStore) *Server {
 	}
 
 	s := &Server{
-		cfg:             cfg,
-		store:           st,
-		ipam:            alloc,
-		controller:      newControllerAuth(),
-		subscribers:     make(map[uint64]*subscriber),
-		nodeSubscribers: make(map[types.NodeID]uint64),
-		nodeLiveStreams: make(map[types.NodeID]int),
+		cfg:               cfg,
+		store:             st,
+		ipam:              alloc,
+		controller:        newControllerAuth(),
+		subscribers:       make(map[uint64]*subscriber),
+		nodeSubscribers:   make(map[types.NodeID]uint64),
+		nodeLiveStreams:   make(map[types.NodeID]int),
+		hbStates:          make(map[types.PublicKey]*nodeHeartbeatState),
+		hbMinInterval:     500 * time.Millisecond,
+		hbBurst:           4,
+		hbPersistWindow:   30 * time.Second,
+		broadcastCoalesce: 50 * time.Millisecond,
 	}
 	s.revision.Store(1)
 	s.relay = relay.NewServer(func(key types.PublicKey, token string) bool {
@@ -329,7 +355,9 @@ func (s *Server) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[control] registered node #%d (%s) -> %s", sn.Node.ID, sn.Node.Name, sn.Node.IPv4)
 	}
 
-	s.broadcastTopologyChange()
+	if s.isOwnerApproved(sn.Node.NodeKey) {
+		s.broadcastTopologyChange()
+	}
 	nm, ok := s.buildNetMapFor(sn.Node.ID)
 	if !ok || nm.Self.NodeKey != req.NodeKey {
 		writeError(w, http.StatusForbidden, "node registration no longer current")
@@ -339,6 +367,58 @@ func (s *Server) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 		NodeToken: sn.NodeToken,
 		NetMap:    nm,
 	})
+}
+
+func (s *Server) isOwnerApproved(key types.PublicKey) bool {
+	if _, locked := s.store.OwnerTrust(); !locked {
+		return true
+	}
+	_, verified, _ := s.store.OwnerTopology()
+	return verified != nil && verified.Contains(key)
+}
+
+func (s *Server) allowHeartbeat(key types.PublicKey, now time.Time) (allowed bool, shouldPersistLastSeen bool) {
+	s.hbMu.Lock()
+	defer s.hbMu.Unlock()
+	minInt := s.hbMinInterval
+	burst := s.hbBurst
+	if burst <= 0 {
+		burst = 4
+	}
+	persistWin := s.hbPersistWindow
+	if persistWin <= 0 {
+		persistWin = 30 * time.Second
+	}
+	st := s.hbStates[key]
+	if st == nil {
+		st = &nodeHeartbeatState{tokens: burst, lastRefill: now}
+		s.hbStates[key] = st
+	}
+	if minInt > 0 {
+		elapsed := now.Sub(st.lastRefill)
+		if elapsed > 0 {
+			st.tokens += float64(elapsed) / float64(minInt)
+			if st.tokens > burst {
+				st.tokens = burst
+			}
+			st.lastRefill = now
+		}
+		if st.tokens < 1.0 {
+			return false, false
+		}
+		st.tokens -= 1.0
+	}
+	shouldPersistLastSeen = st.lastPersist.IsZero() || now.Sub(st.lastPersist) >= persistWin
+	return true, shouldPersistLastSeen
+}
+
+func (s *Server) markHeartbeatPersisted(key types.PublicKey, now time.Time) {
+	s.hbMu.Lock()
+	if st := s.hbStates[key]; st != nil {
+		st.lastPersist = now
+	}
+	s.hbMu.Unlock()
+	s.hbPersistCount.Add(1)
 }
 
 func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
@@ -356,6 +436,18 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 	if !s.checkOwnerNetwork(w, req.OwnerNetworkID) {
 		return
 	}
+	// Authenticate before consuming rate-limit budget so unauthenticated traffic cannot starve real nodes.
+	if !s.authenticateNodeToken(req.NodeKey, bearer) {
+		writeError(w, http.StatusUnauthorized, "unauthorized node")
+		return
+	}
+	now := time.Now().UTC()
+	allowed, persistLastSeen := s.allowHeartbeat(req.NodeKey, now)
+	if !allowed {
+		writeError(w, http.StatusTooManyRequests, "heartbeat rate limit exceeded")
+		return
+	}
+
 	cleanPorts := sanitizeTransportPorts(req.TransportPorts)
 	cleanEps := sanitizeEndpoints(req.Endpoints, s.store.Overlay())
 	links := req.Links
@@ -368,6 +460,7 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var changed bool
+	var persisted bool
 	err := s.store.UpdateAuthenticatedNode(req.NodeKey, bearer, func(node *types.PeerNode) bool {
 		portsChanged := req.TransportPorts != nil && !transportPortsEqual(node.TransportPorts, cleanPorts)
 		changed = !node.Online || node.CanRelay != req.CanRelay || portsChanged ||
@@ -386,8 +479,9 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 		node.CanRelay = req.CanRelay
 		node.PreferredRelayID = req.PreferredRelayID
 		node.Online = true
-		node.LastSeen = time.Now().UTC()
-		return true
+		node.LastSeen = now
+		persisted = changed || persistLastSeen
+		return persisted
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrNodeAuth) {
@@ -397,9 +491,13 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if persisted {
+		s.markHeartbeatPersisted(req.NodeKey, now)
+	}
 
-	if changed {
-		s.broadcastTopologyChange()
+	// Only approved nodes participate in fleet topology; coalesce rapid heartbeat bursts.
+	if changed && s.isOwnerApproved(req.NodeKey) {
+		s.scheduleTopologyBroadcast()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "revision": s.revision.Load()})
 }

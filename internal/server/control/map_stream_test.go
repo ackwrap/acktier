@@ -46,6 +46,7 @@ func TestMapStreamPerNodeReplacementAndGlobalCap(t *testing.T) {
 
 	srv := NewServer(Config{RequireOwner: true}, st)
 	srv.maxMapStreams = 2
+	srv.maxPendingStreams = 2
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
