@@ -88,16 +88,20 @@ sudo install -d -m 0700 -o acktier -g acktier /opt/acktier/data
 ```
 
 - **如果你已有域名证书**：把 `fullchain.pem` 和 `privkey.pem` 放到 `/opt/acktier/tls/`，私钥权限设为 `0600` 并归属 `acktier` 用户。
-- **如果你是纯 IP 且用私有 CA（无需 `80/443` 端口）**：在服务器上生成一套含 IP SAN 的私有 CA 与服务端证书（替换 `203.0.113.10` 为你的真实公网 IP）：
+- **如果你是纯 IP 且用私有 CA（无需 `80/443` 端口）**：请在**受信任的离线管理机 / Owner 电脑**上生成私有 CA 并签发服务端证书（替换 `203.0.113.10` 为中心公网 IP），**切勿将 `ca.key` 留在中心服务器或交给 `acktier` 服务账号读取**：
 
 ```sh
+# 在受信任的管理机/离线机执行（保留 ca.key 离线保管，勿上传到中心）
+mkdir -p ./acktier-pki && chmod 700 ./acktier-pki
+
 openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
-  -keyout /opt/acktier/tls/ca.key -out /opt/acktier/tls/ca.crt \
+  -keyout ./acktier-pki/ca.key -out ./acktier-pki/ca.crt \
   -subj "/CN=AckTier Private CA" \
   -addext "basicConstraints=critical,CA:TRUE" \
   -addext "keyUsage=critical,keyCertSign,cRLSign"
+chmod 600 ./acktier-pki/ca.key
 
-cat > /opt/acktier/tls/server.ext <<'EOF'
+cat > ./acktier-pki/server.ext <<'EOF'
 basicConstraints=CA:FALSE
 keyUsage=critical,digitalSignature,keyEncipherment
 extendedKeyUsage=serverAuth
@@ -105,18 +109,23 @@ subjectAltName=IP:203.0.113.10,IP:127.0.0.1,DNS:localhost
 EOF
 
 openssl req -newkey rsa:2048 -nodes \
-  -keyout /opt/acktier/tls/server.key -out /opt/acktier/tls/server.csr \
+  -keyout ./acktier-pki/server.key -out ./acktier-pki/server.csr \
   -subj "/CN=203.0.113.10"
 
-openssl x509 -req -in /opt/acktier/tls/server.csr \
-  -CA /opt/acktier/tls/ca.crt -CAkey /opt/acktier/tls/ca.key -CAcreateserial \
-  -out /opt/acktier/tls/server.crt -days 825 -sha256 \
-  -extfile /opt/acktier/tls/server.ext
+openssl x509 -req -in ./acktier-pki/server.csr \
+  -CA ./acktier-pki/ca.crt -CAkey ./acktier-pki/ca.key -CAcreateserial \
+  -out ./acktier-pki/server.crt -days 825 -sha256 \
+  -extfile ./acktier-pki/server.ext
 
-rm -f /opt/acktier/tls/server.csr /opt/acktier/tls/server.ext
-sudo chown -R acktier:acktier /opt/acktier/tls
-sudo chmod 600 /opt/acktier/tls/ca.key /opt/acktier/tls/server.key
-sudo chmod 644 /opt/acktier/tls/ca.crt /opt/acktier/tls/server.crt
+rm -f ./acktier-pki/server.csr ./acktier-pki/server.ext
+```
+
+仅将服务端证书 `server.crt` 和服务端私钥 `server.key` 上传到中心服务器并设置最小权限（`ca.crt` 仅需分发给节点，`ca.key` 永远留在离线签发机）：
+
+```sh
+# 在中心服务器执行（仅安装 server.crt 与 server.key，不存放 ca.key）
+sudo install -m 0644 -o acktier -g acktier ./server.crt /opt/acktier/tls/server.crt
+sudo install -m 0600 -o acktier -g acktier ./server.key /opt/acktier/tls/server.key
 ```
 
 ### 4.2 配置 `systemd` 服务并启动
@@ -291,7 +300,7 @@ sudo /opt/acktier/bin/acktierd up \
 
 ### 6.4 节点开机自启（Linux `systemd`）
 
-入网验证通过后，可在 `acktierd` 启动参数直接加 `-server https://203.0.113.10:15662` 实现开机自动重连（无需保留 `--auth-key`），保存为 `/etc/systemd/system/acktierd.service`：
+入网验证通过后，可在 `acktierd` 启动参数直接加 `-server https://203.0.113.10:15662` 实现开机自动重连（无需保留 `--auth-key`），保存为 `/etc/systemd/system/acktierd.service`。**若中心使用私有 CA 且未将 `ca.crt` 导入系统信任库，请务必保留 `-tls-ca` 一行**（正规公网 CA 证书可删除该行）：
 
 ```ini
 [Unit]
@@ -305,6 +314,7 @@ ExecStart=/opt/acktier/bin/acktierd \
   -tun os \
   -state /var/lib/acktier/node/state.json \
   -owner-trust /var/lib/acktier/node/owner-trust.json \
+  -tls-ca /var/lib/acktier/node/ca.crt \
   -server https://203.0.113.10:15662
 Restart=on-failure
 RestartSec=5
@@ -338,9 +348,10 @@ acktierd down                           # 断开组网并恢复系统路由/DNS
     -hy2 :15665 -anytls :15665 \
     -state /var/lib/acktier/node/state.json \
     -owner-trust /var/lib/acktier/node/owner-trust.json \
+    -tls-ca /var/lib/acktier/node/ca.crt \
     -server https://203.0.113.10:15662
   ```
-  *(云防火墙放行 `15664` TCP+UDP 和 `15665` TCP+UDP 即可。)*
+  *(云防火墙放行 `15664` TCP+UDP 和 `15665` TCP+UDP 即可；正规公网 CA 证书可省略 `-tls-ca`。)*
 
 ### 7.3 子网路由与出口节点（Exit Node）
 

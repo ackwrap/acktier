@@ -88,16 +88,20 @@ sudo install -d -m 0700 -o acktier -g acktier /opt/acktier/data
 ```
 
 - **With an existing domain certificate**: Copy `fullchain.pem` and `privkey.pem` to `/opt/acktier/tls/`, owned by `acktier` with key mode `0600`.
-- **IP-only private CA (no port `80`/`443` needed)**: Generate a private CA and IP-SAN server certificate directly on the server (replace `203.0.113.10`):
+- **IP-only private CA (no port `80`/`443` needed)**: Generate the private CA and sign the IP-SAN server certificate on a **trusted offline admin / Owner workstation** (replace `203.0.113.10` with your center's public IP). **Never store `ca.key` on the center server or make it readable by the `acktier` service account:**
 
 ```sh
+# Run on a trusted offline admin/Owner workstation (keep ca.key strictly offline)
+mkdir -p ./acktier-pki && chmod 700 ./acktier-pki
+
 openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
-  -keyout /opt/acktier/tls/ca.key -out /opt/acktier/tls/ca.crt \
+  -keyout ./acktier-pki/ca.key -out ./acktier-pki/ca.crt \
   -subj "/CN=AckTier Private CA" \
   -addext "basicConstraints=critical,CA:TRUE" \
   -addext "keyUsage=critical,keyCertSign,cRLSign"
+chmod 600 ./acktier-pki/ca.key
 
-cat > /opt/acktier/tls/server.ext <<'EOF'
+cat > ./acktier-pki/server.ext <<'EOF'
 basicConstraints=CA:FALSE
 keyUsage=critical,digitalSignature,keyEncipherment
 extendedKeyUsage=serverAuth
@@ -105,18 +109,23 @@ subjectAltName=IP:203.0.113.10,IP:127.0.0.1,DNS:localhost
 EOF
 
 openssl req -newkey rsa:2048 -nodes \
-  -keyout /opt/acktier/tls/server.key -out /opt/acktier/tls/server.csr \
+  -keyout ./acktier-pki/server.key -out ./acktier-pki/server.csr \
   -subj "/CN=203.0.113.10"
 
-openssl x509 -req -in /opt/acktier/tls/server.csr \
-  -CA /opt/acktier/tls/ca.crt -CAkey /opt/acktier/tls/ca.key -CAcreateserial \
-  -out /opt/acktier/tls/server.crt -days 825 -sha256 \
-  -extfile /opt/acktier/tls/server.ext
+openssl x509 -req -in ./acktier-pki/server.csr \
+  -CA ./acktier-pki/ca.crt -CAkey ./acktier-pki/ca.key -CAcreateserial \
+  -out ./acktier-pki/server.crt -days 825 -sha256 \
+  -extfile ./acktier-pki/server.ext
 
-rm -f /opt/acktier/tls/server.csr /opt/acktier/tls/server.ext
-sudo chown -R acktier:acktier /opt/acktier/tls
-sudo chmod 600 /opt/acktier/tls/ca.key /opt/acktier/tls/server.key
-sudo chmod 644 /opt/acktier/tls/ca.crt /opt/acktier/tls/server.crt
+rm -f ./acktier-pki/server.csr ./acktier-pki/server.ext
+```
+
+Transfer **only** `server.crt` and `server.key` to the center server with minimal permissions (distribute `ca.crt` to nodes and keep `ca.key` offline):
+
+```sh
+# Run on the center server (install only server.crt and server.key; never ca.key)
+sudo install -m 0644 -o acktier -g acktier ./server.crt /opt/acktier/tls/server.crt
+sudo install -m 0600 -o acktier -g acktier ./server.key /opt/acktier/tls/server.key
 ```
 
 ### 4.2 Create and Start the `systemd` Service
@@ -289,7 +298,7 @@ The node submits its join request and waits for Owner authorization.
 
 ### 6.4 Auto-Start Node with Linux `systemd`
 
-Once enrolled, add `-server https://203.0.113.10:15662` directly to `acktierd` (omitting `--auth-key`) in `/etc/systemd/system/acktierd.service`:
+Once enrolled, add `-server https://203.0.113.10:15662` directly to `acktierd` (omitting `--auth-key`) in `/etc/systemd/system/acktierd.service`. **Keep the `-tls-ca` line when your center uses a private CA** (unless `ca.crt` is installed into the OS trust store); remove it if the center uses a publicly trusted CA certificate:
 
 ```ini
 [Unit]
@@ -303,6 +312,7 @@ ExecStart=/opt/acktier/bin/acktierd \
   -tun os \
   -state /var/lib/acktier/node/state.json \
   -owner-trust /var/lib/acktier/node/owner-trust.json \
+  -tls-ca /var/lib/acktier/node/ca.crt \
   -server https://203.0.113.10:15662
 Restart=on-failure
 RestartSec=5
@@ -336,9 +346,10 @@ acktierd down                           # Disconnect and restore system routes/D
     -hy2 :15665 -anytls :15665 \
     -state /var/lib/acktier/node/state.json \
     -owner-trust /var/lib/acktier/node/owner-trust.json \
+    -tls-ca /var/lib/acktier/node/ca.crt \
     -server https://203.0.113.10:15662
   ```
-  *(Open `15664` TCP+UDP and `15665` TCP+UDP in the cloud firewall.)*
+  *(Open `15664` TCP+UDP and `15665` TCP+UDP in the cloud firewall; omit `-tls-ca` if using a publicly trusted CA certificate.)*
 
 ### 7.3 Subnet Routers & Exit Nodes
 
