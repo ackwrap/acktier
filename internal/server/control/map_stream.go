@@ -159,9 +159,9 @@ func estimateFixedNetMapBytes(base types.NetMap) int {
 	return len(raw) + 16*1024
 }
 
-// essentialMeshEdges computes a Minimum Spanning Forest across peers using
-// Kruskal's algorithm so cross-region bridge links connecting otherwise
-// separate clusters are preserved ahead of redundant intra-cluster links.
+// essentialMeshEdges identifies edges required to keep reachable Mesh routes
+// valid under client routing constraints (Online peers only, transit hops must
+// have CanRelay=true, and short leaf->relay->relay->leaf paths within MaxMeshHops).
 func essentialMeshEdges(peers []types.PeerNode) map[[2]int]bool {
 	n := len(peers)
 	if n < 2 {
@@ -175,18 +175,25 @@ func essentialMeshEdges(peers []types.PeerNode) map[[2]int]bool {
 		u, v int
 		cost float64
 	}
+	edgeKey := func(i, j int) [2]int {
+		if i > j {
+			i, j = j, i
+		}
+		return [2]int{i, j}
+	}
+
+	// Collect bidirectional lowest-cost edges strictly between Online peers.
 	bestEdge := make(map[[2]int]float64)
 	for i, p := range peers {
+		if !p.Online {
+			continue
+		}
 		for _, lk := range p.Links {
 			j, ok := idxByKey[lk.Target]
-			if !ok || j == i {
+			if !ok || j == i || !peers[j].Online {
 				continue
 			}
-			u, v := i, j
-			if u > v {
-				u, v = v, u
-			}
-			k := [2]int{u, v}
+			k := edgeKey(i, j)
 			cost := lk.EffectiveCostMs()
 			if prev, exists := bestEdge[k]; !exists || cost < prev {
 				bestEdge[k] = cost
@@ -196,11 +203,19 @@ func essentialMeshEdges(peers []types.PeerNode) map[[2]int]bool {
 	if len(bestEdge) == 0 {
 		return nil
 	}
-	edges := make([]edge, 0, len(bestEdge))
+
+	essential := make(map[[2]int]bool, n*2)
+
+	// Phase 1: Minimum Spanning Forest strictly across Online && CanRelay peers.
+	// This preserves cross-region stepping-stone bridges without ever routing
+	// transit traffic through offline or non-relay nodes.
+	relayEdges := make([]edge, 0, len(bestEdge))
 	for k, cost := range bestEdge {
-		edges = append(edges, edge{u: k[0], v: k[1], cost: cost})
+		if peers[k[0]].CanRelay && peers[k[1]].CanRelay {
+			relayEdges = append(relayEdges, edge{u: k[0], v: k[1], cost: cost})
+		}
 	}
-	slices.SortFunc(edges, func(a, b edge) int {
+	slices.SortFunc(relayEdges, func(a, b edge) int {
 		if c := cmp.Compare(a.cost, b.cost); c != 0 {
 			return c
 		}
@@ -214,20 +229,85 @@ func essentialMeshEdges(peers []types.PeerNode) map[[2]int]bool {
 	for i := range parent {
 		parent[i] = i
 	}
-	var find func(int) int
-	find = func(x int) int {
+	find := func(x int) int {
 		for parent[x] != x {
 			parent[x] = parent[parent[x]]
 			x = parent[x]
 		}
 		return x
 	}
-	essential := make(map[[2]int]bool, n)
-	for _, e := range edges {
+	for _, e := range relayEdges {
 		ru, rv := find(e.u), find(e.v)
 		if ru != rv {
 			parent[ru] = rv
-			essential[[2]int{e.u, e.v}] = true
+			essential[edgeKey(e.u, e.v)] = true
+		}
+	}
+
+	// Phase 2: Attach every Online peer (especially !CanRelay leaves) directly
+	// to its best Online && CanRelay stepping-stone neighbors (up to 2), keeping
+	// leaf -> relay -> relay -> leaf paths within the client's 4-hop budget.
+	type relayNeighbor struct {
+		idx  int
+		cost float64
+	}
+	adjRelays := make([][]relayNeighbor, n)
+	for k, cost := range bestEdge {
+		u, v := k[0], k[1]
+		if peers[v].CanRelay {
+			adjRelays[u] = append(adjRelays[u], relayNeighbor{idx: v, cost: cost})
+		}
+		if peers[u].CanRelay {
+			adjRelays[v] = append(adjRelays[v], relayNeighbor{idx: u, cost: cost})
+		}
+	}
+	const maxEssentialRelaysPerLeaf = 2
+	for i := range peers {
+		if !peers[i].Online || len(adjRelays[i]) == 0 {
+			continue
+		}
+		slices.SortFunc(adjRelays[i], func(a, b relayNeighbor) int {
+			if c := cmp.Compare(a.cost, b.cost); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.idx, b.idx)
+		})
+		added := 0
+		for _, rn := range adjRelays[i] {
+			k := edgeKey(i, rn.idx)
+			if !essential[k] {
+				essential[k] = true
+			}
+			parent[find(i)] = find(rn.idx)
+			added++
+			if added >= maxEssentialRelaysPerLeaf {
+				break
+			}
+		}
+	}
+
+	// Phase 3: For online peers in relay-free components, keep direct online links
+	// connecting them so direct 1-hop topologies are preserved too.
+	directEdges := make([]edge, 0, len(bestEdge))
+	for k, cost := range bestEdge {
+		if find(k[0]) != find(k[1]) {
+			directEdges = append(directEdges, edge{u: k[0], v: k[1], cost: cost})
+		}
+	}
+	slices.SortFunc(directEdges, func(a, b edge) int {
+		if c := cmp.Compare(a.cost, b.cost); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.u, b.u); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.v, b.v)
+	})
+	for _, e := range directEdges {
+		ru, rv := find(e.u), find(e.v)
+		if ru != rv {
+			parent[ru] = rv
+			essential[edgeKey(e.u, e.v)] = true
 		}
 	}
 	return essential

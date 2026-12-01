@@ -518,6 +518,93 @@ func TestTrimPeersPreservesCrossRegionBridgeConnectivity(t *testing.T) {
 	}
 }
 
+func TestTrimPeersRespectsOnlineCanRelayAndHopLimit(t *testing.T) {
+	// Region A (15 non-relay online leaves + 1 CanRelay relayA) and Region B
+	// (15 non-relay online leaves + 1 CanRelay relayB). Add two FAST traps that
+	// cannot carry transit traffic: an Offline bridge (2ms) and a !CanRelay bridge (3ms).
+	// The ONLY valid transit bridge is relayA <-> relayB (180ms).
+	const leavesPerRegion = 15
+	total := (leavesPerRegion+1)*2 + 2
+	peers := make([]types.PeerNode, total)
+	for i := 0; i < total; i++ {
+		k, _ := types.GeneratePrivateKey()
+		peers[i] = types.PeerNode{
+			ID:      types.NodeID(i + 1),
+			Name:    fmt.Sprintf("n-%d", i),
+			NodeKey: k.Public(),
+			Online:  true,
+		}
+	}
+	relayA := 0
+	relayB := leavesPerRegion + 1
+	offlineBridge := (leavesPerRegion + 1) * 2
+	nonRelayBridge := offlineBridge + 1
+
+	peers[relayA].CanRelay = true
+	peers[relayB].CanRelay = true
+	peers[offlineBridge].Online = false
+	peers[offlineBridge].CanRelay = true
+	peers[nonRelayBridge].Online = true
+	peers[nonRelayBridge].CanRelay = false
+
+	addBiLink := func(u, v int, rtt float64) {
+		peers[u].Links = append(peers[u].Links, types.PeerLink{Target: peers[v].NodeKey, RTTMillis: rtt, Proto: types.ProtoUDP})
+		peers[v].Links = append(peers[v].Links, types.PeerLink{Target: peers[u].NodeKey, RTTMillis: rtt, Proto: types.ProtoUDP})
+	}
+
+	// Dense 1ms mesh inside each region.
+	for _, base := range []int{relayA, relayB} {
+		for i := base; i <= base+leavesPerRegion; i++ {
+			for j := i + 1; j <= base+leavesPerRegion; j++ {
+				addBiLink(i, j, 1.0)
+			}
+		}
+	}
+	// Trap 1: 2ms offline bridge connecting A_leaf1 and B_leaf1.
+	addBiLink(relayA+1, offlineBridge, 2.0)
+	addBiLink(offlineBridge, relayB+1, 2.0)
+	// Trap 2: 3ms !CanRelay bridge connecting A_leaf2 and B_leaf2.
+	addBiLink(relayA+2, nonRelayBridge, 3.0)
+	addBiLink(nonRelayBridge, relayB+2, 3.0)
+	// Only valid stepping-stone bridge: 180ms relayA <-> relayB.
+	addBiLink(relayA, relayB, 180.0)
+
+	fullRaw, err := json.Marshal(peers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget := len(fullRaw) / 3
+	trimmed := trimPeersToBudget(peers, budget)
+	trimmedRaw, err := json.Marshal(trimmed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(trimmedRaw) > budget {
+		t.Fatalf("trimmed size %d exceeds budget %d", len(trimmedRaw), budget)
+	}
+
+	// Verify a non-relay leaf in Region A can still reach a non-relay leaf in Region B
+	// within mesh.MaxMeshHops using relayA and relayB.
+	selfIdx := relayA + 5
+	dstIdx := relayB + 5
+	self := trimmed[selfIdx]
+	others := make([]types.PeerNode, 0, total-1)
+	for i, p := range trimmed {
+		if i != selfIdx {
+			others = append(others, p)
+		}
+	}
+	router := mesh.NewRouter(self.NodeKey)
+	router.Recompute(self.Links, others)
+	route, ok := router.Lookup(trimmed[dstIdx].NodeKey)
+	if !ok {
+		t.Fatal("valid CanRelay cross-region route was severed by NetMap trimming")
+	}
+	if len(route.Hops) > mesh.MaxMeshHops {
+		t.Fatalf("route exceeded MaxMeshHops (%d): %v", mesh.MaxMeshHops, route.Hops)
+	}
+}
+
 func TestMapStreamGlobalDrainingBudgetEnforcesHardCap(t *testing.T) {
 	st, err := store.NewFileStore("")
 	if err != nil {

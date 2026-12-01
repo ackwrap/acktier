@@ -466,8 +466,18 @@ func (s *Server) handleRelayUpgrade(w http.ResponseWriter, r *http.Request) {
 		releasePreAuth()
 		return
 	}
-	_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: acktier-relay\r\nConnection: Upgrade\r\n\r\n")
-	_ = rw.Flush()
+	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	if _, err := rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: acktier-relay\r\nConnection: Upgrade\r\n\r\n"); err != nil {
+		_ = conn.Close()
+		releasePreAuth()
+		return
+	}
+	if err := rw.Flush(); err != nil {
+		_ = conn.Close()
+		releasePreAuth()
+		return
+	}
+	_ = conn.SetWriteDeadline(time.Time{})
 
 	if rw.Reader.Buffered() > 0 {
 		s.relay.ServeConnWithPreAuth(&bufferedConn{Conn: conn, r: rw.Reader}, releasePreAuth)
