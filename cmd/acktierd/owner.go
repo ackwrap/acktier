@@ -38,7 +38,7 @@ type ownerPolicy = owner.Policy
 
 func runOwner(args []string) {
 	if len(args) == 0 {
-		fatalf("usage: acktier owner init|controller-init|node-key|requests|sign|publish [flags]")
+		fatalf("usage: acktierd owner init|controller-init|node-key|requests|sign|publish [flags]")
 	}
 	fs := flag.NewFlagSet("owner "+args[0], flag.ExitOnError)
 	switch args[0] {

@@ -202,7 +202,7 @@ func (m *Manager) SetAuthorizedPeers(peerKeys []types.PublicKey) {
 	}
 }
 
-// ResetSessions wipes all active E2EE sessions, pending handshakes, and peer authorizations (e.g. on `acktier down`).
+// ResetSessions wipes all active E2EE sessions, pending handshakes, and peer authorizations (e.g. on `acktierd down`).
 func (m *Manager) ResetSessions() {
 	m.SetAuthorizedPeers(nil)
 }

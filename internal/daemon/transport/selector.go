@@ -242,7 +242,7 @@ func (s *Selector) SanitizeEndpoint(ep types.Endpoint) (types.Endpoint, bool) {
 	return sanitizeCandidateEndpoint(ep, s.allowLoopback, s.overlay)
 }
 
-// Reset clears all peer candidate tables and active path metrics (e.g. on `acktier down`).
+// Reset clears all peer candidate tables and active path metrics (e.g. on `acktierd down`).
 func (s *Selector) Reset() {
 	s.mu.Lock()
 	s.peers = make(map[types.PublicKey]map[endpointKey]*PathMetrics)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"net/netip"
 	"os"
 	"strings"
@@ -15,25 +16,59 @@ import (
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
-func main() {
-	if len(os.Args) < 2 {
-		printUsage()
-		os.Exit(1)
-	}
+type dispatchKind int
 
+const (
+	dispatchDaemon dispatchKind = iota
+	dispatchHelp
+	dispatchSubcommand
+	dispatchUnknown
+)
+
+func classifyCommand(args []string) (dispatchKind, string, []string) {
+	if len(args) == 0 {
+		return dispatchDaemon, "", nil
+	}
+	first := args[0]
+	switch first {
+	case "-h", "--help", "-help", "help":
+		return dispatchHelp, "", args[1:]
+	case "daemon", "run":
+		return dispatchDaemon, "", args[1:]
+	case "up", "down", "status", "mesh", "netcheck", "dns", "exit-node", "ping", "key", "route", "acl", "owner":
+		return dispatchSubcommand, first, args[1:]
+	}
+	if strings.HasPrefix(first, "-") {
+		return dispatchDaemon, "", args
+	}
+	return dispatchUnknown, first, args[1:]
+}
+
+func main() {
 	apiBase := os.Getenv("ACKTIER_API")
 	if apiBase == "" {
 		apiBase = client.DefaultLocalAPIURL
 	}
 
-	cmd := os.Args[1]
-	args := os.Args[2:]
+	kind, cmd, args := classifyCommand(os.Args[1:])
+	switch kind {
+	case dispatchHelp:
+		printUsage(os.Stdout)
+		return
+	case dispatchDaemon:
+		runDaemon(args)
+		return
+	case dispatchUnknown:
+		fmt.Fprintf(os.Stderr, "error: unknown command %q\n\n", cmd)
+		printUsage(os.Stderr)
+		os.Exit(1)
+	}
 
 	switch cmd {
 	case "up":
 		runUp(apiBase, args)
 	case "down":
-		runDown(apiBase)
+		runDown(apiBase, args)
 	case "status":
 		runStatus(apiBase, args)
 	case "mesh":
@@ -54,28 +89,36 @@ func main() {
 		runAdminACL(args)
 	case "owner":
 		runOwner(args)
-	default:
-		printUsage()
-		os.Exit(1)
 	}
 }
 
-func printUsage() {
-	fmt.Println(`AckTier CLI - Next-Gen Overlay Mesh Networking
+func printUsage(w io.Writer) {
+	fmt.Fprintln(w, `AckTier Node & CLI (acktierd) - Next-Gen Overlay Mesh Networking
 
 Usage:
-  acktier up --server <https-url> [--auth-key <key>] [--hostname <name>] [--relay-mode auto|on|off] [--advertise-routes <cidr,...>] [--advertise-exit-node] [--exit-node <peer>] [--allow-lan-access]
-  acktier down
-  acktier status [--json]
-  acktier mesh [--json]
-  acktier netcheck [--json]
-  acktier dns <hostname>
-  acktier exit-node [--allow-lan-access[=true|false]] <peer-name-or-none>
-  acktier ping <peer-name-or-ip> [-c <count>]
-  acktier key create --server <https-url> --admin-token <token> [--tls-ca <ca.pem>] [--reusable] [--label <name>]
-  acktier route approve --server <https-url> --admin-token <token> [--tls-ca <ca.pem>] --node <id> --routes <cidr,...>
-  acktier acl set --server <https-url> --admin-token <token> [--tls-ca <ca.pem>] --file <policy.json>
-  acktier owner init|node-key|requests|sign|publish [flags]`)
+  Daemon mode (default when no subcommand is given):
+    acktierd [daemon] [daemon flags]
+
+  Control & diagnostics commands:
+    acktierd up --server <https-url> [--auth-key <key>] [--hostname <name>] [--relay-mode auto|on|off] [--advertise-routes <cidr,...>] [--advertise-exit-node] [--exit-node <peer>] [--allow-lan-access]
+    acktierd down [--api <url>]
+    acktierd status [--json]
+    acktierd mesh [--json]
+    acktierd netcheck [--json]
+    acktierd dns <hostname>
+    acktierd exit-node [--allow-lan-access[=true|false]] <peer-name-or-none>
+    acktierd ping <peer-name-or-ip> [-c <count>]
+
+  Owner & center administration commands:
+    acktierd owner init|controller-init|node-key|requests|sign|publish [flags]
+    acktierd key create --server <https-url> --admin-token <token> [--tls-ca <ca.pem>] [--reusable] [--label <name>]
+    acktierd route approve --server <https-url> --admin-token <token> [--tls-ca <ca.pem>] --node <id> --routes <cidr,...>
+    acktierd acl set --server <https-url> --admin-token <token> [--tls-ca <ca.pem>] --file <policy.json>
+
+Daemon flags:`)
+	fs, _ := newDaemonFlagSet()
+	fs.SetOutput(w)
+	fs.PrintDefaults()
 }
 
 func runUp(apiBase string, args []string) {
@@ -128,8 +171,12 @@ func runUp(apiBase string, args []string) {
 		nm.Self.Name, nm.Self.IPv4, nm.Self.IPv6, len(nm.Peers))
 }
 
-func runDown(apiBase string) {
-	dc := client.NewDaemonClient(apiBase, nil)
+func runDown(apiBase string, args []string) {
+	fs := flag.NewFlagSet("down", flag.ExitOnError)
+	apiFlag := fs.String("api", apiBase, "LocalAPI base URL")
+	_ = fs.Parse(args)
+
+	dc := client.NewDaemonClient(*apiFlag, nil)
 	if err := dc.Down(context.Background()); err != nil {
 		fatalf("%v", err)
 	}
@@ -274,7 +321,7 @@ func runPing(apiBase string, args []string) {
 	count := fs.Int("c", 4, "Number of probes to send")
 	_ = fs.Parse(args)
 	if fs.NArg() < 1 {
-		fatalf("usage: acktier ping <peer-name-or-ip>")
+		fatalf("usage: acktierd ping <peer-name-or-ip>")
 	}
 	target := fs.Arg(0)
 	dc := client.NewDaemonClient(*apiFlag, nil)
@@ -295,7 +342,7 @@ func runPing(apiBase string, args []string) {
 
 func runDNS(apiBase string, args []string) {
 	if len(args) == 0 {
-		fatalf("usage: acktier dns <hostname>")
+		fatalf("usage: acktierd dns <hostname>")
 	}
 	dc := client.NewDaemonClient(apiBase, nil)
 	res, err := dc.LookupDNS(context.Background(), args[0])
@@ -317,7 +364,7 @@ func runExitNode(apiBase string, args []string) {
 	if target == "" && fs.NArg() == 1 {
 		target = fs.Arg(0)
 	} else if target == "" || fs.NArg() != 0 {
-		fatalf("usage: acktier exit-node [--allow-lan-access[=true|false]] <peer-name-or-none>")
+		fatalf("usage: acktierd exit-node [--allow-lan-access[=true|false]] <peer-name-or-none>")
 	}
 	dc := client.NewDaemonClient(apiBase, nil)
 	if err := dc.SetExitNodeOptions(context.Background(), target, optionalBoolFlag(fs, "allow-lan-access", allowLAN)); err != nil {
@@ -346,7 +393,7 @@ func buildAdminClient(serverURL, token, tlsCA string, insecureHTTP bool) *client
 
 func runAdminKey(args []string) {
 	if len(args) == 0 || args[0] != "create" {
-		fatalf("usage: acktier key create --server <url> --admin-token <token> [--tls-ca <ca.pem>] [--reusable] [--label <name>]")
+		fatalf("usage: acktierd key create --server <url> --admin-token <token> [--tls-ca <ca.pem>] [--reusable] [--label <name>]")
 	}
 	fs := flag.NewFlagSet("key create", flag.ExitOnError)
 	serverURL := fs.String("server", "http://127.0.0.1:8080", "Control Server URL")
@@ -371,7 +418,7 @@ func runAdminKey(args []string) {
 
 func runAdminRoute(args []string) {
 	if len(args) == 0 || args[0] != "approve" {
-		fatalf("usage: acktier route approve --server <url> --admin-token <token> [--tls-ca <ca.pem>] --node <id> --routes <cidr,...>")
+		fatalf("usage: acktierd route approve --server <url> --admin-token <token> [--tls-ca <ca.pem>] --node <id> --routes <cidr,...>")
 	}
 	fs := flag.NewFlagSet("route approve", flag.ExitOnError)
 	serverURL := fs.String("server", "http://127.0.0.1:8080", "Control Server URL")
@@ -403,7 +450,7 @@ func runAdminRoute(args []string) {
 
 func runAdminACL(args []string) {
 	if len(args) == 0 || args[0] != "set" {
-		fatalf("usage: acktier acl set --server <url> --admin-token <token> [--tls-ca <ca.pem>] --file <policy.json>")
+		fatalf("usage: acktierd acl set --server <url> --admin-token <token> [--tls-ca <ca.pem>] --file <policy.json>")
 	}
 	fs := flag.NewFlagSet("acl set", flag.ExitOnError)
 	serverURL := fs.String("server", "http://127.0.0.1:8080", "Control Server URL")

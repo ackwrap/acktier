@@ -12,7 +12,7 @@ import (
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
-var errAwaitingOwner = errors.New("waiting for owner approval; retry 'acktier up' after the owner publishes authorization")
+var errAwaitingOwner = errors.New("waiting for owner approval; retry 'acktierd up' after the owner publishes authorization")
 
 // ownerRelayForControl routes relay credentials only to the configured origin,
 // never to a host or TLS name taken from unsigned hints.

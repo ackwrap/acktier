@@ -56,7 +56,7 @@ func (f *Engine) SetRules(rules []types.FilterRule) {
 	})
 }
 
-// Reset flushes all rules and connection-tracking state (e.g. on `acktier down`).
+// Reset flushes all rules and connection-tracking state (e.g. on `acktierd down`).
 func (f *Engine) Reset() {
 	f.mu.Lock()
 	defer f.mu.Unlock()

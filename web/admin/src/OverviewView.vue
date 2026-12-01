@@ -119,7 +119,7 @@ const auditRows = computed(() => (data.value?.recentAudit || []).map(renderAudit
           <div v-else class="callout warn icon-start">
             <strong>{{ t('No signed authorization published.') }}</strong>
             {{ t(' The owner key is pinned. To authorize members, verify their keys in Join requests, add them to a draft, export the policy, and run ') }}
-            <code>acktier owner sign</code>
+            <code>acktierd owner sign</code>
             {{ t(' on the owner computer. Then open Publish authorization and upload ') }}
             <code>authorization.json</code>.
           </div>

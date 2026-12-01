@@ -13,7 +13,7 @@ import (
 
 func TestLoadWintunUsesExecutableDirectory(t *testing.T) {
 	dir := t.TempDir()
-	dll, err := loadWintun(filepath.Join(dir, "acktier-node.exe"))
+	dll, err := loadWintun(filepath.Join(dir, "acktierd.exe"))
 	if dll != nil {
 		_ = dll.Release()
 		t.Fatal("loaded Wintun from outside the installation directory")

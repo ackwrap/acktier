@@ -239,7 +239,7 @@ export async function openAddMemberModal(reqRow, navTo, { signal, trigger } = {}
     ),
     el('p', { class: 'field-hint', id: 'enrollment-verification-hint' },
       translateMessage("Verify the public key before granting access. Run "),
-      el('code', {}, 'acktier owner node-key'),
+      el('code', {}, 'acktierd owner node-key'),
       translateMessage(" on the node or use another trusted channel."),
     ),
     el('div', { class: 'field' },
@@ -324,7 +324,7 @@ export async function renderRequests(container, navTo) {
     const items = res.items || [];
     if (!items.length) {
       tableMount.replaceChildren(el('div', { class: 'empty-state' },
-        state.q ? translateMessage("No join requests match the filters.") : translateMessage("No pending join requests. Requests appear after a node runs acktier up with an enrollment key.")));
+        state.q ? translateMessage("No join requests match the filters.") : translateMessage("No pending join requests. Requests appear after a node runs acktierd up with an enrollment key.")));
     } else {
       const rows = items.map((r) => {
         const name = r.hostname || translateMessage("Unnamed node");

@@ -520,7 +520,7 @@ export async function renderPolicy(container, navTo, refreshGlobal, initialDraft
     );
 
     // Diff vs Active & Export for offline signing
-    const signCmd = `acktier owner sign --dir ./data/owner --policy ./${draft.id}-policy.json --valid-for 168h`;
+    const signCmd = `acktierd owner sign --dir ./data/owner --policy ./${draft.id}-policy.json --valid-for 168h`;
     const diffTab = el('div', { class: 'form-stack' },
       pendingNotice,
       diffPreview,
