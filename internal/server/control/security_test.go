@@ -191,7 +191,7 @@ func TestSecurity_PreAuthKeyTakeoverBlocked_UniqueNames_ACL_And_RouteBounds(t *t
 }
 
 func TestSecurity_RelayConcurrentCloseAndForwardNoPanic(t *testing.T) {
-	rs := relay.NewServer(func(nk types.PublicKey, tok string) bool { return tok == "ok" })
+	rs := relay.NewServer(func(nk types.PublicKey, tok string) bool { return tok == "ok" }, false)
 	kA := types.PublicKey{0xAA}
 	kB := types.PublicKey{0xBB}
 

@@ -156,6 +156,9 @@ func runStatus(apiBase string, args []string) {
 
 	fmt.Printf("State: %s | TUN: %s | NAT: %s | AutoRelay: %v (%s) | Relay Connected: %v\n",
 		st.State, st.TUNName, st.NATType, st.CanRelay, st.RelayMode, st.RelayConnected)
+	if st.CenterRelaySignalingOnly {
+		fmt.Println("Center relay: signaling only")
+	}
 	if st.ExitNode != "" {
 		fmt.Printf("Exit node: %s | %s | System routes: %t | LAN access: %t\n",
 			st.ExitNode, st.ExitNodeState, st.ExitSystemRoutes, st.AllowLANAccess)

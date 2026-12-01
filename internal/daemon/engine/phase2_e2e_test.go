@@ -226,6 +226,16 @@ func (s *e2eStreamSwitch) DialFrom(host string) transport.StreamDialFunc {
 }
 
 func TestPhase2StatefulNATHolePunchAndAnyTLS(t *testing.T) {
+	t.Run("default", func(t *testing.T) {
+		testPhase2StatefulNATHolePunchAndAnyTLS(t, false)
+	})
+	t.Run("signaling-only", func(t *testing.T) {
+		testPhase2StatefulNATHolePunchAndAnyTLS(t, true)
+	})
+}
+
+func testPhase2StatefulNATHolePunchAndAnyTLS(t *testing.T, disableRelayData bool) {
+	t.Helper()
 	tmp := t.TempDir()
 	st, _ := store.NewFileStore("")
 	pak, _ := st.CreatePreAuthKey("p2", true, false, nil, time.Hour)
@@ -239,11 +249,12 @@ func TestPhase2StatefulNATHolePunchAndAnyTLS(t *testing.T) {
 	go relay.ServeSTUNLoop(stun2)
 
 	ctrlSrv := control.NewServer(control.Config{
-		AdminToken:  "adm",
-		PublicHost:  "203.0.113.1",
-		RelayAddr:   "203.0.113.1:8080",
-		STUNAddr:    "203.0.113.1:3478",
-		STUNAltAddr: "203.0.113.1:3479",
+		AdminToken:       "adm",
+		PublicHost:       "203.0.113.1",
+		RelayAddr:        "203.0.113.1:8080",
+		STUNAddr:         "203.0.113.1:3478",
+		STUNAltAddr:      "203.0.113.1:3479",
+		DisableRelayData: disableRelayData,
 	}, st)
 
 	httpCli := &http.Client{Transport: &memRoundTripper{handler: ctrlSrv.Handler()}}
@@ -297,6 +308,12 @@ func TestPhase2StatefulNATHolePunchAndAnyTLS(t *testing.T) {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
+	for _, eng := range []*engine.Engine{engA, engB} {
+		status := eng.Status()
+		if !status.RelayConnected || status.CenterRelaySignalingOnly != disableRelayData {
+			t.Fatalf("unexpected center relay mode: connected=%v signalingOnly=%v", status.RelayConnected, status.CenterRelaySignalingOnly)
+		}
+	}
 
 	ncA := engA.NetCheck(ctx)
 	ncB := engB.NetCheck(ctx)
@@ -310,13 +327,27 @@ func TestPhase2StatefulNATHolePunchAndAnyTLS(t *testing.T) {
 	// Send first L3 packet: triggers CallMeMaybe over Relay -> simultaneous UDP hole punch!
 	pkt1 := buildDummyIPv4Packet(nmA.Self.IPv4, nmB.Self.IPv4, []byte("punch-and-deliver-1"))
 	_ = tunA.InjectOutbound(pkt1)
-	select {
-	case got := <-tunB.ReceiveInbound():
-		if !bytes.Equal(got, pkt1) {
-			t.Fatalf("corrupted packet 1")
+	// Without the data relay, retry application traffic while NAT traversal runs.
+	// Traffic sent before a usable path exists may be dropped.
+	var retry <-chan time.Time
+	if disableRelayData {
+		ticker := time.NewTicker(40 * time.Millisecond)
+		defer ticker.Stop()
+		retry = ticker.C
+	}
+waitForData:
+	for {
+		select {
+		case got := <-tunB.ReceiveInbound():
+			if !bytes.Equal(got, pkt1) {
+				t.Fatalf("corrupted packet 1")
+			}
+			break waitForData
+		case <-retry:
+			_ = tunA.InjectOutbound(pkt1)
+		case <-ctx.Done():
+			t.Fatalf("timeout waiting for initial packet delivery")
 		}
-	case <-ctx.Done():
-		t.Fatalf("timeout waiting for initial packet delivery")
 	}
 
 	// Wait briefly for CallMeMaybe punch burst Pong to complete, then verify path upgraded to direct-udp!
@@ -331,7 +362,7 @@ func TestPhase2StatefulNATHolePunchAndAnyTLS(t *testing.T) {
 		time.Sleep(60 * time.Millisecond)
 	}
 	if !upgraded {
-		t.Fatalf("expected stateful Cone NAT nodes to punch holes and upgrade from relay -> direct-udp!")
+		t.Fatal("expected stateful cone NAT nodes to establish direct-udp")
 	}
 
 	// =========================================================================

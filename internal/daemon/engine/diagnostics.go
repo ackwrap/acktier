@@ -70,6 +70,8 @@ type StatusResponse struct {
 	MagicDNSSuffix     string                          `json:"magicDNSSuffix,omitempty"`
 	Revision           uint64                          `json:"revision"`
 	Peers              []PeerStatus                    `json:"peers"`
+
+	CenterRelaySignalingOnly bool `json:"centerRelaySignalingOnly,omitempty"`
 }
 
 // MeshRouteInfo describes a single entry in the computed Smart Mesh routing table.
@@ -225,6 +227,7 @@ func (e *Engine) Status() StatusResponse {
 	if relayMode == "" {
 		relayMode = types.RelayModeAuto
 	}
+	centerMode := e.relayCli.mode.Load()
 	res := StatusResponse{
 		State:              stateStr,
 		TUNName:            e.tunDev.Name(),
@@ -239,7 +242,7 @@ func (e *Engine) Status() StatusResponse {
 		RelayMode:          relayMode,
 		CanRelay:           e.effectiveCanRelay(),
 		MaxRelayMbps:       st.MaxRelayMbps,
-		RelayConnected:     authorized && e.relayCli.Connected(),
+		RelayConnected:     authorized && centerMode != centerRelayDisconnected,
 		CenterRelayRTTMs:   e.relayCli.RTTMillis(),
 		PeerRelayedFrames:  e.peerRelayedFrames.Load(),
 		PeerRelayedBytes:   e.peerRelayedBytes.Load(),
@@ -254,6 +257,7 @@ func (e *Engine) Status() StatusResponse {
 		Revision:           nm.Revision,
 		Peers:              peers,
 	}
+	res.CenterRelaySignalingOnly = authorized && centerMode == centerRelaySignalingOnly
 	if st.ExitNode != "" {
 		switch {
 		case !running && !systemExit:
@@ -427,7 +431,9 @@ func (e *Engine) PingPeer(ctx context.Context, target string) (*PingResult, erro
 		case <-meshTimer.C:
 			_ = e.sendViaPeerMesh(peerKey, pkt)
 		case <-relayTimer.C:
-			_ = e.relayCli.Send(peerKey, pkt)
+			if e.relayCli.canRelayData() {
+				_ = e.relayCli.Send(peerKey, pkt)
+			}
 			e.triggerCoordinatedHolePunch(pr)
 		case w := <-replyCh:
 			rtt := time.Since(start)

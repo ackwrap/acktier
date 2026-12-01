@@ -44,33 +44,13 @@ func TestRelaySendQueueChargesPooledBufferSize(t *testing.T) {
 }
 
 func TestCenterRelaySessionCacheDoesNotDropFirstFrameOnReconnect(t *testing.T) {
-	srv := NewServer(nil)
+	srv := NewServer(nil, false)
 	var keyA, keyB types.PublicKey
 	keyA[0] = 1
 	keyB[0] = 2
 
-	bindClient := func(key types.PublicKey) net.Conn {
-		t.Helper()
-		c1, c2 := net.Pipe()
-		go srv.ServeConn(c2)
-		if err := protocol.WriteFrame(c1, protocol.EncodeRelayBind(key, "tok")); err != nil {
-			t.Fatalf("write bind: %v", err)
-		}
-		ack, err := protocol.ReadFrame(c1)
-		if err != nil {
-			t.Fatalf("read bind ack: %v", err)
-		}
-		ok, msg, err := protocol.DecodeRelayBindAck(ack)
-		if err != nil || !ok {
-			t.Fatalf("bind failed: ok=%v msg=%q err=%v", ok, msg, err)
-		}
-		return c1
-	}
-
-	connA := bindClient(keyA)
-	defer connA.Close()
-	connB1 := bindClient(keyB)
-	defer connB1.Close()
+	connA := bindRelayTestClient(t, srv, keyA, "ok")
+	connB1 := bindRelayTestClient(t, srv, keyB, "ok")
 
 	// Warm A's destination session cache by forwarding one frame to B1.
 	warm := protocol.EncodeRelayForward(protocol.DefaultHopTTL, keyA, keyB, []byte("warm-1"))
@@ -87,8 +67,7 @@ func TestCenterRelaySessionCacheDoesNotDropFirstFrameOnReconnect(t *testing.T) {
 	}
 
 	// Reconnect B with a fresh session (replaces B1 and increments sessionGen).
-	connB2 := bindClient(keyB)
-	defer connB2.Close()
+	connB2 := bindRelayTestClient(t, srv, keyB, "ok")
 
 	// Immediately send two frames from A; the very first post-reconnect frame must arrive at B2.
 	firstPayload := []byte("first-after-reconnect")
@@ -116,5 +95,77 @@ func TestCenterRelaySessionCacheDoesNotDropFirstFrameOnReconnect(t *testing.T) {
 	_, _, _, inner2, err := protocol.DecodeRelayForward(got2)
 	if err != nil || !bytes.Equal(inner2, secondPayload) {
 		t.Fatalf("second post-reconnect frame mismatch: got %q want %q (err=%v)", inner2, secondPayload, err)
+	}
+}
+
+func bindRelayTestClient(t *testing.T, srv *Server, key types.PublicKey, wantMessage string) net.Conn {
+	t.Helper()
+	client, server := net.Pipe()
+	t.Cleanup(func() { _ = client.Close() })
+	go srv.ServeConn(server)
+	_ = client.SetDeadline(time.Now().Add(3 * time.Second))
+	if err := protocol.WriteFrame(client, protocol.EncodeRelayBind(key, "tok")); err != nil {
+		t.Fatalf("write bind: %v", err)
+	}
+	ack, err := protocol.ReadFrame(client)
+	if err != nil {
+		t.Fatalf("read bind ack: %v", err)
+	}
+	ok, msg, err := protocol.DecodeRelayBindAck(ack)
+	if err != nil || !ok || msg != wantMessage {
+		t.Fatalf("bind failed: ok=%v msg=%q (want %q) err=%v", ok, msg, wantMessage, err)
+	}
+	return client
+}
+
+func TestCenterRelaySignalingOnlyDropsData(t *testing.T) {
+	srv := NewServer(nil, true)
+	a, b := types.PublicKey{1}, types.PublicKey{2}
+	sender := bindRelayTestClient(t, srv, a, protocol.RelayBindAckSignalingOnly)
+	receiver := bindRelayTestClient(t, srv, b, protocol.RelayBindAckSignalingOnly)
+	stamp := time.Now().UnixNano()
+
+	// A client can bind without recognizing the mode. The server must still
+	// prevent its data from reaching the destination.
+	data := protocol.EncodeDataPacket(a, 1, make([]byte, 32))
+	oversized := protocol.EncodeHandshakePacket(protocol.PacketHandshakeInit, a, types.PublicKey{3}, stamp, make([]byte, 4096))
+	init := protocol.EncodeHandshakePacket(protocol.PacketHandshakeInit, a, types.PublicKey{3}, stamp, make([]byte, 32))
+	coord, err := protocol.EncodeAuthPunchCoord(a, b, false, 0, 0, stamp, []types.Endpoint{
+		{Proto: types.ProtoUDP, Addr: "127.0.0.1:12345"},
+	}, func(_ []byte) ([protocol.ControlAuthTagSize]byte, error) {
+		return [protocol.ControlAuthTagSize]byte{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, inner := range [][]byte{data, oversized, init, coord} {
+		if err := protocol.WriteFrame(sender, protocol.EncodeRelayForward(protocol.DefaultHopTTL, a, b, inner)); err != nil {
+			t.Fatalf("send relay frame: %v", err)
+		}
+	}
+	for _, want := range [][]byte{init, coord} {
+		frame, err := protocol.ReadFrame(receiver)
+		if err != nil {
+			t.Fatalf("read signaling frame: %v", err)
+		}
+		_, src, dst, got, err := protocol.DecodeRelayForward(frame)
+		if err != nil || src != a || dst != b || !bytes.Equal(got, want) {
+			t.Fatalf("unexpected forwarded frame: got %d bytes, want %d, err=%v", len(got), len(want), err)
+		}
+	}
+
+	// A server probe also synchronizes with the reader loop after both forwards.
+	if err := protocol.WriteFrame(sender, protocol.EncodeProbePacket(protocol.PacketPing, a, 1, stamp, "")); err != nil {
+		t.Fatalf("send server probe: %v", err)
+	}
+	reply, err := protocol.ReadFrame(sender)
+	if err != nil {
+		t.Fatalf("read server probe reply: %v", err)
+	}
+	if kind, _, _, err := protocol.ParseHeader(reply); err != nil || kind != protocol.PacketPong {
+		t.Fatalf("server probe returned %v, err=%v", kind, err)
+	}
+	if _, frames, _ := srv.Stats(); frames != 2 {
+		t.Fatalf("forwarded %d frames, want only the two signaling packets", frames)
 	}
 }

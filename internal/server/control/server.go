@@ -42,6 +42,8 @@ type Config struct {
 	STUNAltAddr  string // Secondary UDP STUN address host:port for Cone/Symmetric classification
 	UseTLS       bool   // Advertise TLS requirement for Relay connections
 	RequireOwner bool   // Serve the Web console and disallow legacy admission. Production must set this.
+
+	DisableRelayData bool // Keep peer signaling on the center relay, but disable data forwarding.
 }
 
 type subscriber struct {
@@ -89,7 +91,7 @@ func NewServer(cfg Config, st *store.FileStore) *Server {
 	s.revision.Store(1)
 	s.relay = relay.NewServer(func(key types.PublicKey, token string) bool {
 		return !s.ownerSetupPending() && s.authenticateNodeToken(key, token) && s.store.OwnerAllowsRelay(key, time.Now())
-	})
+	}, cfg.DisableRelayData)
 	return s
 }
 

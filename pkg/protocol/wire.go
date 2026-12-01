@@ -228,13 +228,15 @@ func DecodeAndVerifyProbePacket(pkt []byte, localPub types.PublicKey, verify fun
 	return pType, sender, probeID, txNano, observedAddr, true, nil
 }
 
+const punchCoordHeaderSize = HeaderMinSize + 32 + 8 + 1 + 2 + 1
+
 // EncodeAuthPunchCoord encodes an HMAC-authenticated CallMeMaybe hole-punch coordination packet with replay timestamp.
 // Wire layout: Header(4, flags) + SenderPub(32) + TxUnixNano(8) + NATKind(1) + PortStep(2) + EpCount(1) + Endpoints... + AuthTag(16)
 func EncodeAuthPunchCoord(sender, targetPub types.PublicKey, isReply bool, natKind byte, portStep int16, txNano int64, endpoints []types.Endpoint, sign func(data []byte) ([ControlAuthTagSize]byte, error)) ([]byte, error) {
 	if len(endpoints) > 16 {
 		endpoints = endpoints[:16]
 	}
-	size := HeaderMinSize + 32 + 8 + 1 + 2 + 1
+	size := punchCoordHeaderSize
 	for _, ep := range endpoints {
 		pLen := len(ep.Proto)
 		if pLen > 16 {
@@ -257,7 +259,7 @@ func EncodeAuthPunchCoord(sender, targetPub types.PublicKey, isReply bool, natKi
 	out[44] = natKind
 	binary.BigEndian.PutUint16(out[45:47], uint16(portStep))
 	out[47] = byte(len(endpoints))
-	off := 48
+	off := punchCoordHeaderSize
 	for _, ep := range endpoints {
 		pStr := string(ep.Proto)
 		if len(pStr) > 16 {
@@ -297,7 +299,7 @@ func DecodeAndVerifyPunchCoord(pkt []byte, localPub types.PublicKey, verify func
 	if flags&FlagControlAuth == 0 {
 		return sender, false, 0, 0, 0, nil, ErrControlUnauth
 	}
-	if len(pkt) < HeaderMinSize+44+ControlAuthTagSize {
+	if len(pkt) < punchCoordHeaderSize+ControlAuthTagSize {
 		return sender, false, 0, 0, 0, nil, ErrShortPacket
 	}
 	baseLen := len(pkt) - ControlAuthTagSize

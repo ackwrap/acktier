@@ -169,6 +169,7 @@ func main() {
 		stunAddr           = flag.String("stun", "0.0.0.0:3478", "Primary UDP STUN listen address (empty to disable)")
 		stunAltAddr        = flag.String("stun-alt", "0.0.0.0:3479", "Secondary UDP STUN listen address for NAT type detection")
 		publicHost         = flag.String("public-host", "127.0.0.1", "Public host/IP advertised to clients for Relay & STUN")
+		disableRelayData   = flag.Bool("disable-relay-data", false, "Disable center data relay while preserving peer signaling")
 		dataPath           = flag.String("data", defaultCenterDB, "Path to persistent SQLite center state (empty for in-memory testing)")
 		passwordFile       = flag.String("admin-password-file", "", "Owner-only file containing the Web admin password (overrides ACKTIER_ADMIN_PASSWORD)")
 		resetPassword      = flag.Bool("reset-admin-password", false, "Reset the Web admin password on startup and invalidate prior sessions")
@@ -284,12 +285,13 @@ func main() {
 	}
 
 	ctrl := control.NewServer(control.Config{
-		PublicHost:   *publicHost,
-		RelayAddr:    advRelayAddr,
-		STUNAddr:     advSTUNAddr,
-		STUNAltAddr:  advSTUNAltAddr,
-		UseTLS:       useTLS,
-		RequireOwner: true,
+		PublicHost:       *publicHost,
+		RelayAddr:        advRelayAddr,
+		STUNAddr:         advSTUNAddr,
+		STUNAltAddr:      advSTUNAltAddr,
+		UseTLS:           useTLS,
+		RequireOwner:     true,
+		DisableRelayData: *disableRelayData,
 	}, st)
 
 	newHTTPServer := func(addr string, handler http.Handler) *http.Server {
@@ -317,6 +319,9 @@ func main() {
 	fmt.Println("============================================================")
 	fmt.Printf(" AckTier Control & Relay Server\n")
 	fmt.Printf(" Node %s/Relay  : %s (advertised: %s, tls=%v)\n", strings.ToUpper(scheme), *listenAddr, advRelayAddr, useTLS)
+	if *disableRelayData {
+		fmt.Println(" Center Relay      : signaling only")
+	}
 	if *dataPath != "" {
 		fmt.Printf(" SQLite state      : %s\n", *dataPath)
 	}

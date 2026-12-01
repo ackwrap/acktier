@@ -27,6 +27,14 @@ var relayClientSlabPool = sync.Pool{
 	New: func() any { return new([256 << 10]byte) },
 }
 
+const (
+	centerRelayDisconnected uint32 = iota
+	centerRelayWithData
+	centerRelaySignalingOnly
+)
+
+var errRelayDataDisabled = errors.New("center relay is signaling only")
+
 // RelayTLSConfig controls certificate-verified TLS wrapping on the Center Relay stream.
 type RelayTLSConfig struct {
 	UseTLS            bool
@@ -46,7 +54,7 @@ type RelayClient struct {
 	mu         sync.RWMutex
 	run        context.Context
 	conn       *relayConnection
-	connected  atomic.Bool
+	mode       atomic.Uint32
 	rttMicros  atomic.Int64
 	lastPingID atomic.Uint64
 }
@@ -60,6 +68,7 @@ func (rc *RelayClient) SetBatchHandler(fn func(srcs []types.PublicKey, inners []
 
 type relayConnection struct {
 	net.Conn
+	mode              uint32
 	writeMu           sync.Mutex
 	writer            *bufio.Writer
 	nextWriteDeadline time.Time
@@ -102,7 +111,11 @@ func NewRelayClient(dial DialFunc, nodeKey types.PublicKey, onRecv func(src type
 }
 
 func (rc *RelayClient) Connected() bool {
-	return rc.connected.Load()
+	return rc.mode.Load() != centerRelayDisconnected
+}
+
+func (rc *RelayClient) canRelayData() bool {
+	return rc.mode.Load() == centerRelayWithData
 }
 
 // RTTMillis returns the smoothed EWMA round-trip latency (in ms) between this node and the Center Relay server.
@@ -206,7 +219,7 @@ func (rc *RelayClient) connectAndServe(ctx context.Context, addr, token string, 
 		rc.mu.Lock()
 		if rc.conn == relay {
 			rc.conn = nil
-			rc.connected.Store(false)
+			rc.mode.Store(centerRelayDisconnected)
 		}
 		rc.mu.Unlock()
 		_ = conn.Close()
@@ -247,6 +260,10 @@ func (rc *RelayClient) connectAndServe(ctx context.Context, addr, token string, 
 	if err != nil || !ok {
 		return fmt.Errorf("relay bind failed: %s (%v)", msg, err)
 	}
+	relay.mode = centerRelayWithData
+	if msg == protocol.RelayBindAckSignalingOnly {
+		relay.mode = centerRelaySignalingOnly
+	}
 	_ = conn.SetDeadline(time.Time{})
 
 	rc.mu.Lock()
@@ -255,7 +272,7 @@ func (rc *RelayClient) connectAndServe(ctx context.Context, addr, token string, 
 		return context.Canceled
 	}
 	rc.conn = relay
-	rc.connected.Store(true)
+	rc.mode.Store(relay.mode)
 	rc.mu.Unlock()
 
 	// Measure initial Relay Server RTT right away & keepalive every 15s
@@ -394,7 +411,7 @@ func (rc *RelayClient) SendServerPing() {
 	rc.mu.RLock()
 	conn := rc.conn
 	rc.mu.RUnlock()
-	if conn == nil || !rc.connected.Load() {
+	if conn == nil || !rc.Connected() {
 		return
 	}
 	var b [8]byte
@@ -417,8 +434,21 @@ func (rc *RelayClient) SendBatch(dst types.PublicKey, packets [][]byte) (int, er
 	rc.mu.RLock()
 	conn := rc.conn
 	rc.mu.RUnlock()
-	if conn == nil || !rc.connected.Load() {
+	if conn == nil || !rc.Connected() {
 		return 0, errors.New("relay not connected")
+	}
+	var policyErr error
+	if conn.mode == centerRelaySignalingOnly {
+		for i, pkt := range packets {
+			if !protocol.IsRelaySignalingPacket(pkt) {
+				if i == 0 {
+					return 0, errRelayDataDisabled
+				}
+				packets = packets[:i]
+				policyErr = errRelayDataDisabled
+				break
+			}
+		}
 	}
 	bufs := relayBatchBufPool.Get().(*[maxOutboundBatch][outboundWireBufSize]byte)
 	defer relayBatchBufPool.Put(bufs)
@@ -437,7 +467,7 @@ func (rc *RelayClient) SendBatch(dst types.PublicKey, packets [][]byte) (int, er
 			return totalSent, err
 		}
 	}
-	return totalSent, nil
+	return totalSent, policyErr
 }
 
 func (rc *RelayClient) CloseCurrent() {
@@ -445,7 +475,7 @@ func (rc *RelayClient) CloseCurrent() {
 	conn := rc.conn
 	rc.conn = nil
 	rc.run = nil
-	rc.connected.Store(false)
+	rc.mode.Store(centerRelayDisconnected)
 	rc.rttMicros.Store(0)
 	rc.lastPingID.Store(0)
 	rc.mu.Unlock()

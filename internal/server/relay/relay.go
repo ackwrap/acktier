@@ -115,7 +115,9 @@ func (cs *clientSession) enqueue(frame queuedFrame) bool {
 
 // Server provides encrypted frame relaying (DERP-like fallback) and UDP STUN endpoint reflection.
 type Server struct {
-	auth            AuthFunc
+	auth             AuthFunc
+	disableRelayData bool
+
 	mu              sync.RWMutex
 	sessions        map[types.PublicKey]*clientSession
 	sessionGen      atomic.Uint64
@@ -124,10 +126,11 @@ type Server struct {
 	forwardedBytes  atomic.Uint64
 }
 
-func NewServer(auth AuthFunc) *Server {
+func NewServer(auth AuthFunc, disableRelayData bool) *Server {
 	return &Server{
-		auth:     auth,
-		sessions: make(map[types.PublicKey]*clientSession),
+		auth:             auth,
+		disableRelayData: disableRelayData,
+		sessions:         make(map[types.PublicKey]*clientSession),
 	}
 }
 
@@ -152,7 +155,7 @@ func (s *Server) Disconnect(nodeKey types.PublicKey) {
 	}
 }
 
-// ServeConn handles an upgraded TLS/TCP stream from an acktierd client.
+// ServeConn handles an upgraded TLS/TCP stream from an AckTier node.
 func (s *Server) ServeConn(conn net.Conn) {
 	// Use a small 4 KiB buffer prior to token authentication to limit pre-auth memory use.
 	preAuthBR := bufio.NewReaderSize(conn, relayPreAuthBufSize)
@@ -203,7 +206,11 @@ func (s *Server) ServeConn(conn net.Conn) {
 		sess.close()
 	}()
 	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	if err := protocol.WriteFrame(conn, protocol.EncodeRelayBindAck(true, "ok")); err != nil {
+	message := "ok"
+	if s.disableRelayData {
+		message = protocol.RelayBindAckSignalingOnly
+	}
+	if err := protocol.WriteFrame(conn, protocol.EncodeRelayBindAck(true, message)); err != nil {
 		return
 	}
 	_ = conn.SetWriteDeadline(time.Time{})
@@ -340,8 +347,12 @@ func (s *Server) ServeConn(conn net.Conn) {
 				sess.enqueue(queuedFrame{data: pong})
 			}
 		case protocol.PacketRelayForward:
-			ttl, src, dst, _, err := protocol.DecodeRelayForward(qf.data)
+			ttl, src, dst, inner, err := protocol.DecodeRelayForward(qf.data)
 			if err != nil || ttl == 0 || src != nodeKey {
+				qf.release()
+				continue
+			}
+			if s.disableRelayData && !protocol.IsRelaySignalingPacket(inner) {
 				qf.release()
 				continue
 			}
