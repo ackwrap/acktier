@@ -64,10 +64,13 @@
 }
 
 .auth-wordmark .brand-mark {
-  inline-size: 2.5rem;
-  block-size: 2.5rem;
-  border-radius: 0.7rem;
-  box-shadow: 0 4px 12px color-mix(in oklab, var(--accent), transparent 82%);
+  inline-size: 2.45rem;
+  block-size: 2.45rem;
+  border-radius: 0.65rem;
+  background: linear-gradient(135deg, #3b82f6 0%, #1d4ed8 100%);
+  color: #ffffff;
+  border-color: rgb(255 255 255 / 0.2);
+  box-shadow: 0 4px 14px rgb(37 99 235 / 0.35);
 }
 
 .auth-wordmark .brand-name {
@@ -80,7 +83,8 @@
   gap: 1.35rem;
   padding: clamp(1.35rem, 3.8vw, 2rem);
   border: 1px solid var(--login-line);
-  border-radius: 1rem;
+  border-block-start: 2px solid var(--login-action);
+  border-radius: 0.9rem;
   background: var(--login-surface);
   box-shadow: var(--shadow-elevated);
 }

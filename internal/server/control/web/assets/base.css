@@ -8,60 +8,60 @@
     color-scheme: light;
   }
 
-  --bg-light: #f7f8fa;
-  --bg-dark: #141820;
+  --bg-light: #f3f5f8;
+  --bg-dark: #0c111b;
   --surface-light: #ffffff;
-  --surface-dark: #1c222c;
-  --surface-subtle-light: #f2f4f7;
-  --surface-subtle-dark: #232b37;
-  --surface-code-light: #1b2532;
-  --surface-code-dark: #11161e;
+  --surface-dark: #131a27;
+  --surface-subtle-light: #f8fafc;
+  --surface-subtle-dark: #192233;
+  --surface-code-light: #0f172a;
+  --surface-code-dark: #090d16;
 
-  --border-light: #e0e4ea;
-  --border-dark: #343d4b;
-  --border-strong-light: #8793a4;
-  --border-strong-dark: #737f91;
+  --border-light: #e2e8f0;
+  --border-dark: #232f44;
+  --border-strong-light: #94a3b8;
+  --border-strong-dark: #40506b;
 
-  --text-light: #202734;
-  --text-dark: #e9edf4;
-  --muted-light: #586477;
-  --muted-dark: #aab5c6;
+  --text-light: #0f172a;
+  --text-dark: #f1f5f9;
+  --muted-light: #475569;
+  --muted-dark: #94a3b8;
 
-  --accent-light: #3559a0;
-  --accent-dark: #a7bbef;
+  --accent-light: #2563eb;
+  --accent-dark: #60a5fa;
   --accent-fg-light: #ffffff;
-  --accent-fg-dark: #162135;
-  --accent-soft-light: #edf2fa;
-  --accent-soft-dark: #2a354d;
+  --accent-fg-dark: #081225;
+  --accent-soft-light: #eff6ff;
+  --accent-soft-dark: #172540;
 
-  --ok-bg-light: #eef6f0;
-  --ok-bg-dark: #24392e;
-  --ok-fg-light: #2d6142;
-  --ok-fg-dark: #b3ddc3;
-  --ok-border-light: #448263;
-  --ok-border-dark: #79ad90;
+  --ok-bg-light: #ecfdf5;
+  --ok-bg-dark: #0d281f;
+  --ok-fg-light: #065f46;
+  --ok-fg-dark: #6ee7b7;
+  --ok-border-light: #10b981;
+  --ok-border-dark: #34d399;
 
-  --warn-bg-light: #f8f3e7;
-  --warn-bg-dark: #3a3123;
-  --warn-fg-light: #72551f;
-  --warn-fg-dark: #e4cd9b;
-  --warn-border-light: #93723c;
-  --warn-border-dark: #bb9a5e;
+  --warn-bg-light: #fffbeb;
+  --warn-bg-dark: #2c210e;
+  --warn-fg-light: #92400e;
+  --warn-fg-dark: #fcd34d;
+  --warn-border-light: #f59e0b;
+  --warn-border-dark: #fbbf24;
 
-  --err-bg-light: #fcf1f0;
-  --err-bg-dark: #3c2b31;
-  --err-fg-light: #943a38;
-  --err-fg-dark: #efbbb9;
-  --err-border-light: #b66762;
-  --err-border-dark: #cc8c89;
+  --err-bg-light: #fef2f2;
+  --err-bg-dark: #2f1419;
+  --err-fg-light: #991b1b;
+  --err-fg-dark: #fca5a5;
+  --err-border-light: #ef4444;
+  --err-border-dark: #f87171;
 
   --text-small: 0.75rem;
   --text-control: 0.8125rem;
   --text-body: 0.875rem;
   --control-height: 2.125rem;
-  --control-radius: 0.42rem;
-  --panel-radius: 0.6rem;
-  --panel-padding: clamp(0.85rem, 0.65rem + 0.5vw, 1.15rem);
+  --control-radius: 0.45rem;
+  --panel-radius: 0.65rem;
+  --panel-padding: clamp(0.9rem, 0.7rem + 0.5vw, 1.2rem);
 
   --bg: var(--bg-light);
   --surface: var(--surface-light);
@@ -83,10 +83,10 @@
   --err-bg: var(--err-bg-light);
   --err-fg: var(--err-fg-light);
   --err-border: var(--err-border-light);
-  --shadow-card: 0 1px 2px rgb(15 23 42 / 0.035);
-  --shadow-elevated: 0 1px 3px rgb(15 23 42 / 0.06), 0 22px 48px -12px rgb(15 23 42 / 0.14);
-  --scrollbar-thumb: #7b8ba1;
-  --scrollbar-track: #e6ecf5;
+  --shadow-card: 0 1px 2px rgb(15 23 42 / 0.05), 0 1px 3px rgb(15 23 42 / 0.03);
+  --shadow-elevated: 0 4px 12px rgb(15 23 42 / 0.08), 0 16px 36px -8px rgb(15 23 42 / 0.14);
+  --scrollbar-thumb: #94a3b8;
+  --scrollbar-track: #e2e8f0;
 
   @media (prefers-color-scheme: dark) {
     --bg: var(--bg-dark);
@@ -109,10 +109,10 @@
     --err-bg: var(--err-bg-dark);
     --err-fg: var(--err-fg-dark);
     --err-border: var(--err-border-dark);
-    --shadow-card: 0 1px 2px rgb(0 0 0 / 0.18);
-    --shadow-elevated: inset 0 1px 0 rgb(255 255 255 / 0.06), 0 24px 56px rgb(0 0 0 / 0.58);
-    --scrollbar-thumb: #4b6185;
-    --scrollbar-track: #0c121e;
+    --shadow-card: inset 0 1px 0 rgb(255 255 255 / 0.04), 0 1px 3px rgb(0 0 0 / 0.35);
+    --shadow-elevated: inset 0 1px 0 rgb(255 255 255 / 0.06), 0 20px 48px rgb(0 0 0 / 0.55);
+    --scrollbar-thumb: #475569;
+    --scrollbar-track: #0c111b;
   }
 
   @supports (color: light-dark(white, black)) {
@@ -136,8 +136,8 @@
     --err-bg: light-dark(var(--err-bg-light), var(--err-bg-dark));
     --err-fg: light-dark(var(--err-fg-light), var(--err-fg-dark));
     --err-border: light-dark(var(--err-border-light), var(--err-border-dark));
-    --scrollbar-thumb: light-dark(#7b8ba1, #4b6185);
-    --scrollbar-track: light-dark(#e6ecf5, #0c121e);
+    --scrollbar-thumb: light-dark(#94a3b8, #475569);
+    --scrollbar-track: light-dark(#e2e8f0, #0c111b);
   }
 
   @media (forced-colors: active) {
@@ -362,7 +362,7 @@ p code, li code, .callout code {
 .app-shell {
   min-block-size: 100dvh;
   display: grid;
-  grid-template-columns: 13.75rem minmax(0, 1fr);
+  grid-template-columns: 14.5rem minmax(0, 1fr);
 }
 
 .workspace {
@@ -378,9 +378,10 @@ p code, li code, .callout code {
   inset-block-start: 0;
   z-index: 10;
   background: color-mix(in oklab, var(--surface) 92%, transparent);
-  backdrop-filter: blur(10px);
+  backdrop-filter: blur(12px);
   border-block-end: 1px solid var(--border);
-  padding-block: 0.45rem;
+  box-shadow: 0 1px 2px rgb(15 23 42 / 0.03);
+  padding-block: 0.48rem;
   padding-inline: max(var(--content-gutter), calc((100% - var(--content-width)) / 2 + var(--content-gutter)));
   display: flex;
   align-items: center;
@@ -692,32 +693,37 @@ p code, li code, .callout code {
   align-items: center;
   align-self: flex-start;
   inline-size: fit-content;
-  padding: 0.12rem 0.48rem;
+  padding: 0.12rem 0.5rem;
   border-radius: 999px;
   font-size: var(--text-small);
-  font-weight: 600;
+  font-weight: 550;
   white-space: nowrap;
   border: 1px solid transparent;
 }
 .badge.ok {
   background: var(--ok-bg);
   color: var(--ok-fg);
+  border-color: color-mix(in oklab, var(--ok-border) 28%, transparent);
 }
 .badge.warn {
   background: var(--warn-bg);
   color: var(--warn-fg);
+  border-color: color-mix(in oklab, var(--warn-border) 32%, transparent);
 }
 .badge.err {
   background: var(--err-bg);
   color: var(--err-fg);
+  border-color: color-mix(in oklab, var(--err-border) 28%, transparent);
 }
 .badge.neutral {
   background: var(--surface-subtle);
   color: var(--muted);
+  border-color: var(--border);
 }
 .badge.accent {
   background: var(--accent-soft);
   color: var(--accent);
+  border-color: color-mix(in oklab, var(--accent) 24%, transparent);
 }
 
 .callout {

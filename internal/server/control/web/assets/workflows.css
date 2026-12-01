@@ -166,7 +166,49 @@
   border-block-start: 1px solid var(--border);
 }
 
-/* Table Readability, Typography Hierarchy & Single-Scroll Ergonomics */
+/* Table Readability, Typography Hierarchy, Control Polish & Single-Scroll Ergonomics */
+.btn:not(.primary):not(.ghost):not(.danger) {
+  border-color: color-mix(in oklab, var(--border-strong) 58%, var(--border));
+  box-shadow: 0 1px 2px rgb(15 23 42 / 0.05);
+}
+
+.btn.primary {
+  background: linear-gradient(180deg, color-mix(in oklab, var(--accent) 92%, white), var(--accent));
+  box-shadow: 0 1px 2px rgb(15 23 42 / 0.16), inset 0 1px 0 rgb(255 255 255 / 0.16);
+}
+
+.btn.primary:hover:not(:disabled) {
+  background: linear-gradient(180deg, color-mix(in oklab, var(--accent) 86%, white), color-mix(in oklab, var(--accent) 92%, black));
+}
+
+:where(input[type="text"], input[type="password"], input[type="search"], input[type="number"], select, textarea):not([aria-invalid="true"]) {
+  border-color: color-mix(in oklab, var(--border-strong) 62%, var(--border));
+  box-shadow: inset 0 1px 2px rgb(15 23 42 / 0.03);
+}
+
+.segmented {
+  background: color-mix(in oklab, var(--surface-subtle) 84%, var(--border));
+  padding: 0.18rem;
+}
+
+.seg-btn[aria-pressed="true"] {
+  color: var(--text);
+  border-color: color-mix(in oklab, var(--border) 75%, transparent);
+  box-shadow: 0 1px 3px rgb(15 23 42 / 0.1);
+}
+
+.table-wrapper {
+  box-shadow: var(--shadow-card);
+}
+
+.table-wrapper tbody tr:hover :is(th, td) {
+  background: color-mix(in oklab, var(--accent-soft) 40%, var(--surface));
+}
+
+.kpi-card:has(a.card-link:hover) {
+  box-shadow: 0 6px 18px -6px rgb(15 23 42 / 0.12);
+}
+
 .btn.sm {
   min-block-size: 1.85rem;
   padding: 0.18rem 0.56rem;
