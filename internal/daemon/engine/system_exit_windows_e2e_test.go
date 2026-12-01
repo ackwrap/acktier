@@ -147,6 +147,21 @@ func TestWindowsSystemExitEndToEnd(t *testing.T) {
 		t.Fatalf("enable native Windows exit: %v", err)
 	}
 	checkWindowsSplitRoutes(t, iface.Index, true)
+	// Reconcile the actual OS state; this deliberately leaves the daemon's
+	// in-memory route ownership untouched.
+	v4Split := netip.MustParsePrefix("128.0.0.0/1")
+	v6Split := netip.MustParsePrefix("8000::/1")
+	if err := luid.DeleteRoute(v4Split, netip.IPv4Unspecified()); err != nil {
+		t.Fatalf("remove native IPv4 route for drift check: %v", err)
+	}
+	if err := luid.DeleteRoute(v6Split, netip.IPv6Unspecified()); err != nil {
+		t.Fatalf("remove native IPv6 route for drift check: %v", err)
+	}
+	windowsWait(t, 25*time.Second, "native Wintun routes repaired", func() bool {
+		_, v4Err := luid.Route(v4Split, netip.IPv4Unspecified())
+		_, v6Err := luid.Route(v6Split, netip.IPv6Unspecified())
+		return v4Err == nil && v6Err == nil && node.Status().NetworkError == ""
+	})
 	if active := windowsAdapterDNS(t, luid); !slices.Equal(active, []netip.Addr{dns.MagicDNSIPv4}) {
 		t.Fatalf("Wintun DNS with exit active: %v, want [%s]", active, dns.MagicDNSIPv4)
 	}
@@ -179,6 +194,7 @@ func TestWindowsSystemExitEndToEnd(t *testing.T) {
 	}
 	checkWindowsBoundWintunDNS(t, ctx, iface.Index, "bound-"+label+".test")
 	checkWindowsPhysicalDNSBlocked(t, ctx, physicalIfIndex, physicalDNS)
+	checkWindowsPhysicalExitTCPBlocked(t, ctx, physicalIfIndex, v4)
 	checkWindowsUnderlayBootstrapDNS(t, ctx, cfg.InterfaceName, physicalDNS)
 
 	sandboxHostDNS := windowsSandboxForwardsDNSToHost()
@@ -210,6 +226,36 @@ func TestWindowsSystemExitEndToEnd(t *testing.T) {
 	requireNoAckTierNRPT(t, ctx)
 	if after := windowsAdapterDNS(t, luid); !slices.Equal(after, dnsBefore) {
 		t.Fatalf("Wintun DNS after exit disabled: %v, want %v", after, dnsBefore)
+	}
+}
+
+func checkWindowsPhysicalExitTCPBlocked(t *testing.T, ctx context.Context, physicalIndex int, outbound netip.Addr) {
+	t.Helper()
+	if physicalIndex == 0 {
+		t.Fatal("native WFP exit test requires a physical IPv4 interface")
+	}
+	const script = `
+$socket = [Net.Sockets.Socket]::new([Net.Sockets.AddressFamily]::InterNetwork, [Net.Sockets.SocketType]::Stream, [Net.Sockets.ProtocolType]::Tcp)
+try {
+  $ifIndex = [Net.IPAddress]::HostToNetworkOrder([int]$env:ACKTIER_PHYS_IFINDEX)
+  $socket.SetSocketOption([Net.Sockets.SocketOptionLevel]::IP, [Net.Sockets.SocketOptionName]31, [BitConverter]::GetBytes($ifIndex))
+  try {
+    $pending = $socket.BeginConnect([Net.IPAddress]::Parse($env:ACKTIER_EXIT_TEST_IP), 80, $null, $null)
+    if (-not $pending.AsyncWaitHandle.WaitOne(2000)) { throw 'connection timed out without a WFP rejection' }
+    $socket.EndConnect($pending)
+    throw 'ordinary TCP connected over the physical interface'
+  } catch {
+    $cause = $_.Exception.GetBaseException()
+    if ($cause -isnot [Net.Sockets.SocketException] -or $cause.SocketErrorCode -ne [Net.Sockets.SocketError]::AccessDenied) { throw }
+    'BLOCKED_OK'
+  }
+} finally {
+  $socket.Dispose()
+}
+`
+	out, err := windowsPS(ctx, script, fmt.Sprintf("ACKTIER_PHYS_IFINDEX=%d", physicalIndex), "ACKTIER_EXIT_TEST_IP="+outbound.String())
+	if err != nil || out != "BLOCKED_OK" {
+		t.Fatalf("WFP did not explicitly reject physical TCP: %q (%v)", out, err)
 	}
 }
 

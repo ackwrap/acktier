@@ -159,6 +159,8 @@ type dnsGuardFilterSpec struct {
 	weight     uint8
 	action     uint32
 	conditions []fwpmFilterCondition0
+	layers     []windows.GUID
+	references []any // Go objects referenced by WFP condition values.
 }
 
 func (d *windowsTUN) syncDNSGuard(active bool) error {
@@ -290,25 +292,40 @@ func buildDNSGuardSpecs(luidPtr *uint64, appID *fwpByteBlob) []dnsGuardFilterSpe
 }
 
 func openDNSGuardSession(ifLUID uint64) (uintptr, error) {
+	layers := []windows.GUID{fwpmLayerALEAuthConnectV4, fwpmLayerALEAuthConnectV6}
+	session, err := openWFPGuard("AckTier Exit DNS Guard", "Block non-tunnel outbound DNS and DoT", layers, func(appID *fwpByteBlob) []dnsGuardFilterSpec {
+		specs := buildDNSGuardSpecs(&ifLUID, appID)
+		specs[1].references = []any{&ifLUID}
+		return specs
+	})
+	return session.handle, err
+}
+
+type wfpGuardSession struct {
+	handle    uintptr
+	filterIDs []uint64
+}
+
+func openWFPGuard(name, desc string, layers []windows.GUID, build func(*fwpByteBlob) []dnsGuardFilterSpec) (wfpGuardSession, error) {
 	exe, err := os.Executable()
 	if err != nil {
-		return 0, err
+		return wfpGuardSession{}, err
 	}
 	exe16, err := windows.UTF16PtrFromString(exe)
 	if err != nil {
-		return 0, err
+		return wfpGuardSession{}, err
 	}
 	var appID *fwpByteBlob
 	if err := wfpCall(procFwpmGetAppIdFromFileName0, uintptr(unsafe.Pointer(exe16)), uintptr(unsafe.Pointer(&appID))); err != nil {
-		return 0, fmt.Errorf("FwpmGetAppIdFromFileName0: %w", err)
+		return wfpGuardSession{}, fmt.Errorf("FwpmGetAppIdFromFileName0: %w", err)
 	}
 	defer func() {
 		_, _, _ = syscall.SyscallN(procFwpmFreeMemory0.Addr(), uintptr(unsafe.Pointer(&appID)))
 	}()
 
-	sessDisp, err := newWFPDisplayData("AckTier Exit DNS Guard", "Dynamic exit DNS leak protection")
+	sessDisp, err := newWFPDisplayData(name, desc)
 	if err != nil {
-		return 0, err
+		return wfpGuardSession{}, err
 	}
 	sessCfg := fwpmSession0{
 		displayData:          sessDisp,
@@ -317,24 +334,24 @@ func openDNSGuardSession(ifLUID uint64) (uintptr, error) {
 	}
 	var session uintptr
 	if err := wfpCall(procFwpmEngineOpen0, 0, rpcCAuthnWinNT, 0, uintptr(unsafe.Pointer(&sessCfg)), uintptr(unsafe.Pointer(&session))); err != nil {
-		return 0, fmt.Errorf("FwpmEngineOpen0: %w", err)
+		return wfpGuardSession{}, fmt.Errorf("FwpmEngineOpen0: %w", err)
 	}
 	runtime.KeepAlive(&sessCfg)
 
-	if err := installDNSGuardFilters(session, ifLUID, appID); err != nil {
-		_ = closeDNSGuardSession(session)
-		return 0, err
+	ids, err := installWFPGuardFilters(session, name, desc, layers, build(appID))
+	if err != nil {
+		return wfpGuardSession{}, errors.Join(err, closeDNSGuardSession(session))
 	}
-	return session, nil
+	return wfpGuardSession{handle: session, filterIDs: ids}, nil
 }
 
-func installDNSGuardFilters(session uintptr, ifLUID uint64, appID *fwpByteBlob) error {
+func installWFPGuardFilters(session uintptr, name, desc string, defaultLayers []windows.GUID, specs []dnsGuardFilterSpec) ([]uint64, error) {
 	if err := wfpCall(procFwpmTransactionBegin0, session, 0); err != nil {
-		return fmt.Errorf("FwpmTransactionBegin0: %w", err)
+		return nil, fmt.Errorf("FwpmTransactionBegin0: %w", err)
 	}
-	abort := func(cause error) error {
+	abort := func(cause error) ([]uint64, error) {
 		_ = wfpCall(procFwpmTransactionAbort0, session)
-		return cause
+		return nil, cause
 	}
 
 	providerKey, err := windows.GenerateGUID()
@@ -345,7 +362,7 @@ func installDNSGuardFilters(session uintptr, ifLUID uint64, appID *fwpByteBlob) 
 	if err != nil {
 		return abort(err)
 	}
-	provDisp, err := newWFPDisplayData("AckTier", "AckTier system exit DNS guard provider")
+	provDisp, err := newWFPDisplayData("AckTier", desc)
 	if err != nil {
 		return abort(err)
 	}
@@ -354,7 +371,7 @@ func installDNSGuardFilters(session uintptr, ifLUID uint64, appID *fwpByteBlob) 
 		return abort(fmt.Errorf("FwpmProviderAdd0: %w", err))
 	}
 
-	subDisp, err := newWFPDisplayData("AckTier Exit DNS Guard", "Block non-tunnel outbound DNS and DoT")
+	subDisp, err := newWFPDisplayData(name, desc)
 	if err != nil {
 		return abort(err)
 	}
@@ -368,13 +385,15 @@ func installDNSGuardFilters(session uintptr, ifLUID uint64, appID *fwpByteBlob) 
 		return abort(fmt.Errorf("FwpmSubLayerAdd0: %w", err))
 	}
 
-	luidCopy := ifLUID
-	specs := buildDNSGuardSpecs(&luidCopy, appID)
-	layers := [2]windows.GUID{fwpmLayerALEAuthConnectV4, fwpmLayerALEAuthConnectV6}
+	var ids []uint64
 	for _, spec := range specs {
 		disp, err := newWFPDisplayData(spec.name, "")
 		if err != nil {
 			return abort(err)
+		}
+		layers := spec.layers
+		if len(layers) == 0 {
+			layers = defaultLayers
 		}
 		for _, layer := range layers {
 			var filterID uint64
@@ -385,17 +404,17 @@ func installDNSGuardFilters(session uintptr, ifLUID uint64, appID *fwpByteBlob) 
 				subLayerKey:         subLayerKey,
 				weight:              fwpValue0{kind: fwpDataTypeUint8, value: uintptr(spec.weight)},
 				numFilterConditions: uint32(len(spec.conditions)),
-				filterCondition:     &spec.conditions[0],
+				filterCondition:     unsafe.SliceData(spec.conditions),
 				action:              fwpmAction0{kind: spec.action},
 			}
 			if err := wfpCall(procFwpmFilterAdd0, session, uintptr(unsafe.Pointer(&filter)), 0, uintptr(unsafe.Pointer(&filterID))); err != nil {
 				return abort(fmt.Errorf("FwpmFilterAdd0(%s): %w", spec.name, err))
 			}
+			ids = append(ids, filterID)
 			runtime.KeepAlive(&filter)
 		}
 		runtime.KeepAlive(disp)
 	}
-	runtime.KeepAlive(&luidCopy)
 	runtime.KeepAlive(specs)
 	runtime.KeepAlive(&provider)
 	runtime.KeepAlive(&sublayer)
@@ -403,7 +422,7 @@ func installDNSGuardFilters(session uintptr, ifLUID uint64, appID *fwpByteBlob) 
 	if err := wfpCall(procFwpmTransactionCommit0, session); err != nil {
 		return abort(fmt.Errorf("FwpmTransactionCommit0: %w", err))
 	}
-	return nil
+	return ids, nil
 }
 
 func closeDNSGuardSession(session uintptr) error {

@@ -39,7 +39,7 @@ func (d *windowsTUN) SyncRoutes(desired []netip.Prefix) error {
 func (d *windowsTUN) SyncNetwork(plan RoutePlan) error {
 	d.routeMu.Lock()
 	defer d.routeMu.Unlock()
-	var dnsGuardErr error
+	var dnsGuardErr, exitGuardErr error
 	if !d.dnsFallbackRecovered {
 		if err := d.recoverFallbackDNSGuard(); err != nil {
 			dnsGuardErr = err
@@ -54,35 +54,107 @@ func (d *windowsTUN) SyncNetwork(plan RoutePlan) error {
 			// tunnel DNS. Fail closed by capturing LAN ranges into the tunnel too.
 			plan.AllowLAN = false
 		}
-	}
-	nextHop := func(p netip.Prefix) netip.Addr {
-		if p.Addr().Is4() {
-			return netip.IPv4Unspecified()
+		if err := d.syncExitGuard(plan); err != nil {
+			// A verified DNS fallback does not block other physical traffic.
+			// Report a hard error even when the DNS fallback is active.
+			exitGuardErr = fmt.Errorf("install WFP exit traffic guard: %w", err)
+			plan.AllowLAN = false
 		}
-		return netip.IPv6Unspecified()
+	}
+	desired := captureRoutes(plan)
+	var drifted routeSet
+	if plan.Exit {
+		var err error
+		drifted, err = d.invalidateDriftedWindowsRoutes(desired)
+		if err != nil {
+			return errors.Join(dnsGuardErr, exitGuardErr, err)
+		}
 	}
 	addRoute := d.addRouteFn
 	if addRoute == nil {
-		addRoute = d.luid.AddRoute
+		addRoute = d.putWindowsRoute
 	}
 	deleteRoute := d.deleteRouteFn
 	if deleteRoute == nil {
 		deleteRoute = d.luid.DeleteRoute
 	}
-	err := d.routes.sync(captureRoutes(plan), func(p netip.Prefix, _ routeTarget, _ bool) error {
-		if err := addRoute(p, nextHop(p), 0); err != nil && !errors.Is(err, windows.ERROR_OBJECT_ALREADY_EXISTS) {
+	err := d.routes.sync(desired, func(p netip.Prefix, _ routeTarget, _ bool) error {
+		if err := addRoute(p, windowsOnLink(p), 0); err != nil {
 			return fmt.Errorf("add Wintun route %s: %w", p, err)
 		}
 		return nil
 	}, func(p netip.Prefix, _ routeTarget) error {
-		err := deleteRoute(p, nextHop(p))
+		err := deleteRoute(p, windowsOnLink(p))
 		if err != nil && !errors.Is(err, windows.ERROR_NOT_FOUND) && !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
 			return fmt.Errorf("remove Wintun route %s: %w", p, err)
 		}
 		return nil
 	})
+	if err != nil {
+		// Keep ownership for teardown when a repair only partially succeeded.
+		// The next live check can invalidate these entries again.
+		for p, target := range drifted {
+			if _, kept := d.routes[p]; !kept {
+				d.routes[p] = target
+			}
+		}
+	}
 	if !plan.Exit {
 		err = errors.Join(err, d.syncDNSGuard(false))
+		exitGuardErr = d.syncExitGuard(plan)
 	}
-	return errors.Join(dnsGuardErr, err)
+	return errors.Join(dnsGuardErr, exitGuardErr, err)
+}
+
+func windowsOnLink(prefix netip.Prefix) netip.Addr {
+	if prefix.Addr().Is4() {
+		return netip.IPv4Unspecified()
+	}
+	return netip.IPv6Unspecified()
+}
+
+func (d *windowsTUN) putWindowsRoute(prefix netip.Prefix, nextHop netip.Addr, metric uint32) error {
+	if err := d.luid.AddRoute(prefix, nextHop, metric); !errors.Is(err, windows.ERROR_OBJECT_ALREADY_EXISTS) {
+		return err
+	}
+	row, err := d.luid.Route(prefix, nextHop)
+	if err != nil {
+		return err
+	}
+	if row.Metric == metric {
+		return nil
+	}
+	row.Metric = metric
+	return row.Set()
+}
+
+func (d *windowsTUN) invalidateDriftedWindowsRoutes(desired routeSet) (routeSet, error) {
+	list := d.listRoutesFn
+	if list == nil {
+		list = func() ([]winipcfg.MibIPforwardRow2, error) {
+			return winipcfg.GetIPForwardTable2(windows.AF_UNSPEC)
+		}
+	}
+	rows, err := list()
+	if err != nil {
+		return nil, fmt.Errorf("verify Wintun exit routes: %w", err)
+	}
+	found := make(map[netip.Prefix]bool, len(d.routes))
+	for _, row := range rows {
+		if row.InterfaceLUID != d.luid || row.Metric != 0 {
+			continue
+		}
+		prefix := row.DestinationPrefix.Prefix()
+		if prefix.IsValid() && row.NextHop.Addr() == windowsOnLink(prefix) {
+			found[prefix.Masked()] = true
+		}
+	}
+	drifted := make(routeSet)
+	for prefix, target := range d.routes {
+		if _, stillWanted := desired[prefix]; stillWanted && !found[prefix] {
+			drifted[prefix] = target
+			delete(d.routes, prefix)
+		}
+	}
+	return drifted, nil
 }

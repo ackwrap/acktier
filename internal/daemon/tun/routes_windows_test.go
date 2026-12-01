@@ -18,6 +18,7 @@ import (
 
 	"github.com/ackwrap/acktier/internal/daemon/underlay"
 	"golang.org/x/sys/windows"
+	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
 )
 
 type fakeWinFirewallStore struct {
@@ -44,6 +45,21 @@ func newFakeWinFirewallStore(adapters ...string) *fakeWinFirewallStore {
 }
 
 func (s *fakeWinFirewallStore) attach(d *windowsTUN, ownerID string) {
+	var nextSession uintptr
+	d.openExitGuardFn = func(uint64, []windowsExitLAN) (wfpGuardSession, error) {
+		nextSession++
+		return wfpGuardSession{handle: nextSession}, nil
+	}
+	d.closeExitGuardFn = func(uintptr) error { return nil }
+	d.probeExitGuardFn = func(wfpGuardSession) error { return nil }
+	d.exitLANLUIDFn = func(index uint32) (winipcfg.LUID, error) { return winipcfg.LUID(index), nil }
+	d.listRoutesFn = func() ([]winipcfg.MibIPforwardRow2, error) {
+		rows := make([]winipcfg.MibIPforwardRow2, 0, len(d.routes))
+		for p := range d.routes {
+			rows = append(rows, testWindowsRoute(d.luid, p, 0))
+		}
+		return rows, nil
+	}
 	d.dnsOwnerID = ownerID
 	d.fallbackLockFn = func(fn func() error) error {
 		return fn()
@@ -139,6 +155,58 @@ func (s *fakeWinFirewallStore) attach(d *windowsTUN, ownerID string) {
 			delete(s.rules, n)
 		}
 		return nil
+	}
+}
+
+func testWindowsRoute(luid winipcfg.LUID, prefix netip.Prefix, metric uint32) winipcfg.MibIPforwardRow2 {
+	row := winipcfg.MibIPforwardRow2{InterfaceLUID: luid, Metric: metric}
+	_ = row.DestinationPrefix.SetPrefix(prefix)
+	_ = row.NextHop.SetAddr(windowsOnLink(prefix))
+	return row
+}
+
+func TestWindowsExitRestoresDriftedRoutesUnderIndependentGuard(t *testing.T) {
+	dev := &windowsTUN{name: "acktier", luid: 7, dnsGuardSession: 1}
+	newFakeWinFirewallStore("Ethernet").attach(dev, "test-owner")
+	installed := make(map[netip.Prefix]winipcfg.MibIPforwardRow2)
+	dev.listRoutesFn = func() ([]winipcfg.MibIPforwardRow2, error) {
+		var rows []winipcfg.MibIPforwardRow2
+		for _, row := range installed {
+			rows = append(rows, row)
+		}
+		return rows, nil
+	}
+	adds := 0
+	var addErr error
+	dev.addRouteFn = func(prefix netip.Prefix, _ netip.Addr, metric uint32) error {
+		if dev.exitGuard.handle == 0 {
+			t.Fatal("route changed before exit guard was installed")
+		}
+		adds++
+		if addErr != nil {
+			return addErr
+		}
+		installed[prefix] = testWindowsRoute(dev.luid, prefix, metric)
+		return nil
+	}
+	plan := RoutePlan{Exit: true}
+	if err := dev.SyncNetwork(plan); err != nil || adds != 4 {
+		t.Fatalf("initial exit install: routes added=%d err=%v", adds, err)
+	}
+	if err := dev.SyncNetwork(plan); err != nil || adds != 4 {
+		t.Fatalf("healthy route scan reinstalled routes: routes added=%d err=%v", adds, err)
+	}
+	v4 := netip.MustParsePrefix("0.0.0.0/1")
+	v6 := netip.MustParsePrefix("8000::/1")
+	delete(installed, v4)
+	installed[v6] = testWindowsRoute(dev.luid, v6, 9)
+	addErr = errors.New("interface temporarily unavailable")
+	if err := dev.SyncNetwork(plan); !errors.Is(err, addErr) || dev.exitGuard.handle == 0 {
+		t.Fatalf("route failure must keep guard enabled: handle=%d err=%v", dev.exitGuard.handle, err)
+	}
+	addErr = nil
+	if err := dev.SyncNetwork(plan); err != nil || installed[v4].InterfaceLUID != dev.luid || installed[v6].Metric != 0 {
+		t.Fatalf("failed to restore IPv4 route or IPv6 metric: %v", err)
 	}
 }
 
@@ -321,7 +389,7 @@ func TestWindowsFallbackCrossProcessOwnershipAndCrashRecovery(t *testing.T) {
 func TestWindowsFallbackRequiresEffectiveDNSRules(t *testing.T) {
 	store := newFakeWinFirewallStore("Ethernet")
 	dev := &windowsTUN{name: "acktier", openDNSGuard: func(uint64) (uintptr, error) {
-		return 0, errors.New("WFP unavailable")
+		return 0, errors.New("WFP DNS guard unavailable")
 	}}
 	store.attach(dev, "daemon")
 	plan := RoutePlan{Exit: true}
@@ -392,6 +460,37 @@ func TestWindowsFallbackRequiresEffectiveDNSRules(t *testing.T) {
 		if !slices.Contains(r.RemotePorts, "53") || !slices.Contains(r.RemotePorts, "853") {
 			t.Fatalf("tampered-port rule survived rebuild: %+v", r)
 		}
+	}
+}
+
+func TestWindowsExitRequiresTrafficGuardEvenWithEffectiveDNSFallback(t *testing.T) {
+	store := newFakeWinFirewallStore("Ethernet")
+	dnsErr := errors.New("WFP DNS guard unavailable")
+	trafficErr := errors.New("WFP traffic guard unavailable")
+	dev := &windowsTUN{
+		name:          "acktier",
+		openDNSGuard:  func(uint64) (uintptr, error) { return 0, dnsErr },
+		addRouteFn:    func(netip.Prefix, netip.Addr, uint32) error { return nil },
+		deleteRouteFn: func(netip.Prefix, netip.Addr) error { return nil },
+	}
+	store.attach(dev, "daemon")
+	openTraffic := dev.openExitGuardFn
+	dev.openExitGuardFn = func(uint64, []windowsExitLAN) (wfpGuardSession, error) {
+		return wfpGuardSession{}, trafficErr
+	}
+
+	plan := RoutePlan{Exit: true}
+	err := dev.SyncNetwork(plan)
+	degraded, _ := IsDegradedDNSGuardOnly(err)
+	if !errors.Is(err, dnsErr) || !errors.Is(err, trafficErr) || degraded || !dev.dnsFallbackActive || len(dev.routes) != 4 {
+		t.Fatalf("expected hard traffic-guard error with DNS fallback and capture routes retained: %v", err)
+	}
+
+	dev.openExitGuardFn = openTraffic
+	err = dev.SyncNetwork(plan)
+	degraded, allowsUnderlayDNS := IsDegradedDNSGuardOnly(err)
+	if !degraded || allowsUnderlayDNS || dev.exitGuard.handle == 0 {
+		t.Fatalf("expected only the DNS fallback warning once the traffic guard is active: %v", err)
 	}
 }
 

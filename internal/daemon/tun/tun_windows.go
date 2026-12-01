@@ -47,6 +47,13 @@ type windowsTUN struct {
 	routeMu                sync.Mutex
 	luid                   winipcfg.LUID
 	routes                 routeSet
+	exitGuard              wfpGuardSession
+	retiredExitGuard       uintptr
+	exitGuardLANs          []windowsExitLAN
+	openExitGuardFn        func(uint64, []windowsExitLAN) (wfpGuardSession, error)
+	closeExitGuardFn       func(uintptr) error
+	probeExitGuardFn       func(wfpGuardSession) error
+	exitLANLUIDFn          func(uint32) (winipcfg.LUID, error)
 	dnsGuardSession        uintptr
 	dnsFallbackActive      bool
 	dnsFallbackDirty       bool
@@ -66,6 +73,7 @@ type windowsTUN struct {
 	removeFallbackRulesFn  func(displayNames []string) error
 	addRouteFn             func(netip.Prefix, netip.Addr, uint32) error
 	deleteRouteFn          func(netip.Prefix, netip.Addr) error
+	listRoutesFn           func() ([]winipcfg.MibIPforwardRow2, error)
 }
 
 // loadWintun trusts the installation directory containing the running executable.
@@ -317,6 +325,9 @@ func (d *windowsTUN) Close() error {
 	var cleanupErr error
 	d.closeOnce.Do(func() {
 		cleanupErr = d.SyncRoutes(nil)
+		d.routeMu.Lock()
+		cleanupErr = errors.Join(cleanupErr, d.syncExitGuard(RoutePlan{}))
+		d.routeMu.Unlock()
 		if d.dnsOwnerRelease != nil && !d.dnsFallbackActive && !d.dnsFallbackDirty {
 			d.dnsOwnerRelease()
 			d.dnsOwnerRelease = nil
