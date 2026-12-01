@@ -158,35 +158,26 @@ func (e *Engine) syncSystemRoutesLocked(system tun.SystemDevice, nm types.NetMap
 		if err != nil {
 			return fmt.Errorf("discover physical routes: %w", err)
 		}
-		if err := e.underlay.Activate(); err != nil {
-			return fmt.Errorf("protect underlay sockets: %w", err)
+		if !e.underlay.Active() {
+			if err := e.underlay.Activate(); err != nil {
+				return fmt.Errorf("protect underlay sockets: %w", err)
+			}
 		}
 	}
 	if physical := e.underlay.Snapshot(); physical != nil {
 		plan.Physical = physical.Routes
 	}
 	if err := system.SyncNetwork(plan); err != nil {
-		if !e.exitCaptured {
-			cleanup := system.SyncRoutes(desired)
-			if cleanup == nil {
-				cleanup = e.underlay.Deactivate()
-			}
-			return errors.Join(err, cleanup)
-		}
-		return err
-	}
-	e.systemDNS.SetResolver(dns4)
-	if err := e.systemDNS.Enable(system.Name()); err != nil {
-		if !e.exitCaptured {
-			cleanup := errors.Join(e.systemDNS.Disable(), system.SyncRoutes(desired))
-			if cleanup == nil {
-				cleanup = e.underlay.Deactivate()
-			}
-			return errors.Join(err, cleanup)
-		}
+		// Keep fail-closed capture routes and underlay protection active while
+		// an exit node remains selected; explicit disable (`!capture`) or
+		// SetExitNode rollback clears them.
 		return err
 	}
 	e.exitCaptured = true
+	e.systemDNS.SetResolver(dns4)
+	if err := e.systemDNS.Enable(system.Name()); err != nil {
+		return err
+	}
 	return conflict
 }
 

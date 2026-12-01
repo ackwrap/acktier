@@ -81,6 +81,13 @@ type UpRequest struct {
 	AllowInsecureHTTP bool            `json:"allowInsecureHttp,omitempty"`
 }
 
+type systemDNSController interface {
+	SetResolver(netip.Addr)
+	Enable(string) error
+	Disable() error
+	Refresh() error
+}
+
 // Engine coordinates Control Plane sync, E2EE Crypto sessions, Multi-Transport, NAT Traversal, Smart Mesh Relay, and TUN I/O.
 type Engine struct {
 	stateMgr           *state.Manager
@@ -93,7 +100,7 @@ type Engine struct {
 	portMapper         *nat.PortMapper
 	pktFilter          *filter.Engine
 	dnsResolver        *dns.Resolver
-	systemDNS          dns.SystemDNS // sessionMu
+	systemDNS          systemDNSController // sessionMu
 	dnsGateway         *netstack.Gateway
 	overlay            atomic.Pointer[types.Overlay]
 	exitDNSQuery       dns.ForwardQuery
@@ -247,6 +254,7 @@ func New(opts Options) (*Engine, error) {
 		portMapper:   nat.NewPortMapper(),
 		pktFilter:    filter.New(),
 		dnsResolver:  dns.NewResolver(),
+		systemDNS:    &dns.SystemDNS{},
 		exitDNSQuery: opts.ExitDNSQuery,
 		dnsSlots:     make(chan struct{}, 128),
 		dnsQueries:   make(map[uint64]*exitDNSWait),

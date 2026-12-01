@@ -96,10 +96,11 @@ func (d *linuxTUN) syncNetworkLocked(plan RoutePlan) error {
 		}
 		d.routeRecovered = true
 	}
+	var dnsGuardErr error
 	if plan.Exit {
-		if err := d.syncDNSGuard(true); err != nil {
-			return err
-		}
+		// Decouple DNS firewall guard failures from default-route capture so
+		// policy rules and fail-closed tunnel routes are still installed.
+		dnsGuardErr = d.syncDNSGuard(true)
 	}
 	if d.addressChanged {
 		if err := d.discardMissingRoutes(table); err != nil {
@@ -151,6 +152,8 @@ func (d *linuxTUN) syncNetworkLocked(plan RoutePlan) error {
 	}
 	if !plan.Exit {
 		errs = errors.Join(errs, d.syncDNSGuard(false))
+	} else {
+		errs = errors.Join(dnsGuardErr, errs)
 	}
 	if errs == nil && len(desired) == 0 {
 		errs = d.routeLock.Close()
