@@ -19,7 +19,7 @@ func TestSetupServerTLSValidation(t *testing.T) {
 		acmeHosts:  "124.221.167.73",
 		listenAddr: "0.0.0.0:8080",
 		adminAddr:  "0.0.0.0:8081",
-	}); err == nil || !strings.Contains(err.Error(), "requires an ACME challenge listener") {
+	}); err == nil || !strings.Contains(err.Error(), "requires a publicly reachable ACME challenge listener") {
 		t.Fatalf("expected missing challenge listener error, got %v", err)
 	}
 
@@ -38,5 +38,31 @@ func TestSetupServerTLSValidation(t *testing.T) {
 	}
 	if !strings.Contains(setup.summary, "tls-alpn-01@:443") {
 		t.Fatalf("unexpected summary: %s", setup.summary)
+	}
+
+	// Loopback-only :443 must NOT count as a public TLS-ALPN-01 listener.
+	if _, err := setupServerTLS(tlsOptions{
+		acmeHosts:  "124.221.167.73",
+		listenAddr: "0.0.0.0:15662",
+		adminAddr:  "127.0.0.1:443",
+		dataPath:   filepath.Join(t.TempDir(), "server.sqlite"),
+	}); err == nil || !strings.Contains(err.Error(), "requires a publicly reachable ACME challenge listener") {
+		t.Fatalf("expected loopback :443 to be rejected without -acme-http, got %v", err)
+	}
+
+	// Loopback :443 paired with explicit -acme-http must use HTTP-01 without enabling TLS-ALPN-01.
+	httpSetup, err := setupServerTLS(tlsOptions{
+		acmeHosts:    "124.221.167.73",
+		listenAddr:   "0.0.0.0:15662",
+		adminAddr:    "127.0.0.1:443",
+		acmeHTTPAddr: "127.0.0.1:0",
+		dataPath:     filepath.Join(t.TempDir(), "server.sqlite"),
+	})
+	if err != nil {
+		t.Fatalf("expected explicit -acme-http with loopback :443 to succeed, got %v", err)
+	}
+	defer httpSetup.close()
+	if strings.Contains(httpSetup.summary, "tls-alpn-01") || !strings.Contains(httpSetup.summary, "http-01@") {
+		t.Fatalf("expected HTTP-01 only summary, got %s", httpSetup.summary)
 	}
 }

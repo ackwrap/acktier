@@ -7,6 +7,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"path/filepath"
 	"strings"
 	"time"
@@ -72,15 +73,25 @@ func (s *serverTLS) close() {
 	}
 }
 
-func listenPort(addr string) string {
-	if strings.TrimSpace(addr) == "" {
-		return ""
+func isPublicPort443(addr string) bool {
+	raw := strings.TrimSpace(addr)
+	if raw == "" {
+		return false
 	}
-	_, port, err := net.SplitHostPort(strings.TrimSpace(addr))
-	if err != nil {
-		return ""
+	host, port, err := net.SplitHostPort(raw)
+	if err != nil || port != "443" {
+		return false
 	}
-	return port
+	if host == "" {
+		return true
+	}
+	if strings.EqualFold(host, "localhost") {
+		return false
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return !ip.IsLoopback()
+	}
+	return true
 }
 
 func defaultACMECacheDir(dataPath string) string {
@@ -121,11 +132,12 @@ func setupServerTLS(opts tlsOptions) (*serverTLS, error) {
 
 	httpAddr := strings.TrimSpace(opts.acmeHTTPAddr)
 	alpnAddr := strings.TrimSpace(opts.acmeALPNAddr)
-	alpnOnMain := listenPort(opts.listenAddr) == "443" || listenPort(opts.adminAddr) == "443"
+	alpnOnMain := isPublicPort443(opts.listenAddr) || isPublicPort443(opts.adminAddr)
 	enableHTTP01 := httpAddr != ""
 	enableALPN01 := alpnOnMain || alpnAddr != ""
+	preferHTTP01 := enableHTTP01 && alpnAddr == ""
 	if !enableHTTP01 && !enableALPN01 {
-		return nil, fmt.Errorf("-acme-hosts requires an ACME challenge listener: set -acme-http :80 (HTTP-01), set -acme-tls-alpn :443 (TLS-ALPN-01), or bind -listen/:443")
+		return nil, fmt.Errorf("-acme-hosts requires a publicly reachable ACME challenge listener: set -acme-http :80 (HTTP-01), set -acme-tls-alpn :443 (TLS-ALPN-01), or bind -listen/:443 on a non-loopback address")
 	}
 
 	dirURL := strings.TrimSpace(opts.acmeDirectory)
@@ -149,6 +161,7 @@ func setupServerTLS(opts tlsOptions) (*serverTLS, error) {
 		CacheDir:        cacheDir,
 		EnableHTTP01:    enableHTTP01,
 		EnableTLSALPN01: enableALPN01,
+		PreferHTTP01:    preferHTTP01,
 	})
 	if err != nil {
 		return nil, err

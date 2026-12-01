@@ -604,3 +604,136 @@ func TestFileReloaderHotReloadAndCorruptResilience(t *testing.T) {
 		t.Fatalf("reloaded serial = %v, want 22", got2.Leaf.SerialNumber)
 	}
 }
+
+func TestACMECertCacheDirectoryIsolationAndAtomicBundle(t *testing.T) {
+	cacheDir := filepath.Join(t.TempDir(), "acme-shared")
+
+	var stagingSrv *httptest.Server
+	stagingCA := newMockACMECA(t, 6*24*time.Hour, func(chType string, ident Identifier, token, expectedKeyAuth string) error {
+		if chType != "http-01" {
+			return fmt.Errorf("unexpected challenge %s", chType)
+		}
+		resp, err := http.Get(stagingSrv.URL + "/.well-known/acme-challenge/" + token)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		if strings.TrimSpace(string(body)) != expectedKeyAuth {
+			return fmt.Errorf("keyAuth mismatch")
+		}
+		return nil
+	})
+	mgr1, err := NewACMEManager(ACMEConfig{
+		Hosts:        []string{"203.0.113.20"},
+		DirectoryURL: stagingCA.srv.URL + "/directory",
+		CacheDir:     cacheDir,
+		EnableHTTP01: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stagingSrv = httptest.NewServer(mgr1.HTTPHandler())
+	defer stagingSrv.Close()
+
+	if err := mgr1.EnsureCert(context.Background()); err != nil {
+		t.Fatalf("staging EnsureCert failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cacheDir, certBundleFile)); err != nil {
+		t.Fatalf("expected atomic %s to exist: %v", certBundleFile, err)
+	}
+	if _, err := os.Stat(filepath.Join(cacheDir, "cert.pem")); !os.IsNotExist(err) {
+		t.Fatalf("expected legacy cert.pem to not exist, err=%v", err)
+	}
+
+	// Same directory must reuse the cached bundle without hitting the CA.
+	mgrSame, err := NewACMEManager(ACMEConfig{
+		Hosts:        []string{"203.0.113.20"},
+		DirectoryURL: stagingCA.srv.URL + "/directory",
+		CacheDir:     cacheDir,
+		EnableHTTP01: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mgrSame.CurrentCertificate() == nil || mgrSame.NeedsRenewal() {
+		t.Fatal("expected same-directory restart to reuse cached certificate")
+	}
+
+	// Switching to a different CA directory (e.g. staging -> production) must reject the cached cert immediately.
+	var prodSrv *httptest.Server
+	prodCA := newMockACMECA(t, 6*24*time.Hour, func(chType string, ident Identifier, token, expectedKeyAuth string) error {
+		resp, err := http.Get(prodSrv.URL + "/.well-known/acme-challenge/" + token)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		if strings.TrimSpace(string(body)) != expectedKeyAuth {
+			return fmt.Errorf("keyAuth mismatch")
+		}
+		return nil
+	})
+	mgrProd, err := NewACMEManager(ACMEConfig{
+		Hosts:        []string{"203.0.113.20"},
+		DirectoryURL: prodCA.srv.URL + "/directory",
+		CacheDir:     cacheDir,
+		EnableHTTP01: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mgrProd.CurrentCertificate() != nil || !mgrProd.NeedsRenewal() {
+		t.Fatal("expected directory switch to ignore previous CA cached certificate")
+	}
+	prodSrv = httptest.NewServer(mgrProd.HTTPHandler())
+	defer prodSrv.Close()
+	if err := mgrProd.EnsureCert(context.Background()); err != nil {
+		t.Fatalf("prod EnsureCert failed: %v", err)
+	}
+	if mgrProd.CurrentCertificate() == nil {
+		t.Fatal("expected production certificate to be installed")
+	}
+}
+
+func TestACMEPreferHTTP01WhenBothEnabled(t *testing.T) {
+	var httpSrv *httptest.Server
+	var seenChallenge string
+	ca := newMockACMECA(t, 6*24*time.Hour, func(chType string, ident Identifier, token, expectedKeyAuth string) error {
+		seenChallenge = chType
+		if chType != "http-01" {
+			return fmt.Errorf("expected http-01, got %s", chType)
+		}
+		resp, err := http.Get(httpSrv.URL + "/.well-known/acme-challenge/" + token)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		if strings.TrimSpace(string(body)) != expectedKeyAuth {
+			return fmt.Errorf("keyAuth mismatch")
+		}
+		return nil
+	})
+
+	mgr, err := NewACMEManager(ACMEConfig{
+		Hosts:           []string{"203.0.113.30"},
+		DirectoryURL:    ca.srv.URL + "/directory",
+		CacheDir:        filepath.Join(t.TempDir(), "acme-pref-http"),
+		EnableHTTP01:    true,
+		EnableTLSALPN01: true,
+		PreferHTTP01:    true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpSrv = httptest.NewServer(mgr.HTTPHandler())
+	defer httpSrv.Close()
+
+	if err := mgr.EnsureCert(context.Background()); err != nil {
+		t.Fatalf("EnsureCert with PreferHTTP01 failed: %v", err)
+	}
+	if seenChallenge != "http-01" {
+		t.Fatalf("challenge used = %q, want http-01", seenChallenge)
+	}
+}

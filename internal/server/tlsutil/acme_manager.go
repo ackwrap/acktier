@@ -34,6 +34,7 @@ type ACMEConfig struct {
 	CacheDir        string
 	EnableHTTP01    bool
 	EnableTLSALPN01 bool
+	PreferHTTP01    bool         // When both HTTP-01 and TLS-ALPN-01 are enabled, try HTTP-01 first.
 	HTTPClient      *http.Client // Optional custom client for tests
 }
 
@@ -54,10 +55,18 @@ type ACMEManager struct {
 	nowFn   func() time.Time
 }
 
+const certBundleFile = "cert-bundle.json"
+
 type accountMeta struct {
 	DirectoryURL string `json:"directoryUrl"`
 	AccountURL   string `json:"accountUrl"`
 	Email        string `json:"email,omitempty"`
+}
+
+type certBundle struct {
+	DirectoryURL string `json:"directoryUrl"`
+	CertPEM      string `json:"certPem"`
+	KeyPEM       string `json:"keyPem"`
 }
 
 // NewACMEManager validates cfg, loads any cached certificate and ACME account
@@ -285,12 +294,20 @@ func (m *ACMEManager) ObtainCert(ctx context.Context) error {
 		return err
 	}
 	if m.cfg.CacheDir != "" {
-		if err := secfile.WritePrivate(filepath.Join(m.cfg.CacheDir, "key.pem"), keyPEM); err != nil {
-			return fmt.Errorf("persist ACME leaf key: %w", err)
+		bundleBytes, err := json.MarshalIndent(certBundle{
+			DirectoryURL: m.cfg.DirectoryURL,
+			CertPEM:      string(certPEM),
+			KeyPEM:       string(keyPEM),
+		}, "", "  ")
+		if err != nil {
+			return fmt.Errorf("marshal ACME cert bundle: %w", err)
 		}
-		if err := secfile.WritePrivate(filepath.Join(m.cfg.CacheDir, "cert.pem"), certPEM); err != nil {
-			return fmt.Errorf("persist ACME cert chain: %w", err)
+		if err := secfile.WritePrivate(filepath.Join(m.cfg.CacheDir, certBundleFile), append(bundleBytes, '\n')); err != nil {
+			return fmt.Errorf("persist ACME cert bundle: %w", err)
 		}
+		// Remove legacy split files after the atomic bundle succeeds so only one authoritative cache exists.
+		_ = os.Remove(filepath.Join(m.cfg.CacheDir, "cert.pem"))
+		_ = os.Remove(filepath.Join(m.cfg.CacheDir, "key.pem"))
 	}
 	m.current.Store(&cert)
 	log.Printf("[acme] installed certificate for %s (valid until %s)", formatIdentifiers(m.ids), cert.Leaf.NotAfter.UTC().Format(time.RFC3339))
@@ -334,14 +351,21 @@ func (m *ACMEManager) Start(ctx context.Context) {
 
 func (m *ACMEManager) solveAuthorization(ctx context.Context, cli *acmeClient, authz *acmeAuthz) error {
 	var ch *acmeChallenge
-	// Prefer TLS-ALPN-01 when enabled (works on port 443 without port 80),
-	// otherwise use HTTP-01.
 	preferred := make([]string, 0, 2)
-	if m.cfg.EnableTLSALPN01 {
-		preferred = append(preferred, "tls-alpn-01")
-	}
-	if m.cfg.EnableHTTP01 {
-		preferred = append(preferred, "http-01")
+	if m.cfg.PreferHTTP01 {
+		if m.cfg.EnableHTTP01 {
+			preferred = append(preferred, "http-01")
+		}
+		if m.cfg.EnableTLSALPN01 {
+			preferred = append(preferred, "tls-alpn-01")
+		}
+	} else {
+		if m.cfg.EnableTLSALPN01 {
+			preferred = append(preferred, "tls-alpn-01")
+		}
+		if m.cfg.EnableHTTP01 {
+			preferred = append(preferred, "http-01")
+		}
 	}
 	for _, want := range preferred {
 		for i := range authz.Challenges {
@@ -462,22 +486,53 @@ func (m *ACMEManager) loadOrCreateAccountKey() (*ecdsa.PrivateKey, *accountMeta,
 }
 
 func (m *ACMEManager) loadCachedCert() error {
-	certPath := filepath.Join(m.cfg.CacheDir, "cert.pem")
-	keyPath := filepath.Join(m.cfg.CacheDir, "key.pem")
-	certPEM, err := os.ReadFile(certPath)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
+	var certPEM, keyPEM []byte
+	bundlePath := filepath.Join(m.cfg.CacheDir, certBundleFile)
+	if raw, err := os.ReadFile(bundlePath); err == nil {
+		var bundle certBundle
+		if err := json.Unmarshal(raw, &bundle); err != nil {
+			return fmt.Errorf("parse %s: %w", certBundleFile, err)
+		}
+		if bundle.DirectoryURL != m.cfg.DirectoryURL {
+			return fmt.Errorf("cached certificate directory %q does not match configured directory %q", bundle.DirectoryURL, m.cfg.DirectoryURL)
+		}
+		certPEM = []byte(bundle.CertPEM)
+		keyPEM = []byte(bundle.KeyPEM)
+	} else if !os.IsNotExist(err) {
 		return err
+	} else {
+		// Backward-compatible fallback for legacy cert.pem/key.pem caches:
+		// only accept them when account.json exists and matches the configured directory.
+		certPath := filepath.Join(m.cfg.CacheDir, "cert.pem")
+		keyPath := filepath.Join(m.cfg.CacheDir, "key.pem")
+		var err error
+		certPEM, err = os.ReadFile(certPath)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		keyPEM, err = os.ReadFile(keyPath)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var meta accountMeta
+		metaRaw, err := os.ReadFile(filepath.Join(m.cfg.CacheDir, "account.json"))
+		if err != nil {
+			return fmt.Errorf("legacy certificate cache missing account.json directory binding: %w", err)
+		}
+		if err := json.Unmarshal(metaRaw, &meta); err != nil {
+			return fmt.Errorf("parse legacy account.json: %w", err)
+		}
+		if meta.DirectoryURL != m.cfg.DirectoryURL {
+			return fmt.Errorf("legacy cached certificate directory %q does not match configured directory %q", meta.DirectoryURL, m.cfg.DirectoryURL)
+		}
 	}
-	keyPEM, err := os.ReadFile(keyPath)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
+
 	cert, err := parseAndVerifyCert(certPEM, keyPEM, m.ids)
 	if err != nil {
 		return err

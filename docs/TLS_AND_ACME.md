@@ -38,7 +38,7 @@ Let's Encrypt issues publicly trusted certificates for public IPv4 and IPv6 addr
 | `-acme-cache-dir` | `<dir-of--data>/acme` | Private (`0700`) directory storing `account.key`, `account.json`, `cert.pem`, and `key.pem` (`0600`). |
 | `-tls-cert` / `-tls-key` | `""` | External PEM certificate chain and private key. Automatically hot-reloaded on file change or `SIGHUP`. |
 
-> **Challenge precedence**: When both `TLS-ALPN-01` and `HTTP-01` are enabled, `acktier-server` prefers `TLS-ALPN-01` and falls back to `HTTP-01` if the CA does not offer `tls-alpn-01`.
+> **Challenge precedence**: Loopback-only `:443` listeners (such as `127.0.0.1:443`) never enable `TLS-ALPN-01`. When `-acme-http` is explicitly configured without `-acme-tls-alpn`, `acktier-server` prefers `HTTP-01` first (even if a main listener is on `:443`). When `-acme-tls-alpn` is explicitly set or only a public `:443` listener is configured, `TLS-ALPN-01` is preferred.
 
 ---
 
@@ -214,8 +214,8 @@ If you prefer managing certificates externally (for example with `acme.sh`, `cer
 ## 7. Persistence, Renewal Schedule, and Troubleshooting
 
 - **Cached files**: Stored under `-acme-cache-dir` (`0700` dir, `0600` files):
-  - `account.key` / `account.json` — persisted ECDSA P-256 ACME account key and URL.
-  - `cert.pem` / `key.pem` — active leaf certificate chain and ECDSA P-256 private key. On restart, `acktier-server` loads this immediately without contacting the CA unless renewal is due or `-acme-hosts` changed.
+  - `account.key` / `account.json` — persisted ECDSA P-256 ACME account key and CA directory URL.
+  - `cert-bundle.json` — atomically committed bundle storing the active certificate chain, ECDSA P-256 private key, and issuing ACME directory URL. On restart, `acktier-server` loads this immediately without contacting the CA unless renewal is due, `-acme-hosts` changed, or the configured ACME directory changed (e.g. switching from Staging to Production).
 - **Renewal cadence**: Background checker runs every **1 hour** and renews when less than **1/3** of the certificate's lifetime remains (~48 hours remaining for a 6-day IP certificate; ~30 days remaining for a 90-day domain certificate). Failed renewals back off exponentially (`1m → 5m → 15m → 1h`) while continuing to serve the active certificate.
 - **Common errors**:
   - `bind ... permission denied` on `:80` or `:443`: Add `AmbientCapabilities=CAP_NET_BIND_SERVICE` to the systemd service (or run `sudo setcap cap_net_bind_service=+ep /opt/acktier/bin/acktier-server`).
