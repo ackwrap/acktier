@@ -286,15 +286,82 @@ func essentialMeshEdges(peers []types.PeerNode) map[[2]int]bool {
 		}
 	}
 
-	// Phase 3: For online peers in relay-free components, keep direct online links
-	// connecting them so direct 1-hop topologies are preserved too.
-	directEdges := make([]edge, 0, len(bestEdge))
-	for k, cost := range bestEdge {
-		if find(k[0]) != find(k[1]) {
-			directEdges = append(directEdges, edge{u: k[0], v: k[1], cost: cost})
+	// Phase 3: Preserve hop-constrained shortcuts so pairs reachable within the
+	// client's MaxMeshHops (4) budget in the full online graph remain reachable
+	// within <=4 hops after trimming (e.g. a slow direct relay shortcut over a
+	// 5+ hop low-cost relay chain).
+	essentialAdj := make([][]int, n)
+	addEssentialEdge := func(u, v int) {
+		k := edgeKey(u, v)
+		if essential[k] {
+			return
+		}
+		essential[k] = true
+		essentialAdj[u] = append(essentialAdj[u], v)
+		essentialAdj[v] = append(essentialAdj[v], u)
+	}
+	for k := range essential {
+		essentialAdj[k[0]] = append(essentialAdj[k[0]], k[1])
+		essentialAdj[k[1]] = append(essentialAdj[k[1]], k[0])
+	}
+
+	// Check shortest valid relay-transit hop distance in essentialAdj:
+	// intermediate nodes (neither src nor dst) must be Online && CanRelay.
+	withinValidHops := func(src, dst, maxHops int) bool {
+		if src == dst {
+			return true
+		}
+		type qItem struct {
+			node int
+			dist int
+		}
+		visited := make([]bool, n)
+		visited[src] = true
+		queue := []qItem{{node: src, dist: 0}}
+		for len(queue) > 0 {
+			cur := queue[0]
+			queue = queue[1:]
+			if cur.dist >= maxHops {
+				continue
+			}
+			for _, nxt := range essentialAdj[cur.node] {
+				if nxt == dst {
+					return true
+				}
+				if visited[nxt] || !peers[nxt].Online || !peers[nxt].CanRelay {
+					continue
+				}
+				visited[nxt] = true
+				queue = append(queue, qItem{node: nxt, dist: cur.dist + 1})
+			}
+		}
+		return false
+	}
+
+	// 3a: Relay-to-relay shortcuts needed to keep leaf->relay->...->relay->leaf <= 4 hops
+	// require relay-backbone distance <= 2 hops between connected relays.
+	for _, e := range relayEdges {
+		if essential[edgeKey(e.u, e.v)] {
+			continue
+		}
+		if !withinValidHops(e.u, e.v, 2) {
+			addEssentialEdge(e.u, e.v)
 		}
 	}
-	slices.SortFunc(directEdges, func(a, b edge) int {
+
+	// 3b: Remaining online edges (leaf-to-relay <= 3 hops, leaf-to-leaf <= 4 hops)
+	// and direct online components with no relay peers.
+	otherEdges := make([]edge, 0, len(bestEdge))
+	for k, cost := range bestEdge {
+		if essential[k] {
+			continue
+		}
+		if peers[k[0]].CanRelay && peers[k[1]].CanRelay {
+			continue
+		}
+		otherEdges = append(otherEdges, edge{u: k[0], v: k[1], cost: cost})
+	}
+	slices.SortFunc(otherEdges, func(a, b edge) int {
 		if c := cmp.Compare(a.cost, b.cost); c != 0 {
 			return c
 		}
@@ -303,11 +370,13 @@ func essentialMeshEdges(peers []types.PeerNode) map[[2]int]bool {
 		}
 		return cmp.Compare(a.v, b.v)
 	})
-	for _, e := range directEdges {
-		ru, rv := find(e.u), find(e.v)
-		if ru != rv {
-			parent[ru] = rv
-			essential[edgeKey(e.u, e.v)] = true
+	for _, e := range otherEdges {
+		maxHops := 4
+		if peers[e.u].CanRelay || peers[e.v].CanRelay {
+			maxHops = 3
+		}
+		if !withinValidHops(e.u, e.v, maxHops) {
+			addEssentialEdge(e.u, e.v)
 		}
 	}
 	return essential

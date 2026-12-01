@@ -605,6 +605,94 @@ func TestTrimPeersRespectsOnlineCanRelayAndHopLimit(t *testing.T) {
 	}
 }
 
+func TestTrimPeersPreservesFourHopShortcutOverLongLowCostMST(t *testing.T) {
+	// Six CanRelay nodes R0-R1-R2-R3-R4-R5 form a 1ms chain (5 relay hops = 7 hops leaf-to-leaf,
+	// exceeding mesh.MaxMeshHops=4). A single slow 160ms shortcut R0 <-> R5 provides the ONLY
+	// <=4-hop path between leaves on R0 and leaves on R5. Add dense 1ms local clusters around
+	// each relay to force aggressive budget trimming.
+	const relays = 6
+	const leavesPerRelay = 8
+	total := relays * (1 + leavesPerRelay)
+	peers := make([]types.PeerNode, total)
+	for i := 0; i < total; i++ {
+		k, _ := types.GeneratePrivateKey()
+		peers[i] = types.PeerNode{
+			ID:      types.NodeID(i + 1),
+			Name:    fmt.Sprintf("m-%d", i),
+			NodeKey: k.Public(),
+			Online:  true,
+		}
+	}
+	relayIdx := func(r int) int { return r * (1 + leavesPerRelay) }
+	for r := 0; r < relays; r++ {
+		peers[relayIdx(r)].CanRelay = true
+	}
+
+	addBiLink := func(u, v int, rtt float64) {
+		peers[u].Links = append(peers[u].Links, types.PeerLink{Target: peers[v].NodeKey, RTTMillis: rtt, Proto: types.ProtoUDP})
+		peers[v].Links = append(peers[v].Links, types.PeerLink{Target: peers[u].NodeKey, RTTMillis: rtt, Proto: types.ProtoUDP})
+	}
+
+	// Dense 1ms local cliques around each relay (bloats JSON size so trimming must prune heavily).
+	for r := 0; r < relays; r++ {
+		base := relayIdx(r)
+		for i := base; i <= base+leavesPerRelay; i++ {
+			for j := i + 1; j <= base+leavesPerRelay; j++ {
+				addBiLink(i, j, 1.0)
+			}
+		}
+	}
+	// Low-cost 1ms relay chain R0-R1-R2-R3-R4-R5 (MST will pick this 5-hop chain!).
+	for r := 0; r < relays-1; r++ {
+		addBiLink(relayIdx(r), relayIdx(r+1), 1.0)
+	}
+	// Sole <=4-hop shortcut: slow 160ms R0 <-> R5.
+	addBiLink(relayIdx(0), relayIdx(relays-1), 160.0)
+
+	leafA := relayIdx(0) + 1
+	leafB := relayIdx(relays-1) + 1
+
+	canRoute := func(snapshot []types.PeerNode) (mesh.Route, bool) {
+		self := snapshot[leafA]
+		others := make([]types.PeerNode, 0, len(snapshot)-1)
+		for i, p := range snapshot {
+			if i != leafA {
+				others = append(others, p)
+			}
+		}
+		router := mesh.NewRouter(self.NodeKey)
+		router.Recompute(self.Links, others)
+		return router.Lookup(snapshot[leafB].NodeKey)
+	}
+
+	beforeRoute, beforeOK := canRoute(peers)
+	if !beforeOK || len(beforeRoute.Hops) > mesh.MaxMeshHops {
+		t.Fatalf("precondition failed: leafA -> leafB should be reachable within %d hops before trim (ok=%v hops=%v)", mesh.MaxMeshHops, beforeOK, beforeRoute.Hops)
+	}
+
+	fullRaw, err := json.Marshal(peers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget := len(fullRaw) / 2
+	trimmed := trimPeersToBudget(peers, budget)
+	trimmedRaw, err := json.Marshal(trimmed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(trimmedRaw) > budget {
+		t.Fatalf("trimmed size %d exceeds budget %d", len(trimmedRaw), budget)
+	}
+
+	afterRoute, afterOK := canRoute(trimmed)
+	if !afterOK {
+		t.Fatal("<=4-hop shortcut R0<->R5 was dropped by NetMap trimming, making leafA->leafB unreachable")
+	}
+	if len(afterRoute.Hops) > mesh.MaxMeshHops {
+		t.Fatalf("after trim route exceeded MaxMeshHops (%d): %v", mesh.MaxMeshHops, afterRoute.Hops)
+	}
+}
+
 func TestMapStreamGlobalDrainingBudgetEnforcesHardCap(t *testing.T) {
 	st, err := store.NewFileStore("")
 	if err != nil {
