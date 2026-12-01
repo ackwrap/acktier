@@ -39,7 +39,7 @@ This guide describes the implemented capability matrix, the inner and outer prot
 | | Exit nodes | Available | Signed routes may include `0.0.0.0/0` or `::/0`. Clients can select, change, or disable their exit. Outbound flow tracking validates replies. |
 | | MagicDNS | Available | `.53` and `::53` are reserved in the signed pools. The adapter handles `A`, `AAAA`, `PTR`, and `ICMP` locally. |
 | | Stateful ACL | Available | Trusts `tag:`, `node:<id>`, `nodekey:`, `group:`, `hosts`, and IP/CIDR selectors. Validates IPv6 extension headers and drops fragments and unknown headers by default. Policy changes and `down` clear sessions and connection tracking. |
-| **Clients and SDKs** | Daemon and CLI (`acktier-node` and `acktier`) | Available | Builds on Windows with Wintun, Linux with `/dev/net/tun`, and macOS with `utun`. LocalAPI requires a bearer token stored with Unix `0600` or a protected Windows DACL. |
+| **Clients and SDKs** | Unified daemon & CLI (`acktierd`) | Available | Builds on Windows with Wintun, Linux with `/dev/net/tun`, and macOS with `utun`. LocalAPI requires a bearer token stored with Unix `0600` or a protected Windows DACL. |
 | | Unprivileged embedded SDK (`pkg/acknet`) | Available | Provides `Listen`, `Dial`, `ListenPacket`, `HTTPClient`, and `ListenSOCKS5` without system interface privileges. |
 | | Embedded node and API SDK (`pkg/client`) | Available | Provides `client.Node` with status subscriptions and custom TUN, `DaemonClient`, and `AdminClient`. |
 

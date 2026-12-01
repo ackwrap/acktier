@@ -1,0 +1,378 @@
+# AckTier Complete Usage & Deployment Guide (English)
+
+> 简体中文版：[AckTier 完整使用与部署指南（中文）](USER_GUIDE_ZH.md)
+
+**AckTier** is a cross-platform overlay mesh network written in Go. It separates **coordination** from **authority**: the center server (`acktier-server`) distributes encrypted hints, serves STUN, relays traffic, and hosts the Web console, while **only your offline Owner key** signs device membership, overlay IPs, ACLs, DNS, and approved routes.
+
+---
+
+## 1. Components & Roles
+
+AckTier ships as just two standalone static binaries with no external runtime dependencies:
+
+| Binary | Role | Deployed on | Responsibilities |
+| --- | --- | --- | --- |
+| `acktier-server` | Center server | Public or private VPS | Node HTTPS control plane, center relay, dual-port STUN, embedded Web console `/admin/` |
+| `acktierd` | Node daemon + Control & Owner CLI | Participating hosts + Owner machine | Runs the node daemon by default (`acktierd [flags]` — system/memory TUN, X25519 + AES-256-GCM E2EE, UDP/TCP/HY2/AnyTLS, Peer Mesh, subnet/exit gateway) and provides all CLI & offline Owner signing subcommands (`acktierd up/status/ping/exit-node/owner ...`) |
+
+### Obtain the Binaries
+
+- **Option A (Recommended): Prebuilt packages**
+  - Download matching archives from [GitHub Releases](https://github.com/ackwrap/acktier/releases):
+    - Center bundle: `acktier-center-<version>-<os>-<arch>` (`acktier-server`, `acktierd`)
+    - Client bundle: `acktier-client-<version>-<os>-<arch>` (`acktierd`; Windows bundles include the matching `wintun.dll`)
+  - Verify checksums against `SHA256SUMS.txt` before extracting.
+- **Option B: Build from source** (requires Go 1.27.4+):
+  ```sh
+  go build -trimpath -ldflags='-s -w' -o bin/ ./cmd/...
+  ```
+
+---
+
+## 2. Port Planning & Firewall Recommendations (`15662` Example)
+
+Because OS kernels keep **TCP and UDP port spaces independent**, the center's UDP STUN listeners can reuse the same port numbers as the TCP control and admin listeners—cutting the required firewall rules in half.
+
+The examples below use **`15662`** (primary service port) and **`15663`** (admin / secondary STUN port) as suggested non-privileged ports. You may substitute any other available high ports.
+
+### 2.1 Center Server (`acktier-server`) Ports
+
+| Suggested Port | Protocol | Purpose | Flag | Firewall Guidance |
+| --- | --- | --- | --- | --- |
+| **`15662`** | **TCP** | Node HTTPS control plane + center TLS relay | `-listen :15662` | Allow from participating nodes (`0.0.0.0/0`, plus `::/0` for IPv6) |
+| **`15662`** | **UDP** | Primary STUN (public endpoint discovery & hole punching) | `-stun :15662` | Same as above (shares port with node TCP) |
+| **`15663`** | **TCP** | Web admin console `/admin/` (HTTPS) | `-admin-listen 127.0.0.1:15663` or `:15663` | **Recommended**: bind `127.0.0.1:15663` (no public port) and access via SSH tunnel. If exposed publicly, restrict to admin IPs |
+| **`15663`** | **UDP** | Secondary STUN (Cone vs. Symmetric NAT classification) | `-stun-alt :15663` | Allow from participating nodes (shares port with admin TCP) |
+
+- **Minimal firewall footprint**: Only **`15662` (TCP + UDP)** and **`15663` (UDP, plus TCP if admin is exposed directly)** are required.
+- **Dual-stack note**: On Linux, binding `:15662` (or `0.0.0.0:15662`) listens on dual-stack IPv4 + IPv6 automatically. Allow `::/0` in your cloud firewall if you want IPv6 access.
+
+### 2.2 Optional Public Node / Peer-Relay (`acktierd`) Ports
+
+If a public server also runs `acktierd` as a direct peer or Peer Mesh stepping stone, all four data-plane transports can likewise share **2 port numbers**:
+
+| Suggested Port | Protocol | Purpose | Flags |
+| --- | --- | --- | --- |
+| **`15664`** | **TCP + UDP** | Standard direct TCP + direct UDP (with hole punching) | `-tcp :15664 -udp :15664` |
+| **`15665`** | **TCP + UDP** | AnyTLS (TLS/TCP) + Hysteria 2 (QUIC/UDP) | `-anytls :15665 -hy2 :15665` |
+
+---
+
+## 3. Choosing a Center TLS Strategy
+
+Non-loopback center listeners require TLS (remote Web console access always requires HTTPS). Choose the option that fits your environment:
+
+| Option | Best for | Requires ports `80`/`443`? | Nodes need `-tls-ca`? | Recommendation |
+| --- | --- | --- | --- | --- |
+| **Option 1: Domain cert / External PEM files** (`-tls-cert` + `-tls-key`) | Domain deployments (`acme.sh`, `certbot`, cloud CA) or existing enterprise PKI | No (center only needs e.g. `15662`) | No for public CA; Yes for private CA | **Primary production choice** |
+| **Option 2: Private CA IP certificate** (`-tls-cert` + `-tls-key`) | IP-only deployments without a domain or where `80`/`443` cannot be opened | **No** | Yes (distribute `ca.crt`) | **Reliable IP-only choice** |
+| **Option 3 (Optional convenience / preview): Built-in ACME** (`-acme-hosts`) | Automatic Let's Encrypt issuance for a domain or public IP with zero external tools | **Yes** (public `80/TCP` or `443/TCP`) | No (OS-trusted) | **Optional enhancement** |
+
+> **Notes**:
+> - External `-tls-cert`/`-tls-key` files automatically **hot-reload with zero connection drops** (polled every 15s, plus immediate reload on `SIGHUP` on Linux/macOS).
+> - **Built-in ACME IP certificates are an optional convenience feature, not a deployment requirement** (Let's Encrypt IP certs require the ~6-day `shortlived` profile and public reachability on `80/TCP` or `443/TCP`). See the [Center TLS & ACME Guide](TLS_AND_ACME.md) if you choose to enable it.
+
+---
+
+## 4. Deploying the Center Server (`acktier-server`)
+
+The steps below use Linux with suggested ports `15662` / `15663` and example public IP `203.0.113.10` (substitute your domain or real IP).
+
+### 4.1 Prepare Directories and TLS Certificate
+
+```sh
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin acktier 2>/dev/null || true
+sudo install -d -m 0755 /opt/acktier/bin /opt/acktier/tls
+sudo install -d -m 0700 -o acktier -g acktier /opt/acktier/data
+# Place acktier-server and acktierd into /opt/acktier/bin with chmod 755
+```
+
+- **With an existing domain certificate**: Copy `fullchain.pem` and `privkey.pem` to `/opt/acktier/tls/`, owned by `acktier` with key mode `0600`.
+- **IP-only private CA (no port `80`/`443` needed)**: Generate a private CA and IP-SAN server certificate directly on the server (replace `203.0.113.10`):
+
+```sh
+openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+  -keyout /opt/acktier/tls/ca.key -out /opt/acktier/tls/ca.crt \
+  -subj "/CN=AckTier Private CA" \
+  -addext "basicConstraints=critical,CA:TRUE" \
+  -addext "keyUsage=critical,keyCertSign,cRLSign"
+
+cat > /opt/acktier/tls/server.ext <<'EOF'
+basicConstraints=CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+subjectAltName=IP:203.0.113.10,IP:127.0.0.1,DNS:localhost
+EOF
+
+openssl req -newkey rsa:2048 -nodes \
+  -keyout /opt/acktier/tls/server.key -out /opt/acktier/tls/server.csr \
+  -subj "/CN=203.0.113.10"
+
+openssl x509 -req -in /opt/acktier/tls/server.csr \
+  -CA /opt/acktier/tls/ca.crt -CAkey /opt/acktier/tls/ca.key -CAcreateserial \
+  -out /opt/acktier/tls/server.crt -days 825 -sha256 \
+  -extfile /opt/acktier/tls/server.ext
+
+rm -f /opt/acktier/tls/server.csr /opt/acktier/tls/server.ext
+sudo chown -R acktier:acktier /opt/acktier/tls
+sudo chmod 600 /opt/acktier/tls/ca.key /opt/acktier/tls/server.key
+sudo chmod 644 /opt/acktier/tls/ca.crt /opt/acktier/tls/server.crt
+```
+
+### 4.2 Create and Start the `systemd` Service
+
+Write `/etc/systemd/system/acktier-server.service` (keep `-admin-listen 127.0.0.1:15663` for SSH-tunnel access, or change to `:15663` if exposing HTTPS admin directly):
+
+```ini
+[Unit]
+Description=AckTier Control & Relay Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=acktier
+Group=acktier
+WorkingDirectory=/opt/acktier
+ExecStart=/opt/acktier/bin/acktier-server \
+  -listen :15662 \
+  -admin-listen 127.0.0.1:15663 \
+  -public-host 203.0.113.10 \
+  -stun :15662 \
+  -stun-alt :15663 \
+  -tls-cert /opt/acktier/tls/server.crt \
+  -tls-key /opt/acktier/tls/server.key \
+  -data /opt/acktier/data/server.sqlite \
+  -credentials-file /opt/acktier/data/server-credentials.json
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Enable and start:
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now acktier-server
+sudo systemctl status acktier-server
+```
+
+> **Bandwidth-limited center**: Add `-disable-relay-data` to keep policy distribution, STUN, and hole-punch signaling on the center while disabling data-plane forwarding (nodes use direct paths or Peer Mesh relays).
+
+### 4.3 Retrieve the Initial Admin Password & Open the Console
+
+On first boot, `acktier-server` generates a strong `adminPassword` in `/opt/acktier/data/server-credentials.json` (`0600`):
+
+```sh
+sudo cat /opt/acktier/data/server-credentials.json
+```
+
+- **Recommended (SSH tunnel, zero public admin exposure)**:
+  ```sh
+  ssh -L 15663:127.0.0.1:15663 <user>@203.0.113.10
+  ```
+  Then open `https://127.0.0.1:15663/admin/`.
+- **Direct public HTTPS** (when `-admin-listen :15663`):
+  Open `https://203.0.113.10:15663/admin/` (or `https://mesh.example.com:15663/admin/`).
+- **Resetting a forgotten password**: Stop the center first (SQLite holds an exclusive lock), then run:
+  ```sh
+  sudo systemctl stop acktier-server
+  sudo -u acktier /opt/acktier/bin/acktier-server reset-password -data /opt/acktier/data/server.sqlite
+  sudo systemctl start acktier-server
+  ```
+
+### 4.4 Running the Center on Windows
+
+```powershell
+$CenterData = Join-Path $env:LOCALAPPDATA 'AckTier\center\private'
+& "C:\Program Files\AckTier\acktier-server.exe" `
+  -listen :15662 -admin-listen 127.0.0.1:15663 `
+  -public-host 203.0.113.10 -stun :15662 -stun-alt :15663 `
+  -tls-cert C:\AckTier\tls\server.crt -tls-key C:\AckTier\tls\server.key `
+  -data (Join-Path $CenterData 'server.sqlite') `
+  -credentials-file (Join-Path $CenterData 'server-credentials.json')
+```
+
+---
+
+## 5. Owner Root Trust Setup & Binding
+
+Select a trusted personal computer or offline workstation to hold the network's Owner signing key (never place `signer.json` on the public center server):
+
+1. **Initialize the Owner root keypair**:
+   ```sh
+   # Linux / macOS
+   ./acktierd owner init --dir ~/.local/state/acktier-owner
+   ```
+   ```powershell
+   # Windows PowerShell
+   .\acktierd.exe owner init --dir "$env:LOCALAPPDATA\AckTier\owner"
+   ```
+   This creates:
+   - `trust.json` — **public root trust** (upload to the center and distribute to nodes).
+   - `signer.json` — **private signing key** (keep strictly offline on the Owner computer and back up safely).
+
+2. **Bind Owner trust in the Web console**:
+   - Sign in at `/admin/` to enter the setup wizard.
+   - Upload `trust.json`, verify the SHA-256 network fingerprint and Ed25519 public key, and bind.
+   - *(For unattended deployments, pass `-owner-trust /path/to/trust.json` directly to `acktier-server`.)*
+
+3. **Create an enrollment key**:
+   - Open **Settings → Enrollment keys** and generate a single-use or reusable key with an expiry.
+   - Plaintext is shown **only once**. Deliver the key together with `trust.json` (and `ca.crt` if using a private CA) to each enrolling device via a trusted channel.
+
+---
+
+## 6. Deploying Nodes & Joining the Network (`acktierd`)
+
+### 6.1 Start the Node Daemon
+
+#### Linux (requires `/dev/net/tun` and `CAP_NET_ADMIN`)
+
+```sh
+sudo install -d -m 0700 /var/lib/acktier/node
+sudo install -m 0600 ./trust.json /var/lib/acktier/node/owner-trust.json
+# If center uses a private CA, also install ca.crt:
+# sudo install -m 0644 ./ca.crt /var/lib/acktier/node/ca.crt
+
+sudo /opt/acktier/bin/acktierd \
+  -tun os \
+  -state /var/lib/acktier/node/state.json \
+  -owner-trust /var/lib/acktier/node/owner-trust.json \
+  -tls-ca /var/lib/acktier/node/ca.crt   # omit for publicly trusted CA certs
+```
+
+#### Windows (Elevated PowerShell; keep `wintun.dll` beside `acktierd.exe`)
+
+```powershell
+$NodeData = Join-Path $env:ProgramData 'AckTier\node\private'
+& "C:\Program Files\AckTier\acktierd.exe" `
+  -tun os `
+  -state (Join-Path $NodeData 'state.json') `
+  -owner-trust C:\AckTier\trust.json `
+  -tls-ca C:\AckTier\ca.crt   # omit for publicly trusted CA certs
+```
+
+#### Unprivileged / Container Smoke Mode
+
+Pass `acktierd -tun memory -upnp=false -lan-discovery=false` when no OS TUN driver is available (test peers using `acktierd ping`).
+
+### 6.2 Submit a Join Request
+
+In a second terminal under the same account:
+
+```sh
+sudo /opt/acktier/bin/acktierd up \
+  --server https://203.0.113.10:15662 \
+  --auth-key "<ENROLLMENT_KEY>"
+```
+
+The node submits its join request and waits for Owner authorization.
+
+### 6.3 Approve, Sign Offline, and Publish
+
+1. In `/admin/` → **Join requests**, verify the device's public key and click **Review enrollment** to add it to a policy draft (assigning overlay IPv4/IPv6 and optional ACL tags).
+2. In **Access controls**, configure Allow/Deny rules (visual editor, JSON editor, and **Access preview** simulator), then open **Review and export** to download `policy.json`.
+3. Sign `policy.json` offline on the **Owner computer**:
+   ```sh
+   ./acktierd owner sign --dir ~/.local/state/acktier-owner --policy ./policy.json
+   ```
+   This produces `authorization.json`.
+4. Upload `authorization.json` in **Publish authorization** to distribute the signed snapshot.
+5. Re-run `acktierd up` on the node (no `--auth-key` needed anymore):
+   ```sh
+   sudo /opt/acktier/bin/acktierd up --server https://203.0.113.10:15662
+   ```
+
+### 6.4 Auto-Start Node with Linux `systemd`
+
+Once enrolled, add `-server https://203.0.113.10:15662` directly to `acktierd` (omitting `--auth-key`) in `/etc/systemd/system/acktierd.service`:
+
+```ini
+[Unit]
+Description=AckTier Node Daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/opt/acktier/bin/acktierd \
+  -tun os \
+  -state /var/lib/acktier/node/state.json \
+  -owner-trust /var/lib/acktier/node/owner-trust.json \
+  -server https://203.0.113.10:15662
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+```
+
+---
+
+## 7. Daily Operations & Advanced Features
+
+### 7.1 Essential CLI Diagnostics
+
+```sh
+acktierd status                         # Overlay IP, NAT type, peer paths, RTT, relay status
+acktierd ping <node-name-or-overlay-IP> # End-to-end data-plane probe showing active transport
+acktierd netcheck                       # Probe STUN reflexive addresses and NAT classification
+acktierd down                           # Disconnect and restore system routes/DNS
+```
+
+### 7.2 Multi-Protocol Direct Transports & Public Peer-Relay Nodes
+
+`acktierd` listens on `udp`, `tcp`, `hy2` (Hysteria 2 over QUIC/UDP), and `anytls` (AnyTLS over TLS/TCP):
+- Disable any listener with an empty flag, e.g. `-tcp= -anytls=`.
+- On a public VPS acting as a Peer Mesh stepping stone, bind 2 shared ports and force relay mode on:
+  ```sh
+  acktierd -tun os -relay-mode on \
+    -udp :15664 -tcp :15664 \
+    -hy2 :15665 -anytls :15665 \
+    -state /var/lib/acktier/node/state.json \
+    -owner-trust /var/lib/acktier/node/owner-trust.json \
+    -server https://203.0.113.10:15662
+  ```
+  *(Open `15664` TCP+UDP and `15665` TCP+UDP in the cloud firewall.)*
+
+### 7.3 Subnet Routers & Exit Nodes
+
+- **Advertise a LAN subnet**:
+  ```sh
+  acktierd up --advertise-routes 192.168.10.0/24
+  ```
+  Approve the route in `/admin/` → **Devices → `⋯` → Edit route settings**, then sign and publish via Owner.
+- **Exit node**:
+  1. Gateway advertises exit: `acktierd up --advertise-exit-node`. Approve `0.0.0.0/0` (and `::/0`) plus ACL access (including UDP port 53 to the exit node for DNS).
+  2. Client selects exit:
+     ```sh
+     acktierd exit-node <gateway-name>
+     acktierd exit-node <gateway-name> --allow-lan-access
+     acktierd exit-node none
+     ```
+- **Linux forwarding**: `-exit-forwarding=auto` automatically prefers native Linux kernel forwarding + `nftables` NAT when safe, falling back cleanly to the userspace gVisor gateway otherwise.
+
+### 7.4 MagicDNS & ACL Access Preview
+
+- Manage MagicDNS enablement, suffix (default `ack.internal`), upstream nameservers, and signed STUN endpoints in `/admin/` → **DNS** (takes effect once signed and published).
+- Use **Access controls → Access preview** to test new-connection Allow/Deny verdicts and rule origins side by side between published and draft policies without sending packets.
+
+---
+
+## 8. Troubleshooting & Operations Checklist
+
+1. **`secfile: use a private state directory (0700)` on center startup**:
+   - Run `chmod 700 /opt/acktier/data` so only the center service account owns and accesses the SQLite directory.
+2. **Node cannot connect / TLS verification error**:
+   - Confirm `15662/TCP` is open in the cloud firewall;
+   - Verify the `--server` host/IP matches a SAN in the center's TLS certificate;
+   - Pass `-tls-ca /path/to/ca.crt` when using a private CA.
+3. **Node is online (`acktierd ping` works) but a TCP/UDP service times out**:
+   - AckTier enforces **default deny**. Open **Access controls → Access preview** to verify an Allow rule covers the source, destination, protocol, and port, and confirm the signed policy was published.
+4. **Backups & upgrades**:
+   - Stop `acktier-server` before copying `server.sqlite` (and companion `-wal`/`-shm`/`-journal` files). Always maintain an offline backup of `signer.json`. See [Owner Control & Storage](OWNER_CONTROL.md) for full details.

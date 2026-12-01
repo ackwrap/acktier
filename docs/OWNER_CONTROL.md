@@ -27,7 +27,7 @@ Open [http://127.0.0.1:8081/admin/](http://127.0.0.1:8081/admin/) and sign in wi
 On the selected owner computer, initialize its key.
 
 ```bash
-acktier owner init --dir ./data/owner
+acktierd owner init --dir ./data/owner
 ```
 
 - `trust.json` holds the owner public key and the minimum acceptable authorization version. Deliver it to the center and nodes over a trusted channel independent of the center.
@@ -38,7 +38,7 @@ New networks use `10.77.77.0/24` through `10.77.253.0/24` and subnet `:77:` in a
 
 `10.77.254.0/24` and `10.77.255.0/24` are reserved for a future official relay service shared across networks. The reservation does not enable a relay. The existing center and peer relays serve their own owner network.
 
-To avoid a LAN or VPN overlap, choose a different private `/24` with `acktier owner init --ipv4-pool <prefix>`. Add `--ipv4-last-subnet <network-address>` to extend it through a later `/24` in the same `/16`.
+To avoid a LAN or VPN overlap, choose a different private `/24` with `acktierd owner init --ipv4-pool <prefix>`. Add `--ipv4-last-subnet <network-address>` to extend it through a later `/24` in the same `/16`.
 
 In setup, select `trust.json`, verify its provenance and fingerprint, and choose **Bind owner**. The console is available before binding. Node registration, heartbeats, control streams, and center relay open after the binding has persisted. The Web console can bind the owner once. For automated setups, use `-owner-trust ./trust.json`.
 
@@ -49,21 +49,21 @@ Keep a persistent `-data` path in production. Running with `-data=` uses memory 
 Obtain `trust.json` independently and verify the public key with the owner. Generate or display the node key on the node.
 
 ```bash
-acktier owner node-key --state ./data/nas.json
+acktierd owner node-key --state ./data/nas.json
 ```
 
 Start the daemon with that same state file and submit a request.
 
 ```bash
-acktier-node -state ./data/nas.json -owner-trust ./trust.json -tun memory -upnp=false -lan-discovery=false
-acktier up --server http://127.0.0.1:8080 --auth-key "<PRE_AUTH_KEY>" --hostname nas
+acktierd -state ./data/nas.json -owner-trust ./trust.json -tun memory -upnp=false -lan-discovery=false
+acktierd up --server http://127.0.0.1:8080 --auth-key "<PRE_AUTH_KEY>" --hostname nas
 ```
 
 Create an enrollment key in the console. It permits submitting a join request. Until approval, `up` reports that the owner must approve the request. The node saves its coordination token for its next registration. The TUN address, peer keys, ACL, and routes are installed only once signed approval is available.
 
 ### 3. Review, sign, and distribute authorization
 
-In **Join requests**, review the node public key, transports, and advertised routes. Add the verified requester to an ACL policy draft and export the complete `policy.json`. For API delegation, run `acktier owner controller-init --dir ./data/owner` on the owner computer and upload `controller-trust.json` under **Credentials and audit**. The command `acktier owner requests --server http://127.0.0.1:8081 --dir ./data/owner` can then query requests using a one-time signed challenge.
+In **Join requests**, review the node public key, transports, and advertised routes. Add the verified requester to an ACL policy draft and export the complete `policy.json`. For API delegation, run `acktierd owner controller-init --dir ./data/owner` on the owner computer and upload `controller-trust.json` under **Credentials and audit**. The command `acktierd owner requests --server http://127.0.0.1:8081 --dir ./data/owner` can then query requests using a one-time signed challenge.
 
 Use `pkg/client.ControllerClient.Policy` to call `/api/v1/admin/policy/…` on the management listener. These endpoints share the console's operations for active policy, drafts and members, ACL validation and compilation, export, signed preview, publication, and history. Pass the last read `updatedAt` when modifying, deleting, or exporting a draft to catch concurrent edits. The center returns `409 draft_changed` if the draft was updated. Publication requires an `authorization.json` signed on the owner device.
 
@@ -89,7 +89,7 @@ Treat join requests as **unverified information supplied by the center**. Confir
 }
 ```
 
-- Use the pools from your own `trust.json` or the exported draft; the IPv6 prefix shown above is an example. Clients install host routes for authorized peers and the reserved DNS addresses, as well as explicitly approved subnet or exit routes. See `acktier status` if a LAN or VPN route conflicts with the overlay.
+- Use the pools from your own `trust.json` or the exported draft; the IPv6 prefix shown above is an example. Clients install host routes for authorized peers and the reserved DNS addresses, as well as explicitly approved subnet or exit routes. See `acktierd status` if a LAN or VPN route conflicts with the overlay.
 - To expand an existing `10.77.77.0/24` network, upgrade the center, signer and nodes first. Add `ipv4LastSubnet` as shown above to the exported policy, keep its current IPv6 pool and member addresses, then sign and publish it. Networks without the new field retain their current pools.
 - To renumber a network, issue a new signed policy containing `overlay`, updated member addresses, and any address literals used in ACLs or host aliases.
 - The signed snapshot assigns `id`, `name`, virtual addresses, and `nodeKey`. `ipv6`, `tags`, and `routes` are optional. To authorize an exit, include `0.0.0.0/0` or `::/0` in the node's `routes` and configure the ACL. Each client selects its exit node separately. An empty ACL denies application traffic by default.
@@ -99,16 +99,16 @@ Treat join requests as **unverified information supplied by the center**. Confir
 Sign on the owner computer. This step can run offline.
 
 ```bash
-acktier owner sign --dir ./data/owner --policy ./policy.json --valid-for 168h
+acktierd owner sign --dir ./data/owner --policy ./policy.json --valid-for 168h
 ```
 
 In **Publish authorization**, upload `authorization.json` to preview its signature and the changes. When controller API delegation is enabled, you can also publish from the CLI.
 
 ```bash
-acktier owner publish --server http://127.0.0.1:8081 --dir ./data/owner --file ./data/owner/authorization.json
+acktierd owner publish --server http://127.0.0.1:8081 --dir ./data/owner --file ./data/owner/authorization.json
 ```
 
-After first approval, run `acktier up` again. It can normally reuse the saved token. Online nodes receive newer signed snapshots through the current control stream. Installing a new authorization clears existing sessions and connection tracking so the data plane can reconnect. Each issuance exports a `trust.json` with the same public key and an updated minimum version. For **new nodes**, distribute the file corresponding to a successfully published version.
+After first approval, run `acktierd up` again. It can normally reuse the saved token. Online nodes receive newer signed snapshots through the current control stream. Installing a new authorization clears existing sessions and connection tracking so the data plane can reconnect. Each issuance exports a `trust.json` with the same public key and an updated minimum version. For **new nodes**, distribute the file corresponding to a successfully published version.
 
 ## Protocol and persistence
 

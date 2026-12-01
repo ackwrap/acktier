@@ -37,7 +37,7 @@ flowchart TB
         CLI["acktier CLI"]
         LocalAPI["Authenticated loopback LocalAPI"]
 
-        subgraph Daemon["acktier-node"]
+        subgraph Daemon["acktierd"]
             TUN["System TUN (Wintun / Linux TUN / macOS utun)"]
             Netstack["gVisor userspace stack for subnets and exit nodes"]
             MagicDNS["MagicDNS (.53 / ::53)"]
@@ -61,7 +61,7 @@ flowchart TB
     Signer -->|"Upload signed authorization"| MapService
     Signer -->|"Provision public key over a trusted channel"| Daemon
     Daemon <==>|"TLS coordination and NetMap updates"| MapService
-    MultiTrans <==>|"Direct, peer relay, or center relay"| PeerNode["Peer node (acktier-node) or relay"]
+    MultiTrans <==>|"Direct, peer relay, or center relay"| PeerNode["Peer node (acktierd) or relay"]
 ```
 
 ## 3. Core modules
@@ -137,7 +137,7 @@ sequenceDiagram
 
 ## 4. Desktop and cross-platform experience
 
-The desktop plan pairs a privileged `acktier-node` service with an unprivileged GUI. The daemon holds TUN and routing permissions. The GUI talks to authenticated LocalAPI without elevating on each launch.
+The desktop plan pairs a privileged `acktierd` service with an unprivileged GUI. The daemon holds TUN and routing permissions. The GUI talks to authenticated LocalAPI without elevating on each launch.
 
 1. **Platform service.** Proposed integration targets are Windows Service, Linux `systemd`, and macOS `LaunchDaemon`. The current CLI uses authenticated loopback HTTP. Named pipes and domain sockets were considered for platform IPC.
 2. **Desktop shell.** Wails v2 and Tauri v2 are candidates for a TypeScript front end and tray. Wails uses the Go toolchain and the platform's WebView2 or WebKit. A compact 5–8 MB shell is a design estimate. The GUI can share the console's design components while using the daemon for engine operations.
@@ -150,8 +150,7 @@ The planned monorepo separates public types and protocols from coordination, dae
 acktier/
 ├── cmd/
 │   ├── acktier-server/      # Center, console, and relay entry point
-│   ├── acktier-node/        # Cross-platform daemon
-│   └── acktier/             # CLI
+│   └── acktierd/            # Unified cross-platform daemon & CLI
 ├── internal/
 │   ├── server/              # Center internals
 │   │   ├── auth/            # Device and session authentication

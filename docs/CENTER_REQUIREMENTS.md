@@ -25,7 +25,7 @@ The Web password, controller API credential, enrollment key, and node token have
 
 ## 3. Owner binding and controller API
 
-1. Run `acktier owner init` on the selected computer. Transfer its public `trust.json` over a trusted channel. Keep `signer.json` on that computer. The signing key and a node's `NodeKey` are separate.
+1. Run `acktierd owner init` on the selected computer. Transfer its public `trust.json` over a trusted channel. Keep `signer.json` on that computer. The signing key and a node's `NodeKey` are separate.
 2. Sign in, upload `trust.json`, verify the network fingerprint and public key, and confirm its provenance. Persist its minimum acceptable authorization version with the public key. The UI need not show the number. Only open node registration after a successful commit. Concurrent setup attempts can succeed once, and a failed write leaves setup pending. Keep `-owner-trust` available for automated setup. A bound root remains pinned across restarts.
 3. Nodes must obtain the owner key independently through a trusted channel. If the controller joins the data plane, the owner must sign its `NodeKey` into the member list too.
 4. The management API is private by default. Explicit delegation can authorize a selected controller on the separate management listener. Bind its management public key or client certificate and verify possession of the corresponding private key. Keep Web and node credentials separate from controller API authentication.
@@ -61,7 +61,7 @@ Validate the supported protocols, ports `1–65535`, literal IPs, IPv6 format, a
 
 1. Edit the selected draft through forms, import standalone ACL JSON, or upload a complete `policy.json` with `members`, `acl`, DNS, routes, and optional STUN settings. Rules use first match. Require an explicit save, preserve the signed base version, and keep members, DNS, and routes when editing ACL only. Saving a draft leaves active policy unchanged.
 2. Validate the schema, actions, selectors, protocol, ports, groups, host aliases, routes, and member conflicts. Trust selectors require authorized identities. Preview broad grants, unknown nodes, removals, and default denial. Match application ports with TCP or UDP. HY2 and AnyTLS are peer transports.
-3. Export the complete `policy.json`. The owner verifies device public keys and policy changes through the device or another trusted channel, then runs `acktier owner sign` locally. The center and console have no signing endpoint.
+3. Export the complete `policy.json`. The owner verifies device public keys and policy changes through the device or another trusted channel, then runs `acktierd owner sign` locally. The center and console have no signing endpoint.
 4. Upload `authorization.json` in the console or through a delegated API. Verify the pinned signature, network ID, expiry, version, and digest. Reject earlier versions, conflicting content at the same version, bad signatures, expiry, and malformed snapshots. Identical valid snapshots can be accepted idempotently. Verify the original signed bytes.
 5. Distribute only committed snapshots. Nodes verify and persist the version locally before using the membership, ACL, DNS, routes, and revocations. Removing a member takes a signed policy. Revoking an enrollment key prevents future requests with that key. While the owner is offline, administrators can prepare drafts and distribute existing signed artifacts.
 

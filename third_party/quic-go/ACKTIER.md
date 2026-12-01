@@ -3,7 +3,7 @@
 This is the runtime source from [Apernet quic-go `599b15a1fa26`](https://github.com/apernet/quic-go/tree/599b15a1fa26)
 (`v0.60.1-0.20260618182935-599b15a1fa26`). The upstream MIT notice is in `LICENSE`.
 
-Imports point inside the AckTier module so both `acktier-node` and programs
+Imports point inside the AckTier module so both `acktierd` and programs
 importing AckNet compile the same QUIC implementation. Upstream tests,
 examples, and tooling are omitted. The connection, packet packer, server,
 and sent packet handler sources are split at declaration boundaries to
