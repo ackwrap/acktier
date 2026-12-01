@@ -27,28 +27,38 @@ type ifReq struct {
 	pad   [22]byte
 }
 
+type iptFamilyState struct {
+	chainExists   bool // canonical or staging chain may exist in kernel
+	hooked        bool // OUTPUT currently jumps to canonical chain
+	rulesComplete bool // canonical chain contains the full verified ruleset
+}
+
+func (s iptFamilyState) ready() bool        { return s.chainExists && s.hooked && s.rulesComplete }
+func (s iptFamilyState) needsCleanup() bool { return s.chainExists || s.hooked || s.rulesComplete }
+
 type linuxTUN struct {
-	name           string
-	mtu            int
-	file           *os.File
-	raw            syscall.RawConn
-	offload        *linuxTUNOffload
-	routeMu        sync.Mutex
-	routes         routeSet
-	rules          [2]bool
-	marked         [2]bool
+	name              string
+	mtu               int
+	file              *os.File
+	raw               syscall.RawConn
+	offload           *linuxTUNOffload
+	routeMu           sync.Mutex
+	routes            routeSet
+	rules             [2]bool
+	marked            [2]bool
 	dnsGuard          bool
 	dnsCurrent        bool
-	dnsGuardIPv4      bool
-	dnsGuardIPv6      bool
-	dnsGuardIPv4Dirty bool
-	dnsGuardIPv6Dirty bool
-	dnsCmdFn       func(string, ...string) error
-	dnsLookPathFn  func(string) (string, error)
-	routeLock      *os.File
-	routeRecovered bool
-	addressChanged bool
-	v4, v6         netip.Prefix
+	dnsGuardRecovered bool
+	dnsGuardV4        iptFamilyState
+	dnsGuardV6        iptFamilyState
+	dnsCmdFn          func(string, ...string) error
+	dnsLookPathFn     func(string) (string, error)
+	nftOwnedFn        func() (bool, error)
+	nftInstallFn      func() error
+	routeLock         *os.File
+	routeRecovered    bool
+	addressChanged    bool
+	v4, v6            netip.Prefix
 }
 
 // CreateOSDevice opens a native Linux /dev/net/tun interface.
