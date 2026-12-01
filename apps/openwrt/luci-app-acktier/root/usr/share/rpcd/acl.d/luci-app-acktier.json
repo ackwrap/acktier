@@ -1,0 +1,42 @@
+{
+	"luci-app-acktier": {
+		"description": "Grant access to AckTier Mesh daemon, UCI settings, and diagnostics",
+		"read": {
+			"ubus": {
+				"acktier": [
+					"overview",
+					"status",
+					"mesh",
+					"netcheck",
+					"dns",
+					"get_config",
+					"logs",
+					"trusted_status",
+					"trusted_requests",
+					"trusted_keys"
+				]
+			},
+			"uci": [ "acktier" ]
+		},
+		"write": {
+			"ubus": {
+				"acktier": [
+					"ping",
+					"up",
+					"down",
+					"set_exit_node",
+					"network_change",
+					"service",
+					"set_config",
+					"save_trust",
+					"trusted_pair",
+					"trusted_apply",
+					"trusted_renew",
+					"trusted_key_create",
+					"trusted_key_revoke"
+				]
+			},
+			"uci": [ "acktier" ]
+		}
+	}
+}

@@ -1,0 +1,586 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# OpenWrt rpcd/ubus backend bridge for luci-app-acktier.
+# Bridges authenticated LuCI ubus calls to acktierd's loopback LocalAPI (with bearer token)
+# while keeping browser Origin/Sec-Fetch-Site isolation intact.
+
+. /usr/share/libubox/jshn.sh
+
+UCI_PKG="acktier"
+TOKEN_ROOT="/var/run/acktier/acktier"
+
+uci_get() {
+	uci -q get "${UCI_PKG}.main.$1" 2>/dev/null
+}
+
+get_api_addr() {
+	local addr
+	addr="$(uci_get api_addr)"
+	echo "${addr:-127.0.0.1:41920}"
+}
+
+get_token_file() {
+	local addr host port safe_host
+	addr="$(get_api_addr)"
+	host="${addr%:*}"
+	port="${addr##*:}"
+	[ "$host" = "localhost" ] && host="127.0.0.1"
+	[ -z "$host" ] && host="127.0.0.1"
+	[ -z "$port" ] && port="41920"
+	safe_host="$(echo "$host" | tr '.:' '__' | tr -d '[]')"
+	if [ -f "${TOKEN_ROOT}/localapi-${safe_host}-${port}.token" ]; then
+		echo "${TOKEN_ROOT}/localapi-${safe_host}-${port}.token"
+	elif [ -f "/root/.config/acktier/localapi-${safe_host}-${port}.token" ]; then
+		echo "/root/.config/acktier/localapi-${safe_host}-${port}.token"
+	else
+		echo "${TOKEN_ROOT}/localapi-${safe_host}-${port}.token"
+	fi
+}
+
+get_token() {
+	local tf
+	tf="$(get_token_file)"
+	[ -r "$tf" ] && tr -d '\r\n' < "$tf"
+}
+
+is_daemon_running() {
+	pidof acktierd >/dev/null 2>&1
+}
+
+localapi_call() {
+	local method="$1"
+	local path="$2"
+	local body="$3"
+	local addr token url resp code
+
+	addr="$(get_api_addr)"
+	token="$(get_token)"
+	url="http://${addr}${path}"
+
+	if ! is_daemon_running; then
+		printf '{"ok":false,"daemonRunning":false,"error":"acktierd daemon is not running"}'
+		return 0
+	fi
+
+	if [ -z "$token" ]; then
+		printf '{"ok":false,"daemonRunning":true,"error":"LocalAPI token file not found"}'
+		return 0
+	fi
+
+	if [ "$method" = "POST" ]; then
+		resp="$(curl -sS --max-time 16 -w '\n%{http_code}' \
+			-X POST \
+			-H "Authorization: Bearer ${token}" \
+			-H "Content-Type: application/json" \
+			--data "${body:-{}}" \
+			"$url" 2>&1)"
+	else
+		resp="$(curl -sS --max-time 6 -w '\n%{http_code}' \
+			-H "Authorization: Bearer ${token}" \
+			"$url" 2>&1)"
+	fi
+
+	code="$(printf '%s' "$resp" | tail -n1)"
+	body="$(printf '%s' "$resp" | sed '$d')"
+
+	case "$code" in
+		2*)
+			printf '%s' "${body:-{}}"
+			;;
+		*)
+			json_init
+			json_add_boolean "ok" 0
+			json_add_boolean "daemonRunning" 1
+			json_add_string "httpStatus" "${code:-0}"
+			json_add_string "error" "${body:-LocalAPI request failed}"
+			json_dump
+			;;
+	esac
+}
+
+json_list_methods() {
+	cat <<'EOF'
+{
+	"overview": {},
+	"status": {},
+	"mesh": {},
+	"netcheck": {},
+	"ping": { "target": "str", "timeoutMs": 3000 },
+	"dns": { "name": "str" },
+	"up": {
+		"serverUrl": "str",
+		"authKey": "str",
+		"hostname": "str",
+		"exitNode": "str",
+		"allowLanAccess": true,
+		"relayMode": "str",
+		"maxRelayMbps": 0,
+		"canRelay": false,
+		"allowInsecureHttp": false
+	},
+	"down": {},
+	"set_exit_node": { "exitNode": "str", "allowLanAccess": true },
+	"network_change": {},
+	"service": { "action": "str" },
+	"get_config": {},
+	"set_config": {
+		"enabled": true,
+		"server_url": "str",
+		"auth_key": "str",
+		"hostname": "str",
+		"owner_trust": "str",
+		"tls_ca": "str",
+		"tun_mode": "str",
+		"ifname": "str",
+		"mtu": 1280,
+		"exit_forwarding": "str",
+		"relay_mode": "str",
+		"relay_max_mbps": 0,
+		"udp_addr": "str",
+		"tcp_addr": "str",
+		"hy2_addr": "str",
+		"anytls_addr": "str",
+		"upnp": true,
+		"lan_discovery": true,
+		"exit_node": "str",
+		"allow_lan_access": true,
+		"advertised_routes": "str",
+		"control_lease_ttl": "str",
+		"insecure_http": false,
+		"firewall_masquerade": true
+	},
+	"save_trust": { "content": "str" },
+	"logs": { "lines": 120 },
+	"trusted_status": {},
+	"trusted_pair": { "code": "str", "serverUrl": "str" },
+	"trusted_apply": { "policyJson": "str", "validFor": "str", "serverUrl": "str" },
+	"trusted_renew": { "validFor": "str", "serverUrl": "str" },
+	"trusted_requests": { "serverUrl": "str" },
+	"trusted_keys": { "serverUrl": "str" },
+	"trusted_key_create": { "label": "str", "reusable": false, "ttlHours": 24, "serverUrl": "str" },
+	"trusted_key_revoke": { "id": "str", "serverUrl": "str" }
+}
+EOF
+}
+
+handle_get_config() {
+	local trust_path trust_present="0"
+	trust_path="$(uci_get owner_trust)"
+	trust_path="${trust_path:-/etc/acktier/owner-trust.json}"
+	[ -f "$trust_path" ] && trust_present="1"
+
+	json_init
+	json_add_boolean "daemonRunning" "$(is_daemon_running && echo 1 || echo 0)"
+	json_add_boolean "binaryExists" "$([ -x "$(uci_get binary || echo /usr/bin/acktierd)" ] && echo 1 || echo 0)"
+	json_add_boolean "trustPresent" "$trust_present"
+	json_add_boolean "enabled" "$([ "$(uci_get enabled)" = "1" ] && echo 1 || echo 0)"
+	json_add_string "binary" "$(uci_get binary || echo /usr/bin/acktierd)"
+	json_add_string "state_path" "$(uci_get state_path || echo /etc/acktier/acktierd-state.json)"
+	json_add_string "api_addr" "$(get_api_addr)"
+	json_add_string "server_url" "$(uci_get server_url)"
+	json_add_string "auth_key" "$(uci_get auth_key)"
+	json_add_string "hostname" "$(uci_get hostname)"
+	json_add_string "owner_trust" "$trust_path"
+	json_add_string "tls_ca" "$(uci_get tls_ca)"
+	json_add_string "tun_mode" "$(uci_get tun_mode || echo auto)"
+	json_add_string "ifname" "$(uci_get ifname || echo acktier0)"
+	json_add_int "mtu" "$(uci_get mtu || echo 1280)"
+	json_add_string "exit_forwarding" "$(uci_get exit_forwarding || echo auto)"
+	json_add_string "relay_mode" "$(uci_get relay_mode || echo auto)"
+	json_add_string "relay_max_mbps" "$(uci_get relay_max_mbps || echo 0)"
+	json_add_string "udp_addr" "$(uci_get udp_addr || echo 0.0.0.0:0)"
+	json_add_string "tcp_addr" "$(uci_get tcp_addr || echo 0.0.0.0:0)"
+	json_add_string "hy2_addr" "$(uci_get hy2_addr || echo 0.0.0.0:0)"
+	json_add_string "anytls_addr" "$(uci_get anytls_addr || echo 0.0.0.0:0)"
+	json_add_boolean "upnp" "$([ "$(uci_get upnp)" = "0" ] && echo 0 || echo 1)"
+	json_add_boolean "lan_discovery" "$([ "$(uci_get lan_discovery)" = "0" ] && echo 0 || echo 1)"
+	json_add_string "exit_node" "$(uci_get exit_node)"
+	json_add_boolean "allow_lan_access" "$([ "$(uci_get allow_lan_access)" = "0" ] && echo 0 || echo 1)"
+	json_add_string "advertised_routes" "$(uci_get advertised_routes)"
+	json_add_string "control_lease_ttl" "$(uci_get control_lease_ttl || echo 4h)"
+	json_add_boolean "insecure_http" "$([ "$(uci_get insecure_http)" = "1" ] && echo 1 || echo 0)"
+	json_add_boolean "firewall_masquerade" "$([ "$(uci_get firewall_masquerade)" = "0" ] && echo 0 || echo 1)"
+	json_dump
+}
+
+uci_set_if_present() {
+	local key="$1"
+	local val="$2"
+	[ -n "$val" ] || return 0
+	uci set "${UCI_PKG}.main.${key}=${val}"
+}
+
+handle_set_config() {
+	local input="$1"
+	json_load "$input"
+
+	local v_bool v_str v_int
+	for k in enabled upnp lan_discovery allow_lan_access insecure_http firewall_masquerade; do
+		if json_is_a "$k" boolean; then
+			json_get_var v_bool "$k"
+			uci set "${UCI_PKG}.main.${k}=${v_bool}"
+		fi
+	done
+
+	for k in server_url auth_key hostname owner_trust tls_ca tun_mode ifname exit_forwarding relay_mode relay_max_mbps udp_addr tcp_addr hy2_addr anytls_addr exit_node advertised_routes control_lease_ttl; do
+		if json_is_a "$k" string || json_is_a "$k" int || json_is_a "$k" double; then
+			json_get_var v_str "$k"
+			uci set "${UCI_PKG}.main.${k}=${v_str}"
+		fi
+	done
+
+	if json_is_a mtu int; then
+		json_get_var v_int mtu
+		uci set "${UCI_PKG}.main.mtu=${v_int}"
+	fi
+
+	uci commit "$UCI_PKG"
+	/etc/init.d/acktier restart >/dev/null 2>&1
+
+	json_init
+	json_add_boolean "ok" 1
+	json_add_boolean "daemonRunning" "$(is_daemon_running && echo 1 || echo 0)"
+	json_dump
+}
+
+handle_save_trust() {
+	local input="$1"
+	local content trust_path
+	json_load "$input"
+	json_get_var content content
+	trust_path="$(uci_get owner_trust)"
+	trust_path="${trust_path:-/etc/acktier/owner-trust.json}"
+
+	if [ -z "$content" ]; then
+		printf '{"ok":false,"error":"empty trust.json content"}'
+		return 0
+	fi
+
+	mkdir -p "$(dirname "$trust_path")"
+	chmod 700 "$(dirname "$trust_path")"
+	printf '%s\n' "$content" > "$trust_path"
+	chmod 600 "$trust_path"
+
+	json_init
+	json_add_boolean "ok" 1
+	json_add_string "path" "$trust_path"
+	json_dump
+}
+
+handle_service() {
+	local input="$1"
+	local action
+	json_load "$input"
+	json_get_var action action
+
+	case "$action" in
+		start|stop|restart|reload)
+			/etc/init.d/acktier "$action" >/dev/null 2>&1
+			;;
+		enable)
+			uci set "${UCI_PKG}.main.enabled=1"
+			uci commit "$UCI_PKG"
+			/etc/init.d/acktier enable >/dev/null 2>&1
+			/etc/init.d/acktier restart >/dev/null 2>&1
+			;;
+		disable)
+			uci set "${UCI_PKG}.main.enabled=0"
+			uci commit "$UCI_PKG"
+			/etc/init.d/acktier stop >/dev/null 2>&1
+			;;
+		*)
+			printf '{"ok":false,"error":"unsupported service action"}'
+			return 0
+			;;
+	esac
+
+	json_init
+	json_add_boolean "ok" 1
+	json_add_boolean "daemonRunning" "$(is_daemon_running && echo 1 || echo 0)"
+	json_dump
+}
+
+handle_logs() {
+	local input="$1"
+	local lines raw
+	json_load "$input"
+	json_get_var lines lines
+	lines="${lines:-120}"
+	[ "$lines" -gt 400 ] 2>/dev/null && lines=400
+
+	raw="$(logread -e acktier 2>/dev/null | tail -n "$lines")"
+	json_init
+	json_add_boolean "ok" 1
+	json_add_string "logs" "$raw"
+	json_dump
+}
+
+	handle_overview() {
+	local st mesh running
+	running="$(is_daemon_running && echo 1 || echo 0)"
+	if [ "$running" = "1" ]; then
+		st="$(localapi_call GET /local/v1/status)"
+		mesh="$(localapi_call GET /local/v1/mesh)"
+		printf '{"daemonRunning":true,"status":%s,"mesh":%s}' "${st:-null}" "${mesh:-null}"
+	else
+		printf '{"daemonRunning":false,"status":null,"mesh":null}'
+	fi
+}
+
+get_trusted_dir() {
+	local d
+	d="$(uci_get trusted_dir)"
+	echo "${d:-/etc/acktier/trusted-node}"
+}
+
+get_binary() {
+	local b
+	b="$(uci_get binary)"
+	echo "${b:-/usr/bin/acktierd}"
+}
+
+get_server_for_trusted() {
+	local override="$1"
+	if [ -n "$override" ]; then
+		echo "$override"
+	else
+		uci_get server_url
+	fi
+}
+
+run_trusted_cli() {
+	local subcmd="$1"
+	local server="$2"
+	shift 2
+	local bin dir tls_ca
+	bin="$(get_binary)"
+	dir="$(get_trusted_dir)"
+	tls_ca="$(uci_get tls_ca)"
+
+	if [ ! -x "$bin" ]; then
+		echo "acktierd binary not executable: $bin"
+		return 1
+	fi
+	if [ -z "$server" ]; then
+		echo "server URL is required"
+		return 1
+	fi
+
+	if [ -n "$tls_ca" ] && [ -f "$tls_ca" ]; then
+		"$bin" trusted-node "$subcmd" --dir "$dir" --server "$server" --tls-ca "$tls_ca" "$@"
+	else
+		"$bin" trusted-node "$subcmd" --dir "$dir" --server "$server" "$@"
+	fi
+}
+
+handle_trusted_status() {
+	local dir paired="0" trust_raw="null" policy_raw="null" ver="0"
+	dir="$(get_trusted_dir)"
+	if [ -f "${dir}/signer.json" ] && [ -f "${dir}/trust.json" ]; then
+		paired="1"
+		trust_raw="$(cat "${dir}/trust.json" 2>/dev/null || echo null)"
+		ver="$(jsonfilter -i "${dir}/signer.json" -e '@.lastVersion' 2>/dev/null || echo 0)"
+	fi
+	if [ -f "${dir}/policy.json" ]; then
+		policy_raw="$(cat "${dir}/policy.json" 2>/dev/null || echo null)"
+	fi
+	printf '{"ok":true,"paired":%s,"trustedDir":"%s","version":%s,"serverUrl":"%s","trust":%s,"policy":%s}' \
+		"$([ "$paired" = "1" ] && echo true || echo false)" \
+		"$dir" \
+		"${ver:-0}" \
+		"$(uci_get server_url)" \
+		"${trust_raw:-null}" \
+		"${policy_raw:-null}"
+}
+
+handle_trusted_pair() {
+	local input="$1" code srv out dir trust_dest
+	json_load "$input"
+	json_get_var code code
+	json_get_var srv serverUrl
+	srv="$(get_server_for_trusted "$srv")"
+	dir="$(get_trusted_dir)"
+
+	if [ -z "$code" ]; then
+		printf '{"ok":false,"error":"pairing code is required"}'
+		return 0
+	fi
+	if [ -n "$srv" ]; then
+		uci set "${UCI_PKG}.main.server_url=${srv}"
+		uci commit "$UCI_PKG"
+	fi
+
+	mkdir -p "$dir"
+	chmod 700 "$dir"
+	if out="$(printf '%s\n' "$code" | run_trusted_cli pair "$srv" 2>&1)"; then
+		trust_dest="$(uci_get owner_trust)"
+		trust_dest="${trust_dest:-/etc/acktier/owner-trust.json}"
+		if [ -f "${dir}/trust.json" ]; then
+			mkdir -p "$(dirname "$trust_dest")"
+			cp "${dir}/trust.json" "$trust_dest"
+			chmod 600 "$trust_dest"
+		fi
+		json_init
+		json_add_boolean "ok" 1
+		json_add_string "message" "$out"
+		json_dump
+	else
+		json_init
+		json_add_boolean "ok" 0
+		json_add_string "error" "$out"
+		json_dump
+	fi
+}
+
+handle_trusted_apply() {
+	local input="$1" pjson valid_for srv dir tmpfile out
+	json_load "$input"
+	json_get_var pjson policyJson
+	json_get_var valid_for validFor
+	json_get_var srv serverUrl
+	srv="$(get_server_for_trusted "$srv")"
+	dir="$(get_trusted_dir)"
+	valid_for="${valid_for:-168h}"
+
+	if [ -z "$pjson" ]; then
+		printf '{"ok":false,"error":"policyJson is required"}'
+		return 0
+	fi
+
+	mkdir -p "$dir"
+	chmod 700 "$dir"
+	tmpfile="${dir}/policy.json.tmp"
+	printf '%s\n' "$pjson" > "$tmpfile"
+	chmod 600 "$tmpfile"
+
+	if out="$(run_trusted_cli apply "$srv" --policy "$tmpfile" --valid-for "$valid_for" 2>&1)"; then
+		mv "$tmpfile" "${dir}/policy.json"
+		json_init
+		json_add_boolean "ok" 1
+		json_add_string "message" "$out"
+		json_dump
+	else
+		rm -f "$tmpfile"
+		json_init
+		json_add_boolean "ok" 0
+		json_add_string "error" "$out"
+		json_dump
+	fi
+}
+
+handle_trusted_renew() {
+	local input="$1" valid_for srv out
+	json_load "$input"
+	json_get_var valid_for validFor
+	json_get_var srv serverUrl
+	srv="$(get_server_for_trusted "$srv")"
+	valid_for="${valid_for:-168h}"
+
+	if out="$(run_trusted_cli renew "$srv" --valid-for "$valid_for" 2>&1)"; then
+		json_init
+		json_add_boolean "ok" 1
+		json_add_string "message" "$out"
+		json_dump
+	else
+		json_init
+		json_add_boolean "ok" 0
+		json_add_string "error" "$out"
+		json_dump
+	fi
+}
+
+handle_trusted_json_query() {
+	local subcmd="$1" input="$2" srv out
+	json_load "$input"
+	json_get_var srv serverUrl
+	srv="$(get_server_for_trusted "$srv")"
+	if out="$(run_trusted_cli "$subcmd" "$srv" 2>&1)"; then
+		printf '{"ok":true,"items":%s}' "${out:-[]}"
+	else
+		json_init
+		json_add_boolean "ok" 0
+		json_add_string "error" "$out"
+		json_dump
+	fi
+}
+
+handle_trusted_key_create() {
+	local input="$1" label reusable hours srv out rflag="false"
+	json_load "$input"
+	json_get_var label label
+	json_get_var reusable reusable
+	json_get_var hours ttlHours
+	json_get_var srv serverUrl
+	srv="$(get_server_for_trusted "$srv")"
+	label="${label:-device}"
+	hours="${hours:-24}"
+	[ "$reusable" = "1" ] && rflag="true"
+
+	if out="$(run_trusted_cli key-create "$srv" --label "$label" --reusable="$rflag" --ttl-hours "$hours" 2>&1)"; then
+		printf '{"ok":true,"key":%s}' "${out:-null}"
+	else
+		json_init
+		json_add_boolean "ok" 0
+		json_add_string "error" "$out"
+		json_dump
+	fi
+}
+
+handle_trusted_key_revoke() {
+	local input="$1" kid srv out
+	json_load "$input"
+	json_get_var kid id
+	json_get_var srv serverUrl
+	srv="$(get_server_for_trusted "$srv")"
+	if [ -z "$kid" ]; then
+		printf '{"ok":false,"error":"key id is required"}'
+		return 0
+	fi
+	if out="$(run_trusted_cli key-revoke "$srv" --id "$kid" 2>&1)"; then
+		printf '{"ok":true}'
+	else
+		json_init
+		json_add_boolean "ok" 0
+		json_add_string "error" "$out"
+		json_dump
+	fi
+}
+
+case "$1" in
+	list)
+		json_list_methods
+		;;
+	call)
+		read -r input
+		case "$2" in
+			overview) handle_overview ;;
+			status) localapi_call GET /local/v1/status ;;
+			mesh) localapi_call GET /local/v1/mesh ;;
+			netcheck) localapi_call GET /local/v1/netcheck ;;
+			ping) localapi_call POST /local/v1/ping "$input" ;;
+			dns)
+				json_load "$input"
+				json_get_var qname name
+				localapi_call GET "/local/v1/dns?name=$(printf '%s' "$qname" | sed 's/ /%20/g')"
+				;;
+			up) localapi_call POST /local/v1/up "$input" ;;
+			down) localapi_call POST /local/v1/down "{}" ;;
+			set_exit_node) localapi_call POST /local/v1/exit-node "$input" ;;
+			network_change) localapi_call POST /local/v1/network-change "{}" ;;
+			service) handle_service "$input" ;;
+			get_config) handle_get_config ;;
+			set_config) handle_set_config "$input" ;;
+			save_trust) handle_save_trust "$input" ;;
+			logs) handle_logs "$input" ;;
+			trusted_status) handle_trusted_status ;;
+			trusted_pair) handle_trusted_pair "$input" ;;
+			trusted_apply) handle_trusted_apply "$input" ;;
+			trusted_renew) handle_trusted_renew "$input" ;;
+			trusted_requests) handle_trusted_json_query requests "$input" ;;
+			trusted_keys) handle_trusted_json_query key-list "$input" ;;
+			trusted_key_create) handle_trusted_key_create "$input" ;;
+			trusted_key_revoke) handle_trusted_key_revoke "$input" ;;
+			*) printf '{"ok":false,"error":"unknown method"}' ;;
+		esac
+		;;
+esac

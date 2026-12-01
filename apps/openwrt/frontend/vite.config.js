@@ -1,0 +1,32 @@
+import { fileURLToPath } from 'node:url';
+import { defineConfig } from 'vite';
+import vue from '@vitejs/plugin-vue';
+
+export default defineConfig(({ command }) => ({
+  base: command === 'serve' ? '/' : './',
+  plugins: [vue()],
+  server: {
+    host: '127.0.0.1',
+    port: 5178,
+  },
+  build: {
+    outDir: fileURLToPath(
+      new URL('../luci-app-acktier/htdocs/luci-static/resources/acktier', import.meta.url),
+    ),
+    emptyOutDir: true,
+    // Keep one tiny CSS file so Shadow DOM <link> loads all styles without leaking into Light DOM
+    cssCodeSplit: false,
+    license: { fileName: 'LICENSES.txt' },
+    rolldownOptions: {
+      input: fileURLToPath(new URL('./src/main.js', import.meta.url)),
+      output: {
+        entryFileNames: 'app.js',
+        chunkFileNames: 'chunks/[name]-[hash].js',
+        assetFileNames: (info) => {
+          if (info.name && info.name.endsWith('.css')) return 'app.css';
+          return 'assets/[name][extname]';
+        },
+      },
+    },
+  },
+}));

@@ -1,0 +1,13 @@
+{
+	"admin/services/acktier": {
+		"title": "AckTier Mesh",
+		"order": 35,
+		"action": {
+			"type": "view",
+			"path": "acktier/index"
+		},
+		"depends": {
+			"acl": [ "luci-app-acktier" ]
+		}
+	}
+}

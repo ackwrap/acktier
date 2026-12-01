@@ -1,0 +1,124 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: Apache-2.0
+# OpenWrt procd init script for AckTier daemon (acktierd)
+
+USE_PROCD=1
+START=95
+STOP=10
+
+CONFIG_NAME="acktier"
+
+bool_flag() {
+	case "$1" in
+		1|true|yes|on) echo "true" ;;
+		*) echo "false" ;;
+	esac
+}
+
+ensure_firewall_forwarding() {
+	local ifname="$1"
+	local masq="$2"
+
+	[ "$masq" = "1" ] || return 0
+	command -v nft >/dev/null 2>&1 || return 0
+
+	# Create an idempotent isolated nft table for AckTier router forwarding/masquerade
+	nft add table inet acktier_router 2>/dev/null
+	nft flush table inet acktier_router 2>/dev/null
+	nft add chain inet acktier_router forward '{ type filter hook forward priority 0; policy accept; }' 2>/dev/null
+	nft add rule inet acktier_router forward iifname "$ifname" accept 2>/dev/null
+	nft add rule inet acktier_router forward oifname "$ifname" accept 2>/dev/null
+	nft add chain inet acktier_router postrouting '{ type nat hook postrouting priority 100; policy accept; }' 2>/dev/null
+	nft add rule inet acktier_router postrouting oifname "$ifname" masquerade 2>/dev/null
+}
+
+cleanup_firewall_forwarding() {
+	command -v nft >/dev/null 2>&1 || return 0
+	nft delete table inet acktier_router 2>/dev/null
+}
+
+start_service() {
+	local enabled binary state_path api_addr server_url auth_key owner_trust tls_ca
+	local tun_mode ifname mtu exit_forwarding relay_mode relay_max_mbps
+	local udp_addr tcp_addr hy2_addr anytls_addr upnp lan_discovery
+	local control_lease_ttl insecure_http firewall_masquerade
+
+	config_load "$CONFIG_NAME"
+	config_get_bool enabled main enabled 0
+	[ "$enabled" -eq 1 ] || return 0
+
+	config_get binary main binary '/usr/bin/acktierd'
+	[ -x "$binary" ] || {
+		logger -t acktier "acktierd binary not found or not executable: $binary"
+		return 1
+	}
+
+	config_get state_path main state_path '/etc/acktier/acktierd-state.json'
+	config_get api_addr main api_addr '127.0.0.1:41920'
+	config_get server_url main server_url ''
+	config_get auth_key main auth_key ''
+	config_get owner_trust main owner_trust '/etc/acktier/owner-trust.json'
+	config_get tls_ca main tls_ca ''
+	config_get tun_mode main tun_mode 'auto'
+	config_get ifname main ifname 'acktier0'
+	config_get mtu main mtu '1280'
+	config_get exit_forwarding main exit_forwarding 'auto'
+	config_get relay_mode main relay_mode 'auto'
+	config_get relay_max_mbps main relay_max_mbps '0'
+	config_get udp_addr main udp_addr '0.0.0.0:0'
+	config_get tcp_addr main tcp_addr '0.0.0.0:0'
+	config_get hy2_addr main hy2_addr '0.0.0.0:0'
+	config_get anytls_addr main anytls_addr '0.0.0.0:0'
+	config_get upnp main upnp '1'
+	config_get lan_discovery main lan_discovery '1'
+	config_get control_lease_ttl main control_lease_ttl '4h'
+	config_get insecure_http main insecure_http '0'
+	config_get firewall_masquerade main firewall_masquerade '1'
+
+	mkdir -p "$(dirname "$state_path")" /var/run/acktier /etc/acktier
+	chmod 700 /etc/acktier
+
+	# Ensure deterministic XDG_CONFIG_HOME so rpcd can always locate the LocalAPI token file
+	export XDG_CONFIG_HOME="/var/run/acktier"
+
+	ensure_firewall_forwarding "$ifname" "$firewall_masquerade"
+
+	procd_open_instance "acktierd"
+	procd_set_param command "$binary" daemon \
+		-state "$state_path" \
+		-api "$api_addr" \
+		-tun "$tun_mode" \
+		-ifname "$ifname" \
+		-mtu "$mtu" \
+		-exit-forwarding "$exit_forwarding" \
+		-relay-mode "$relay_mode" \
+		-relay-max-mbps "$relay_max_mbps" \
+		-udp "$udp_addr" \
+		-tcp "$tcp_addr" \
+		-hy2 "$hy2_addr" \
+		-anytls "$anytls_addr" \
+		-upnp="$(bool_flag "$upnp")" \
+		-lan-discovery="$(bool_flag "$lan_discovery")" \
+		-control-lease-ttl "$control_lease_ttl"
+
+	[ -n "$server_url" ] && procd_append_param command -server "$server_url"
+	[ -n "$auth_key" ] && procd_append_param command -auth-key "$auth_key"
+	[ -n "$owner_trust" ] && [ -f "$owner_trust" ] && procd_append_param command -owner-trust "$owner_trust"
+	[ -n "$tls_ca" ] && [ -f "$tls_ca" ] && procd_append_param command -tls-ca "$tls_ca"
+	[ "$insecure_http" = "1" ] && procd_append_param command -insecure-http=true
+
+	procd_set_param env XDG_CONFIG_HOME=/var/run/acktier HOME=/root
+	procd_set_param respawn 3600 5 5
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_set_param limits nofile="65536 65536"
+	procd_close_instance
+}
+
+stop_service() {
+	cleanup_firewall_forwarding
+}
+
+service_triggers() {
+	procd_add_reload_trigger "$CONFIG_NAME"
+}

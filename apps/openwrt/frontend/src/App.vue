@@ -1,0 +1,789 @@
+<script setup>
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { messages } from './i18n';
+import { summarizePeers } from './utils/peers.js';
+import { useDialogClose } from './utils/useDialog.js';
+import AckTierLogo from './components/AckTierLogo.vue';
+import OverviewKpiRow from './components/OverviewKpiRow.vue';
+import OverviewAnalyticsRow from './components/OverviewAnalyticsRow.vue';
+import MeshTopologyCanvas from './components/MeshTopologyCanvas.vue';
+
+// Lazy-loaded tabs: only fetched on demand when clicked (ordinary nodes never download TrustedPolicyStudio)
+const PeerMatrixTable = defineAsyncComponent(() => import('./components/PeerMatrixTable.vue'));
+const TrustedPolicyStudio = defineAsyncComponent(() => import('./components/TrustedPolicyStudio.vue'));
+const NetCheckLab = defineAsyncComponent(() => import('./components/NetCheckLab.vue'));
+const ConfigStudio = defineAsyncComponent(() => import('./components/ConfigStudio.vue'));
+const LogConsole = defineAsyncComponent(() => import('./components/LogConsole.vue'));
+
+const props = defineProps({
+  bridge: { type: Object, required: true },
+});
+
+const bridge = props.bridge;
+
+const locale = ref(bridge.locale === 'en' ? 'en' : 'zh');
+// Default to crisp Architectural Cool Stone Light unless LuCI host is dark
+const theme = ref(bridge.mode === 'luci' && bridge.initialTheme === 'dark' ? 'dark' : 'light');
+const userOverrodeTheme = ref(false);
+const activeTab = ref('radar');
+
+const daemonRunning = ref(false);
+const status = ref(null);
+const mesh = ref(null);
+const config = ref(null);
+const netcheckData = ref(null);
+const scanning = ref(false);
+const dnsResult = ref(null);
+const dnsError = ref('');
+const logsText = ref('');
+const logsPaused = ref(false);
+
+const busyAction = ref(false);
+const savingConfig = ref(false);
+const isTrustedNode = ref(false);
+const simLargeScale = ref(false);
+const selectedOverviewPeer = ref(null);
+const pingBusy = ref('');
+const lastPing = ref(null);
+const pingMap = reactive({});
+
+const selectedExit = ref('');
+const allowLan = ref(true);
+
+const POLL_MS = 2500;
+const rxSeries = ref(bridge.mode === 'sim' ? [1.8, 3.2, 4.5, 4.1, 5.8, 7.1, 6.4, 8.2] : []);
+const rttSeries = ref(bridge.mode === 'sim' ? [34, 33, 32, 34, 31, 30, 32, 31] : []);
+let lastTotalBytes = 0;
+let lastSampleAt = null;
+let overviewRequest = null;
+
+const toasts = ref([]);
+let toastSeq = 0;
+
+function notify(text, err = false) {
+  const id = ++toastSeq;
+  toasts.value.push({ id, text, err });
+  setTimeout(() => {
+    toasts.value = toasts.value.filter((x) => x.id !== id);
+  }, 3000);
+}
+
+const t = computed(() => messages[locale.value] || messages.zh);
+
+const stateMeta = computed(() => {
+  if (!daemonRunning.value) return { label: t.value.stateOffline, dot: 'err' };
+  const s = status.value?.state;
+  if (s === 'Running') return { label: t.value.stateRunning, dot: 'ok' };
+  if (s === 'WaitingForControl') return { label: t.value.stateWaiting, dot: 'warn' };
+  return { label: t.value.stateStopped, dot: 'err' };
+});
+
+const peerMetrics = computed(() => summarizePeers(status.value?.peers || []));
+
+const exitCandidates = computed(() => (status.value?.peers || []).filter((p) => p.online));
+
+const transportList = computed(() => {
+  const map = status.value?.activeProtocols || {};
+  return [
+    { key: 'udp', label: 'UDP Direct', short: 'UDP', addr: map.udp || '' },
+    { key: 'hy2', label: 'Hysteria 2', short: 'HY2', addr: map.hy2 || '' },
+    { key: 'anytls', label: 'AnyTLS', short: 'AnyTLS', addr: map.anytls || '' },
+    { key: 'tcp', label: 'TCP Direct', short: 'TCP', addr: map.tcp || '' },
+  ];
+});
+
+function shortPort(addr) {
+  if (!addr) return 'off';
+  const idx = addr.lastIndexOf(':');
+  return idx >= 0 ? addr.slice(idx) : addr;
+}
+
+const navTabs = computed(() => {
+  const list = [
+    { id: 'radar', label: t.value.navRadar },
+    { id: 'peers', label: t.value.navPeers },
+  ];
+  if (isTrustedNode.value) {
+    list.push({ id: 'policy', label: t.value.navPolicy });
+  }
+  list.push(
+    { id: 'lab', label: t.value.navLab },
+    { id: 'config', label: t.value.navConfig },
+    { id: 'logs', label: t.value.navLogs },
+  );
+  return list;
+});
+
+async function copyText(val) {
+  if (!val) return;
+  try {
+    await navigator.clipboard.writeText(String(val));
+    notify(t.value.copyOk);
+  } catch {
+    notify(String(val));
+  }
+}
+
+async function loadOverview() {
+  try {
+    const res = await bridge.overview();
+    daemonRunning.value = Boolean(res?.daemonRunning);
+    if (res?.status && !res.status.error) {
+      // Keep unsaved exit changes while the server snapshot is being refreshed.
+      if (selectedExit.value === (status.value?.exitNode || '')) {
+        selectedExit.value = res.status.exitNode || '';
+      }
+      if (allowLan.value === (status.value?.allowLanAccess !== false)) {
+        allowLan.value = res.status.allowLanAccess !== false;
+      }
+      status.value = res.status;
+
+      const curTotal = peerMetrics.value.totalBytes;
+      const sampleAt = performance.now();
+      if (lastSampleAt !== null && sampleAt > lastSampleAt && curTotal >= lastTotalBytes) {
+        const mbps = ((curTotal - lastTotalBytes) * 8) / (sampleAt - lastSampleAt) / 1000;
+        rxSeries.value = [...rxSeries.value.slice(-15), Number(mbps.toFixed(1))];
+      }
+      lastTotalBytes = curTotal;
+      lastSampleAt = sampleAt;
+
+      if (res.status.centerRelayRttMs) {
+        rttSeries.value = [...rttSeries.value.slice(-15), Number(res.status.centerRelayRttMs)];
+      }
+    }
+    if (res?.mesh && !res.mesh.error) {
+      mesh.value = res.mesh;
+    }
+  } catch (err) {
+    notify(String(err?.message || err), true);
+  }
+}
+
+function refreshOverview() {
+  overviewRequest ??= loadOverview().finally(() => { overviewRequest = null; });
+  return overviewRequest;
+}
+
+async function refreshOverviewAfterAction() {
+  // An in-flight poll may have read the state before the action completed.
+  if (overviewRequest) await overviewRequest;
+  return refreshOverview();
+}
+
+async function refreshConfig() {
+  try {
+    const cfg = await bridge.getConfig();
+    if (cfg) config.value = cfg;
+  } catch {
+    // ignore
+  }
+}
+
+async function refreshLogs() {
+  try {
+    const res = await bridge.logs(140);
+    if (res?.logs !== undefined) logsText.value = res.logs;
+  } catch {
+    // ignore
+  }
+}
+
+async function refreshTrustedRole() {
+  try {
+    if (typeof bridge.trustedStatus !== 'function') {
+      isTrustedNode.value = false;
+      return;
+    }
+    const res = await bridge.trustedStatus();
+    isTrustedNode.value = Boolean(res?.paired);
+    if (!isTrustedNode.value && activeTab.value === 'policy') {
+      activeTab.value = 'radar';
+    }
+  } catch {
+    isTrustedNode.value = false;
+  }
+}
+
+async function toggleSimTrustedMode() {
+  if (typeof bridge.setSimTrustedMode !== 'function') return;
+  bridge.setSimTrustedMode(!isTrustedNode.value);
+  await refreshTrustedRole();
+}
+
+async function toggleSimScale() {
+  if (typeof bridge.setSimScale !== 'function') return;
+  simLargeScale.value = bridge.setSimScale(!simLargeScale.value);
+  await refreshOverviewAfterAction();
+}
+
+async function runDaemonAction(action, successMessage) {
+  if (busyAction.value) return;
+  busyAction.value = true;
+  try {
+    const res = await action();
+    if (res?.error) notify(res.error, true);
+    else notify(successMessage);
+    await refreshOverviewAfterAction();
+  } catch (err) {
+    notify(String(err?.message || err), true);
+  } finally {
+    busyAction.value = false;
+  }
+}
+
+function handleUp(payload) {
+  return runDaemonAction(
+    () => bridge.up(payload || {
+      serverUrl: config.value?.server_url || status.value?.serverUrl || '',
+      authKey: config.value?.auth_key || '',
+      hostname: config.value?.hostname || '',
+      exitNode: selectedExit.value,
+      allowLanAccess: allowLan.value,
+    }),
+    t.value.toastConnected,
+  );
+}
+
+function handleDown() {
+  return runDaemonAction(() => bridge.down(), t.value.toastDisconnected);
+}
+
+function handleRestart() {
+  return runDaemonAction(() => bridge.service('restart'), t.value.toastSaved);
+}
+
+async function handleSetExit(nodeName) {
+  const target = nodeName !== undefined ? nodeName : selectedExit.value;
+  selectedExit.value = target;
+  try {
+    const res = await bridge.setExitNode(target, allowLan.value);
+    if (res?.error) notify(res.error, true);
+    else notify(t.value.toastExitUpdated);
+    await refreshOverviewAfterAction();
+  } catch (err) {
+    notify(String(err), true);
+  }
+}
+
+async function handlePing(target) {
+  pingBusy.value = target;
+  try {
+    const res = await bridge.ping(target, 3000);
+    if (res?.error) {
+      notify(res.error, true);
+    } else {
+      lastPing.value = res;
+      pingMap[target] = res;
+      notify(`${res.targetName}: ${res.rttMillis} ms (${res.via})`);
+    }
+  } finally {
+    pingBusy.value = '';
+  }
+}
+
+async function handleNetCheck() {
+  if (scanning.value) return;
+  scanning.value = true;
+  try {
+    const res = await bridge.netcheck();
+    if (res?.error) notify(res.error, true);
+    else netcheckData.value = res;
+  } catch (err) {
+    notify(String(err?.message || err), true);
+  } finally {
+    scanning.value = false;
+  }
+}
+
+watch(activeTab, (tab) => {
+  if (tab === 'lab' && !netcheckData.value) handleNetCheck();
+});
+
+async function handleLookupDns(name) {
+  dnsResult.value = null;
+  dnsError.value = '';
+  const res = await bridge.dns(name);
+  if (res?.error) dnsError.value = res.error;
+  else dnsResult.value = res;
+}
+
+async function handleTriggerRoam() {
+  const res = await bridge.networkChange();
+  if (res?.error) notify(res.error, true);
+  else notify(t.value.toastRoamTriggered);
+  await refreshOverviewAfterAction();
+}
+
+async function handleSaveConfig(nextCfg) {
+  savingConfig.value = true;
+  try {
+    const res = await bridge.setConfig(nextCfg);
+    if (res?.error) notify(res.error, true);
+    else notify(t.value.toastSaved);
+    await refreshConfig();
+    await refreshOverviewAfterAction();
+  } finally {
+    savingConfig.value = false;
+  }
+}
+
+const joinDialogRef = ref(null);
+const trustDialogRef = ref(null);
+const pairDialogRef = ref(null);
+const closeJoinModal = useDialogClose(joinDialogRef);
+const closeTrustModal = useDialogClose(trustDialogRef);
+const closePairModal = useDialogClose(pairDialogRef);
+const joinForm = reactive({ serverUrl: '', authKey: '', hostname: '' });
+const trustText = ref('');
+const pairForm = reactive({ serverUrl: '', code: '' });
+const pairingBusy = ref(false);
+
+function openJoinModal() {
+  joinForm.serverUrl = config.value?.server_url || status.value?.serverUrl || '';
+  joinForm.hostname = config.value?.hostname || status.value?.selfName || 'openwrt-router';
+  joinForm.authKey = '';
+  joinDialogRef.value?.showModal();
+}
+
+async function submitJoinModal() {
+  await closeJoinModal();
+  await handleUp({
+    serverUrl: joinForm.serverUrl,
+    authKey: joinForm.authKey,
+    hostname: joinForm.hostname,
+    allowLanAccess: allowLan.value,
+  });
+}
+
+function openTrustModal() {
+  trustDialogRef.value?.showModal();
+}
+
+async function submitTrustModal() {
+  const res = await bridge.saveTrust(trustText.value);
+  if (res?.error) {
+    notify(res.error, true);
+    return;
+  }
+  notify(t.value.toastTrustSaved);
+  await closeTrustModal();
+  await refreshConfig();
+}
+
+function openPairModal() {
+  pairForm.serverUrl = config.value?.server_url || status.value?.serverUrl || '';
+  pairForm.code = '';
+  pairDialogRef.value?.showModal();
+}
+
+async function submitPairModal() {
+  pairingBusy.value = true;
+  try {
+    const res = await bridge.trustedPair(pairForm.code, pairForm.serverUrl);
+    if (!res?.ok) {
+      notify(res?.error || 'Pairing failed', true);
+      return;
+    }
+    notify(res.message || t.value.tnPairedOk);
+    await closePairModal();
+    await refreshTrustedRole();
+    if (isTrustedNode.value) activeTab.value = 'policy';
+  } finally {
+    pairingBusy.value = false;
+  }
+}
+
+function setTheme(next) {
+  userOverrodeTheme.value = true;
+  theme.value = next;
+}
+
+let pollTimer = null;
+let unmounted = false;
+let mediaQuery = null;
+
+function onMediaChange(ev) {
+  if (!userOverrodeTheme.value) theme.value = ev.matches ? 'dark' : 'light';
+}
+
+async function poll() {
+  await Promise.all([
+    refreshOverview(),
+    activeTab.value === 'logs' && !logsPaused.value ? refreshLogs() : null,
+  ]);
+  if (!unmounted) pollTimer = setTimeout(poll, POLL_MS);
+}
+
+onMounted(() => {
+  refreshOverview();
+  refreshConfig();
+  refreshLogs();
+  refreshTrustedRole();
+  pollTimer = setTimeout(poll, POLL_MS);
+
+  if (bridge.mode === 'luci') {
+    mediaQuery = window.matchMedia?.('(prefers-color-scheme: dark)');
+    mediaQuery?.addEventListener?.('change', onMediaChange);
+  }
+});
+
+onBeforeUnmount(() => {
+  unmounted = true;
+  clearTimeout(pollTimer);
+  mediaQuery?.removeEventListener?.('change', onMediaChange);
+});
+</script>
+
+<template>
+  <div class="cockpit-root" :data-theme="theme">
+    <!-- Single-line architectural top bar -->
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand-lockup">
+          <AckTierLogo :size="30" />
+          <h1 class="brand-wordmark">{{ t.brandTitle }}</h1>
+          <span class="status-inline">
+            <span class="dot" :class="stateMeta.dot"></span>
+            <span>{{ stateMeta.label }}</span>
+            <span v-if="status?.ipv4">· {{ status.ipv4 }}</span>
+          </span>
+          <span class="brand-badge">{{ t.brandBadge }}</span>
+        </div>
+
+        <nav class="main-nav" role="tablist" aria-label="AckTier OpenWrt Navigation">
+          <button
+            v-for="tab in navTabs"
+            :key="tab.id"
+            type="button"
+            role="tab"
+            :aria-selected="activeTab === tab.id"
+            class="nav-item"
+            :class="{ active: activeTab === tab.id }"
+            @click="activeTab = tab.id"
+          >
+            {{ tab.label }}
+          </button>
+        </nav>
+
+        <div class="topbar-right">
+          <div class="seg-control" aria-label="Theme">
+            <button
+              type="button"
+              class="seg-option"
+              :class="{ active: theme === 'light' }"
+              @click="setTheme('light')"
+            >
+              {{ t.themeLight }}
+            </button>
+            <button
+              type="button"
+              class="seg-option"
+              :class="{ active: theme === 'dark' }"
+              @click="setTheme('dark')"
+            >
+              {{ t.themeDark }}
+            </button>
+          </div>
+
+          <button type="button" class="btn-link" @click="locale = locale === 'zh' ? 'en' : 'zh'">
+            {{ locale === 'zh' ? 'EN' : '中文' }}
+          </button>
+
+          <button type="button" class="btn-link" @click="openJoinModal">
+            {{ t.btnQuickJoin }}
+          </button>
+
+          <button
+            v-if="status?.state !== 'Running'"
+            type="button"
+            class="btn btn-primary"
+            :disabled="busyAction"
+            @click="handleUp()"
+          >
+            {{ t.btnConnect }}
+          </button>
+          <button
+            v-else
+            type="button"
+            class="btn btn-danger"
+            :disabled="busyAction"
+            @click="handleDown"
+          >
+            {{ t.btnDisconnect }}
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Immediate live workspace -->
+    <main class="workspace">
+      <template v-if="activeTab === 'radar'">
+        <!-- Band 1: 5 Floating KPI Telemetry Cards -->
+        <OverviewKpiRow
+          :t="t"
+          :status="status"
+          :peer-metrics="peerMetrics"
+          :rx-series="rxSeries"
+          :rtt-series="rttSeries"
+        />
+
+        <!-- Band 2: Sleek Single-Line Floating Exit Node & Multi-Transport Strip -->
+        <section class="sheet command-bar-sheet num">
+          <div class="command-bar">
+            <div class="cmd-exit">
+              <span class="cmd-label">{{ t.exitBarLabel }}</span>
+              <select
+                v-model="selectedExit"
+                class="field-select cmd-select num"
+                :aria-label="t.exitBarLabel"
+              >
+                <option value="">{{ t.exitNone }}</option>
+                <option v-for="p in exitCandidates" :key="p.name" :value="p.name">
+                  {{ p.name }} ({{ p.ipv4 }}) · {{ p.rttMillis.toFixed(0) }} ms
+                </option>
+              </select>
+              <label class="cmd-check">
+                <input v-model="allowLan" type="checkbox" />
+                <span>{{ t.allowLan }}</span>
+              </label>
+              <button type="button" class="btn btn-primary btn-sm" @click="handleSetExit()">
+                {{ t.applyExit }}
+              </button>
+            </div>
+
+            <div class="cmd-listeners" :aria-label="t.transportsTitle">
+              <span
+                v-for="tr in transportList"
+                :key="tr.key"
+                class="cmd-tr"
+                :title="`${tr.label}: ${tr.addr || 'Disabled'}`"
+              >
+                <span class="dot" :class="tr.addr ? 'ok' : ''"></span>
+                <span class="cmd-tr-name">{{ tr.short }}</span>
+                <span class="cmd-tr-port">{{ shortPort(tr.addr) }}</span>
+              </span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Band 3: Unified Seamless Mesh Topology | Node Detail Card -->
+        <MeshTopologyCanvas
+          :status="status"
+          :peer-metrics="peerMetrics"
+          :t="t"
+          :ping-busy="pingBusy"
+          :last-ping="lastPing"
+          :transports="transportList"
+          @ping="handlePing"
+          @set-exit="handleSetExit"
+          @open-lab="activeTab = 'lab'"
+          @copy="copyText"
+          @select-peer="selectedOverviewPeer = $event"
+        />
+
+        <!-- Band 4: 3 Live Analytics Cards (Mesh Traffic / Peer Quality / Recent Events) -->
+        <OverviewAnalyticsRow
+          :t="t"
+          :rx-series="rxSeries"
+          :selected-peer="selectedOverviewPeer"
+          :logs-text="logsText"
+          @open-logs="activeTab = 'logs'"
+        />
+
+        <!-- Band 5: Full-Width Identity & Controls Footer -->
+        <section class="sheet footer-bar-sheet">
+          <footer class="meta-footer num">
+            <span>
+              {{ t.virtualIp }}:
+              <button type="button" class="meta-copy" @click="copyText(status?.ipv4)">{{ status?.ipv4 || '-' }}</button>
+            </span>
+            <span>
+              {{ t.virtualIp6 }}:
+              <button type="button" class="meta-copy" @click="copyText(status?.ipv6)">{{ status?.ipv6 || '-' }}</button>
+            </span>
+            <span>
+              {{ t.nodeKey }}:
+              <button type="button" class="meta-copy" @click="copyText(status?.selfNodeKey)">
+                {{ status?.selfNodeKey ? status.selfNodeKey.slice(0, 20) + '…' : '-' }}
+              </button>
+            </span>
+            <span>{{ t.tunDev }}: {{ status?.tunName || 'acktier0' }}</span>
+            <span>{{ t.magicDns }}: {{ status?.magicDNSSuffix || 'acktier.internal' }}</span>
+            <span>{{ t.revision }} #{{ status?.revision ?? 0 }}</span>
+            <span style="margin-left: auto;">
+              <template v-if="bridge.mode === 'sim'">
+                <button type="button" class="btn-link" style="padding: 0;" @click="toggleSimScale">
+                  {{ simLargeScale ? t.simScaleNormal : t.simScale200 }}
+                </button>
+                ·
+                <button type="button" class="btn-link" style="padding: 0;" @click="toggleSimTrustedMode">
+                  {{ isTrustedNode ? t.tnSimSwitchNormal : t.tnSimSwitchTrusted }}
+                </button>
+                ·
+              </template>
+              <button type="button" class="btn-link" style="padding: 0;" @click="handleRestart">{{ t.btnRestart }}</button>
+              ·
+              <button type="button" class="btn-link" style="padding: 0;" @click="openTrustModal">{{ t.btnTrust }}</button>
+            </span>
+          </footer>
+        </section>
+      </template>
+
+      <PeerMatrixTable
+        v-else-if="activeTab === 'peers'"
+        :status="status"
+        :peer-metrics="peerMetrics"
+        :mesh="mesh"
+        :t="t"
+        :ping-busy="pingBusy"
+        :ping-map="pingMap"
+        @ping="handlePing"
+        @set-exit="handleSetExit"
+      />
+
+      <TrustedPolicyStudio
+        v-else-if="activeTab === 'policy' && isTrustedNode"
+        :bridge="bridge"
+        :t="t"
+        :status="status"
+        :logs-text="logsText"
+        :server-url="config?.server_url || status?.serverUrl || ''"
+        @notify="notify($event.text, $event.err)"
+        @copy="copyText"
+        @published="refreshOverviewAfterAction"
+        @open-logs="activeTab = 'logs'"
+      />
+
+      <NetCheckLab
+        v-else-if="activeTab === 'lab'"
+        :t="t"
+        :status="status"
+        :logs-text="logsText"
+        :netcheck-data="netcheckData"
+        :scanning="scanning"
+        :dns-result="dnsResult"
+        :dns-error="dnsError"
+        :ping-busy="pingBusy"
+        :last-ping="lastPing"
+        @run-netcheck="handleNetCheck"
+        @lookup-dns="handleLookupDns"
+        @trigger-roam="handleTriggerRoam"
+        @ping="handlePing"
+        @copy="copyText"
+        @open-logs="activeTab = 'logs'"
+      />
+
+      <ConfigStudio
+        v-else-if="activeTab === 'config'"
+        :config="config"
+        :status="status"
+        :logs-text="logsText"
+        :t="t"
+        :saving="savingConfig"
+        :is-trusted-node="isTrustedNode"
+        @save="handleSaveConfig"
+        @restart="handleRestart"
+        @notify="notify($event.text, $event.err)"
+        @open-trust="openTrustModal"
+        @open-pair="openPairModal"
+        @open-logs="activeTab = 'logs'"
+      />
+
+      <LogConsole
+        v-else-if="activeTab === 'logs'"
+        :logs-text="logsText"
+        :t="t"
+        :paused="logsPaused"
+        @refresh="refreshLogs"
+        @toggle-pause="logsPaused = !logsPaused"
+        @copy="copyText"
+      />
+    </main>
+
+    <!-- Native Modal 1: Quick Join -->
+    <dialog
+      ref="joinDialogRef"
+      class="cockpit-dialog"
+      closedby="any"
+      aria-labelledby="dlg-join-title"
+    >
+      <form class="dialog-inner" @submit.prevent="submitJoinModal">
+        <h1 id="dlg-join-title" class="dialog-title">{{ t.dlgJoinTitle }}</h1>
+        <div class="field-group">
+          <label class="field-label" for="join-srv">{{ t.lblServerUrl }}</label>
+          <input id="join-srv" v-model="joinForm.serverUrl" type="url" class="field-input" autofocus required placeholder="https://ctrl.example.com" />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="join-key">{{ t.lblAuthKey }}</label>
+          <input id="join-key" v-model="joinForm.authKey" type="password" class="field-input" autocomplete="off" placeholder="ak_live_..." />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="join-host">{{ t.lblHostname }}</label>
+          <input id="join-host" v-model="joinForm.hostname" type="text" class="field-input" />
+        </div>
+        <div class="dialog-footer">
+          <button type="button" class="btn-link" @click="closeJoinModal">{{ t.dlgCancel }}</button>
+          <button type="submit" class="btn btn-primary">{{ t.dlgConfirm }}</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Native Modal 2: Owner Trust -->
+    <dialog
+      ref="trustDialogRef"
+      class="cockpit-dialog"
+      closedby="any"
+      aria-labelledby="dlg-trust-title"
+    >
+      <form class="dialog-inner" @submit.prevent="submitTrustModal">
+        <h1 id="dlg-trust-title" class="dialog-title">{{ t.dlgTrustTitle }}</h1>
+        <p class="sec-desc">{{ t.dlgTrustDesc }}</p>
+        <textarea
+          v-model="trustText"
+          rows="8"
+          class="field-textarea mono"
+          autofocus
+          placeholder='{"ownerPublicKey":"...","version":1}'
+        ></textarea>
+        <div class="dialog-footer">
+          <button type="button" class="btn-link" @click="closeTrustModal">{{ t.dlgCancel }}</button>
+          <button type="submit" class="btn btn-primary">{{ t.dlgSaveTrust }}</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Native Modal 3: Pair as Trusted Node -->
+    <dialog
+      ref="pairDialogRef"
+      class="cockpit-dialog"
+      closedby="any"
+      aria-labelledby="dlg-pair-title"
+    >
+      <form class="dialog-inner" @submit.prevent="submitPairModal">
+        <h1 id="dlg-pair-title" class="dialog-title">{{ t.tnUnpairedTitle }}</h1>
+        <p class="sec-desc">{{ t.tnUnpairedDesc }}</p>
+        <div class="field-group">
+          <label class="field-label" for="pair-srv">{{ t.lblServerUrl }}</label>
+          <input id="pair-srv" v-model="pairForm.serverUrl" type="url" class="field-input" required placeholder="https://mesh.example.com:8443" />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="pair-code">{{ t.tnPairCode }}</label>
+          <input id="pair-code" v-model="pairForm.code" type="text" class="field-input mono" autofocus required minlength="32" maxlength="64" placeholder="32-character code from /admin/" />
+        </div>
+        <div class="dialog-footer">
+          <button type="button" class="btn-link" @click="closePairModal">{{ t.dlgCancel }}</button>
+          <button type="submit" class="btn btn-primary" :disabled="pairingBusy">
+            {{ pairingBusy ? t.tnPairing : t.tnPairBtn }}
+          </button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Toast Notifications -->
+    <div class="toast-stack" aria-live="polite">
+      <div v-for="item in toasts" :key="item.id" class="toast-item" :class="{ err: item.err }">
+        {{ item.text }}
+      </div>
+    </div>
+  </div>
+</template>

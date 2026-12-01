@@ -1,0 +1,615 @@
+<script setup>
+import { computed, ref, useId, watch } from 'vue';
+import { formatBytes } from '../utils/formatBytes.js';
+import { matchesPeerQuery, pathKind, pathTone, peerBytes, peerPathFilters } from '../utils/peers.js';
+
+const props = defineProps({
+  status: { type: Object, default: null },
+  peerMetrics: { type: Object, required: true },
+  mesh: { type: Object, default: null },
+  t: { type: Object, required: true },
+  pingBusy: { type: String, default: '' },
+  pingMap: { type: Object, default: () => ({}) },
+});
+
+const emit = defineEmits(['ping', 'set-exit']);
+
+const uid = useId();
+const query = ref('');
+const pathFilter = ref('all');
+const visibleLimit = ref(30);
+
+watch([query, pathFilter], () => {
+  visibleLimit.value = 30;
+});
+
+const allPeers = computed(() => props.status?.peers || []);
+
+const peerStats = computed(() => {
+  const { online, direct, mesh } = props.peerMetrics;
+  return {
+    ...props.peerMetrics,
+    directPct: online ? Math.round((direct / online) * 100) : 0,
+    meshPct: online ? Math.round((mesh / online) * 100) : 0,
+  };
+});
+
+const onlineBars = computed(() => {
+  const ratio = peerStats.value.total ? peerStats.value.online / peerStats.value.total : 0.8;
+  return [42, 54, 62, 68, 76, 86, 98].map((v) => Math.max(22, Math.round(v * ratio)));
+});
+
+const relayBars = [38, 52, 46, 74, 48, 66, 92, 62];
+
+const filteredPeers = computed(() => {
+  const q = query.value.trim().toLowerCase();
+  return allPeers.value.filter((p) =>
+    (pathFilter.value === 'all' || pathKind(p) === pathFilter.value) &&
+    (!q || matchesPeerQuery(p, q)),
+  );
+});
+
+const visiblePeers = computed(() => filteredPeers.value.slice(0, visibleLimit.value));
+
+const displayRoutes = computed(() => {
+  const selfName = props.status?.selfName || 'openwrt-core-gw';
+  const routes = (props.mesh?.routes || []).map((r) => ({
+    targetName: r.targetName,
+    targetIpv4: r.targetIpv4,
+    mode: r.mode || 'peer-relay',
+    hopChain: r.hopChain?.length ? r.hopChain : [selfName, r.targetName],
+    estRttMillis: Number(r.estRttMillis || 0),
+  }));
+  const seen = new Set(routes.map((r) => r.targetName));
+  if (routes.length < 3) {
+    const directTop = allPeers.value
+      .filter((p) => pathKind(p) === 'direct' && !seen.has(p.name))
+      .sort((a, b) => peerBytes(b) - peerBytes(a))
+      .slice(0, 3 - routes.length);
+    for (const p of directTop) {
+      routes.push({
+        targetName: p.name,
+        targetIpv4: p.ipv4,
+        mode: 'direct',
+        hopChain: [selfName, p.name],
+        estRttMillis: Number(p.rttMillis || 0),
+      });
+    }
+  }
+  return routes;
+});
+
+function deviceKind(p) {
+  const n = String(p.name || '').toLowerCase();
+  if (/macbook|laptop|book|air/.test(n) || p.os === 'darwin') return 'laptop';
+  if (/nas|home|truenas/.test(n)) return 'home';
+  return 'server';
+}
+
+function rttToneClass(rtt) {
+  if (rtt < 100) return 'rtt-ok';
+  if (rtt < 500) return 'rtt-warn';
+  return 'rtt-err';
+}
+
+</script>
+
+<template>
+  <div class="peers-page">
+    <!-- Top 4 Floating Peer Summary Cards -->
+    <section class="peer-kpis num">
+      <article class="pk-card">
+        <div class="pk-left">
+          <div class="pk-head">
+            <span class="pk-ico ico-mint" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m12 3 9 4.5-9 4.5-9-4.5L12 3Z" />
+                <path d="m3 12 9 4.5 9-4.5M3 16.5 12 21l9-4.5" />
+              </svg>
+            </span>
+            <span class="pk-title">{{ t.kpiDirect }}</span>
+          </div>
+          <div class="pk-val-row">
+            <strong class="pk-val">{{ peerStats.online }} / {{ peerStats.total }}</strong>
+            <span class="pk-pill">{{ t.badgeOnline }}</span>
+          </div>
+          <span class="pk-sub">{{ peerStats.offline }} {{ t.radarLegendOffline }}</span>
+        </div>
+        <div class="pk-bars bars-mint" aria-hidden="true">
+          <span v-for="(h, i) in onlineBars" :key="i" class="pk-bar" :style="{ height: `${h}%` }"></span>
+        </div>
+      </article>
+
+      <article class="pk-card">
+        <div class="pk-left">
+          <div class="pk-head">
+            <span class="pk-ico ico-blue" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+              </svg>
+            </span>
+            <span class="pk-title">{{ t.kpiDirectNodes }}</span>
+          </div>
+          <strong class="pk-val">{{ peerStats.direct }}</strong>
+          <span class="pk-sub">{{ t.lblOfOnline }} {{ peerStats.directPct }}%</span>
+        </div>
+        <svg class="pk-spark" viewBox="0 0 92 34" preserveAspectRatio="none" aria-hidden="true">
+          <defs>
+            <linearGradient :id="`pd-${uid}`" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="var(--status-ok)" stop-opacity="0.3" />
+              <stop offset="100%" stop-color="var(--status-ok)" stop-opacity="0.02" />
+            </linearGradient>
+          </defs>
+          <path d="M0,28 C16,24 24,14 40,16 C56,18 66,8 78,12 C84,14 88,10 92,8 L92,34 L0,34 Z" :fill="`url(#pd-${uid})`" />
+          <path d="M0,28 C16,24 24,14 40,16 C56,18 66,8 78,12 C84,14 88,10 92,8" fill="none" stroke="var(--status-ok)" stroke-width="1.8" stroke-linecap="round" />
+        </svg>
+      </article>
+
+      <article class="pk-card">
+        <div class="pk-left">
+          <div class="pk-head">
+            <span class="pk-ico ico-indigo" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="6" cy="18" r="2.5" /><circle cx="18" cy="6" r="2.5" /><circle cx="18" cy="18" r="2.5" />
+                <path d="M8.5 18H15.5M8 16.2 16 7.8" />
+              </svg>
+            </span>
+            <span class="pk-title">{{ t.kpiMeshNodes }}</span>
+          </div>
+          <strong class="pk-val">{{ peerStats.mesh }}</strong>
+          <span class="pk-sub">{{ t.lblOfOnline }} {{ peerStats.meshPct }}%</span>
+        </div>
+        <svg class="pk-spark" viewBox="0 0 92 34" preserveAspectRatio="none" aria-hidden="true">
+          <defs>
+            <linearGradient :id="`pm-${uid}`" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.28" />
+              <stop offset="100%" stop-color="#3b82f6" stop-opacity="0.02" />
+            </linearGradient>
+          </defs>
+          <path d="M0,26 C18,22 28,24 44,18 C58,13 70,20 92,12 L92,34 L0,34 Z" :fill="`url(#pm-${uid})`" />
+          <path d="M0,26 C18,22 28,24 44,18 C58,13 70,20 92,12" fill="none" stroke="#3b82f6" stroke-width="1.8" stroke-linecap="round" />
+        </svg>
+      </article>
+
+      <article class="pk-card">
+        <div class="pk-left">
+          <div class="pk-head">
+            <span class="pk-ico ico-violet" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M13 2 3 14h8l-1 8 10-12h-8l1-8Z" />
+              </svg>
+            </span>
+            <span class="pk-title">{{ t.kpiRelayVolume }}</span>
+          </div>
+          <strong class="pk-val">{{ formatBytes(mesh?.peerRelayedBytes) }}</strong>
+          <span class="pk-sub">{{ t.lblAvgRtt }} {{ peerStats.avgRtt.toFixed(1) }} ms</span>
+        </div>
+        <div class="pk-bars bars-violet" aria-hidden="true">
+          <span v-for="(h, i) in relayBars" :key="i" class="pk-bar" :style="{ height: `${h}%` }"></span>
+        </div>
+      </article>
+    </section>
+
+    <!-- Main Peers & Link Status Table Card -->
+    <section class="sheet">
+      <div class="pane-block">
+        <div class="toolbar">
+          <div class="title-lockup">
+            <span class="head-ico ico-mint" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 2 3 7v10l9 5 9-5V7l-9-5Z" /><path d="m3 7 9 5 9-5M12 22V12" />
+              </svg>
+            </span>
+            <h2 class="sec-heading">{{ t.peersTitle }}</h2>
+          </div>
+
+          <div class="toolbar-right">
+            <div class="seg-control" role="radiogroup" :aria-label="t.peersTitle">
+              <button
+                v-for="{ id, label } in peerPathFilters"
+                v-show="id !== 'idle' || peerStats.idle || pathFilter === id"
+                :key="id"
+                type="button"
+                class="seg-option"
+                :class="{ active: pathFilter === id }"
+                @click="pathFilter = id"
+              >
+                {{ t[label] }}
+              </button>
+            </div>
+            <div class="search-wrap">
+              <svg class="search-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" />
+              </svg>
+              <input
+                v-model="query"
+                type="search"
+                class="field-input search-box"
+                :placeholder="t.peersSearchPlaceholder"
+                :aria-label="t.peersSearchPlaceholder"
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div tabindex="0" role="region" aria-labelledby="acktier-peers-caption" class="table-wrapper">
+        <table
+          class="mesh-table num"
+          :style="{
+            '--label-2': JSON.stringify(t.colOverlay),
+            '--label-3': JSON.stringify(t.colPath),
+            '--label-4': JSON.stringify(t.colRtt),
+            '--label-5': JSON.stringify(t.colTraffic),
+            '--label-6': JSON.stringify(t.colActions),
+          }"
+        >
+          <caption id="acktier-peers-caption">{{ t.peersTitle }} ({{ filteredPeers.length }})</caption>
+          <thead>
+            <tr>
+              <th scope="col">{{ t.colNode }}</th>
+              <th scope="col">{{ t.colOverlay }}</th>
+              <th scope="col">{{ t.colPath }}</th>
+              <th scope="col">{{ t.colRtt }}</th>
+              <th scope="col">{{ t.colTraffic }}</th>
+              <th scope="col">{{ t.colActions }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              v-for="p in visiblePeers"
+              :key="p.name"
+              :class="{
+                'is-exit-row': status?.exitNode === p.name,
+                'is-offline-row': !p.online,
+              }"
+            >
+              <th scope="row">
+                <span class="node-cell">
+                  <span class="dev-ico" :class="{ active: status?.exitNode === p.name }" aria-hidden="true">
+                    <svg v-if="deviceKind(p) === 'laptop'" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M2 20h20" /></svg>
+                    <svg v-else-if="deviceKind(p) === 'home'" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V10Z" /></svg>
+                    <svg v-else width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="7" rx="1.5" /><rect x="3" y="13" width="18" height="7" rx="1.5" /></svg>
+                  </span>
+                  <span class="node-name">{{ p.name }}</span>
+                  <span v-if="status?.exitNode === p.name" class="inline-tag">· Exit</span>
+                  <span v-if="p.canRelay" class="inline-tag">· Relay</span>
+                  <span v-if="status?.exitNode === p.name" class="exit-pill">EXIT</span>
+                </span>
+              </th>
+              <td>{{ p.ipv4 }}</td>
+              <td>
+                <span class="path-cell">
+                  <span class="dot" :class="pathTone(pathKind(p))"></span>
+                  <span class="path-pill" :class="`tone-${pathTone(pathKind(p))}`">
+                    {{ pathKind(p) === 'idle' ? t.filterIdle : p.online ? p.activePath : t.filterOffline }}
+                  </span>
+                </span>
+                <div v-if="p.directAddr" class="sub-line">{{ p.directAddr }}</div>
+                <div v-else-if="p.meshHops" class="sub-line">{{ p.meshHops.replace(/->/g, '→') }}</div>
+              </td>
+              <td>
+                <span v-if="p.online">{{ p.rttMillis.toFixed(1) }} ms / {{ ((p.lossRate || 0) * 100).toFixed(1) }}%</span>
+                <span v-else class="sub-line">-</span>
+                <div v-if="pingMap[p.name]" class="ping-ok">
+                  Ping {{ pingMap[p.name].rttMillis }} ms ({{ pingMap[p.name].via }})
+                </div>
+              </td>
+              <td>{{ formatBytes(p.rxBytes) }} / {{ formatBytes(p.txBytes) }}</td>
+              <td>
+                <div class="row-actions">
+                  <button
+                    type="button"
+                    class="act-pill act-ping"
+                    :disabled="!p.online || pingBusy === p.name"
+                    @click="emit('ping', p.name)"
+                  >
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+                      <path d="M5 12.55a11 11 0 0 1 14.08 0M8.53 16.11a6 6 0 0 1 6.95 0M12 20h.01" />
+                    </svg>
+                    <span>{{ pingBusy === p.name ? '...' : 'Ping' }}</span>
+                  </button>
+                  <button
+                    v-if="status?.exitNode !== p.name"
+                    type="button"
+                    class="act-pill"
+                    :disabled="!p.online"
+                    @click="emit('set-exit', p.name)"
+                  >
+                    {{ t.radarSetExit }}
+                  </button>
+                  <button
+                    v-else
+                    type="button"
+                    class="act-pill act-danger"
+                    @click="emit('set-exit', '')"
+                  >
+                    {{ t.radarClearExit }}
+                  </button>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div v-if="filteredPeers.length > visiblePeers.length" class="pane-block load-more-bar num">
+        <span class="sec-desc">{{ t.topoShowingCount }} {{ visiblePeers.length }} / {{ filteredPeers.length }}</span>
+        <button type="button" class="btn btn-sm" @click="visibleLimit += 50">{{ t.topoShowMore }}</button>
+      </div>
+    </section>
+
+    <!-- Dedicated Floating Smart Multi-Hop Route Table Card -->
+    <section class="sheet">
+      <div class="pane-block">
+        <div class="mesh-head">
+          <div class="title-lockup">
+            <span class="head-ico ico-mint" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="6" cy="18" r="2.5" /><circle cx="18" cy="6" r="2.5" /><circle cx="18" cy="18" r="2.5" />
+                <path d="M8.5 18H15.5M8 16.2 16 7.8" />
+              </svg>
+            </span>
+            <h2 class="sec-heading">{{ t.meshTableTitle }}</h2>
+          </div>
+
+          <div class="mesh-meta num">
+            <span class="mesh-stat">
+              <span class="dot ok"></span>
+              {{ t.relayedFrames }}: <strong>{{ (mesh?.peerRelayedFrames || 0).toLocaleString() }}</strong>
+            </span>
+            <span class="mesh-stat">
+              <span class="dot mesh"></span>
+              {{ t.relayedBytes }}: <strong>{{ formatBytes(mesh?.peerRelayedBytes || 0) }}</strong>
+            </span>
+          </div>
+        </div>
+
+        <div v-if="displayRoutes.length" class="route-rows num">
+          <div v-for="r in displayRoutes" :key="r.targetName" class="route-row">
+            <div class="route-target">
+              <span class="dev-ico active" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="7" rx="1.5" /><rect x="3" y="13" width="18" height="7" rx="1.5" /></svg>
+              </span>
+              <div class="route-target-txt">
+                <strong>{{ r.targetName }}</strong>
+                <span class="sub-line">{{ r.targetIpv4 }} · {{ r.mode }}</span>
+              </div>
+            </div>
+
+            <div class="route-chain">
+              <template v-for="(hop, idx) in r.hopChain" :key="`${r.targetName}-${idx}`">
+                <span
+                  class="hop-chip"
+                  :class="idx === 0 ? 'hop-origin' : idx === r.hopChain.length - 1 ? 'hop-dest' : 'hop-mid'"
+                >
+                  <span class="hop-dot"></span>
+                  <span>{{ hop }}</span>
+                </span>
+                <span v-if="idx < r.hopChain.length - 1" class="hop-arrow" aria-hidden="true">→</span>
+              </template>
+            </div>
+
+            <div class="route-rtt" :class="rttToneClass(r.estRttMillis)">
+              {{ r.estRttMillis.toFixed(1) }} ms
+            </div>
+          </div>
+        </div>
+        <p v-else class="sec-desc">{{ t.meshEmpty }}</p>
+      </div>
+    </section>
+  </div>
+</template>
+
+<style scoped>
+.peers-page {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.peer-kpis {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+@container (min-width: 960px) {
+  .peer-kpis {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+.pk-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: 14px;
+  padding: 13px 16px;
+  box-shadow: var(--card-shadow);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+.pk-left { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.pk-head { display: flex; align-items: center; gap: 7px; }
+.pk-ico, .head-ico {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+.ico-mint { background: color-mix(in srgb, var(--status-ok) 14%, transparent); color: var(--status-ok); }
+.ico-blue { background: color-mix(in srgb, #3b82f6 14%, transparent); color: #3b82f6; }
+.ico-indigo { background: color-mix(in srgb, var(--status-mesh) 14%, transparent); color: var(--status-mesh); }
+.ico-violet { background: color-mix(in srgb, #8b5cf6 14%, transparent); color: #8b5cf6; }
+.pk-title { font-size: 0.76rem; color: var(--text-muted); font-weight: 500; }
+.pk-val-row { display: flex; align-items: center; gap: 7px; }
+.pk-val { font-size: 1.24rem; font-weight: 800; letter-spacing: -0.025em; color: var(--text-main); line-height: 1.2; }
+.pk-pill {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--status-ok) 15%, transparent);
+  color: var(--status-ok);
+  font-size: 0.68rem;
+  font-weight: 700;
+}
+.pk-sub { font-size: 0.73rem; color: var(--text-muted); }
+.pk-spark { width: 78px; height: 34px; flex-shrink: 0; }
+.pk-bars { height: 32px; display: flex; align-items: flex-end; gap: 3px; flex-shrink: 0; }
+.pk-bar { width: 5px; border-radius: 2.5px; }
+.bars-mint .pk-bar { background: linear-gradient(180deg, var(--status-ok), color-mix(in srgb, var(--status-ok) 35%, transparent)); }
+.bars-violet .pk-bar { background: linear-gradient(180deg, var(--status-mesh), color-mix(in srgb, var(--status-mesh) 32%, transparent)); }
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px 14px;
+}
+.title-lockup { display: flex; align-items: center; gap: 8px; }
+.toolbar-right { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.search-wrap { position: relative; display: flex; align-items: center; }
+.search-ico { position: absolute; left: 10px; color: var(--text-dim); pointer-events: none; }
+.search-box { width: 210px; padding-left: 30px; }
+
+.is-exit-row th, .is-exit-row td { background: color-mix(in srgb, var(--status-ok) 7%, var(--bg-surface)); }
+.is-offline-row { opacity: 0.58; }
+.node-cell { display: inline-flex; align-items: center; gap: 7px; }
+.dev-ico {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+.dev-ico.active { background: color-mix(in srgb, var(--status-ok) 14%, transparent); color: var(--status-ok); }
+.node-name { font-weight: 700; color: var(--text-main); }
+.inline-tag { font-size: 0.72rem; color: var(--status-ok); font-weight: 600; }
+.exit-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--status-ok);
+  color: #ffffff;
+  font-size: 0.66rem;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+}
+.path-cell { display: inline-flex; align-items: center; gap: 6px; }
+.path-pill {
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+.path-pill.tone-ok { background: color-mix(in srgb, var(--status-ok) 12%, transparent); color: var(--status-ok); }
+.path-pill.tone-mesh { background: color-mix(in srgb, var(--status-mesh) 13%, transparent); color: var(--status-mesh); }
+.path-pill.tone-warn { background: color-mix(in srgb, var(--status-warn) 14%, transparent); color: var(--status-warn); }
+.path-pill.tone-off { background: var(--bg-subtle); color: var(--text-muted); }
+.sub-line { font-size: 0.72rem; color: var(--text-muted); margin-top: 2px; }
+.ping-ok { font-size: 0.72rem; color: var(--status-ok); margin-top: 2px; font-weight: 600; }
+.row-actions { display: inline-flex; align-items: center; gap: 7px; }
+.act-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--text-main);
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.act-pill:hover:not(:disabled) { border-color: var(--border-strong); background: var(--bg-subtle); }
+.act-pill:disabled { opacity: 0.42; cursor: not-allowed; }
+.act-pill.act-ping {
+  border-color: color-mix(in srgb, var(--status-ok) 32%, transparent);
+  background: color-mix(in srgb, var(--status-ok) 10%, transparent);
+  color: var(--status-ok);
+}
+.act-pill.act-ping:hover:not(:disabled) { background: color-mix(in srgb, var(--status-ok) 18%, transparent); }
+.act-pill.act-danger {
+  border-color: color-mix(in srgb, var(--status-err) 35%, transparent);
+  background: color-mix(in srgb, var(--status-err) 10%, transparent);
+  color: var(--status-err);
+}
+.load-more-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+
+.mesh-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.mesh-meta { display: flex; flex-wrap: wrap; gap: 16px; font-size: 0.78rem; color: var(--text-muted); }
+.mesh-stat { display: inline-flex; align-items: center; gap: 6px; }
+.mesh-stat strong { color: var(--text-main); }
+.route-rows { display: flex; flex-direction: column; gap: 8px; }
+.route-row {
+  display: grid;
+  grid-template-columns: minmax(190px, 1fr) 2.2fr auto;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-panel-alt);
+}
+.route-target { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.route-target-txt { display: flex; flex-direction: column; min-width: 0; }
+.route-target-txt strong { font-size: 0.84rem; color: var(--text-main); }
+.route-chain { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.hop-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  border: 1px solid transparent;
+}
+.hop-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.hop-origin {
+  background: color-mix(in srgb, var(--status-ok) 12%, var(--bg-surface));
+  border-color: color-mix(in srgb, var(--status-ok) 25%, transparent);
+  color: var(--status-ok);
+}
+.hop-mid {
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-surface));
+  border-color: color-mix(in srgb, var(--accent) 26%, transparent);
+  color: var(--accent);
+}
+.hop-dest {
+  background: color-mix(in srgb, var(--status-mesh) 12%, var(--bg-surface));
+  border-color: color-mix(in srgb, var(--status-mesh) 26%, transparent);
+  color: var(--status-mesh);
+}
+.hop-arrow { color: var(--text-dim); font-weight: 700; }
+.route-rtt { font-size: 0.88rem; font-weight: 800; white-space: nowrap; }
+.route-rtt.rtt-ok { color: var(--status-ok); }
+.route-rtt.rtt-warn { color: var(--status-warn); }
+.route-rtt.rtt-err { color: var(--status-err); }
+
+@container (width < 720px) {
+  .pk-spark, .pk-bars { display: none; }
+  .search-box { width: 100%; }
+  .route-row { grid-template-columns: 1fr; gap: 8px; }
+}
+</style>
