@@ -55,7 +55,7 @@ acktier owner node-key --state ./data/nas.json
 Start the daemon with that same state file and submit a request.
 
 ```bash
-acktierd -state ./data/nas.json -owner-trust ./trust.json -tun memory -upnp=false -lan-discovery=false
+acktier-node -state ./data/nas.json -owner-trust ./trust.json -tun memory -upnp=false -lan-discovery=false
 acktier up --server http://127.0.0.1:8080 --auth-key "<PRE_AUTH_KEY>" --hostname nas
 ```
 

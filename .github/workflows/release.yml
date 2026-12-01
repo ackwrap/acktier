@@ -10,6 +10,8 @@ on:
       - '.github/release-notes/**'
       - 'scripts/package_release.py'
       - 'docs/INSTALL.md'
+      - 'internal/server/control/web/**'
+      - 'web/admin/**'
       - 'go.mod'
       - 'go.sum'
 
@@ -59,6 +61,24 @@ jobs:
           fi
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
 
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/admin/package-lock.json
+
+      - name: Verify embedded console assets
+        run: |
+          npm ci --prefix web/admin --no-audit --no-fund
+          npm run build --prefix web/admin
+          assets=internal/server/control/web/assets/vue
+          changes="$(git status --porcelain --untracked-files=all -- "$assets")"
+          if [[ -n "$changes" ]]; then
+            printf '%s\n' "$changes"
+            echo '::error::Rebuild and commit the admin console assets.'
+            exit 1
+          fi
+
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
@@ -107,7 +127,7 @@ jobs:
             tar -xzf "dist/$name.tar.gz" -C "$RUNNER_TEMP"
           done
           "$RUNNER_TEMP/acktier-center-$VERSION-linux-amd64/acktier-server" -h
-          "$RUNNER_TEMP/acktier-client-$VERSION-linux-amd64/acktierd" -h
+          "$RUNNER_TEMP/acktier-client-$VERSION-linux-amd64/acktier-node" -h
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

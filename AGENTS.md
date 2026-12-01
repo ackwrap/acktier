@@ -15,7 +15,7 @@
 ## Where to make changes
 
 - `cmd/acktier` uses `pkg/client.DaemonClient` against `internal/daemon/localapi` (`/local/v1` over loopback HTTP with a bearer token, not pipes or Unix sockets). The `key`, `route`, and `acl` commands instead use `pkg/client.AdminClient` against `internal/server/control`.
-- `cmd/acktierd` and `pkg/acknet` share `client.Node` and `internal/daemon/engine`. `acknet.Server` plugs in its userspace stack as a `TUNCustom` device for application sockets; `internal/daemon/netstack` is the separate subnet/exit-node gateway.
+- `cmd/acktier-node` and `pkg/acknet` share `client.Node` and `internal/daemon/engine`. `acknet.Server` plugs in its userspace stack as a `TUNCustom` device for application sockets; `internal/daemon/netstack` is the separate subnet/exit-node gateway.
 - `pkg/types` defines the shared control messages; `pkg/protocol/wire.go` defines the binary data-plane framing. NDJSON NetMaps are full snapshots; matching keepalives renew the data-plane lease (4h by default). A silent stream reconnects after 1m without clearing data-plane state. Peer-hop framing is authenticated and distinct from center-relay framing; deploy matching node versions.
 - `internal/owner` verifies owner-signed identities and policy independently of the coordinator. Registration and streamed maps must both use the pinned owner key and persisted version; unsigned map fields are connection hints only.
 - The center uses SQLite at `./data/center/server.sqlite` by default. `-data=` is for ephemeral tests. `reset-password` needs the center stopped and the same `-data` path; the running process holds an exclusive database lock.
@@ -23,7 +23,7 @@
 
 ## Local smoke checks
 
-- Use `acktierd -tun memory -upnp=false -lan-discovery=false` for unprivileged checks; the default `-tun auto` attempts a real device first. Use `acktier ping`, not host `ping`, with memory TUN.
+- Use `acktier-node -tun memory -upnp=false -lan-discovery=false` for unprivileged checks; the default `-tun auto` attempts a real device first. Use `acktier ping`, not host `ping`, with memory TUN.
 - To test same-host direct UDP using loopback candidates, use a loopback control URL and add `-udp 127.0.0.1:0 -tcp= -hy2= -anytls=` to both daemons. Wildcard transport binds do not opt into loopback candidates.
 - A fresh center starts in setup mode. Run `acktier owner init` on the selected owner, sign in at `/admin/`, and upload only `trust.json`; `-owner-trust` also works for noninteractive installs. Nodes need the same trust file from a trusted channel; see `docs/OWNER_CONTROL.md`.
 - Give each daemon its own persistent `-state` file and loopback `-api` address. Set the CLI's `ACKTIER_API` to the matching HTTP URL (default `http://127.0.0.1:41920`).

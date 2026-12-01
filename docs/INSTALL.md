@@ -7,7 +7,7 @@ Download the bundle that matches your platform and role from [AckTier Releases](
 | Role | Filename prefix | Contents |
 | --- | --- | --- |
 | Run a center and its admin console | `acktier-center-` | `acktier-server` and `acktier` |
-| Join a Windows or Linux device to the network | `acktier-client-` | `acktierd` and `acktier`. Windows bundles also include the matching `wintun.dll` and its license. |
+| Join a Windows or Linux device to the network | `acktier-client-` | `acktier-node` and `acktier`. Windows bundles also include the matching `wintun.dll` and its license. |
 
 | Filename suffixes | Operating systems | Architecture |
 | --- | --- | --- |
@@ -112,7 +112,9 @@ Set up DNS for a name the nodes can reach and obtain a server certificate for th
 | `3478/UDP` and `3479/UDP` | Default STUN ports. Keep both listeners and allow access from nodes when using the center's STUN service. |
 | `8081/TCP` | Admin console and API. Keep this loopback listener local or place the management endpoint on a restricted network. |
 
-After enabling TLS, the admin console also uses HTTPS. Access it using the certificate hostname. For a loopback-only management listener, connect through an authorized tunnel and resolve the certificate name to the tunnel's local endpoint. For a private CA, pass `-tls-ca` and the trusted CA PEM path to `acktierd`.
+After enabling TLS, the admin console also uses HTTPS. Access it using the certificate hostname. For a loopback-only management listener, connect through an authorized tunnel and resolve the certificate name to the tunnel's local endpoint. For a private CA, pass `-tls-ca` and the trusted CA PEM path to `acktier-node`.
+
+For a bandwidth-limited center, add `-disable-relay-data` to the `acktier-server` start command. The center continues to distribute policy, serve STUN, and forward peer handshake and hole-punch signaling. It does not forward tunnel data. Updated nodes use direct or Peer Mesh routes for data and show `Center relay: signaling only` in `acktier status`. If neither route is usable, application traffic cannot reach the peer through this center. Older nodes may still send data to the center, which drops it instead of forwarding it.
 
 ## Install a client
 
@@ -120,13 +122,13 @@ Obtain the owner's authentic `trust.json`. System TUN mode creates a virtual int
 
 ### Windows
 
-Open an elevated PowerShell. Check that `acktierd.exe` and the matching architecture's `wintun.dll` are in the same directory. Copy the trust file to the protected installation tree. The daemon creates its private state directory when it starts.
+Open an elevated PowerShell. Check that `acktier-node.exe` and the matching architecture's `wintun.dll` are in the same directory. Copy the trust file to the protected installation tree. The daemon creates its private state directory when it starts.
 
 ```powershell
 $NodeData = Join-Path $env:ProgramData 'AckTier\client\private'
 $Trust = Join-Path (Split-Path -Parent $Bin) 'client-owner-trust.json'
 Copy-Item -LiteralPath .\trust.json -Destination $Trust
-& (Join-Path $Bin 'acktierd.exe') -tun os -state (Join-Path $NodeData 'state.json') -owner-trust $Trust
+& (Join-Path $Bin 'acktier-node.exe') -tun os -state (Join-Path $NodeData 'state.json') -owner-trust $Trust
 ```
 
 Leave the daemon running and use a second elevated PowerShell under the same account to join. Substitute the actual enrollment key. Keep it out of shared terminals, screen recordings, and persistent shell history.
@@ -142,7 +144,7 @@ Verify that `test -c /dev/net/tun` succeeds and that `ip` is available. System T
 ```sh
 sudo install -d -m 0700 /var/lib/acktier/node-private
 sudo install -m 0600 ./trust.json /var/lib/acktier/node-private/owner-trust.json
-sudo "$bin/acktierd" -tun os -state /var/lib/acktier/node-private/state.json \
+sudo "$bin/acktier-node" -tun os -state /var/lib/acktier/node-private/state.json \
   -owner-trust /var/lib/acktier/node-private/owner-trust.json
 ```
 
@@ -160,7 +162,7 @@ sudo "$bin/acktier" up --server https://mesh.example.com:8443 --auth-key '<ENROL
 
 ## Configure direct peer transports
 
-`acktierd` listens for `udp`, `tcp`, `hy2` (Hysteria 2 over UDP), and `anytls` (AnyTLS over TCP). All four carry AckTier frames. HY2 and AnyTLS run in the node daemon and accept only the AckTier peer service. To disable a listener, pass an empty address, for example `-udp= -hy2=` on both nodes to use only TCP-based direct paths. Use `acktier status` or `acktier ping` to see which path is active.
+`acktier-node` listens for `udp`, `tcp`, `hy2` (Hysteria 2 over UDP), and `anytls` (AnyTLS over TCP). All four carry AckTier frames. HY2 and AnyTLS run in the node daemon and accept only the AckTier peer service. To disable a listener, pass an empty address, for example `-udp= -hy2=` on both nodes to use only TCP-based direct paths. Use `acktier status` or `acktier ping` to see which path is active.
 
 HY2 needs a reachable UDP listener and AnyTLS needs a reachable TCP listener. With `-upnp` enabled, AckTier requests port mappings for its listeners when the router supports it. On a node with a public IP, set a fixed port using `-hy2 0.0.0.0:443` or `-anytls 0.0.0.0:443` if the firewall requires a specific UDP or TCP port. Bare UDP performs AckTier's STUN and coordinated hole punching. Nodes can use the center relay when no usable direct path is available.
 
@@ -169,7 +171,7 @@ The new transports use ephemeral TLS certificates. Node identity and access are 
 ## Use an exit node
 
 1. On the gateway, run `acktier up --advertise-exit-node`. Approve `0.0.0.0/0` and `::/0` in the owner's signed policy. Grant the intended clients access to the required Internet destinations and to UDP port 53 on the gateway's overlay identity for exit DNS. For example, an ACL destination of `tag:exit:53` permits clients to use DNS on a gateway with `tag:exit`.
-2. On the client, run `acktierd -tun os` with your existing state and trust settings. System routing requires administrator privileges on Windows and root on macOS. On Linux, install `ip` (iproute2) and `nft` (nftables), and run with access to `/dev/net/tun`, `CAP_NET_ADMIN`, and permission to configure system DNS (usually as root). On macOS, build the native binaries from source. Use matching AckTier versions on the client and gateway for encrypted exit DNS.
+2. On the client, run `acktier-node -tun os` with your existing state and trust settings. System routing requires administrator privileges on Windows and root on macOS. On Linux, install `ip` (iproute2) and `nft` (nftables), and run with access to `/dev/net/tun`, `CAP_NET_ADMIN`, and permission to configure system DNS (usually as root). On macOS, build the native binaries from source. Use matching AckTier versions on the client and gateway for encrypted exit DNS.
 3. Run `acktier exit-node <gateway-name>`, then `acktier status`. To keep locally connected LANs accessible, add `--allow-lan-access`. To turn LAN access back off while keeping the exit, pass `--allow-lan-access=false`.
 
 The system client captures both IP families. A family without an approved exit route stays blocked. MagicDNS answers overlay names locally and sends other queries to the selected exit. If the exit becomes unreachable, AckTier keeps the routes and DNS in place and reports the problem in `status`. Switch to another approved gateway, or run `acktier exit-node none` to restore normal Internet and DNS access. `acktier down` and normal daemon shutdown also remove the installed routes and DNS settings.
@@ -188,9 +190,9 @@ By default (`-exit-forwarding=auto`), a Linux system-TUN gateway automatically e
 
 Verify that the node starts and can join in the foreground before configuring a service. Once enrolled, start with the same `-state` and add `-server https://mesh.example.com:8443` to connect automatically. Keep the trust and TLS settings and omit the enrollment key from service configuration.
 
-**Windows.** In Task Scheduler, create an **At startup** task. Use the absolute path to `acktierd.exe` or `acktier-server.exe`. Supply the verified arguments and absolute paths to state, trust, and certificate files. Run the task as the original account even when it is logged out. Select **Run with highest privileges** for a node and use the regular deployment account for a center. Check **Last Run Result**, then verify the console or run `acktier status`.
+**Windows.** In Task Scheduler, create an **At startup** task. Use the absolute path to `acktier-node.exe` or `acktier-server.exe`. Supply the verified arguments and absolute paths to state, trust, and certificate files. Run the task as the original account even when it is logged out. Select **Run with highest privileges** for a node and use the regular deployment account for a center. Check **Last Run Result**, then verify the console or run `acktier status`.
 
-**Linux.** Write the following example to `/etc/systemd/system/acktierd.service`. Replace the executable path and center URL. Use the state and trust files created above.
+**Linux.** Write the following example to `/etc/systemd/system/acktier-node.service`. Replace the executable path and center URL. Use the state and trust files created above.
 
 ```ini
 [Unit]
@@ -199,7 +201,7 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
-ExecStart=/opt/acktier/acktier-client-v1.2.3-linux-amd64/acktierd -tun=os -state=/var/lib/acktier/node-private/state.json -owner-trust=/var/lib/acktier/node-private/owner-trust.json -server=https://mesh.example.com:8443
+ExecStart=/opt/acktier/acktier-client-v1.2.3-linux-amd64/acktier-node -tun=os -state=/var/lib/acktier/node-private/state.json -owner-trust=/var/lib/acktier/node-private/owner-trust.json -server=https://mesh.example.com:8443
 Restart=on-failure
 RestartSec=5s
 
@@ -211,16 +213,16 @@ Stop the foreground daemon, enable the service, and check its status and logs.
 
 ```sh
 sudo systemctl daemon-reload
-sudo systemctl enable --now acktierd
-sudo systemctl status acktierd
-sudo journalctl -u acktierd -n 50
+sudo systemctl enable --now acktier-node
+sudo systemctl status acktier-node
+sudo journalctl -u acktier-node -n 50
 ```
 
 For the center, use the same structure in `acktier-server.service`. Set `ExecStart` to the verified start command with absolute paths and add `User=` under `[Service]` for the existing deployment account. The account needs write access to the database directory and read access to the TLS private key. Run `systemctl enable --now acktier-server` to start it.
 
 ## Upgrade, remove, and troubleshoot
 
-- **Upgrade.** Stop the service you intend to upgrade. Back up the center SQLite database with any companion journal files, the node state, and the owner signing directory. Verify and extract the new package, then update the service executable path. Reuse the original state and options. After restarting, check the console, node status, and service traffic. Follow the release notes for coordinated center and node upgrades when protocols change.
+- **Upgrade.** Stop the service you intend to upgrade. Back up the center SQLite database with any companion journal files, the node state, and the owner signing directory. Verify and extract the new package, then update the executable path in the existing service or scheduled task. The node executable is `acktier-node` (`acktier-node.exe` on Windows). Reuse the original working directory, state file, and options to retain the node identity. After restarting, check the console, node status, and service traffic. Follow the release notes for coordinated center and node upgrades when protocols change.
 - **Remove.** Run `acktier down` to disconnect a node. Stop the process, disable automatic startup, and remove the corresponding version's program directory. For a decommissioned device, publish a signed policy revoking its membership. Back up or migrate any retained data before removing the state directory.
 - **Center unreachable.** Confirm that the node uses the coordination port, which is `8443` in the example. Check DNS, the TLS certificate name, the system clock, and firewalls. For a private CA, confirm the node's `-tls-ca` path.
 - **Waiting for approval.** Verify that the active signed authorization contains the device's public key. Reuse the state file from the initial request and run `acktier up` again.

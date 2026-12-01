@@ -37,7 +37,7 @@ flowchart TB
         CLI["acktier CLI"]
         LocalAPI["Authenticated loopback LocalAPI"]
 
-        subgraph Daemon["acktierd"]
+        subgraph Daemon["acktier-node"]
             TUN["System TUN (Wintun / Linux TUN / macOS utun)"]
             Netstack["gVisor userspace stack for subnets and exit nodes"]
             MagicDNS["MagicDNS (.53 / ::53)"]
@@ -61,7 +61,7 @@ flowchart TB
     Signer -->|"Upload signed authorization"| MapService
     Signer -->|"Provision public key over a trusted channel"| Daemon
     Daemon <==>|"TLS coordination and NetMap updates"| MapService
-    MultiTrans <==>|"Direct, peer relay, or center relay"| PeerNode["Peer node (acktierd) or relay"]
+    MultiTrans <==>|"Direct, peer relay, or center relay"| PeerNode["Peer node (acktier-node) or relay"]
 ```
 
 ## 3. Core modules
@@ -87,7 +87,7 @@ A shared frame transport interface serves networks where UDP is throttled or blo
 
 - **UDP.** Direct low-overhead datagrams for LAN and typical broadband paths.
 - **HY2.** The upstream Hysteria 2 implementation provides a QUIC/UDP path for AckTier streams.
-- **TCP and AnyTLS.** Direct TCP framing or a TLS/TCP path using the upstream AnyTLS implementation.
+- **TCP and AnyTLS.** Direct TCP framing or a TLS/TCP path using AckTier's implementation of the [AnyTLS wire protocol](https://github.com/anytls/anytls-go/blob/main/docs/protocol.md), restricted to the built-in peer stream.
 - **Probes and switching.** Authenticated probes score RTT, jitter, and loss. An established overlay session can move from a relay to a live direct transport.
 
 ### 3.3 NAT traversal and mesh routing
@@ -137,7 +137,7 @@ sequenceDiagram
 
 ## 4. Desktop and cross-platform experience
 
-The desktop plan pairs a privileged `acktierd` service with an unprivileged GUI. The daemon holds TUN and routing permissions. The GUI talks to authenticated LocalAPI without elevating on each launch.
+The desktop plan pairs a privileged `acktier-node` service with an unprivileged GUI. The daemon holds TUN and routing permissions. The GUI talks to authenticated LocalAPI without elevating on each launch.
 
 1. **Platform service.** Proposed integration targets are Windows Service, Linux `systemd`, and macOS `LaunchDaemon`. The current CLI uses authenticated loopback HTTP. Named pipes and domain sockets were considered for platform IPC.
 2. **Desktop shell.** Wails v2 and Tauri v2 are candidates for a TypeScript front end and tray. Wails uses the Go toolchain and the platform's WebView2 or WebKit. A compact 5–8 MB shell is a design estimate. The GUI can share the console's design components while using the daemon for engine operations.
@@ -150,7 +150,7 @@ The planned monorepo separates public types and protocols from coordination, dae
 acktier/
 ├── cmd/
 │   ├── acktier-server/      # Center, console, and relay entry point
-│   ├── acktierd/            # Cross-platform daemon
+│   ├── acktier-node/        # Cross-platform daemon
 │   └── acktier/             # CLI
 ├── internal/
 │   ├── server/              # Center internals
@@ -191,7 +191,7 @@ acktier/
 | System adapter | `golang.zx2c4.com/wireguard/tun` and Wintun | Cross-platform system TUN support |
 | Userspace stack | `gvisor.dev/gvisor/pkg/tcpip` | TCP/IP stack for subnet routes and internet exits |
 | Cryptography | Go crypto libraries and `golang.org/x/crypto` | Standard algorithms and hardware AES support |
-| Transport | `net`, Hysteria 2 core, and `sing-anytls` | UDP, TCP, and embedded HY2 and AnyTLS peer sessions |
+| Transport | `net`, Hysteria 2 core, and in-tree AnyTLS framing | UDP, TCP, and embedded HY2 and AnyTLS peer sessions |
 | Storage | `modernc.org/sqlite` | Single-file center state and CGO-free cross-compilation. PostgreSQL was considered. |
 | Service integration | `kardianos/service` is a design option | Windows Service, systemd, and launchd |
 | Desktop GUI | Wails v2 or Tauri v2 with a Web front end | Native WebView and tray integration |

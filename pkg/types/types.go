@@ -264,7 +264,7 @@ type PreAuthKey struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 
-// RegisterRequest is sent by acktierd to register or authenticate a node.
+// RegisterRequest is sent by acktier-node to register or authenticate a node.
 type RegisterRequest struct {
 	MachineKey       PublicKey      `json:"machineKey"`
 	NodeKey          PublicKey      `json:"nodeKey"`
@@ -297,7 +297,7 @@ type HeartbeatRequest struct {
 	OwnerNetworkID   string         `json:"ownerNetworkId,omitempty"`
 }
 
-// MapStreamEvent is streamed over NDJSON from acktier-server to acktierd.
+// MapStreamEvent is streamed over NDJSON from acktier-server to acktier-node.
 type MapStreamEvent struct {
 	Type     string  `json:"type"` // "netmap" | "keepalive"
 	NetMap   *NetMap `json:"netMap,omitempty"`

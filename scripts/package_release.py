@@ -18,7 +18,7 @@ WINTUN_SHA256 = "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef5
 WINTUN_ARCHES = {"amd64": "amd64", "arm64": "arm64", "386": "x86"}
 PROGRAMS = {
     "center": ("acktier-server", "acktier"),
-    "client": ("acktierd", "acktier"),
+    "client": ("acktier-node", "acktier"),
 }
 
 
@@ -85,7 +85,7 @@ def main():
         subprocess.run(
             [
                 "go", "build", "-trimpath", "-buildvcs=false", "-o", str(binaries),
-                "./cmd/acktier-server", "./cmd/acktierd", "./cmd/acktier",
+                "./cmd/acktier-server", "./cmd/acktier-node", "./cmd/acktier",
             ],
             cwd=ROOT,
             env=env,

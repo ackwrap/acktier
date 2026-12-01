@@ -19,7 +19,7 @@ This guide describes the implemented capability matrix, the inner and outer prot
 | **Transports** | Native `UDP` | Available | Low-overhead direct datagrams for broadband and LANs. |
 | | `HY2` over QUIC/UDP | Available | The upstream Hysteria 2 client and server carry AckTier frames in a reusable bidirectional stream. |
 | | Multiplexed `TCP` | Available | A full-duplex connection pool multiplexes frames. An inbound connection can carry responses in the reverse direction when NAT limits incoming connections. |
-| | `AnyTLS` over TLS/TCP | Available | The upstream AnyTLS implementation handles the TLS session's streams and padding. AckTier reuses a stream for frames in both directions. |
+| | `AnyTLS` over TLS/TCP | Available | AckTier implements AnyTLS v2 framing and padding in-tree and reuses one stream per TLS session for peer frames in both directions. |
 | **NAT traversal and discovery** | Dual-port STUN classification | Available | Detects `open-public`, `cone`, `symmetric` with `PortStep`, and `udp-blocked`. |
 | | Layer 2 LAN discovery | Available | UDP beacons on `41921` find peers on the same LAN and allow direct paths. |
 | | Router port mapping | Available | UPnP IGDv1/v2 and NAT-PMP automatically request and renew public UDP and TCP mappings. |
@@ -34,11 +34,12 @@ This guide describes the implemented capability matrix, the inner and outer prot
 | | Relay detour for a degraded direct path | Available | Use a better relay when the direct path is more than 10 ms slower. |
 | | Active roaming on adapter change | Available | `NetMonitor` polls every 1.5 seconds. SDK callers can invoke `NotifyNetworkChange` as soon as the OS reports a change. The engine resets STUN and probes peers. |
 | | Single-port center relay | Available | Shares the control HTTP/TLS port through `Upgrade: acktier-relay` to cover paths such as strict symmetric NAT. |
+| | Signaling-only center | Available | `acktier-server -disable-relay-data` keeps connection setup and hole punching available while denying tunnel data on the center relay. |
 | **Routing and access control** | Userspace subnet router | Available | The layer 3 to layer 4 NAT gateway supports TCP, UDP, and ICMP. Host loopback, IMDS, and local management addresses are blocked. |
 | | Exit nodes | Available | Signed routes may include `0.0.0.0/0` or `::/0`. Clients can select, change, or disable their exit. Outbound flow tracking validates replies. |
 | | MagicDNS | Available | `.53` and `::53` are reserved in the signed pools. The adapter handles `A`, `AAAA`, `PTR`, and `ICMP` locally. |
 | | Stateful ACL | Available | Trusts `tag:`, `node:<id>`, `nodekey:`, `group:`, `hosts`, and IP/CIDR selectors. Validates IPv6 extension headers and drops fragments and unknown headers by default. Policy changes and `down` clear sessions and connection tracking. |
-| **Clients and SDKs** | Daemon and CLI (`acktierd` and `acktier`) | Available | Builds on Windows with Wintun, Linux with `/dev/net/tun`, and macOS with `utun`. LocalAPI requires a bearer token stored with Unix `0600` or a protected Windows DACL. |
+| **Clients and SDKs** | Daemon and CLI (`acktier-node` and `acktier`) | Available | Builds on Windows with Wintun, Linux with `/dev/net/tun`, and macOS with `utun`. LocalAPI requires a bearer token stored with Unix `0600` or a protected Windows DACL. |
 | | Unprivileged embedded SDK (`pkg/acknet`) | Available | Provides `Listen`, `Dial`, `ListenPacket`, `HTTPClient`, and `ListenSOCKS5` without system interface privileges. |
 | | Embedded node and API SDK (`pkg/client`) | Available | Provides `client.Node` with status subscriptions and custom TUN, `DaemonClient`, and `AdminClient`. |
 

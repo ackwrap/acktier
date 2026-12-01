@@ -1,5 +1,5 @@
 // Package client provides the public Go SDK for embedding an AckTier overlay node,
-// controlling a local acktierd daemon over LocalAPI, or managing an acktier-server control plane.
+// controlling a local acktier-node daemon over LocalAPI, or managing an acktier-server control plane.
 package client
 
 import (

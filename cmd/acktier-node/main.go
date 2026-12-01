@@ -34,6 +34,7 @@ func isLoopbackAddr(addr string) bool {
 
 func main() {
 	var (
+		// Keep the existing default path so upgrades reuse the node identity.
 		statePath         = flag.String("state", "./data/acktierd-state.json", "Path to node persistent state")
 		apiAddr           = flag.String("api", localapi.DefaultAddr, "Loopback LocalAPI listen address for CLI & Desktop GUI")
 		allowRemoteAPI    = flag.Bool("insecure-remote-api", false, "Allow binding LocalAPI on non-loopback address (UNSAFE)")
@@ -94,25 +95,25 @@ func main() {
 	}
 	defer func() {
 		if err := node.Close(); err != nil {
-			log.Printf("[acktierd] cleanup: %v", err)
+			log.Printf("[acktier-node] cleanup: %v", err)
 		}
 	}()
 
 	apiListener, err := net.Listen("tcp", *apiAddr)
 	if err != nil {
-		log.Printf("[acktierd] LocalAPI listen error: %v", err)
+		log.Printf("[acktier-node] LocalAPI listen error: %v", err)
 		return
 	}
 	defer apiListener.Close()
 
 	tokFile, tokErr := localapi.WriteTokenFile(*apiAddr, node.LocalAPIToken())
 	if tokErr != nil {
-		log.Printf("[acktierd] warning: failed to write LocalAPI token file: %v", tokErr)
+		log.Printf("[acktier-node] warning: failed to write LocalAPI token file: %v", tokErr)
 	}
 
 	st := node.Status()
 	fmt.Println("============================================================")
-	fmt.Printf(" AckTier Daemon (acktierd)\n")
+	fmt.Println(" AckTier Node (acktier-node)")
 	fmt.Printf(" NodeKey     : %s\n", st.SelfNodeKey)
 	fmt.Printf(" TUN Device  : %s\n", st.TUNName)
 	fmt.Printf(" Transports  : %v\n", st.ActiveProtocols)
@@ -135,10 +136,10 @@ func main() {
 				AllowInsecureHTTP: *allowInsecureHTTP,
 			})
 			if err != nil {
-				log.Printf("[acktierd] auto-up failed: %v", err)
+				log.Printf("[acktier-node] auto-up failed: %v", err)
 				return
 			}
-			log.Printf("[acktierd] connected! Virtual IPv4: %s", nm.Self.IPv4)
+			log.Printf("[acktier-node] connected! Virtual IPv4: %s", nm.Self.IPv4)
 		}()
 	}
 
@@ -158,9 +159,9 @@ func main() {
 	case <-sigCtx.Done():
 	case err := <-apiDone:
 		if err != http.ErrServerClosed {
-			log.Printf("[acktierd] LocalAPI server: %v", err)
+			log.Printf("[acktier-node] LocalAPI server: %v", err)
 		}
 	}
-	log.Println("shutting down acktierd...")
+	log.Println("shutting down acktier-node...")
 	_ = apiSrv.Close()
 }

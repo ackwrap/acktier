@@ -16,10 +16,10 @@ import (
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
-// DefaultLocalAPIURL is the default loopback IPC endpoint of a running acktierd service.
+// DefaultLocalAPIURL is the default loopback IPC endpoint of a running acktier-node service.
 const DefaultLocalAPIURL = "http://" + localapi.DefaultAddr
 
-// DaemonClient is a typed Go SDK client for controlling an out-of-process `acktierd` daemon
+// DaemonClient is a typed Go SDK client for controlling an out-of-process `acktier-node` daemon
 // authenticated via an OS-permission-protected LocalAPI token.
 type DaemonClient struct {
 	baseURL    string
@@ -27,7 +27,7 @@ type DaemonClient struct {
 	httpClient *http.Client
 }
 
-// NewDaemonClient creates a client targeting an acktierd LocalAPI endpoint (defaults to http://127.0.0.1:41920),
+// NewDaemonClient creates a client targeting an acktier-node LocalAPI endpoint (defaults to http://127.0.0.1:41920),
 // automatically loading the owner-only LocalAPI token from ACKTIER_LOCAL_TOKEN or the OS-protected token file.
 func NewDaemonClient(apiURL string, httpCli *http.Client) *DaemonClient {
 	if strings.TrimSpace(apiURL) == "" {

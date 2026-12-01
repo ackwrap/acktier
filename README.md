@@ -11,12 +11,12 @@ See the [architecture and roadmap](docs/PROJECT_PLAN.md), [capability matrix and
 - `pkg/acknet` embeds an unprivileged, userspace virtual network in an application. It provides `Listen`, `Dial`, `ListenPacket`, `HTTPClient`, and `ListenSOCKS5`.
 - `pkg/client` embeds full nodes and provides SDKs for the local daemon (`DaemonClient`) and center administration (`AdminClient`). See the [Go SDK guide](docs/SDK_GUIDE.md).
 - `cmd/acktier-server` provides the center, including Web setup and administration, join requests, distribution of signed authorizations and connection hints, STUN, and relaying.
-- `cmd/acktierd` runs the node daemon. It supports system TUN devices, X25519 and AES-256-GCM end-to-end encryption, UDP/TCP/HY2/AnyTLS, multi-hop peer relays, MagicDNS, subnet routing, and exit nodes.
+- `cmd/acktier-node` runs the node daemon. It supports system TUN devices, X25519 and AES-256-GCM end-to-end encryption, UDP/TCP/HY2/AnyTLS, multi-hop peer relays, MagicDNS, subnet routing, and exit nodes.
 - `cmd/acktier` provides node control and diagnostics as well as the `owner` commands for local signing and publication.
 
 ## Install prebuilt packages
 
-Center and client bundles are available for Windows and Linux on x86 (32-bit), x86-64, and ARM64. The center bundle includes `acktier-server` and the owner CLI. The client bundle includes `acktierd` and the node CLI. Windows client bundles also include the official Wintun DLL.
+Center and client bundles are available for Windows and Linux on x86 (32-bit), x86-64, and ARM64. The center bundle includes `acktier-server` and the owner CLI. The client bundle includes `acktier-node` and the node CLI. Windows client bundles also include the official Wintun DLL.
 
 Download the appropriate bundle from [GitHub Releases](https://github.com/ackwrap/acktier/releases). The [installation and operations guide](docs/INSTALL.md) covers verification, center setup, joining a network, services, upgrades, and removal.
 
@@ -42,7 +42,9 @@ Run the mock console from the repository root with Node.js 22 or later. It needs
 node scripts/center-mock.mjs
 ```
 
-Open [http://127.0.0.1:18081/admin/](http://127.0.0.1:18081/admin/). The default scenario shows example topology, join requests, node capabilities, ACL drafts, release history, and audit records. Refresh to see changes to [the Web UI](internal/server/control/web/). The [fixtures](scripts/center-mock/fixtures.mjs) define the example data.
+Open [http://127.0.0.1:18081/admin/](http://127.0.0.1:18081/admin/). The default scenario shows example topology, join requests, node capabilities, ACL drafts, release history, and audit records. The [fixtures](scripts/center-mock/fixtures.mjs) define the example data.
+
+The overview and node list are Vue views in [`web/admin/`](web/admin/); the console shell and remaining views are in [`internal/server/control/web/`](internal/server/control/web/). To edit the Vue views, run `npm ci --prefix web/admin` and `npm run watch --prefix web/admin` in a separate terminal, then refresh the mock. Before committing, run `npm run build --prefix web/admin` and include the generated `internal/server/control/web/assets/vue/` files. Go embeds those files, so a regular Go build and the running center do not need Node.js.
 
 The console defaults to English. Use the **Language** selector on the sign-in, setup, or management screen to switch between English and Simplified Chinese. The browser remembers your choice.
 
@@ -70,7 +72,7 @@ After binding the owner, create an enrollment key in the console. This example r
 
 ```bash
 # 4. Start a node in a separate terminal. Give each instance its own -state and -api.
-./bin/acktierd -owner-trust ./data/owner/trust.json -state ./data/node1.json -tun memory -upnp=false -lan-discovery=false \
+./bin/acktier-node -owner-trust ./data/owner/trust.json -state ./data/node1.json -tun memory -upnp=false -lan-discovery=false \
   -udp 127.0.0.1:0 -tcp= -hy2= -anytls=
 
 # 5. Submit a join request and wait for the owner to approve it.

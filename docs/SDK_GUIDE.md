@@ -5,7 +5,7 @@ AckTier provides two public Go packages for integrating encrypted overlay networ
 | Package | Interface | Privileges or driver | Use case |
 | :--- | :--- | :--- | :--- |
 | `github.com/ackwrap/acktier/pkg/acknet` | Similar to Tailscale `tsnet` | None. Runs in userspace. | Use `Listen`, `Dial`, `HTTPClient`, or `SOCKS5` from an application. |
-| `github.com/ackwrap/acktier/pkg/client` | Embedded node and control SDK | Depends on the system TUN, custom TUN, or memory mode | Embed a desktop or mobile node using a `PacketDevice`, control `acktierd`, or administer a center. |
+| `github.com/ackwrap/acktier/pkg/client` | Embedded node and control SDK | Depends on the system TUN, custom TUN, or memory mode | Embed a desktop or mobile node using a `PacketDevice`, control `acktier-node`, or administer a center. |
 
 ## 1. Embed userspace networking with `pkg/acknet`
 
@@ -107,7 +107,7 @@ nm, err := node.Up(ctx, client.UpOptions{
 
 After state pins the owner public key, `OwnerTrustFile` is optional and owner verification remains required. If coordination is temporarily unavailable, by default the node keeps its last verified authorization for at most four hours and only until its signed expiry. Set `ControlLeaseTTL` to tune the lease (`0` uses the default, and the minimum is `time.Minute`). Signed revocations take effect on receipt. Center `401` and `403` responses deny coordination.
 
-### 2.2 Control a local `acktierd` with `client.DaemonClient`
+### 2.2 Control a local `acktier-node` with `client.DaemonClient`
 
 ```go
 dc := client.NewDaemonClient(client.DefaultLocalAPIURL, nil)
