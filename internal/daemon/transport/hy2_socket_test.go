@@ -1,4 +1,4 @@
-//go:build linux || windows
+//go:build linux || windows || darwin
 
 package transport
 
@@ -27,10 +27,7 @@ func TestHY2ConnectedQUICSocket(t *testing.T) {
 			}
 			defer udp.Close()
 
-			packetConn, err := (connectedPacketConn{udp}).New(peer)
-			if err != nil {
-				t.Fatal(err)
-			}
+			packetConn := hy2PacketConn(udp)
 			if _, ok := packetConn.(connectedQUICSocket); !ok {
 				t.Fatalf("HY2 PacketConn is %T, want native connected socket", packetConn)
 			}

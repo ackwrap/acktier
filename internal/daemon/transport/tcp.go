@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
 	"io"
 	"net"
@@ -23,12 +22,7 @@ const (
 	tcpPreAuthBufferSize = 4 << 10
 	peerStreamBufferSize = 256 << 10
 	maxStreamRecvBatch   = 128
-	streamRecvSlabSize   = 256 << 10
 )
-
-var streamRecvSlabPool = sync.Pool{
-	New: func() any { return new([streamRecvSlabSize]byte) },
-}
 
 // StreamDialFunc dials a stream connection (TCP or in-memory test pipe).
 type StreamDialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -43,6 +37,7 @@ type tcpPeerConn struct {
 	ekm               [32]byte
 	hasEKM            bool
 	writeMu           sync.Mutex
+	hy2WriteGate      chan struct{}
 	writer            *bufio.Writer
 	nextWriteDeadline time.Time
 	sendBuffer        tcpWriteBuffer
@@ -63,12 +58,14 @@ func (d *TCPDriver) newPeerConn(addr string, conn net.Conn, inbound bool) *tcpPe
 	}
 	if d.proto == types.ProtoTCP || d.proto == types.ProtoAnyTLS {
 		tc.sendBuffer.init(conn, &d.writeBuffers)
+	} else if d.proto == types.ProtoHY2 {
+		tc.hy2WriteGate = make(chan struct{}, 1)
 	}
 	return tc
 }
 
 func (tc *tcpPeerConn) close() {
-	// Close the socket first to unblock a writer which holds writeMu.
+	// Close the socket first to unblock any active writer.
 	_ = tc.conn.Close()
 	tc.sendBuffer.release(&tc.writeMu)
 }
@@ -80,9 +77,30 @@ type peerStreamDial struct {
 	err    error
 }
 
+type inboundReservation struct {
+	token uint64
+	done  chan struct{}
+	err   error
+}
+
 func (tc *tcpPeerConn) sendBatch(ctx context.Context, pkts [][]byte) (int, error) {
-	tc.writeMu.Lock()
-	defer tc.writeMu.Unlock()
+	if tc.hy2WriteGate != nil {
+		// Most batches have a single writer. Consult Done only when waiting
+		// so an uncontended write doesn't allocate a context channel.
+		select {
+		case tc.hy2WriteGate <- struct{}{}:
+		default:
+			select {
+			case tc.hy2WriteGate <- struct{}{}:
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			}
+		}
+		defer func() { <-tc.hy2WriteGate }()
+	} else {
+		tc.writeMu.Lock()
+		defer tc.writeMu.Unlock()
+	}
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -98,8 +116,13 @@ func (tc *tcpPeerConn) sendBatch(ctx context.Context, pkts [][]byte) (int, error
 	if tc.writer == nil {
 		tc.writer = bufio.NewWriterSize(tc.conn, peerStreamBufferSize)
 	}
+	if binder, ok := tc.conn.(writeConfirmContextBinder); ok {
+		if unbind := binder.BindWriteContext(ctx); unbind != nil {
+			defer unbind()
+		}
+	}
 	n, err := protocol.WriteFrames(tc.writer, pkts)
-	if n > 0 {
+	if n > 0 && tc.hy2WriteGate == nil {
 		totalBytes := 0
 		for _, p := range pkts[:n] {
 			totalBytes += len(p) + 2
@@ -122,10 +145,16 @@ type TCPDriver struct {
 	writeBuffers tcpWriteBufferBudget
 
 	mu        sync.RWMutex
+	resetGen  uint64
 	conns     map[string]*tcpPeerConn
 	dials     map[string]*peerStreamDial
+	reserved  map[string]*inboundReservation
 	closeOnce sync.Once
 	closed    chan struct{}
+}
+
+type writeConfirmContextBinder interface {
+	BindWriteContext(ctx context.Context) func()
 }
 
 func (d *TCPDriver) SetBatchHandler(fn BatchPacketHandler) {
@@ -344,9 +373,10 @@ func newStreamDriver(proto types.TransportProto, ln net.Listener, dial StreamDia
 		ln:     ln,
 		dial:   streamDialer(dial),
 		onRecv: onRecv,
-		conns:  make(map[string]*tcpPeerConn),
-		dials:  make(map[string]*peerStreamDial),
-		closed: make(chan struct{}),
+		conns:    make(map[string]*tcpPeerConn),
+		dials:    make(map[string]*peerStreamDial),
+		reserved: make(map[string]*inboundReservation),
+		closed:   make(chan struct{}),
 	}
 	if ln != nil {
 		go td.acceptLoop()
@@ -405,34 +435,60 @@ func (d *TCPDriver) SendBatch(ctx context.Context, addr string, pkts [][]byte) (
 }
 
 func (d *TCPDriver) dialPeer(ctx context.Context, addr string) (*tcpPeerConn, error) {
-	d.mu.Lock()
-	select {
-	case <-d.closed:
-		d.mu.Unlock()
-		return nil, net.ErrClosed
-	default:
-	}
-	if tc := d.conns[addr]; tc != nil {
-		d.mu.Unlock()
-		return tc, nil
-	}
-	if dial := d.dials[addr]; dial != nil {
-		d.mu.Unlock()
+	var dial *peerStreamDial
+	var dialCtx context.Context
+	var cancel context.CancelFunc
+	var resetGen uint64
+	waited := false
+	for {
+		d.mu.Lock()
 		select {
-		case <-dial.done:
-			return dial.conn, dial.err
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		case <-d.closed:
+			d.mu.Unlock()
+			return nil, net.ErrClosed
+		default:
 		}
-	}
-	if len(d.conns)+len(d.dials) >= maxTCPPeerConns {
+		if waited && d.resetGen != resetGen {
+			d.mu.Unlock()
+			return nil, net.ErrClosed
+		}
+		resetGen = d.resetGen
+		if tc := d.conns[addr]; tc != nil {
+			d.mu.Unlock()
+			return tc, nil
+		}
+		if existing := d.dials[addr]; existing != nil {
+			d.mu.Unlock()
+			select {
+			case <-existing.done:
+				return existing.conn, existing.err
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		if res := d.reserved[addr]; res != nil {
+			waited = true
+			d.mu.Unlock()
+			select {
+			case <-res.done:
+				if res.err != nil {
+					return nil, res.err
+				}
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		if len(d.conns)+len(d.dials)+len(d.reserved) >= maxTCPPeerConns {
+			d.mu.Unlock()
+			return nil, errors.New("peer connection pool at capacity")
+		}
+		dialCtx, cancel = context.WithTimeout(ctx, 4*time.Second)
+		dial = &peerStreamDial{done: make(chan struct{}), cancel: cancel}
+		d.dials[addr] = dial
 		d.mu.Unlock()
-		return nil, errors.New("peer connection pool at capacity")
+		break
 	}
-	dialCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	dial := &peerStreamDial{done: make(chan struct{}), cancel: cancel}
-	d.dials[addr] = dial
-	d.mu.Unlock()
 
 	conn, err := d.dial(dialCtx, "tcp", addr)
 	if err == nil {
@@ -486,12 +542,6 @@ func (d *TCPDriver) acceptLoop() {
 }
 
 func (d *TCPDriver) acceptConn(addr string, conn net.Conn) bool {
-	return d.acceptConnWith(addr, func() net.Conn { return conn })
-}
-
-// acceptConnWith only creates the connection after checking admission. open
-// must not block: it runs while the pool is locked.
-func (d *TCPDriver) acceptConnWith(addr string, open func() net.Conn) bool {
 	d.mu.Lock()
 	select {
 	case <-d.closed:
@@ -499,12 +549,81 @@ func (d *TCPDriver) acceptConnWith(addr string, open func() net.Conn) bool {
 		return false
 	default:
 	}
-	if d.conns[addr] != nil || len(d.conns)+len(d.dials) >= maxTCPPeerConns {
+	if d.conns[addr] != nil {
 		d.mu.Unlock()
 		return false
 	}
-	tc := d.newPeerConn(addr, open(), true)
+	if _, ok := d.reserved[addr]; ok || len(d.conns)+len(d.dials)+len(d.reserved) >= maxTCPPeerConns {
+		d.mu.Unlock()
+		return false
+	}
+	tc := d.newPeerConn(addr, conn, true)
 	d.conns[addr] = tc
+	d.mu.Unlock()
+	go d.readConnLoop(tc)
+	return true
+}
+
+// reserveInbound claims an inbound pool slot for addr before the transport
+// writes its protocol-level acceptance response, avoiding holding d.mu across
+// network I/O. It shares address occupancy with active connections and
+// in-flight outbound dials. Every ok return carries a unique token invalidated
+// by ResetConnections and must be paired with commitInbound or releaseInbound.
+func (d *TCPDriver) reserveInbound(addr string) (uint64, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	select {
+	case <-d.closed:
+		return 0, false
+	default:
+	}
+	if d.reserved == nil {
+		d.reserved = make(map[string]*inboundReservation)
+	}
+	if d.conns[addr] != nil || d.dials[addr] != nil {
+		return 0, false
+	}
+	if _, ok := d.reserved[addr]; ok || len(d.conns)+len(d.dials)+len(d.reserved) >= maxTCPPeerConns {
+		return 0, false
+	}
+	token := nextStreamConnID.Add(1)
+	d.reserved[addr] = &inboundReservation{token: token, done: make(chan struct{})}
+	return token, true
+}
+
+func (d *TCPDriver) releaseInbound(addr string, token uint64) {
+	d.mu.Lock()
+	if cur, ok := d.reserved[addr]; ok && cur.token == token {
+		delete(d.reserved, addr)
+		close(cur.done)
+	}
+	d.mu.Unlock()
+}
+
+func (d *TCPDriver) commitInbound(addr string, token uint64, conn net.Conn) bool {
+	d.mu.Lock()
+	cur, ok := d.reserved[addr]
+	if !ok || cur.token != token {
+		d.mu.Unlock()
+		return false
+	}
+	delete(d.reserved, addr)
+	select {
+	case <-d.closed:
+		cur.err = net.ErrClosed
+		close(cur.done)
+		d.mu.Unlock()
+		return false
+	default:
+	}
+	if d.conns[addr] != nil || d.dials[addr] != nil {
+		close(cur.done)
+		d.mu.Unlock()
+		return false
+	}
+	tc := d.newPeerConn(addr, conn, true)
+	d.conns[addr] = tc
+	close(cur.done)
 	d.mu.Unlock()
 	go d.readConnLoop(tc)
 	return true
@@ -523,6 +642,7 @@ func (d *TCPDriver) readConnLoop(tc *tcpPeerConn) {
 	}
 	reader := bufio.NewReaderSize(tc.conn, initBufSize)
 	upgraded := !tc.inbound
+	var authPrefix *bytes.Reader
 	first := true
 	var nextReadDeadline time.Time
 	ep := types.Endpoint{Proto: d.proto, Addr: tc.addr}
@@ -541,11 +661,15 @@ func (d *TCPDriver) readConnLoop(tc *tcpPeerConn) {
 			if reader.Buffered() > 0 {
 				rem := make([]byte, reader.Buffered())
 				_, _ = io.ReadFull(reader, rem)
-				reader = bufio.NewReaderSize(io.MultiReader(bytes.NewReader(rem), tc.conn), peerStreamBufferSize)
+				authPrefix = bytes.NewReader(rem)
+				reader = bufio.NewReaderSize(io.MultiReader(authPrefix, tc.conn), peerStreamBufferSize)
 			} else {
 				reader = bufio.NewReaderSize(tc.conn, peerStreamBufferSize)
 			}
 			upgraded = true
+		} else if authPrefix != nil && authPrefix.Len() == 0 && reader.Buffered() == 0 {
+			reader.Reset(tc.conn)
+			authPrefix = nil
 		}
 		if bh := d.batchHandler.Load(); bh != nil {
 			if !tc.authenticated.Load() {
@@ -559,47 +683,16 @@ func (d *TCPDriver) readConnLoop(tc *tcpPeerConn) {
 				batch[0] = nil
 				continue
 			}
-			// Wait for the next frame header BEFORE borrowing a 256 KiB slab so
-			// idle connections hold 0 bytes of pooled slab memory.
-			if _, err := reader.Peek(2); err != nil {
-				return
-			}
-			slabPtr := streamRecvSlabPool.Get().(*[streamRecvSlabSize]byte)
-			slab := slabPtr[:]
-			frame, err := protocol.ReadFrameInto(reader, slab)
+			count, consumed, err := peekStreamFrames(reader, batch[:])
 			if err != nil {
-				streamRecvSlabPool.Put(slabPtr)
 				return
 			}
 			first = false
-			count := 1
-			batch[0] = frame
-			used := 0
-			if len(frame) <= len(slab) && &frame[0] == &slab[0] {
-				used = len(frame)
-			}
-			for count < maxStreamRecvBatch && reader.Buffered() >= 2 {
-				hdr, err := reader.Peek(2)
-				if err != nil {
-					break
-				}
-				need := int(binary.BigEndian.Uint16(hdr))
-				if need == 0 || reader.Buffered() < 2+need || len(slab)-used < need {
-					break
-				}
-				next, err := protocol.ReadFrameInto(reader, slab[used:])
-				if err != nil {
-					break
-				}
-				used += len(next)
-				batch[count] = next
-				count++
-			}
 			(*bh)(batch[:count], ep, tc.id)
 			clear(batch[:count])
-			streamRecvSlabPool.Put(slabPtr)
-			if used > 0 {
-				tc.sendBuffer.sampleRx(time.Now(), used)
+			_, _ = reader.Discard(consumed)
+			if consumed > 0 {
+				tc.sendBuffer.sampleRx(time.Now(), consumed)
 			}
 			continue
 		}
@@ -628,8 +721,15 @@ func (d *TCPDriver) ResetConnections() {
 	d.mu.Lock()
 	conns := d.conns
 	dials := d.dials
+	reserved := d.reserved
+	d.resetGen++
 	d.conns = make(map[string]*tcpPeerConn)
 	d.dials = make(map[string]*peerStreamDial)
+	d.reserved = make(map[string]*inboundReservation)
+	for _, res := range reserved {
+		res.err = net.ErrClosed
+		close(res.done)
+	}
 	d.mu.Unlock()
 	for _, dial := range dials {
 		dial.cancel()

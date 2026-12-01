@@ -26,6 +26,7 @@ type ReceiveStream struct {
 	finalOffset protocol.ByteCount
 
 	currentFrame       []byte
+	currentFramePtr    *wire.StreamFrame
 	currentFrameDone   func()
 	readPosInFrame     int
 	currentFrameIsLast bool // is the currentFrame the last frame on this stream
@@ -45,9 +46,10 @@ type ReceiveStream struct {
 	readPos      protocol.ByteCount
 	reliableSize protocol.ByteCount
 
-	readChan chan struct{}
-	readOnce chan struct{} // cap: 1, to protect against concurrent use of Read
-	deadline monotime.Time
+	readChan      chan struct{}
+	readOnce      chan struct{} // cap: 1, to protect against concurrent use of Read
+	deadline      monotime.Time
+	deadlineTimer *time.Timer // reused across blocking Read/Peek calls; guarded by readOnce
 
 	flowController flowcontrol.StreamFlowController
 }
@@ -140,7 +142,12 @@ func (s *ReceiveStream) readImpl(p []byte) (hasStreamWindowUpdate bool, hasConnW
 	}
 
 	var bytesRead int
-	var deadlineTimer *time.Timer
+	var timerArmed bool
+	defer func() {
+		if timerArmed {
+			s.deadlineTimer.Stop()
+		}
+	}()
 	for bytesRead < len(p) {
 		if s.currentFrame == nil || s.readPosInFrame >= len(s.currentFrame) {
 			s.dequeueNextFrame()
@@ -172,15 +179,15 @@ func (s *ReceiveStream) readImpl(p []byte) (hasStreamWindowUpdate bool, hasConnW
 			if deadline.IsZero() {
 				<-s.readChan
 			} else {
-				if deadlineTimer == nil {
-					deadlineTimer = time.NewTimer(monotime.Until(deadline))
-					defer deadlineTimer.Stop()
+				if s.deadlineTimer == nil {
+					s.deadlineTimer = time.NewTimer(monotime.Until(deadline))
 				} else {
-					deadlineTimer.Reset(monotime.Until(deadline))
+					s.deadlineTimer.Reset(monotime.Until(deadline))
 				}
+				timerArmed = true
 				select {
 				case <-s.readChan:
-				case <-deadlineTimer.C:
+				case <-s.deadlineTimer.C:
 				}
 			}
 			s.mutex.Lock()
@@ -218,9 +225,9 @@ func (s *ReceiveStream) readImpl(p []byte) (hasStreamWindowUpdate bool, hasConnW
 
 		if s.readPosInFrame >= len(s.currentFrame) && s.currentFrameIsLast {
 			s.currentFrame = nil
-			if s.currentFrameDone != nil {
-				s.currentFrameDone()
-			}
+			releaseFrameSorterEntry(s.currentFramePtr, s.currentFrameDone)
+			s.currentFramePtr = nil
+			s.currentFrameDone = nil
 			s.errorRead = true
 			return hasStreamWindowUpdate, hasConnWindowUpdate, bytesRead, io.EOF
 		}
@@ -356,10 +363,8 @@ func (s *ReceiveStream) peekImpl(b []byte) (int, error) {
 func (s *ReceiveStream) dequeueNextFrame() {
 	var offset protocol.ByteCount
 	// We're done with the last frame. Release the buffer.
-	if s.currentFrameDone != nil {
-		s.currentFrameDone()
-	}
-	offset, s.currentFrame, s.currentFrameDone = s.frameQueue.Pop()
+	releaseFrameSorterEntry(s.currentFramePtr, s.currentFrameDone)
+	offset, s.currentFrame, s.currentFramePtr, s.currentFrameDone = s.frameQueue.PopEntry()
 	s.currentFrameIsLast = offset+protocol.ByteCount(len(s.currentFrame)) >= s.finalOffset && !s.cancelledRemotely
 	s.readPosInFrame = 0
 }
@@ -424,7 +429,7 @@ func (s *ReceiveStream) handleStreamFrameImpl(frame *wire.StreamFrame, now monot
 	if s.cancelledLocally {
 		return nil
 	}
-	if err := s.frameQueue.Push(frame.Data, frame.Offset, frame.PutBack); err != nil {
+	if err := s.frameQueue.PushFrame(frame); err != nil {
 		return err
 	}
 	s.signalRead()

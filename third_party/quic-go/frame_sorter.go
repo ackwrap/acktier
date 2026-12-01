@@ -6,6 +6,7 @@ import (
 	"github.com/ackwrap/acktier/third_party/quic-go/internal/protocol"
 	"github.com/ackwrap/acktier/third_party/quic-go/internal/utils"
 	"github.com/ackwrap/acktier/third_party/quic-go/internal/utils/tree"
+	"github.com/ackwrap/acktier/third_party/quic-go/internal/wire"
 )
 
 // byteInterval is an interval from one ByteCount to the other
@@ -15,45 +16,92 @@ type byteInterval struct {
 }
 
 type frameSorterEntry struct {
-	Data   []byte
-	DoneCb func()
+	Data      []byte
+	DoneFrame *wire.StreamFrame
+	DoneCb    func()
+}
+
+func releaseFrameSorterEntry(doneFrame *wire.StreamFrame, doneCb func()) {
+	if doneFrame != nil {
+		doneFrame.PutBack()
+	}
+	if doneCb != nil {
+		doneCb()
+	}
 }
 
 type frameSorter struct {
-	queue   map[protocol.ByteCount]frameSorterEntry
-	readPos protocol.ByteCount
-	gapTree *tree.Btree[utils.ByteInterval]
+	queue      map[protocol.ByteCount]frameSorterEntry
+	readPos    protocol.ByteCount
+	nextOffset protocol.ByteCount
+	inOrder    bool
+	gapTree    *tree.Btree[utils.ByteInterval]
 }
 
 var errDuplicateStreamData = errors.New("duplicate stream data")
 
 func newFrameSorter() *frameSorter {
-	s := frameSorter{
+	return &frameSorter{
 		gapTree: tree.New[utils.ByteInterval](),
 		queue:   make(map[protocol.ByteCount]frameSorterEntry),
+		inOrder: true,
 	}
-	s.gapTree.Insert(utils.ByteInterval{Start: 0, End: protocol.MaxByteCount})
-	return &s
 }
 
 func (s *frameSorter) Push(data []byte, offset protocol.ByteCount, doneCb func()) error {
-	err := s.push(data, offset, doneCb)
+	return s.pushEntry(data, offset, nil, doneCb)
+}
+
+func (s *frameSorter) PushFrame(frame *wire.StreamFrame) error {
+	return s.pushEntry(frame.Data, frame.Offset, frame, nil)
+}
+
+func (s *frameSorter) pushEntry(data []byte, offset protocol.ByteCount, doneFrame *wire.StreamFrame, doneCb func()) error {
+	err := s.push(data, offset, doneFrame, doneCb)
 	if err == errDuplicateStreamData {
-		if doneCb != nil {
-			doneCb()
-		}
+		releaseFrameSorterEntry(doneFrame, doneCb)
 		return nil
 	}
 	return err
 }
 
-func (s *frameSorter) push(data []byte, offset protocol.ByteCount, doneCb func()) error {
+func (s *frameSorter) push(data []byte, offset protocol.ByteCount, doneFrame *wire.StreamFrame, doneCb func()) error {
 	if len(data) == 0 {
 		return errDuplicateStreamData
 	}
 
 	start := offset
 	end := offset + protocol.ByteCount(len(data))
+
+	// Fast path when all prior bytes up to s.nextOffset have been received contiguously.
+	if s.inOrder {
+		if end <= s.nextOffset {
+			return errDuplicateStreamData
+		}
+		if start <= s.nextOffset {
+			var wasCut bool
+			if start < s.nextOffset {
+				data = data[s.nextOffset-start:]
+				start = s.nextOffset
+				wasCut = true
+			}
+			if wasCut && len(data) < protocol.MinStreamFrameBufferSize {
+				newData := make([]byte, len(data))
+				copy(newData, data)
+				data = newData
+				releaseFrameSorterEntry(doneFrame, doneCb)
+				doneFrame = nil
+				doneCb = nil
+			}
+			s.nextOffset = end
+			s.queue[start] = frameSorterEntry{Data: data, DoneFrame: doneFrame, DoneCb: doneCb}
+			return nil
+		}
+		// First out-of-order frame: materialize the single open gap into gapTree.
+		s.gapTree.Insert(utils.ByteInterval{Start: s.nextOffset, End: protocol.MaxByteCount})
+		s.inOrder = false
+	}
+
 	covInterval := utils.ByteInterval{Start: start, End: end}
 
 	gaps := s.gapTree.Match(covInterval)
@@ -94,8 +142,8 @@ func (s *frameSorter) push(data []byte, offset protocol.ByteCount, doneCb func()
 			delete(s.queue, pos)
 			pos += oldEntryLen
 			hasReplacedAtLeastOne = true
-			if oldEntry.DoneCb != nil {
-				oldEntry.DoneCb()
+			if oldEntry.DoneFrame != nil || oldEntry.DoneCb != nil {
+				releaseFrameSorterEntry(oldEntry.DoneFrame, oldEntry.DoneCb)
 			}
 		} else {
 			if !hasReplacedAtLeastOne {
@@ -172,17 +220,25 @@ func (s *frameSorter) push(data []byte, offset protocol.ByteCount, doneCb func()
 		newData := make([]byte, len(data))
 		copy(newData, data)
 		data = newData
-		if doneCb != nil {
-			doneCb()
-			doneCb = nil
-		}
+		releaseFrameSorterEntry(doneFrame, doneCb)
+		doneFrame = nil
+		doneCb = nil
 	}
 
 	if s.gapTree.Len() > protocol.MaxStreamFrameSorterGaps {
 		return errors.New("too many gaps in received data")
 	}
 
-	s.queue[start] = frameSorterEntry{Data: data, DoneCb: doneCb}
+	// Re-enter the O(1) in-order fast path once all out-of-order gaps have healed.
+	if s.gapTree.Len() == 1 {
+		if head := s.gapTree.Head(); head != nil && head.End == protocol.MaxByteCount {
+			s.nextOffset = head.Start
+			s.gapTree.Delete(*head)
+			s.inOrder = true
+		}
+	}
+
+	s.queue[start] = frameSorterEntry{Data: data, DoneFrame: doneFrame, DoneCb: doneCb}
 	return nil
 }
 
@@ -195,22 +251,28 @@ func (s *frameSorter) deleteConsecutive(pos protocol.ByteCount) {
 		}
 		oldEntryLen := protocol.ByteCount(len(oldEntry.Data))
 		delete(s.queue, pos)
-		if oldEntry.DoneCb != nil {
-			oldEntry.DoneCb()
-		}
+		releaseFrameSorterEntry(oldEntry.DoneFrame, oldEntry.DoneCb)
 		pos += oldEntryLen
 	}
 }
 
 func (s *frameSorter) Pop() (protocol.ByteCount, []byte, func()) {
+	offset, data, doneFrame, doneCb := s.PopEntry()
+	if doneFrame != nil && doneCb == nil {
+		return offset, data, doneFrame.PutBack
+	}
+	return offset, data, doneCb
+}
+
+func (s *frameSorter) PopEntry() (protocol.ByteCount, []byte, *wire.StreamFrame, func()) {
 	entry, ok := s.queue[s.readPos]
 	if !ok {
-		return s.readPos, nil, nil
+		return s.readPos, nil, nil, nil
 	}
 	delete(s.queue, s.readPos)
 	offset := s.readPos
 	s.readPos += protocol.ByteCount(len(entry.Data))
-	return offset, entry.Data, entry.DoneCb
+	return offset, entry.Data, entry.DoneFrame, entry.DoneCb
 }
 
 // HasMoreData says if there is any more data queued at *any* offset.

@@ -3,6 +3,7 @@ package ackhandler
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -93,10 +94,12 @@ type sentPacketHandler struct {
 
 	bytesInFlight protocol.ByteCount
 
-	congestion      congestion.SendAlgorithmWithDebugInfos
-	congestionMutex sync.RWMutex
-	rttStats        *utils.RTTStats
-	connStats       *utils.ConnectionStats
+	congestion             congestion.SendAlgorithmWithDebugInfos
+	congestionMutex        sync.RWMutex
+	initialMaxDatagramSize protocol.ByteCount
+	maxDatagramSize        protocol.ByteCount
+	rttStats               *utils.RTTStats
+	connStats              *utils.ConnectionStats
 
 	// The number of times a PTO has been sent without receiving an ack.
 	ptoCount uint32
@@ -153,6 +156,8 @@ func NewSentPacketHandler(
 		rttStats:                       rttStats,
 		connStats:                      connStats,
 		congestion:                     congestion,
+		initialMaxDatagramSize:         initialMaxDatagramSize,
+		maxDatagramSize:                initialMaxDatagramSize,
 		ignorePacketsBelow:             ignorePacketsBelow,
 		perspective:                    pers,
 		qlogger:                        qlogger,
@@ -282,9 +287,25 @@ func (h *sentPacketHandler) SentPacket(
 	p.SendTime = t
 	p.EncryptionLevel = encLevel
 	p.Length = size
-	p.Frames = frames
+	switch len(frames) {
+	case 0:
+		p.Frames = nil
+	case 1:
+		p.inlineFrames[0] = frames[0]
+		p.Frames = p.inlineFrames[:1]
+	default:
+		p.Frames = slices.Clone(frames)
+	}
 	p.LargestAcked = largestAcked
-	p.StreamFrames = streamFrames
+	switch len(streamFrames) {
+	case 0:
+		p.StreamFrames = nil
+	case 1:
+		p.inlineStreamFrames[0] = streamFrames[0]
+		p.StreamFrames = p.inlineStreamFrames[:1]
+	default:
+		p.StreamFrames = slices.Clone(streamFrames)
+	}
 	p.IsPathMTUProbePacket = isPathMTUProbePacket
 	p.isPathProbePacket = isPathProbePacket
 	isAckEliciting := p.IsAckEliciting()
@@ -484,8 +505,8 @@ func (h *sentPacketHandler) ReceivedAck(ack *wire.AckFrame, encLevel protocol.En
 	ackedPackets = nil    //nolint:ineffassign // This is just to be on the safe side.
 	clear(h.ackedPackets) // make sure the memory is released
 	h.ackedPackets = h.ackedPackets[:0]
-	h.ackedPacketsInfo = nil //nolint:ineffassign // This is just to be on the safe side.
-	h.lostPacketsInfo = nil  //nolint:ineffassign // This is just to be on the safe side.
+	h.ackedPacketsInfo = h.ackedPacketsInfo[:0]
+	h.lostPacketsInfo = h.lostPacketsInfo[:0]
 
 	// Reset the pto_count unless the client is unsure if the server has validated the client's address.
 	if h.peerCompletedAddressValidation {

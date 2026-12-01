@@ -5,11 +5,10 @@ import (
 	"crypto/tls"
 	"net"
 	"sync"
-	"time"
 )
 
 const (
-	// The upstream servers never proxy an arbitrary destination. These
+	// Peer carriers never proxy an arbitrary destination. These
 	// public values only select the AckTier framing service; the inner
 	// handshake authenticates the peer's NodeKey.
 	peerCarrierService   = "peer.acktier.invalid:1"
@@ -36,16 +35,6 @@ func exportChannelBinding(state tls.ConnectionState) ([32]byte, bool) {
 	return ekm, true
 }
 
-type boundStreamConn struct {
-	net.Conn
-	ekm    [32]byte
-	hasEKM bool
-}
-
-func (b *boundStreamConn) ChannelBinding() ([32]byte, bool) {
-	return b.ekm, b.hasEKM
-}
-
 func streamDialer(dial StreamDialFunc) StreamDialFunc {
 	if dial != nil {
 		return dial
@@ -57,7 +46,7 @@ func streamDialer(dial StreamDialFunc) StreamDialFunc {
 type carrierStream struct {
 	net.Conn
 	closeSession func() error
-	socket       net.Conn // AnyTLS stream deadlines do not interrupt an ongoing socket write.
+	socket       net.Conn // Underlying TCP connection, when available for tuning and deadlines.
 	ekm          [32]byte
 	hasEKM       bool
 	once         sync.Once
@@ -73,11 +62,11 @@ func (c *carrierStream) underlyingTCPConn() *net.TCPConn {
 	return tcp
 }
 
-func (c *carrierStream) SetWriteDeadline(t time.Time) error {
-	if c.socket != nil {
-		return c.socket.SetWriteDeadline(t)
+func (c *carrierStream) BindWriteContext(ctx context.Context) func() {
+	if binder, ok := c.Conn.(writeConfirmContextBinder); ok {
+		return binder.BindWriteContext(ctx)
 	}
-	return c.Conn.SetWriteDeadline(t)
+	return nil
 }
 
 func (c *carrierStream) Close() error {

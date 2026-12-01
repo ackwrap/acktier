@@ -14,6 +14,7 @@ import (
 )
 
 // BatchPacketHandler receives complete frames from a specific stream instance.
+// Packet slices may be overwritten after the callback returns.
 type BatchPacketHandler func(pkts [][]byte, src types.Endpoint, connID uint64)
 
 type plainTCPStream interface {

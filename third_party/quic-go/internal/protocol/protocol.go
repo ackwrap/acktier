@@ -113,8 +113,10 @@ type StatelessResetToken [16]byte
 // Ethernet's max packet size is 1500 bytes,  1500 - 48 = 1452.
 const MaxPacketBufferSize = 1452
 
-// MaxLargePacketBufferSize is used when using GSO
-const MaxLargePacketBufferSize = 20 * 1024
+// MaxLargePacketBufferSize is used when using GSO. AckTier: 44 full-size
+// datagrams (63888 bytes) per send call, below the 65507-byte UDP payload
+// limit and Linux's 64-segment UDP GSO limit. Upstream uses 20 KiB.
+const MaxLargePacketBufferSize = 44 * MaxPacketBufferSize
 
 // MinInitialPacketSize is the minimum size an Initial packet is required to have.
 const MinInitialPacketSize = 1200

@@ -25,6 +25,9 @@ type packet struct {
 
 	includedInBytesInFlight bool
 	isPathProbePacket       bool
+
+	inlineStreamFrames [1]StreamFrame
+	inlineFrames       [1]Frame
 }
 
 func (p *packet) Outstanding() bool {
@@ -54,6 +57,8 @@ func getPacket() *packet {
 // We currently only return Packets back into the pool when they're acknowledged (not when they're lost).
 // This simplifies the code, and gives the vast majority of the performance benefit we can gain from using the pool.
 func putPacket(p *packet) {
+	clear(p.inlineFrames[:])
+	clear(p.inlineStreamFrames[:])
 	p.Frames = nil
 	p.StreamFrames = nil
 	packetPool.Put(p)

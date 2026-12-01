@@ -50,9 +50,10 @@ type SendStream struct {
 	dataForWriting []byte // during a Write() call, this slice is the part of p that still needs to be sent out
 	nextFrame      *wire.StreamFrame
 
-	writeChan chan struct{}
-	writeOnce chan struct{}
-	deadline  monotime.Time
+	writeChan     chan struct{}
+	writeOnce     chan struct{}
+	deadline      monotime.Time
+	deadlineTimer *time.Timer // reused across blocking Write calls; guarded by writeOnce
 
 	flowController flowcontrol.StreamFlowController
 }
@@ -128,10 +129,15 @@ func (s *SendStream) write(p []byte) (bool /* is newly completed */, int, error)
 	s.dataForWriting = p
 
 	var (
-		deadlineTimer  *time.Timer
+		timerArmed     bool
 		bytesWritten   int
 		notifiedSender bool
 	)
+	defer func() {
+		if timerArmed {
+			s.deadlineTimer.Stop()
+		}
+	}()
 	for {
 		var copied bool
 		var deadline monotime.Time
@@ -159,21 +165,21 @@ func (s *SendStream) write(p []byte) (bool /* is newly completed */, int, error)
 			copied = true
 		} else {
 			bytesWritten = len(p) - len(s.dataForWriting)
+			if s.dataForWriting == nil || s.shutdownErr != nil || s.resetErr != nil {
+				break
+			}
 			deadline = s.deadline
 			if !deadline.IsZero() {
 				if !monotime.Now().Before(deadline) {
 					s.dataForWriting = nil
 					return false, bytesWritten, errDeadline
 				}
-				if deadlineTimer == nil {
-					deadlineTimer = time.NewTimer(monotime.Until(deadline))
-					defer deadlineTimer.Stop()
+				if s.deadlineTimer == nil {
+					s.deadlineTimer = time.NewTimer(monotime.Until(deadline))
 				} else {
-					deadlineTimer.Reset(monotime.Until(deadline))
+					s.deadlineTimer.Reset(monotime.Until(deadline))
 				}
-			}
-			if s.dataForWriting == nil || s.shutdownErr != nil || s.resetErr != nil {
-				break
+				timerArmed = true
 			}
 		}
 
@@ -191,7 +197,7 @@ func (s *SendStream) write(p []byte) (bool /* is newly completed */, int, error)
 		} else {
 			select {
 			case <-s.writeChan:
-			case <-deadlineTimer.C:
+			case <-s.deadlineTimer.C:
 			}
 		}
 		s.mutex.Lock()

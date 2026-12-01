@@ -136,6 +136,9 @@ type packetPacker struct {
 	numNonAckElicitingAcks int
 
 	peekTimes int
+
+	framesBuf       []ackhandler.Frame
+	streamFramesBuf []ackhandler.StreamFrame
 }
 
 const DatagramFrameMaxPeekTimes = 10
@@ -649,7 +652,16 @@ func (p *packetPacker) composeNextPacket(
 	hasData := p.framer.HasData()
 	hasRetransmission := p.retransmissionQueue.HasData(protocol.Encryption1RTT)
 
-	var pl payload
+	if cap(p.framesBuf) == 0 {
+		p.framesBuf = make([]ackhandler.Frame, 0, 4)
+	}
+	if cap(p.streamFramesBuf) == 0 {
+		p.streamFramesBuf = make([]ackhandler.StreamFrame, 0, 4)
+	}
+	pl := payload{
+		frames:       p.framesBuf[:0],
+		streamFrames: p.streamFramesBuf[:0],
+	}
 	if ackAllowed {
 		if ack := p.acks.GetAckFrame(protocol.Encryption1RTT, now, !hasRetransmission && !hasData); ack != nil {
 			ack.Truncate(maxPayloadSize, v)
@@ -724,5 +736,7 @@ func (p *packetPacker) composeNextPacket(
 			}
 		}
 	}
+	p.framesBuf = pl.frames[:0]
+	p.streamFramesBuf = pl.streamFrames[:0]
 	return pl
 }

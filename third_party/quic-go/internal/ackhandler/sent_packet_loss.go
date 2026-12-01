@@ -439,7 +439,10 @@ func (h *sentPacketHandler) TimeUntilSend() monotime.Time {
 }
 
 func (h *sentPacketHandler) SetMaxDatagramSize(s protocol.ByteCount) {
-	h.getCongestionControl().SetMaxDatagramSize(s)
+	h.congestionMutex.Lock()
+	h.maxDatagramSize = s
+	h.congestion.SetMaxDatagramSize(s)
+	h.congestionMutex.Unlock()
 }
 
 func (h *sentPacketHandler) isAmplificationLimited() bool {
@@ -542,6 +545,9 @@ func (h *sentPacketHandler) MigratedPath(now monotime.Time, initialMaxDatagramSi
 	for pn := range h.appDataPackets.history.PathProbes() {
 		h.appDataPackets.history.RemovePathProbe(pn)
 	}
+	h.congestionMutex.Lock()
+	h.initialMaxDatagramSize = initialMaxDatagramSize
+	h.maxDatagramSize = initialMaxDatagramSize
 	h.congestion = congestion.NewCubicSender(
 		congestion.DefaultClock{},
 		h.rttStats,
@@ -550,6 +556,7 @@ func (h *sentPacketHandler) MigratedPath(now monotime.Time, initialMaxDatagramSi
 		true, // use Reno
 		h.qlogger,
 	)
+	h.congestionMutex.Unlock()
 	h.setLossDetectionTimer(now)
 }
 
@@ -563,6 +570,9 @@ func (h *sentPacketHandler) getCongestionControl() congestion.SendAlgorithmWithD
 func (h *sentPacketHandler) SetCongestionControl(cc congestionExt.CongestionControl) {
 	h.congestionMutex.Lock()
 	cc.SetRTTStatsProvider(h.rttStats)
+	if h.maxDatagramSize > h.initialMaxDatagramSize {
+		cc.SetMaxDatagramSize(congestionExt.ByteCount(h.maxDatagramSize))
+	}
 	if ccEx, isEx := cc.(congestionExt.CongestionControlEx); isEx {
 		h.congestion = &ccAdapterEx{ccEx}
 	} else {
