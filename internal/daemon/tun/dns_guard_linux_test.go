@@ -10,17 +10,19 @@ import (
 )
 
 type fakeIPTablesState struct {
-	chains      map[string][]string // "iptables:CHAIN" -> rules
-	outputJumps map[string][]string // "iptables" -> targets
-	failDeleteX bool
-	restoreErr  error
-	commits     int
+	chains         map[string][]string // "iptables:CHAIN" -> rules
+	outputJumps    map[string][]string // "iptables" -> targets
+	outputPreamble map[string][]string // foreign OUTPUT rules prepended ahead of outputJumps
+	failDeleteX    bool
+	restoreErr     error
+	commits        int
 }
 
 func newFakeIPTablesState() *fakeIPTablesState {
 	return &fakeIPTablesState{
-		chains:      make(map[string][]string),
-		outputJumps: make(map[string][]string),
+		chains:         make(map[string][]string),
+		outputJumps:    make(map[string][]string),
+		outputPreamble: make(map[string][]string),
 	}
 }
 
@@ -79,6 +81,14 @@ func (f *fakeIPTablesState) exec(bin string, args ...string) error {
 
 func (f *fakeIPTablesState) output(bin string, args ...string) (string, error) {
 	if len(args) >= 3 && args[0] == "-w" && args[1] == "-S" {
+		if args[2] == "OUTPUT" {
+			lines := []string{"-P OUTPUT ACCEPT"}
+			lines = append(lines, f.outputPreamble[bin]...)
+			for _, target := range f.outputJumps[bin] {
+				lines = append(lines, "-A OUTPUT -j "+target)
+			}
+			return strings.Join(lines, "\n"), nil
+		}
 		key := bin + ":" + args[2]
 		rules, exists := f.chains[key]
 		if !exists {
@@ -98,8 +108,17 @@ func (f *fakeIPTablesState) restore(bin, input string) error {
 		return errors.New("invalid DNS guard transaction")
 	}
 	bin = strings.TrimSuffix(bin, "-restore")
+	delJump := "-D OUTPUT -j " + exitDNSIPTablesChain + "\n"
+	if strings.HasPrefix(table, delJump) {
+		if idx := slices.Index(f.outputJumps[bin], exitDNSIPTablesChain); idx >= 0 {
+			f.outputJumps[bin] = append(f.outputJumps[bin][:idx], f.outputJumps[bin][idx+1:]...)
+		}
+		table = strings.TrimPrefix(table, delJump)
+	}
 	jump := "-I OUTPUT 1 -j " + exitDNSIPTablesChain + "\n"
 	if strings.HasPrefix(table, jump) {
+		// Inserting at position 1 moves ahead of any prepended foreign OUTPUT rules.
+		f.outputPreamble[bin] = nil
 		f.outputJumps[bin] = append([]string{exitDNSIPTablesChain}, f.outputJumps[bin]...)
 		table = strings.TrimPrefix(table, jump)
 	}
@@ -116,6 +135,7 @@ func TestLinuxIPTablesUnlinkSuccessDeleteFailureThenReenable(t *testing.T) {
 			return "/usr/sbin/" + bin, nil
 		},
 		dnsCmdFn:     st.exec,
+		dnsOutputFn:  st.output,
 		dnsRestoreFn: st.restore,
 		nftOwnedFn: func() (bool, error) {
 			return false, nil
@@ -230,6 +250,7 @@ func TestLinuxRestartWithStaleFallbackChainAndNFTRecoveryCleanup(t *testing.T) {
 			return "/usr/sbin/" + bin, nil
 		},
 		dnsCmdFn:     st2.exec,
+		dnsOutputFn:  st2.output,
 		dnsRestoreFn: st2.restore,
 		nftOwnedFn:   func() (bool, error) { return false, nil },
 		nftInstallFn: func() error { return errors.New("nft still unavailable") },
@@ -385,6 +406,24 @@ func TestLinuxFirewallReloadDetectedAndRecoveredForNFTAndIPTables(t *testing.T) 
 	}
 	if !iptDev.verifyIPTablesDNSGuard("iptables") || !iptDev.verifyIPTablesDNSGuard("ip6tables") {
 		t.Fatal("expected both iptables and ip6tables rules fully verified after rebuild")
+	}
+
+	// 3. OUTPUT jump order drift: a foreign rule inserted ahead of ACKTIER_EXIT_DNS
+	// must be detected and atomically fixed (moved back to rule #1 with no duplicate jump).
+	st.outputPreamble["iptables"] = []string{"-A OUTPUT -p udp --dport 53 -j ACCEPT"}
+	if iptDev.verifyIPTablesDNSGuard("iptables") {
+		t.Fatal("verifyIPTablesDNSGuard must fail when a foreign rule precedes ACKTIER_EXIT_DNS in OUTPUT")
+	}
+	if err := iptDev.syncDNSGuard(true); err == nil {
+		t.Fatal("expected degraded warning after fixing OUTPUT jump drift")
+	} else if degraded, _ := IsDegradedDNSGuardOnly(err); !degraded {
+		t.Fatalf("expected degraded-ready after fixing OUTPUT jump drift, got %v", err)
+	}
+	if st.commits != 5 {
+		t.Fatalf("expected atomic re-commit for drifted IPv4 OUTPUT order, commits=%d", st.commits)
+	}
+	if !slices.Equal(st.outputJumps["iptables"], []string{exitDNSIPTablesChain}) {
+		t.Fatalf("expected single ACKTIER_EXIT_DNS jump at OUTPUT #1, got %v", st.outputJumps["iptables"])
 	}
 }
 

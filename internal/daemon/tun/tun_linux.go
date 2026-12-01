@@ -47,6 +47,7 @@ type linuxTUN struct {
 	routes            routeSet
 	rules             [2]bool
 	marked            [2]bool
+	failClosed        [2]bool
 	dnsGuard          bool
 	dnsCurrent        bool
 	dnsGuardRecovered bool

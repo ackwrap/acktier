@@ -18,6 +18,7 @@ import (
 const linuxRouteProtocol = "186"
 const linuxRulePriority = "10520"
 const linuxMarkedPriority = "10521"
+const linuxFailClosedPriority = "10522"
 
 func (d *linuxTUN) SyncRoutes(desired []netip.Prefix) error {
 	return d.SyncNetwork(RoutePlan{Prefixes: desired})
@@ -59,6 +60,7 @@ func (d *linuxTUN) syncNetworkLocked(plan RoutePlan) error {
 	mark := fmt.Sprintf("%#x/%#x", underlay.SocketMark, underlay.SocketMark)
 	rule := []string{"pref", linuxRulePriority, "not", "fwmark", mark, "lookup", table, "protocol", linuxRouteProtocol}
 	markedRule := []string{"pref", linuxMarkedPriority, "fwmark", mark, "lookup", "main", "protocol", linuxRouteProtocol}
+	failClosedRule := []string{"pref", linuxFailClosedPriority, "not", "fwmark", mark, "unreachable", "protocol", linuxRouteProtocol}
 	if d.routeLock == nil {
 		var err error
 		d.routeLock, err = linuxnet.Lock("routing")
@@ -88,11 +90,27 @@ func (d *linuxTUN) syncNetworkLocked(plan RoutePlan) error {
 			if err != nil && families[i] {
 				return err
 			}
+			d.failClosed[i], err = linuxnet.ExistingRule(family, failClosedRule)
+			if err != nil && plan.Exit {
+				return err
+			}
 		}
 		d.routeRecovered = true
 	}
 	var dnsGuardErr error
 	if plan.Exit {
+		// Re-verify live policy rules so externally deleted rules are detected and restored.
+		for i, family := range []string{"-4", "-6"} {
+			if exists, err := linuxnet.ExistingRule(family, markedRule); err == nil {
+				d.marked[i] = exists
+			}
+			if exists, err := linuxnet.ExistingRule(family, rule); err == nil {
+				d.rules[i] = exists
+			}
+			if exists, err := linuxnet.ExistingRule(family, failClosedRule); err == nil {
+				d.failClosed[i] = exists
+			}
+		}
 		// Decouple DNS firewall guard failures from default-route capture so
 		// policy rules and fail-closed tunnel routes are still installed.
 		dnsGuardErr = d.syncDNSGuard(true)
@@ -106,7 +124,7 @@ func (d *linuxTUN) syncNetworkLocked(plan RoutePlan) error {
 			}
 		}
 	}
-	if d.addressChanged {
+	if d.addressChanged || plan.Exit {
 		if err := d.discardMissingRoutes(table); err != nil {
 			return err
 		}
@@ -127,6 +145,12 @@ func (d *linuxTUN) syncNetworkLocked(plan RoutePlan) error {
 				return err
 			}
 			d.rules[i] = true
+		}
+		if plan.Exit && !d.failClosed[i] {
+			if err := installRule(family, failClosedRule); err != nil {
+				return err
+			}
+			d.failClosed[i] = true
 		}
 	}
 	mutate := func(operation string, p netip.Prefix, target routeTarget) error {
@@ -149,6 +173,9 @@ func (d *linuxTUN) syncNetworkLocked(plan RoutePlan) error {
 		return mutate("del", p, target)
 	})
 	for i, family := range []string{"-4", "-6"} {
+		if !plan.Exit {
+			errs = errors.Join(errs, removeRule(family, failClosedRule, &d.failClosed[i]))
+		}
 		if families[i] {
 			continue
 		}

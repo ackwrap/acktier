@@ -128,10 +128,37 @@ func (d *linuxTUN) verifyNFTDNSGuard() bool {
 	return true
 }
 
-// verifyIPTablesDNSGuard confirms OUTPUT still jumps to ACKTIER_EXIT_DNS and
-// the chain retains all required allow/reject rules (catching firewall reloads).
+// isIPTablesHookFirst inspects OUTPUT via `iptables -w -S OUTPUT` and reports
+// whether ACKTIER_EXIT_DNS is present and positioned as the VERY FIRST rule
+// (ensuring no earlier ACCEPT rule in OUTPUT can bypass our DNS block).
+func (d *linuxTUN) isIPTablesHookFirst(bin string) (first, present bool, err error) {
+	out, err := d.dnsOutput(bin, "-w", "-S", "OUTPUT")
+	if err != nil {
+		return false, false, err
+	}
+	want := "-A OUTPUT -j " + exitDNSIPTablesChain
+	seenRule := false
+	for _, raw := range strings.Split(out, "\n") {
+		line := strings.TrimSpace(raw)
+		if !strings.HasPrefix(line, "-A OUTPUT ") {
+			continue
+		}
+		if line == want {
+			present = true
+			if !seenRule {
+				first = true
+			}
+		}
+		seenRule = true
+	}
+	return first, present, nil
+}
+
+// verifyIPTablesDNSGuard confirms ACKTIER_EXIT_DNS is the FIRST rule in OUTPUT
+// and retains all required allow/reject rules (catching firewall reloads & jump drift).
 func (d *linuxTUN) verifyIPTablesDNSGuard(bin string) bool {
-	if err := d.dnsCmd(bin, "-w", "-C", "OUTPUT", "-j", exitDNSIPTablesChain); err != nil {
+	first, _, err := d.isIPTablesHookFirst(bin)
+	if err != nil || !first {
 		return false
 	}
 	out, err := d.dnsOutput(bin, "-w", "-S", exitDNSIPTablesChain)
@@ -278,12 +305,11 @@ func (d *linuxTUN) commitIPTablesDNSGuard(bin string, state *iptFamilyState) err
 		return fmt.Errorf("%s unavailable for fallback DNS guard: %w", restore, err)
 	}
 	chain := exitDNSIPTablesChain
-	var hooked bool
+	var hookFirst, hookPresent bool
 	if state.chainExists {
 		err := d.dnsCmd(bin, "-w", "-L", chain, "-n")
 		if err == nil {
-			err = d.dnsCmd(bin, "-w", "-C", "OUTPUT", "-j", chain)
-			hooked = err == nil
+			hookFirst, hookPresent, err = d.isIPTablesHookFirst(bin)
 		}
 		if err != nil && !isIPTablesNotFound(err) {
 			return fmt.Errorf("%s inspect DNS guard chain: %w", bin, err)
@@ -292,9 +318,14 @@ func (d *linuxTUN) commitIPTablesDNSGuard(bin string, state *iptFamilyState) err
 
 	// --noflush retains unrelated rules. The declaration replaces only the
 	// AckTier chain, and nothing changes in the kernel until COMMIT.
+	// If the OUTPUT jump drifted below another rule, delete+re-insert at #1
+	// inside the same atomic transaction so there is zero gap and no duplicate.
 	var rules strings.Builder
 	fmt.Fprintf(&rules, "*filter\n:%s - [0:0]\n", chain)
-	if !hooked {
+	if !hookFirst {
+		if hookPresent {
+			fmt.Fprintf(&rules, "-D OUTPUT -j %s\n", chain)
+		}
 		fmt.Fprintf(&rules, "-I OUTPUT 1 -j %s\n", chain)
 	}
 	iface := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(d.name)
