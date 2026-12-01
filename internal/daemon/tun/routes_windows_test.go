@@ -408,6 +408,34 @@ $names[1]
 	}
 }
 
+func TestWindowsFallbackRuleScopeRejectsNarrowedRules(t *testing.T) {
+	script := validateFallbackRuleScopeScript + `
+$ErrorActionPreference = 'Stop'
+$rule = @{ PolicyAppId = $null }
+$port = @{ LocalPort = 'Any'; DynamicTarget = 'Any' }
+$addresses = @{ LocalAddress = @('Any'); RemoteAddress = @('Any') }
+$application = @{ Program = 'Any'; Package = $null; PolicyAppId = $null }
+$service = @{ Service = 'Any' }
+$interfaceType = @{ InterfaceType = 'Any' }
+$security = @{ Authentication = 'NotRequired'; Encryption = 'NotRequired'; LocalUser = 'Any'; RemoteUser = 'Any'; RemoteMachine = 'Any'; OverrideBlockRules = $false }
+function Check-Scope {
+  Test-AckTierFallbackRuleScope $rule $port $addresses $application $service $interfaceType $security
+}
+if (-not (Check-Scope)) { throw 'unrestricted rule not recognized' }
+$addresses.RemoteAddress = @('192.0.2.1')
+if (Check-Scope) { throw 'address-scoped rule accepted' }
+$addresses.RemoteAddress = @('Any')
+$application.Program = 'C:\thing.exe'
+if (Check-Scope) { throw 'application-scoped rule accepted' }
+$application.Program = 'Any'
+$port.LocalPort = '5300'
+if (Check-Scope) { throw 'local-port-scoped rule accepted' }
+`
+	if out, err := runPowerShellFirewall(script); err != nil {
+		t.Fatalf("PowerShell scope verification: %v (%s)", err, out)
+	}
+}
+
 func TestWindowsFallbackChecksOnlyApplicableFirewallProfiles(t *testing.T) {
 	const script = `$ErrorActionPreference = 'Stop'
 ` + validateFallbackProfilesScript + `

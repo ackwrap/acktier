@@ -35,7 +35,7 @@ type winFallbackRuleInfo struct {
 	Description string
 	OwnerID     string
 	Gen         string
-	Protocol    string   // "UDP" | "TCP"
+	Protocol    string // "UDP" | "TCP"
 	RemotePorts []string
 	Interfaces  []string // sorted unique adapter aliases
 	Disabled    bool     // true if persistent rule is disabled or has invalid direction/action/profile
@@ -443,8 +443,23 @@ function Assert-AckTierFallbackProfiles($adapters, $connections, $profiles, [int
 }
 `
 
+const validateFallbackRuleScopeScript = `
+function Test-AckTierFallbackRuleScope($rule, $port, $address, $app, $service, $interfaceType, $security) {
+  return (
+    [string]$port.LocalPort -eq 'Any' -and [string]$port.DynamicTarget -eq 'Any' -and
+    [string]$address.LocalAddress -eq 'Any' -and [string]$address.RemoteAddress -eq 'Any' -and
+    [string]$app.Program -eq 'Any' -and (-not $app.Package -or $app.Package -eq 'Any') -and
+    -not $app.PolicyAppId -and -not $rule.PolicyAppId -and
+    [string]$service.Service -eq 'Any' -and [string]$interfaceType.InterfaceType -eq 'Any' -and
+    [string]$security.Authentication -eq 'NotRequired' -and [string]$security.Encryption -eq 'NotRequired' -and
+    [string]$security.LocalUser -eq 'Any' -and [string]$security.RemoteUser -eq 'Any' -and
+    [string]$security.RemoteMachine -eq 'Any' -and $security.OverrideBlockRules -eq $false
+  )
+}
+`
+
 const listFallbackRulesScript = `$ErrorActionPreference = 'Stop'
-` + validateFallbackProfilesScript + `
+` + validateFallbackProfilesScript + validateFallbackRuleScopeScript + `
 $store = 'PersistentStore'
 if ($env:ACKTIER_ACTIVE_IFACES) {
   $store = 'ActiveStore'
@@ -470,6 +485,14 @@ foreach ($r in $rules) {
   }
   $pf = Get-NetFirewallPortFilter -AssociatedNetFirewallRule $r -ErrorAction SilentlyContinue
   $if = Get-NetFirewallInterfaceFilter -AssociatedNetFirewallRule $r -ErrorAction SilentlyContinue
+  if ($validPolicy) {
+    $addresses = Get-NetFirewallAddressFilter -AssociatedNetFirewallRule $r
+    $application = Get-NetFirewallApplicationFilter -AssociatedNetFirewallRule $r
+    $service = Get-NetFirewallServiceFilter -AssociatedNetFirewallRule $r
+    $interfaceType = Get-NetFirewallInterfaceTypeFilter -AssociatedNetFirewallRule $r
+    $security = Get-NetFirewallSecurityFilter -AssociatedNetFirewallRule $r
+    $validPolicy = Test-AckTierFallbackRuleScope $r $pf $addresses $application $service $interfaceType $security
+  }
   $proto = ''
   $ports = @()
   $aliases = @()
