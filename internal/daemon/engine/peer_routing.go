@@ -146,7 +146,7 @@ const (
 )
 
 func (e *Engine) estimateCenterRelayCostMs(pr *peerRuntime) (rttMs float64, costMs float64, ok bool) {
-	if !e.relayCli.Connected() {
+	if !e.relayCli.canRelayData() {
 		return 0, 0, false
 	}
 	if pr != nil {
@@ -242,9 +242,11 @@ func (e *Engine) sendWireBatchOnPath(ctx context.Context, pr *peerRuntime, wireP
 	peerKey := pr.nodeKey
 	_, hasDeadline := ctx.Deadline()
 	for attempts := 0; decision == pathDecisionDirect && ctx.Err() == nil && attempts < transport.MaxCandidatesPerPeer; attempts++ {
-		// UDP does not need a timer. Streams share one deadline across dialing,
-		// writing, and trying other candidates.
-		if bestEp.Proto != types.ProtoUDP && !hasDeadline {
+		// UDP does not need a timer. On the first stream attempt, TCPDriver
+		// already enforces a 5s write deadline (and 4s dial timeout) without
+		// allocating a timerCtx per batch; allocate a shared deadline only when
+		// retrying across backup candidates.
+		if bestEp.Proto != types.ProtoUDP && !hasDeadline && attempts > 0 {
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithTimeout(ctx, outboundPeerWriteTimeout)
 			defer cancel()
@@ -309,7 +311,7 @@ func (e *Engine) sendWireBatchOnPath(ctx context.Context, pr *peerRuntime, wireP
 			wirePkts = rem
 		}
 	}
-	if len(wirePkts) > 0 && e.isRunning() {
+	if len(wirePkts) > 0 && e.isRunning() && e.relayCli.canRelayData() {
 		_, _ = e.relayCli.SendBatch(peerKey, wirePkts)
 	}
 	if e.isRunning() && (decision != pathDecisionPeerMesh || len(wirePkts) > 0) {

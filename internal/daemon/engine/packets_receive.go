@@ -2,6 +2,7 @@ package engine
 
 import (
 	"errors"
+	"net/netip"
 	"time"
 
 	"github.com/ackwrap/acktier/internal/daemon/crypto"
@@ -10,11 +11,68 @@ import (
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
+// inboundBatchCache amortizes per-packet RLock lookups, selector refreshes, and
+// rxBytes atomic updates across a single OnTransportPacketBatch burst.
+type inboundBatchCache struct {
+	hasSelf     bool
+	selfV4      netip.Addr
+	selfV6      netip.Addr
+	lastPeerKey types.PublicKey
+	lastPeer    *peerRuntime
+	lastRxBytes uint64
+	refreshed   bool
+	peerV4      netip.Addr
+	peerV6      netip.Addr
+}
+
+func (c *inboundBatchCache) flush() {
+	if c.lastPeer != nil && c.lastRxBytes > 0 {
+		c.lastPeer.rxBytes.Add(c.lastRxBytes)
+		c.lastRxBytes = 0
+	}
+}
+
+func (c *inboundBatchCache) ensureSelf(e *Engine) {
+	if c.hasSelf {
+		return
+	}
+	e.mu.RLock()
+	c.selfV4 = e.netMap.Self.IPv4
+	c.selfV6 = e.netMap.Self.IPv6
+	e.mu.RUnlock()
+	c.hasSelf = true
+}
+
+func (c *inboundBatchCache) peer(e *Engine, peerKey types.PublicKey) *peerRuntime {
+	if c.lastPeer != nil && c.lastPeerKey == peerKey {
+		return c.lastPeer
+	}
+	c.flush()
+	pr := e.getPeerRuntime(peerKey)
+	c.lastPeerKey = peerKey
+	c.lastPeer = pr
+	c.refreshed = false
+	if pr != nil {
+		pr.mu.RLock()
+		c.peerV4 = pr.meta.IPv4
+		c.peerV6 = pr.meta.IPv6
+		pr.mu.RUnlock()
+	} else {
+		c.peerV4 = netip.Addr{}
+		c.peerV6 = netip.Addr{}
+	}
+	return pr
+}
+
 // acceptInboundData decrypts one independently authenticated frame.
 // Devices that opted into borrowed packets decrypt in place; other custom TUN
 // implementations receive an independent owned plaintext slice so reused
 // transport receive slabs can never overwrite data after ACL validation.
 func (e *Engine) acceptInboundData(pkt []byte, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey) []byte {
+	return e.acceptInboundDataCached(pkt, srcEp, srcMode, relaySrc, nil)
+}
+
+func (e *Engine) acceptInboundDataCached(pkt []byte, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey, cache *inboundBatchCache) []byte {
 	var (
 		peerKey types.PublicKey
 		plainIP []byte
@@ -25,7 +83,7 @@ func (e *Engine) acceptInboundData(pkt []byte, srcEp types.Endpoint, srcMode inc
 	} else {
 		peerKey, plainIP, err = e.cryptoMgr.OpenPacket(pkt)
 	}
-	return e.acceptDecryptedInboundData(peerKey, plainIP, err, srcEp, srcMode, relaySrc)
+	return e.acceptDecryptedInboundDataCached(peerKey, plainIP, err, srcEp, srcMode, relaySrc, cache)
 }
 
 // acceptInboundDataInto decrypts one independently authenticated frame directly into dst.
@@ -34,7 +92,16 @@ func (e *Engine) acceptInboundDataInto(dst, pkt []byte, srcEp types.Endpoint, sr
 	return e.acceptDecryptedInboundData(peerKey, plainIP, err, srcEp, srcMode, relaySrc)
 }
 
+func (e *Engine) acceptInboundDataIntoCached(dst, pkt []byte, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey, cache *inboundBatchCache) []byte {
+	peerKey, plainIP, err := e.cryptoMgr.OpenPacketInto(dst, pkt)
+	return e.acceptDecryptedInboundDataCached(peerKey, plainIP, err, srcEp, srcMode, relaySrc, cache)
+}
+
 func (e *Engine) acceptDecryptedInboundData(peerKey types.PublicKey, plainIP []byte, err error, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey) []byte {
+	return e.acceptDecryptedInboundDataCached(peerKey, plainIP, err, srcEp, srcMode, relaySrc, nil)
+}
+
+func (e *Engine) acceptDecryptedInboundDataCached(peerKey types.PublicKey, plainIP []byte, err error, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey, cache *inboundBatchCache) []byte {
 	if errors.Is(err, crypto.ErrNoActiveSession) {
 		e.recoverMissingPeerSession(peerKey, srcEp, srcMode, relaySrc)
 		return nil
@@ -42,33 +109,74 @@ func (e *Engine) acceptDecryptedInboundData(peerKey types.PublicKey, plainIP []b
 	if err != nil || (srcMode != sourceDirect && relaySrc != peerKey) {
 		return nil
 	}
-	pr := e.getPeerRuntime(peerKey)
+	var pr *peerRuntime
+	if cache != nil {
+		pr = cache.peer(e, peerKey)
+	} else {
+		pr = e.getPeerRuntime(peerKey)
+	}
 	if pr == nil {
 		return nil
 	}
 	if e.handleExitDNSFrame(pr, peerKey, plainIP) {
 		return nil
 	}
-	parsedPkt, okSrc := e.validateInboundPeerSource(pr, plainIP)
+
+	var (
+		parsedPkt pktutil.ParsedPacket
+		okSrc     bool
+	)
+	if cache != nil {
+		if pkt, parseErr := pktutil.Parse(plainIP); parseErr == nil && pkt.SrcIP.IsValid() && pkt.DstIP.IsValid() {
+			srcIP := pkt.SrcIP.Unmap()
+			if (srcIP == cache.peerV4 || srcIP == cache.peerV6) && !e.isMagicDNS(srcIP) && !types.IsSpecialNonRoutableAddr(srcIP) {
+				parsedPkt, okSrc = pkt, true
+			} else {
+				parsedPkt, okSrc = e.validateInboundPeerSource(pr, plainIP)
+			}
+		}
+	} else {
+		parsedPkt, okSrc = e.validateInboundPeerSource(pr, plainIP)
+	}
 	if !okSrc {
 		return nil // Reject spoofed sources and unsolicited exit traffic.
 	}
 
-	pr.rxBytes.Add(uint64(len(plainIP)))
+	if cache != nil {
+		cache.lastRxBytes += uint64(len(plainIP))
+	} else {
+		pr.rxBytes.Add(uint64(len(plainIP)))
+	}
 	if srcMode == sourceDirect && srcEp.Addr != "" {
-		e.onAuthenticatedInboundDirectRx(pr, peerKey, srcEp)
+		if cache == nil || !cache.refreshed {
+			e.onAuthenticatedInboundDirectRx(pr, peerKey, srcEp)
+			if cache != nil {
+				cache.refreshed = true
+			}
+		}
 	} else if srcMode == sourcePeerRelay {
-		pr.mu.Lock()
-		pr.lastPeerRelayRx = time.Now()
-		pr.mu.Unlock()
+		if cache == nil || !cache.refreshed {
+			pr.mu.Lock()
+			pr.lastPeerRelayRx = time.Now()
+			pr.mu.Unlock()
+			if cache != nil {
+				cache.refreshed = true
+			}
+		}
 	}
 	if !e.pktFilter.AllowInboundParsed(parsedPkt) {
 		return nil
 	}
 
-	e.mu.RLock()
-	isSelf := parsedPkt.DstIP == e.netMap.Self.IPv4 || parsedPkt.DstIP == e.netMap.Self.IPv6
-	e.mu.RUnlock()
+	var isSelf bool
+	if cache != nil {
+		cache.ensureSelf(e)
+		isSelf = parsedPkt.DstIP == cache.selfV4 || parsedPkt.DstIP == cache.selfV6
+	} else {
+		e.mu.RLock()
+		isSelf = parsedPkt.DstIP == e.netMap.Self.IPv4 || parsedPkt.DstIP == e.netMap.Self.IPv6
+		e.mu.RUnlock()
+	}
 	if isSelf {
 		if parsedPkt.Proto == pktutil.ProtoTCP && parsedPkt.TCPFlags&pktutil.TCPFlagSYN != 0 {
 			pktutil.ClampTCPMSS(plainIP, e.effectivePeerMTU(pr))

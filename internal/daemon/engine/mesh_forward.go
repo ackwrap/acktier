@@ -271,6 +271,17 @@ type queuedRelayFrame struct {
 	lease    *time.Time
 }
 
+type inboundOpenScratch struct {
+	dsts   [maxInboundBatch][]byte
+	peers  [maxInboundBatch]types.PublicKey
+	plains [maxInboundBatch][]byte
+	errs   [maxInboundBatch]error
+}
+
+var inboundOpenScratchPool = sync.Pool{
+	New: func() any { return new(inboundOpenScratch) },
+}
+
 // OnTransportPacketBatch processes complete frames from one receive endpoint.
 // It can coalesce validated local data and batch mesh sends by next hop.
 func (e *Engine) OnTransportPacketBatch(pkts [][]byte, srcEp types.Endpoint, connID uint64) {
@@ -283,6 +294,71 @@ func (e *Engine) OnTransportPacketBatch(pkts [][]byte, srcEp types.Endpoint, con
 		return
 	}
 
+	var rxCache inboundBatchCache
+	defer rxCache.flush()
+
+	writer, _ := e.tunDev.(tun.PacketBatchWriter)
+	if writer != nil && !tun.AcceptsBorrowedPackets(e.tunDev) {
+		writer = nil
+	}
+	asyncWrite := e.tunWriteCh != nil && writer != nil
+	if asyncWrite && len(pkts) >= 16 && len(pkts) <= maxInboundBatch {
+		if e.tryFastInboundDataBatch(pkts, srcEp, connID, lease, &rxCache) {
+			return
+		}
+	}
+	e.handleSlowInboundBatch(pkts, srcEp, connID, lease, writer, asyncWrite, &rxCache)
+}
+
+func (e *Engine) tryFastInboundDataBatch(pkts [][]byte, srcEp types.Endpoint, connID uint64, lease *time.Time, rxCache *inboundBatchCache) bool {
+	if !e.isRunning() {
+		return true
+	}
+	for _, pkt := range pkts {
+		if len(pkt) < protocol.HeaderMinSize || len(pkt) > outboundWireBufSize || protocol.PacketType(pkt[2]) != protocol.PacketData {
+			return false
+		}
+	}
+	rxBatch := tunWriteBatchPool.Get().(*tunWriteBatch)
+	sc := inboundOpenScratchPool.Get().(*inboundOpenScratch)
+	nPkts := len(pkts)
+	for i := range nPkts {
+		sc.dsts[i] = rxBatch.bufs[i][protocol.DataHeaderSize:protocol.DataHeaderSize]
+	}
+	e.cryptoMgr.OpenPacketBatchInto(pkts, sc.dsts[:nPkts], sc.peers[:nPkts], sc.plains[:nPkts], sc.errs[:nPkts])
+	authed := false
+	for i := range nPkts {
+		if plain := e.acceptDecryptedInboundDataCached(sc.peers[i], sc.plains[i], sc.errs[i], srcEp, sourceDirect, types.PublicKey{}, rxCache); plain != nil {
+			authed = true
+			end := protocol.DataHeaderSize + len(plain)
+			rxBatch.packets[rxBatch.count] = rxBatch.bufs[i][:end:end]
+			rxBatch.count++
+		}
+	}
+	clear(sc.dsts[:nPkts])
+	clear(sc.plains[:nPkts])
+	clear(sc.errs[:nPkts])
+	inboundOpenScratchPool.Put(sc)
+	if authed && connID != 0 {
+		e.hub.MarkStreamAuthenticated(srcEp, connID)
+	}
+	if rxBatch.count == 0 {
+		tunWriteBatchPool.Put(rxBatch)
+		return true
+	}
+	rxBatch.lease = lease
+	select {
+	case e.tunWriteCh <- rxBatch:
+	case <-e.closedCh:
+		clear(rxBatch.packets[:rxBatch.count])
+		rxBatch.count = 0
+		rxBatch.lease = nil
+		tunWriteBatchPool.Put(rxBatch)
+	}
+	return true
+}
+
+func (e *Engine) handleSlowInboundBatch(pkts [][]byte, srcEp types.Endpoint, connID uint64, lease *time.Time, writer tun.PacketBatchWriter, asyncWrite bool, rxCache *inboundBatchCache) {
 	var relayItems [maxOutboundBatch]queuedRelayFrame
 	var relayNextPeer types.PublicKey
 	relayCount := 0
@@ -305,60 +381,6 @@ func (e *Engine) OnTransportPacketBatch(pkts [][]byte, srcEp types.Endpoint, con
 		e.relayQueues.enqueueFrames(e, relayNextPeer, relayItems[:relayCount])
 		clear(relayItems[:relayCount])
 		relayCount = 0
-	}
-	writer, _ := e.tunDev.(tun.PacketBatchWriter)
-	if writer != nil && !tun.AcceptsBorrowedPackets(e.tunDev) {
-		writer = nil
-	}
-	asyncWrite := e.tunWriteCh != nil && writer != nil
-	if asyncWrite && len(pkts) >= 16 && len(pkts) <= maxInboundBatch {
-		if !e.isRunning() {
-			return
-		}
-		allSmallData := true
-		for _, pkt := range pkts {
-			if len(pkt) < protocol.HeaderMinSize || len(pkt) > outboundWireBufSize || protocol.PacketType(pkt[2]) != protocol.PacketData {
-				allSmallData = false
-				break
-			}
-		}
-		if allSmallData {
-			rxBatch := tunWriteBatchPool.Get().(*tunWriteBatch)
-			var dsts [maxInboundBatch][]byte
-			var peers [maxInboundBatch]types.PublicKey
-			var plains [maxInboundBatch][]byte
-			var errs [maxInboundBatch]error
-			for i := range pkts {
-				dsts[i] = rxBatch.bufs[i][protocol.DataHeaderSize:protocol.DataHeaderSize]
-			}
-			e.cryptoMgr.OpenPacketBatchInto(pkts, dsts[:len(pkts)], peers[:len(pkts)], plains[:len(pkts)], errs[:len(pkts)])
-			authed := false
-			for i := range pkts {
-				if plain := e.acceptDecryptedInboundData(peers[i], plains[i], errs[i], srcEp, sourceDirect, types.PublicKey{}); plain != nil {
-					authed = true
-					end := protocol.DataHeaderSize + len(plain)
-					rxBatch.packets[rxBatch.count] = rxBatch.bufs[i][:end:end]
-					rxBatch.count++
-				}
-			}
-			if authed && connID != 0 {
-				e.hub.MarkStreamAuthenticated(srcEp, connID)
-			}
-			if rxBatch.count == 0 {
-				tunWriteBatchPool.Put(rxBatch)
-				return
-			}
-			rxBatch.lease = lease
-			select {
-			case e.tunWriteCh <- rxBatch:
-			case <-e.closedCh:
-				clear(rxBatch.packets[:rxBatch.count])
-				rxBatch.count = 0
-				rxBatch.lease = nil
-				tunWriteBatchPool.Put(rxBatch)
-			}
-			return
-		}
 	}
 	var incoming [maxInboundBatch][]byte
 	var rxBatch *tunWriteBatch
@@ -418,7 +440,7 @@ func (e *Engine) OnTransportPacketBatch(pkts [][]byte, srcEp types.Endpoint, con
 					rxBatch = tunWriteBatchPool.Get().(*tunWriteBatch)
 				}
 				slot := &rxBatch.bufs[rxBatch.count]
-				if plain := e.acceptInboundDataInto(slot[protocol.DataHeaderSize:protocol.DataHeaderSize], pkt, srcEp, sourceDirect, types.PublicKey{}); plain != nil {
+				if plain := e.acceptInboundDataIntoCached(slot[protocol.DataHeaderSize:protocol.DataHeaderSize], pkt, srcEp, sourceDirect, types.PublicKey{}, rxCache); plain != nil {
 					end := protocol.DataHeaderSize + len(plain)
 					rxBatch.packets[rxBatch.count] = slot[:end:end]
 					rxBatch.count++
@@ -431,7 +453,7 @@ func (e *Engine) OnTransportPacketBatch(pkts [][]byte, srcEp types.Endpoint, con
 			if asyncWrite {
 				// Oversized jumbo frame (> 2 KiB): keep strict FIFO order through tunWriteCh
 				// with an owned slice rather than bypassing the async queue.
-				if plain := e.acceptInboundData(pkt, srcEp, sourceDirect, types.PublicKey{}); plain != nil {
+				if plain := e.acceptInboundDataCached(pkt, srcEp, sourceDirect, types.PublicKey{}, rxCache); plain != nil {
 					if rxBatch == nil {
 						rxBatch = tunWriteBatchPool.Get().(*tunWriteBatch)
 					}
@@ -445,7 +467,7 @@ func (e *Engine) OnTransportPacketBatch(pkts [][]byte, srcEp types.Endpoint, con
 				}
 				continue
 			}
-			if plain := e.acceptInboundData(pkt, srcEp, sourceDirect, types.PublicKey{}); plain != nil {
+			if plain := e.acceptInboundDataCached(pkt, srcEp, sourceDirect, types.PublicKey{}, rxCache); plain != nil {
 				// The in-place decrypt leaves unused wire-header bytes as
 				// headroom, without touching any adjacent datagram.
 				end := protocol.DataHeaderSize + len(plain)

@@ -15,10 +15,54 @@ const (
 	maxCryptoWorkers       = 4
 )
 
+type cryptoJobKind byte
+
+const (
+	cryptoJobSeal cryptoJobKind = iota
+	cryptoJobOpen
+)
+
+type cryptoJob struct {
+	kind  cryptoJobKind
+	seal  *sealBatchState
+	open  *openBatchState
+	start int
+	end   int
+}
+
+type sealBatchState struct {
+	ac          *activeCipher
+	localPub    types.PublicKey
+	baseCounter uint64
+	plainPkts   [][]byte
+	dsts        [][]byte
+	out         [][]byte
+	wg          sync.WaitGroup
+}
+
+type openBatchState struct {
+	mgr      *Manager
+	wirePkts [][]byte
+	dsts     [][]byte
+	outPeers []types.PublicKey
+	outPlain [][]byte
+	outErrs  []error
+	meta     [128]batchOpenMeta
+	metaUsed []batchOpenMeta
+	wg       sync.WaitGroup
+}
+
 var (
 	cryptoPoolOnce sync.Once
-	cryptoJobCh    chan func()
+	cryptoJobCh    chan cryptoJob
 	cryptoWorkers  int
+
+	sealBatchPool = sync.Pool{
+		New: func() any { return new(sealBatchState) },
+	}
+	openBatchPool = sync.Pool{
+		New: func() any { return new(openBatchState) },
+	}
 )
 
 func initCryptoWorkers() {
@@ -30,21 +74,49 @@ func initCryptoWorkers() {
 		}
 		cryptoWorkers = n
 		helpers := n - 1
-		cryptoJobCh = make(chan func(), helpers*4)
+		cryptoJobCh = make(chan cryptoJob, helpers*4)
 		for range helpers {
 			go func() {
-				for fn := range cryptoJobCh {
-					fn()
+				for job := range cryptoJobCh {
+					switch job.kind {
+					case cryptoJobSeal:
+						sealPacketRange(job.seal.ac, job.seal.localPub, job.seal.baseCounter, job.seal.plainPkts, job.seal.dsts, job.seal.out, job.start, job.end)
+						job.seal.wg.Done()
+					case cryptoJobOpen:
+						openPacketRange(job.open, job.start, job.end)
+						job.open.wg.Done()
+					}
 				}
 			}()
 		}
 	})
 }
 
+func sealPacketRange(ac *activeCipher, localPub types.PublicKey, baseCounter uint64, plainPkts, dsts, out [][]byte, start, end int) {
+	nonce := borrowDataNonce(0)
+	defer dataNonces.Put(nonce)
+	for i := start; i < end; i++ {
+		counter := baseCounter + uint64(i)
+		plain := plainPkts[i]
+		dst := dsts[i]
+		need := protocol.DataHeaderSize + len(plain) + 16
+		if cap(dst) < need {
+			dst = make([]byte, need)
+		}
+		hdr := dst[:protocol.DataHeaderSize]
+		protocol.WriteHeader(hdr, protocol.PacketData, 0)
+		copy(hdr[4:12], localPub[:8])
+		binary.BigEndian.PutUint64(hdr[12:20], counter)
+		binary.BigEndian.PutUint64(nonce[4:], counter)
+		sealed := ac.txAEAD.Seal(dst[protocol.DataHeaderSize:protocol.DataHeaderSize], nonce[:], plain, hdr[4:])
+		out[i] = dst[:protocol.DataHeaderSize+len(sealed)]
+	}
+}
+
 // SealPacketBatchInto encrypts a batch of IP packets for one peer into caller-owned
-// dsts buffers. For batches >= 16 packets on multi-core hosts, AES-256-GCM sealing
-// runs in parallel across workers while preserving strictly monotonic counters and
-// exact packet ordering.
+// dsts buffers. For batches >= cryptoBatchParallelMin on multi-core hosts,
+// AES-256-GCM sealing runs in parallel across workers while preserving strictly
+// monotonic counters and exact packet ordering.
 func (m *Manager) SealPacketBatchInto(peerPub types.PublicKey, plainPkts [][]byte, dsts [][]byte, out [][]byte) (int, error) {
 	count := len(plainPkts)
 	if count == 0 {
@@ -73,60 +145,49 @@ func (m *Manager) SealPacketBatchInto(peerPub types.PublicKey, plainPkts [][]byt
 	baseCounter := endCounter - uint64(count) + 1
 	localPub := m.localPub
 
-	sealRange := func(start, end int) {
-		nonce := borrowDataNonce(0)
-		defer dataNonces.Put(nonce)
-		for i := start; i < end; i++ {
-			counter := baseCounter + uint64(i)
-			plain := plainPkts[i]
-			dst := dsts[i]
-			need := protocol.DataHeaderSize + len(plain) + 16
-			if cap(dst) < need {
-				dst = make([]byte, need)
-			}
-			hdr := dst[:protocol.DataHeaderSize]
-			protocol.WriteHeader(hdr, protocol.PacketData, 0)
-			copy(hdr[4:12], localPub[:8])
-			binary.BigEndian.PutUint64(hdr[12:20], counter)
-			binary.BigEndian.PutUint64(nonce[4:], counter)
-			sealed := ac.txAEAD.Seal(dst[protocol.DataHeaderSize:protocol.DataHeaderSize], nonce[:], plain, hdr[4:])
-			out[i] = dst[:protocol.DataHeaderSize+len(sealed)]
-		}
-	}
-
 	initCryptoWorkers()
 	if count < cryptoBatchParallelMin || cryptoWorkers <= 1 {
-		sealRange(0, count)
+		sealPacketRange(ac, localPub, baseCounter, plainPkts, dsts, out, 0, count)
 		return count, nil
 	}
 
 	chunks := min(count/8, cryptoWorkers)
 	if chunks <= 1 {
-		sealRange(0, count)
+		sealPacketRange(ac, localPub, baseCounter, plainPkts, dsts, out, 0, count)
 		return count, nil
 	}
+
+	st := sealBatchPool.Get().(*sealBatchState)
+	st.ac = ac
+	st.localPub = localPub
+	st.baseCounter = baseCounter
+	st.plainPkts = plainPkts
+	st.dsts = dsts
+	st.out = out
+
 	step := (count + chunks - 1) / chunks
-	var wg sync.WaitGroup
 	for c := 1; c < chunks; c++ {
 		s := c * step
 		if s >= count {
 			break
 		}
 		e := min(s+step, count)
-		wg.Add(1)
-		start, end := s, e
+		st.wg.Add(1)
 		select {
-		case cryptoJobCh <- func() {
-			sealRange(start, end)
-			wg.Done()
-		}:
+		case cryptoJobCh <- cryptoJob{kind: cryptoJobSeal, seal: st, start: s, end: e}:
 		default:
-			wg.Done()
-			sealRange(start, end)
+			st.wg.Done()
+			sealPacketRange(ac, localPub, baseCounter, plainPkts, dsts, out, s, e)
 		}
 	}
-	sealRange(0, min(step, count))
-	wg.Wait()
+	sealPacketRange(ac, localPub, baseCounter, plainPkts, dsts, out, 0, min(step, count))
+	st.wg.Wait()
+
+	st.ac = nil
+	st.plainPkts = nil
+	st.dsts = nil
+	st.out = nil
+	sealBatchPool.Put(st)
 	return count, nil
 }
 
@@ -135,109 +196,120 @@ type batchOpenMeta struct {
 	counter uint64
 }
 
+func openPacketRange(st *openBatchState, start, end int) {
+	nonce := borrowDataNonce(0)
+	defer dataNonces.Put(nonce)
+	var lastPrefix [8]byte
+	var lastPE *peerEntry
+	var lastAC *activeCipher
+	m := st.mgr
+	wirePkts := st.wirePkts
+	dsts := st.dsts
+	outPeers := st.outPeers
+	outPlain := st.outPlain
+	outErrs := st.outErrs
+	meta := st.metaUsed
+	for i := start; i < end; i++ {
+		wire := wirePkts[i]
+		prefix, counter, ct, err := protocol.DecodeDataPacket(wire)
+		if err != nil {
+			outPeers[i], outPlain[i], outErrs[i] = types.PublicKey{}, nil, err
+			continue
+		}
+		if counter == 0 || len(ct) < 16 {
+			outPeers[i], outPlain[i], outErrs[i] = types.PublicKey{}, nil, protocol.ErrShortPacket
+			continue
+		}
+		pe := lastPE
+		ac := lastAC
+		if pe == nil || prefix != lastPrefix {
+			m.mu.RLock()
+			pe = m.byPrefix[prefix]
+			m.mu.RUnlock()
+			if pe == nil {
+				outPeers[i], outPlain[i], outErrs[i] = types.PublicKey{}, nil, ErrUnknownPeer
+				continue
+			}
+			pe.mu.RLock()
+			ac = pe.active
+			pe.mu.RUnlock()
+			lastPrefix = prefix
+			lastPE = pe
+			lastAC = ac
+		}
+		if ac == nil {
+			outPeers[i], outPlain[i], outErrs[i] = pe.peerPub, nil, ErrNoActiveSession
+			continue
+		}
+		binary.BigEndian.PutUint64(nonce[4:], counter)
+		plain, err := ac.rxAEAD.Open(dsts[i], nonce[:], ct, wire[4:protocol.DataHeaderSize])
+		if err != nil {
+			outPeers[i], outPlain[i], outErrs[i] = types.PublicKey{}, nil, fmt.Errorf("crypto: aead open failed: %w", err)
+			continue
+		}
+		outPeers[i] = pe.peerPub
+		outPlain[i] = plain
+		outErrs[i] = nil
+		meta[i] = batchOpenMeta{ac: ac, counter: counter}
+	}
+}
+
 // OpenPacketBatchInto authenticates and decrypts a batch of PacketData frames
-// directly into dsts. For batches >= 16 frames, stateless AES-256-GCM Open runs
-// in parallel across workers, followed by a sequential anti-replay pass in exact
-// arrival order (zero lock contention on replayWindow, identical replay semantics).
+// directly into dsts. For batches >= cryptoBatchParallelMin frames, stateless
+// AES-256-GCM Open runs in parallel across workers, followed by a sequential
+// anti-replay pass in exact arrival order (zero lock contention on replayWindow,
+// identical replay semantics).
 func (m *Manager) OpenPacketBatchInto(wirePkts [][]byte, dsts [][]byte, outPeers []types.PublicKey, outPlain [][]byte, outErrs []error) {
 	count := len(wirePkts)
 	if count == 0 {
 		return
 	}
-	var metaBuf [128]batchOpenMeta
-	var meta []batchOpenMeta
-	if count <= len(metaBuf) {
-		meta = metaBuf[:count]
-	} else {
-		meta = make([]batchOpenMeta, count)
-	}
 
-	openRange := func(start, end int) {
-		nonce := borrowDataNonce(0)
-		defer dataNonces.Put(nonce)
-		var lastPrefix [8]byte
-		var lastPE *peerEntry
-		var lastAC *activeCipher
-		for i := start; i < end; i++ {
-			wire := wirePkts[i]
-			prefix, counter, ct, err := protocol.DecodeDataPacket(wire)
-			if err != nil {
-				outPeers[i], outPlain[i], outErrs[i] = types.PublicKey{}, nil, err
-				continue
-			}
-			if counter == 0 || len(ct) < 16 {
-				outPeers[i], outPlain[i], outErrs[i] = types.PublicKey{}, nil, protocol.ErrShortPacket
-				continue
-			}
-			pe := lastPE
-			ac := lastAC
-			if pe == nil || prefix != lastPrefix {
-				m.mu.RLock()
-				pe = m.byPrefix[prefix]
-				m.mu.RUnlock()
-				if pe == nil {
-					outPeers[i], outPlain[i], outErrs[i] = types.PublicKey{}, nil, ErrUnknownPeer
-					continue
-				}
-				pe.mu.RLock()
-				ac = pe.active
-				pe.mu.RUnlock()
-				lastPrefix = prefix
-				lastPE = pe
-				lastAC = ac
-			}
-			if ac == nil {
-				outPeers[i], outPlain[i], outErrs[i] = pe.peerPub, nil, ErrNoActiveSession
-				continue
-			}
-			binary.BigEndian.PutUint64(nonce[4:], counter)
-			plain, err := ac.rxAEAD.Open(dsts[i], nonce[:], ct, wire[4:protocol.DataHeaderSize])
-			if err != nil {
-				outPeers[i], outPlain[i], outErrs[i] = types.PublicKey{}, nil, fmt.Errorf("crypto: aead open failed: %w", err)
-				continue
-			}
-			outPeers[i] = pe.peerPub
-			outPlain[i] = plain
-			outErrs[i] = nil
-			meta[i] = batchOpenMeta{ac: ac, counter: counter}
-		}
+	st := openBatchPool.Get().(*openBatchState)
+	st.mgr = m
+	st.wirePkts = wirePkts
+	st.dsts = dsts
+	st.outPeers = outPeers
+	st.outPlain = outPlain
+	st.outErrs = outErrs
+	if count <= len(st.meta) {
+		st.metaUsed = st.meta[:count]
+	} else {
+		st.metaUsed = make([]batchOpenMeta, count)
 	}
+	clear(st.metaUsed)
 
 	initCryptoWorkers()
 	if count < cryptoBatchParallelMin || cryptoWorkers <= 1 {
-		openRange(0, count)
+		openPacketRange(st, 0, count)
 	} else {
 		chunks := min(count/8, cryptoWorkers)
 		if chunks <= 1 {
-			openRange(0, count)
+			openPacketRange(st, 0, count)
 		} else {
 			step := (count + chunks - 1) / chunks
-			var wg sync.WaitGroup
 			for c := 1; c < chunks; c++ {
 				s := c * step
 				if s >= count {
 					break
 				}
 				e := min(s+step, count)
-				wg.Add(1)
-				start, end := s, e
+				st.wg.Add(1)
 				select {
-				case cryptoJobCh <- func() {
-					openRange(start, end)
-					wg.Done()
-				}:
+				case cryptoJobCh <- cryptoJob{kind: cryptoJobOpen, open: st, start: s, end: e}:
 				default:
-					wg.Done()
-					openRange(start, end)
+					st.wg.Done()
+					openPacketRange(st, s, e)
 				}
 			}
-			openRange(0, min(step, count))
-			wg.Wait()
+			openPacketRange(st, 0, min(step, count))
+			st.wg.Wait()
 		}
 	}
 
 	// Ordered anti-replay pass on caller goroutine: zero replay-window contention
 	// and guaranteed detection of duplicate counters within the same batch.
+	meta := st.metaUsed
 	for i := range count {
 		if outErrs[i] != nil || meta[i].ac == nil {
 			continue
@@ -248,4 +320,14 @@ func (m *Manager) OpenPacketBatchInto(wirePkts [][]byte, dsts [][]byte, outPeers
 			outErrs[i] = ErrReplayPacket
 		}
 	}
+
+	clear(meta)
+	st.mgr = nil
+	st.wirePkts = nil
+	st.dsts = nil
+	st.outPeers = nil
+	st.outPlain = nil
+	st.outErrs = nil
+	st.metaUsed = nil
+	openBatchPool.Put(st)
 }

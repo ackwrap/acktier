@@ -3,6 +3,7 @@ package engine
 import (
 	"errors"
 	"io"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -10,6 +11,14 @@ import (
 	"github.com/ackwrap/acktier/internal/daemon/tun"
 	"github.com/ackwrap/acktier/pkg/protocol"
 )
+
+type outboundBatchCache struct {
+	lastDstIP   netip.Addr
+	lastPeer    *peerRuntime
+	lastViaExit bool
+	lastMTUPeer *peerRuntime
+	lastMTU     int
+}
 
 const (
 	maxOutboundBatch      = 64
@@ -162,6 +171,7 @@ func (e *Engine) tunReadLoop() {
 		}
 
 		b := outboundBatchPool.Get().(*outboundBatch)
+		var txCache outboundBatchCache
 		if smallRead {
 			// Collect the burst directly into plainBufs so same-peer bursts >= 16
 			// can be encrypted in parallel across CPU cores with zero extra copy.
@@ -174,7 +184,7 @@ func (e *Engine) tunReadLoop() {
 				total := 1 + extra
 				for idx := 0; idx < total; idx++ {
 					pkt := plainBufs[idx][:readSizes[idx]]
-					if peer, flow := e.routeOutboundPacket(pkt); peer != nil {
+					if peer, flow := e.routeOutboundPacketCached(pkt, &txCache); peer != nil {
 						if count == 0 {
 							firstPeer = peer
 						} else if peer != firstPeer {
@@ -190,7 +200,7 @@ func (e *Engine) tunReadLoop() {
 			} else {
 				pkt := firstPkt
 				for reads := 1; ; reads++ {
-					if peer, flow := e.routeOutboundPacket(pkt); peer != nil {
+					if peer, flow := e.routeOutboundPacketCached(pkt, &txCache); peer != nil {
 						if count == 0 {
 							firstPeer = peer
 						} else if peer != firstPeer {
@@ -250,7 +260,7 @@ func (e *Engine) tunReadLoop() {
 			count, wireBytes := 0, 0
 			pkt := firstPkt
 			for reads := 1; ; reads++ {
-				if peer, flow := e.routeOutboundPacket(pkt); peer != nil {
+				if peer, flow := e.routeOutboundPacketCached(pkt, &txCache); peer != nil {
 					if wire := e.sealOutboundPacket(b.wireBuffers[count][:], peer, pkt); wire != nil {
 						b.frames[count] = outboundFrame{peer: peer, wire: wire, flow: flow}
 						count++
@@ -284,6 +294,10 @@ func (e *Engine) tunReadLoop() {
 }
 
 func (e *Engine) routeOutboundPacket(pkt []byte) (*peerRuntime, uint64) {
+	return e.routeOutboundPacketCached(pkt, nil)
+}
+
+func (e *Engine) routeOutboundPacketCached(pkt []byte, cache *outboundBatchCache) (*peerRuntime, uint64) {
 	if len(pkt) < 20 || !e.isRunning() || e.handleMagicDNS(pkt) {
 		return nil, 0
 	}
@@ -291,19 +305,45 @@ func (e *Engine) routeOutboundPacket(pkt []byte) (*peerRuntime, uint64) {
 	if !ok {
 		return nil, 0
 	}
-	peer, viaExit := e.lookupPeerByDstIP(parsed.DstIP)
+	var (
+		peer    *peerRuntime
+		viaExit bool
+	)
+	if cache != nil && cache.lastDstIP == parsed.DstIP && cache.lastPeer != nil {
+		peer = cache.lastPeer
+		viaExit = cache.lastViaExit
+	} else {
+		peer, viaExit = e.lookupPeerByDstIP(parsed.DstIP)
+		if cache != nil && peer != nil {
+			cache.lastDstIP = parsed.DstIP
+			cache.lastPeer = peer
+			cache.lastViaExit = viaExit
+		}
+	}
 	if peer == nil {
 		return nil, 0
 	}
-	effMTU := e.effectivePeerMTU(peer)
-	if parsed.Proto == pktutil.ProtoTCP && parsed.TCPFlags&pktutil.TCPFlagSYN != 0 {
-		pktutil.ClampTCPMSS(pkt, effMTU)
-	}
-	if len(pkt) > effMTU {
-		if ptb := pktutil.BuildPacketTooBig(pkt, effMTU); len(ptb) > 0 {
-			_ = e.tunDev.WritePacket(ptb)
+	isSYN := parsed.Proto == pktutil.ProtoTCP && parsed.TCPFlags&pktutil.TCPFlagSYN != 0
+	if isSYN || len(pkt) > tun.MinPathMTU {
+		var effMTU int
+		if cache != nil && cache.lastMTUPeer == peer {
+			effMTU = cache.lastMTU
+		} else {
+			effMTU = e.effectivePeerMTU(peer)
+			if cache != nil {
+				cache.lastMTUPeer = peer
+				cache.lastMTU = effMTU
+			}
 		}
-		return nil, 0
+		if isSYN {
+			pktutil.ClampTCPMSS(pkt, effMTU)
+		}
+		if len(pkt) > effMTU {
+			if ptb := pktutil.BuildPacketTooBig(pkt, effMTU); len(ptb) > 0 {
+				_ = e.tunDev.WritePacket(ptb)
+			}
+			return nil, 0
+		}
 	}
 	if viaExit {
 		e.exitFlows.RecordOutbound(peer.nodeKey, pkt)
