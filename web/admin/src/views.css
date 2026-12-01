@@ -82,7 +82,7 @@
 }
 
 .overview-metrics .kpi-value {
-  font-size: clamp(1.35rem, 1.12rem + 0.7cqi, 1.7rem);
+  font-size: clamp(1.3rem, 1.15rem + 0.45cqi, 1.5rem);
 }
 
 .overview-section .topo-scroll {
@@ -143,6 +143,33 @@
   margin-block-start: 0.55rem;
 }
 
+.node-active-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.active-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-block-size: 1.85rem;
+  padding: 0.16rem 0.55rem;
+  border-radius: 999px;
+  border: 1px solid color-mix(in oklab, var(--accent) 32%, var(--border));
+  background: var(--accent-soft);
+  color: var(--accent);
+  font: inherit;
+  font-size: var(--text-small);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.active-filter-chip:hover {
+  border-color: var(--accent);
+}
+
 .node-result-count {
   justify-self: end;
   font-size: var(--text-small);
@@ -151,6 +178,65 @@
 .node-table-name {
   inline-size: 24%;
   overflow-wrap: anywhere;
+}
+
+.node-name-stack {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.08rem;
+}
+
+.node-row-link {
+  color: var(--text);
+  text-decoration: none;
+  font-weight: 650;
+}
+
+.node-row-link:hover,
+.node-row-link:focus-visible {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+
+.node-table tbody tr.is-selected > th,
+.node-table tbody tr.is-selected > td {
+  background: color-mix(in oklab, var(--accent-soft) 55%, var(--surface));
+}
+
+.node-table tbody tr.is-selected > th {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.device-detail-card {
+  border-color: color-mix(in oklab, var(--accent) 26%, var(--border));
+}
+
+.device-detail-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem 1rem;
+}
+
+.device-detail-title {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  min-inline-size: 0;
+  flex: 1 1 24rem;
+}
+
+.device-detail-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.65rem;
+}
+
+.device-detail-actions {
+  flex: none;
 }
 
 .node-heartbeat,
@@ -278,7 +364,7 @@
     grid-area: 2 / 1 / auto / -1;
   }
 
-  .node-table tr:has(.node-draft-action) .node-table-authorization {
+  .node-table tr:has(.node-draft-action, .row-actions-trigger) .node-table-authorization {
     grid-column-end: 2;
   }
 

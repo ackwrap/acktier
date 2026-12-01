@@ -98,6 +98,24 @@ export function renderAccessPreview(published, draft) {
   }
 
   const field = (label, node) => el('div', { class: 'field' }, el('label', { for: node.id }, label), node);
+  const quickPorts = el('div', { class: 'access-port-presets' },
+    el('span', { class: 'muted' }, t('Quick ports')),
+    [
+      ['SSH · 22', 'tcp', 22],
+      ['HTTP · 80', 'tcp', 80],
+      ['HTTPS · 443', 'tcp', 443],
+      ['8443', 'tcp', 8443],
+      ['ICMP', 'icmp', 0],
+    ].map(([label, protoValue, portValue]) => el('button', {
+      type: 'button',
+      class: 'port-preset-btn',
+      onClick: () => {
+        protocol.value = protoValue;
+        if (portValue) port.value = String(portValue);
+        reset();
+      },
+    }, label)),
+  );
   const form = el('form', {
     class: 'form-stack', method: 'post', 'aria-labelledby': 'access-preview-title', onInput: reset, onChange: reset,
     onSubmit: (event) => {
@@ -116,6 +134,7 @@ export function renderAccessPreview(published, draft) {
       field(t('Protocol'), protocol),
       field(t('Destination port'), port),
     ),
+    quickPorts,
     el('datalist', { id: 'access-preview-addresses' }, [...addresses].map(([ip, name]) => el('option', { value: ip, label: name }))),
     el('div', { class: 'toolbar-row' }, submit, status),
   );

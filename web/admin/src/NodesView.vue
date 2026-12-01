@@ -1,9 +1,10 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
-import { api, copyableCode, createSearchInput, fmtRelative, fmtTime } from '/admin/assets/api.js';
+import { api, copyableCode, createSearchInput, fmtRelative, fmtTime, toast } from '/admin/assets/api.js';
 import { translateMessage as t } from '/admin/assets/i18n.js';
 import { buildNodeDetailCard } from '/admin/assets/views_nodes.js';
 import { openAddMemberModal } from '/admin/assets/views_overview.js';
+import { openRouteEditor } from '/admin/assets/views_routes.js';
 import { vDomNodes } from './dom-nodes.js';
 
 const props = defineProps({
@@ -57,6 +58,16 @@ const query = computed(() => new URLSearchParams({
   seen: seen.value, route: route.value, page: String(page.value), size: String(pageSize),
 }).toString());
 const filterCount = computed(() => [system.value, tag.value, seen.value, route.value].filter(Boolean).length);
+const activeFilterChips = computed(() => {
+  const chips = [];
+  const seenLabels = { online: t('Online'), offline: t('Offline'), unreported: t('No report') };
+  const routeLabels = { subnet: t('Subnet routes'), exit: t('Exit routes'), review: t('Routes need review') };
+  if (system.value) chips.push({ key: 'os', label: `${t('Operating system')}: ${system.value}`, clear: () => { system.value = ''; page.value = 1; } });
+  if (tag.value) chips.push({ key: 'tag', label: `${t('Signed tag')}: ${tag.value}`, clear: () => { tag.value = ''; page.value = 1; } });
+  if (seen.value) chips.push({ key: 'seen', label: `${t('Connection status')}: ${seenLabels[seen.value] || seen.value}`, clear: () => { seen.value = ''; page.value = 1; } });
+  if (route.value) chips.push({ key: 'route', label: `${t('Route status')}: ${routeLabels[route.value] || route.value}`, clear: () => { route.value = ''; page.value = 1; } });
+  return chips;
+});
 const pageCount = computed(() => Math.max(1, Math.ceil((list.value?.total || 0) / pageSize)));
 
 function clearFilters() {
@@ -102,7 +113,7 @@ if (detailKey) {
   }, { immediate: true });
 }
 
-const rows = computed(() => (list.value?.items || []).map((node) => {
+const rows = computed(() => (list.value?.items || []).map((node, idx) => {
   const identity = node.status === 'member'
     ? { label: t('Signed #{0}', node.memberId), tone: 'ok' }
     : node.status === 'revoked'
@@ -117,6 +128,9 @@ const rows = computed(() => (list.value?.items || []).map((node) => {
     platform: (node.os || t('Unknown OS')) + (node.name && node.hostname && node.name !== node.hostname
       ? t(' · reported as {0}', node.hostname) : ''),
     href: `#nodes/${encodeURIComponent(node.nodeKey)}`,
+    draftHref: `#policy/device/${encodeURIComponent(node.nodeKey)}`,
+    menuId: `node-actions-${idx}`,
+    selected: detailKey === node.nodeKey,
     identity,
     hasSubnet: routes.some((route) => !route.endsWith('/0')),
     hasExit: routes.some((route) => route.endsWith('/0')),
@@ -124,6 +138,37 @@ const rows = computed(() => (list.value?.items || []).map((node) => {
     addressNodes: node.ipv4 ? [copyableCode(node.ipv4, t('Copy overlay IPv4'))] : [],
   };
 }));
+
+function closePopover(id) {
+  const popover = document.getElementById(id);
+  if (popover && typeof popover.hidePopover === 'function') {
+    try { popover.hidePopover(); } catch {}
+  }
+}
+
+async function copyQuickText(value, label, menuId) {
+  closePopover(menuId);
+  if (!value) return;
+  try {
+    await navigator.clipboard.writeText(value);
+    toast(t('{0} copied', label));
+  } catch {
+    toast(t('Copy failed'));
+  }
+}
+
+async function editRowRoutes(node) {
+  closePopover(node.menuId);
+  actionError.value = '';
+  try {
+    const full = await api(`nodes/${encodeURIComponent(node.nodeKey)}`, { signal: actionController.signal });
+    if (full?.signed && !full.flags?.revoked) {
+      openRouteEditor(full, props.navTo);
+    }
+  } catch (err) {
+    if (!actionController.signal.aborted) actionError.value = err.message;
+  }
+}
 
 async function reviewEnrollment(node, event) {
   if (openingReview) return;
@@ -220,6 +265,17 @@ async function reviewEnrollment(node, event) {
         <button v-if="filterCount" type="button" class="btn ghost sm" @click="clearFilters">{{ t('Clear device filters') }}</button>
       </div>
 
+      <div v-if="activeFilterChips.length" class="node-active-filters" role="group" :aria-label="t('Active device filters')">
+        <button
+          v-for="chip in activeFilterChips"
+          :key="chip.key"
+          type="button"
+          class="active-filter-chip"
+          @click="chip.clear"
+        >{{ chip.label }} <span aria-hidden="true">×</span></button>
+        <button type="button" class="btn ghost sm" @click="clearFilters">{{ t('Clear device filters') }}</button>
+      </div>
+
       <div v-if="actionError" class="callout error icon-start" role="alert">{{ actionError }}</div>
       <div v-if="listError" class="callout error icon-start" role="alert">{{ listError }}</div>
       <div v-else-if="rows.length" class="table-wrapper compact-table-wrapper node-table-scroll" tabindex="0" role="region" aria-labelledby="nodes-cap">
@@ -235,9 +291,9 @@ async function reviewEnrollment(node, event) {
             </tr>
           </thead>
           <tbody role="rowgroup">
-            <tr v-for="node in rows" :key="node.nodeKey" role="row">
+            <tr v-for="node in rows" :key="node.nodeKey" role="row" :class="{ 'is-selected': node.selected }">
               <th class="node-table-name" scope="row" role="rowheader">
-                <div class="compact-table-heading">
+                <div class="compact-table-heading node-name-stack">
                   <a class="node-row-link" :href="node.href" :aria-label="t('View capability details for {0}', node.name)">
                     {{ node.name }}
                   </a>
@@ -273,7 +329,7 @@ async function reviewEnrollment(node, event) {
                   >{{ fmtRelative(node.lastSeen) }}</time>
                 </div>
               </td>
-              <td class="compact-table-actions" role="cell" :class="{ 'compact-table-cell-empty': node.status !== 'request' }">
+              <td class="compact-table-actions" role="cell">
                 <button
                   v-if="node.status === 'request'"
                   type="button"
@@ -281,6 +337,41 @@ async function reviewEnrollment(node, event) {
                   :aria-label="t('Review enrollment for {0}', node.name)"
                   @click="reviewEnrollment(node, $event)"
                 >{{ t('Review enrollment') }}</button>
+                <template v-else>
+                  <button
+                    type="button"
+                    class="btn ghost sm btn-more icon-start row-actions-trigger"
+                    :popovertarget="node.menuId"
+                    :aria-label="t('Actions for {0}', node.name)"
+                  ></button>
+                  <div :id="node.menuId" popover="auto" class="row-actions-popover">
+                    <a class="row-action-item" :href="node.href" @click="closePopover(node.menuId)">{{ t('View device details') }}</a>
+                    <button
+                      v-if="node.status === 'member'"
+                      type="button"
+                      class="row-action-item"
+                      @click="editRowRoutes(node)"
+                    >{{ t('Edit route settings') }}</button>
+                    <a
+                      v-if="node.status === 'member'"
+                      class="row-action-item"
+                      :href="node.draftHref"
+                      @click="closePopover(node.menuId)"
+                    >{{ t('Manage device in draft') }}</a>
+                    <hr class="row-action-sep">
+                    <button
+                      v-if="node.ipv4"
+                      type="button"
+                      class="row-action-item"
+                      @click="copyQuickText(node.ipv4, t('Overlay IPv4'), node.menuId)"
+                    >{{ t('Copy overlay IPv4') }}</button>
+                    <button
+                      type="button"
+                      class="row-action-item"
+                      @click="copyQuickText(node.nodeKey, t('Node public key'), node.menuId)"
+                    >{{ t('Copy node public key') }}</button>
+                  </div>
+                </template>
               </td>
             </tr>
           </tbody>

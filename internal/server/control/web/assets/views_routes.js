@@ -38,7 +38,9 @@ export function renderDeviceRoutes(detail, navTo) {
   );
 }
 
-function openRouteEditor(detail, navTo, { advertised, published }) {
+export function openRouteEditor(detail, navTo, routesInfo) {
+  const advertised = routesInfo?.advertised || new Set(detail.reported?.advertisedRoutes);
+  const published = routesInfo?.published || new Set(detail.signed?.routes);
   const name = detail.signed.name;
   const select = el('select', { id: 'route-draft-id', name: 'draft', autofocus: true, disabled: true });
   const choices = el('div', { class: 'form-stack' });

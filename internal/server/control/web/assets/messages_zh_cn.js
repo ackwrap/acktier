@@ -779,4 +779,13 @@ export const chineseMessages = Object.freeze({
   "Source address": "来源地址",
   "Through date": "结束日期",
   "Transport": "传输",
+  "Dark": "深色",
+  "Light": "浅色",
+  "Breadcrumbs": "页面路径",
+  "Active device filters": "已启用的设备筛选",
+  "Actions for {0}": "{0} 的快捷操作",
+  "View device details": "查看设备详情",
+  "Copy node public key": "复制节点公钥",
+  "{0} copied": "已复制{0}",
+  "Quick ports": "常用端口：",
 });

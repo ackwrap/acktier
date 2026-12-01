@@ -45,14 +45,14 @@
 }
 
 .sidebar-brand .brand-name {
-  font-size: 1.08rem;
+  font-size: 1rem;
   letter-spacing: -0.025em;
 }
 
 .sidebar-brand .brand-sub {
-  margin-block-start: 0.12rem;
+  margin-block-start: 0.1rem;
   color: var(--rail-muted);
-  font-size: 0.74rem;
+  font-size: var(--text-small);
 }
 
 .nav-toggle {
@@ -69,31 +69,33 @@
 }
 
 .nav-group-label {
-  margin: 0 0 0.28rem;
+  margin: 0 0 0.25rem;
   padding-inline: 0.65rem;
   color: var(--rail-muted);
-  font-size: var(--text-small);
+  font-size: 0.72rem;
   font-weight: 600;
+  letter-spacing: 0.03em;
 }
 
 .nav-links {
   display: grid;
-  gap: 0.18rem;
+  gap: 0.14rem;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
 .nav-item {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 0.62rem;
-  min-block-size: var(--control-height);
-  padding: 0.38rem 0.65rem;
+  gap: 0.6rem;
+  min-block-size: 2.05rem;
+  padding: 0.3rem 0.65rem;
   border-radius: var(--control-radius);
   color: var(--rail-muted);
   text-decoration: none;
-  line-height: 1.4;
+  line-height: 1.35;
   font-size: var(--text-control);
   font-weight: 500;
   transition: background-color 0.12s, color 0.12s;
@@ -108,6 +110,16 @@
   background: var(--rail-active);
   color: var(--rail-accent);
   font-weight: 600;
+}
+
+.nav-item[aria-current="page"]::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block: 0.42rem;
+  inline-size: 3px;
+  border-radius: 0 999px 999px 0;
+  background: var(--rail-accent);
 }
 
 .nav-icon {
@@ -184,7 +196,7 @@
     border: 1px solid var(--rail-line);
     border-radius: 0.45rem;
     font: inherit;
-    font-size: 0.85rem;
+    font-size: var(--text-control);
     font-weight: 600;
     cursor: pointer;
   }

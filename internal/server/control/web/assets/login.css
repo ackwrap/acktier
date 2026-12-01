@@ -71,32 +71,32 @@
 }
 
 .auth-wordmark .brand-name {
-  font-size: 1.42rem;
-  letter-spacing: -0.035em;
+  font-size: 1.25rem;
+  letter-spacing: -0.03em;
 }
 
 .auth-card {
   display: grid;
-  gap: 1.4rem;
-  padding: clamp(1.4rem, 4vw, 2.25rem);
+  gap: 1.35rem;
+  padding: clamp(1.35rem, 3.8vw, 2rem);
   border: 1px solid var(--login-line);
-  border-radius: 1.15rem;
+  border-radius: 1rem;
   background: var(--login-surface);
   box-shadow: var(--shadow-elevated);
 }
 
 .auth-heading h1 {
   margin: 0;
-  font-size: clamp(1.5rem, 1.35rem + 0.8vi, 1.85rem);
-  line-height: 1.2;
-  letter-spacing: -0.025em;
+  font-size: 1.375rem;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
   font-weight: 700;
 }
 
 .auth-heading p {
-  margin: 0.45rem 0 0;
+  margin: 0.35rem 0 0;
   color: var(--muted);
-  font-size: 0.9rem;
+  font-size: var(--text-body);
 }
 
 /* Differentiate a preview from a login error without a second alert box. */
@@ -146,18 +146,18 @@
 
 .auth-password input {
   min-inline-size: 0;
-  min-block-size: 2.9rem;
+  min-block-size: 2.55rem;
   border: 0;
   background: transparent;
-  font-size: 0.95rem;
+  font-size: var(--text-body);
   outline: none;
   box-shadow: none;
 }
 
 .auth-reveal.btn {
-  min-inline-size: 2.6rem;
-  min-block-size: 2.25rem;
-  padding-inline: 0.55rem;
+  min-inline-size: 2.4rem;
+  min-block-size: 2rem;
+  padding-inline: 0.5rem;
   color: var(--muted);
   white-space: nowrap;
 }
@@ -167,12 +167,12 @@
   justify-content: center;
   align-items: center;
   gap: 0.45rem;
-  min-block-size: 2.95rem;
+  min-block-size: 2.6rem;
   border: 1px solid var(--login-action);
-  border-radius: 0.625rem;
+  border-radius: 0.55rem;
   background: var(--login-action);
   color: var(--login-action-fg);
-  font-size: 0.9375rem;
+  font-size: var(--text-body);
   box-shadow: 0 2px 8px color-mix(in oklab, var(--login-action), transparent 72%);
 }
 
@@ -195,26 +195,26 @@
 .auth-error {
   margin: 0;
   color: var(--err-fg);
-  font-size: 0.84rem;
+  font-size: var(--text-control);
   font-weight: 500;
   overflow-wrap: anywhere;
 }
 
 .auth-help {
-  padding-block-start: 0.95rem;
+  padding-block-start: 0.9rem;
   border-block-start: 1px solid var(--login-line);
   color: var(--muted);
-  font-size: 0.83rem;
+  font-size: var(--text-control);
 }
 
 .auth-help p {
-  margin: 0.5rem 0 0;
+  margin: 0.45rem 0 0;
   padding-inline-start: 1.35rem;
   overflow-wrap: anywhere;
 }
 
 .auth-status {
-  margin: 1.15rem 0 0;
+  margin: 1.1rem 0 0;
   text-align: center;
 }
 
@@ -222,12 +222,12 @@
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
-  padding: 0.22rem 0.7rem;
+  padding: 0.2rem 0.65rem;
   border-radius: 999px;
   background: var(--surface);
   border: 1px solid var(--border);
   color: var(--muted);
-  font-size: 0.78rem;
+  font-size: var(--text-small);
   font-weight: 500;
   box-shadow: var(--shadow-card);
 }
