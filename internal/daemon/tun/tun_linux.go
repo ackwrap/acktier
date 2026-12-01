@@ -15,6 +15,11 @@ import (
 	"unsafe"
 )
 
+func IsLinuxSystemDevice(device Device) bool {
+	_, ok := device.(*linuxTUN)
+	return ok
+}
+
 const (
 	cIFFTUN    = 0x0001
 	cIFFNOPI   = 0x1000

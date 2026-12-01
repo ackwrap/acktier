@@ -18,6 +18,17 @@ import (
 
 var ErrForeignTable = errors.New("nftables table is owned by a different configuration")
 
+const (
+	KernelReturnTable    = "52391"
+	KernelReturnMark     = 0x80000
+	KernelReturnPriority = "10519"
+)
+
+func KernelReturnRule() []string {
+	mark := fmt.Sprintf("%#x/%#x", KernelReturnMark, KernelReturnMark)
+	return []string{"pref", KernelReturnPriority, "fwmark", mark, "lookup", KernelReturnTable}
+}
+
 // Lock serializes owners of fixed routing/firewall resources in a network
 // namespace. The kernel releases the lock even after an abnormal exit.
 func Lock(resource string) (*os.File, error) {

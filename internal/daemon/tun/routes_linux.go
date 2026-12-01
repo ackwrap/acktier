@@ -81,6 +81,7 @@ func (d *linuxTUN) syncNetworkLocked(plan RoutePlan) error {
 			} else {
 				d.failClosed[i] = true
 			}
+			policyErr = errors.Join(policyErr, checkExitRuleOrder(family))
 		}
 	}
 	if !d.routeRecovered {

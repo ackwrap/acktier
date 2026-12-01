@@ -216,6 +216,9 @@ func New(opts Options) (*Engine, error) {
 	if opts.RequireOwner && trust == nil {
 		return nil, errors.New("no owner configured: provision the selected owner's trust.json with -owner-trust")
 	}
+	if err := kernelforward.RecoverStale(opts.TUN); err != nil {
+		return nil, fmt.Errorf("recover stale kernel forwarding: %w", err)
+	}
 
 	st := opts.State.Get()
 	physical := opts.Underlay

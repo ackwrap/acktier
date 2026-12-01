@@ -24,12 +24,11 @@ import (
 )
 
 const (
-	deviceName   = "acktier-egress"
-	tableName    = egressTableName
-	tableOwner   = "AckTier kernel exit forwarding"
-	returnTable  = "52391"
-	returnMark   = 0x80000
-	rulePriority = "10519"
+	deviceName  = "acktier-egress"
+	tableName   = egressTableName
+	tableOwner  = "AckTier kernel exit forwarding"
+	returnTable = linuxnet.KernelReturnTable
+	returnMark  = linuxnet.KernelReturnMark
 )
 
 type forwarder struct {
@@ -432,8 +431,7 @@ func (f *forwarder) families() [2]returnFamily {
 }
 
 func returnRule() []string {
-	mark := fmt.Sprintf("%#x/%#x", returnMark, returnMark)
-	return []string{"pref", rulePriority, "fwmark", mark, "lookup", returnTable}
+	return linuxnet.KernelReturnRule()
 }
 
 func (f *forwarder) forwardingDisabled(path string) (bool, error) {

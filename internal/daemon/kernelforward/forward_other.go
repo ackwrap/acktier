@@ -2,7 +2,11 @@
 
 package kernelforward
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/ackwrap/acktier/internal/daemon/tun"
+)
 
 func New(int, func([]byte)) (Forwarder, error) {
 	return nil, errors.New("kernel exit forwarding requires Linux")
@@ -11,3 +15,5 @@ func New(int, func([]byte)) (Forwarder, error) {
 func NewAuto(int, func([]byte)) Forwarder {
 	return nil
 }
+
+func RecoverStale(tun.Device) error { return nil }
