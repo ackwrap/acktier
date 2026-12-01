@@ -6,10 +6,12 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 )
@@ -319,6 +321,132 @@ func TestAnyTLSWireHeartbeatUnderExpiredWriteDeadline(t *testing.T) {
 	}
 }
 
+type gatedDeadlineConn struct {
+	anyTLSWireTestConn
+	mu            sync.Mutex
+	inWrite       chan struct{}
+	releaseWrite  chan struct{}
+	lastWriteDL   time.Time
+	lastReadDL    time.Time
+	writeDLDuring time.Time
+}
+
+func (c *gatedDeadlineConn) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	c.writeDLDuring = c.lastWriteDL
+	inCh := c.inWrite
+	relCh := c.releaseWrite
+	c.mu.Unlock()
+	if inCh != nil {
+		close(inCh)
+	}
+	if relCh != nil {
+		<-relCh
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.output.Write(p)
+}
+
+func (c *gatedDeadlineConn) SetWriteDeadline(t time.Time) error {
+	c.mu.Lock()
+	c.lastWriteDL = t
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *gatedDeadlineConn) SetReadDeadline(t time.Time) error {
+	c.mu.Lock()
+	c.lastReadDL = t
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *gatedDeadlineConn) SetDeadline(t time.Time) error {
+	c.mu.Lock()
+	c.lastReadDL = t
+	c.lastWriteDL = t
+	c.mu.Unlock()
+	return nil
+}
+
+func TestAnyTLSWriteControlAndSetWriteDeadlineConcurrency(t *testing.T) {
+	newStream := func() (*anyTLSStream, *gatedDeadlineConn) {
+		conn := &gatedDeadlineConn{}
+		s := &anyTLSStream{Conn: conn, id: 1}
+		s.peerVersion.Store(2)
+		return s, conn
+	}
+
+	// Order 1: Caller sets a new shorter write deadline WHILE writeControl is blocked in network Write.
+	// SetWriteDeadline must NOT block on Write and must NOT clobber the active control extension;
+	// once writeControl completes, the underlying conn deadline MUST equal caller's new deadline.
+	s1, conn1 := newStream()
+	expired := time.Now().Add(-time.Second)
+	if err := s1.SetWriteDeadline(expired); err != nil {
+		t.Fatal(err)
+	}
+	conn1.inWrite = make(chan struct{})
+	conn1.releaseWrite = make(chan struct{})
+	pingDone := make(chan error, 1)
+	go func() { pingDone <- s1.Ping() }()
+
+	<-conn1.inWrite
+	newShortDL := time.Now().Add(200 * time.Millisecond)
+	setDone := make(chan error, 1)
+	go func() { setDone <- s1.SetWriteDeadline(newShortDL) }()
+	select {
+	case err := <-setDone:
+		if err != nil {
+			t.Fatalf("SetWriteDeadline failed: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("SetWriteDeadline blocked while writeControl was in network I/O")
+	}
+	conn1.mu.Lock()
+	midDL := conn1.lastWriteDL
+	conn1.mu.Unlock()
+	if !midDL.After(newShortDL) {
+		t.Fatalf("SetWriteDeadline clobbered active control write extension: mid=%v newShort=%v", midDL, newShortDL)
+	}
+	close(conn1.releaseWrite)
+	if err := <-pingDone; err != nil {
+		t.Fatalf("Ping failed: %v", err)
+	}
+	conn1.mu.Lock()
+	finalDL := conn1.lastWriteDL
+	conn1.mu.Unlock()
+	if !finalDL.Equal(newShortDL) {
+		t.Fatalf("final write deadline = %v, want caller's latest %v", finalDL, newShortDL)
+	}
+
+	// Order 2: Caller clears deadline via SetDeadline(time.Time{}) WHILE writeControl is in Write.
+	// Once writeControl completes, the underlying conn write deadline MUST remain cleared (zero).
+	s2, conn2 := newStream()
+	if err := s2.SetWriteDeadline(expired); err != nil {
+		t.Fatal(err)
+	}
+	conn2.inWrite = make(chan struct{})
+	conn2.releaseWrite = make(chan struct{})
+	pingDone2 := make(chan error, 1)
+	go func() { pingDone2 <- s2.Ping() }()
+
+	<-conn2.inWrite
+	if err := s2.SetDeadline(time.Time{}); err != nil {
+		t.Fatalf("SetDeadline(zero) failed: %v", err)
+	}
+	close(conn2.releaseWrite)
+	if err := <-pingDone2; err != nil {
+		t.Fatalf("Ping2 failed: %v", err)
+	}
+	conn2.mu.Lock()
+	finalDL2 := conn2.lastWriteDL
+	conn2.mu.Unlock()
+	if !finalDL2.IsZero() {
+		t.Fatalf("final write deadline after SetDeadline(zero) = %v, want zero", finalDL2)
+	}
+}
+
 func BenchmarkAnyTLSStreamThroughput(b *testing.B) {
 	for _, size := range []int{4 << 10, 64 << 10, 200 << 10} {
 		b.Run(strconv.Itoa(size/1024)+"KiB", func(b *testing.B) {
@@ -332,6 +460,11 @@ func BenchmarkAnyTLSStreamThroughput(b *testing.B) {
 			}
 			defer ln.Close()
 
+			const warmRecords = 10
+			warmBytes := int64(warmRecords * size)
+			targetBytes := warmBytes + int64(b.N)*int64(size)
+			warmed := make(chan struct{})
+			allRead := make(chan struct{})
 			serverErr := make(chan error, 1)
 			serverDone := make(chan struct{})
 			go func() {
@@ -353,9 +486,27 @@ func BenchmarkAnyTLSStreamThroughput(b *testing.B) {
 					return
 				}
 				buf := make([]byte, 256<<10)
+				var total int64
+				warmedClosed, allClosed := false, false
 				for {
-					if _, err := stream.Read(buf); err != nil {
-						if errors.Is(err, io.EOF) {
+					n, err := stream.Read(buf)
+					if n > 0 {
+						total += int64(n)
+						if !warmedClosed && total >= warmBytes {
+							close(warmed)
+							warmedClosed = true
+						}
+						if !allClosed && total >= targetBytes {
+							close(allRead)
+							allClosed = true
+						}
+					}
+					if err != nil {
+						if total < targetBytes {
+							serverErr <- fmt.Errorf("short receive: got %d bytes, want %d (err=%v)", total, targetBytes, err)
+							return
+						}
+						if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
 							serverErr <- nil
 						} else {
 							serverErr <- err
@@ -379,13 +530,19 @@ func BenchmarkAnyTLSStreamThroughput(b *testing.B) {
 				rawClient.Close()
 				b.Fatal(err)
 			}
-			// Warm past initial padding records so benchmark measures steady-state data plane.
+			// Warm past initial padding records and wait until receiver drains warmup.
 			payload := make([]byte, size)
-			for range 10 {
+			for range warmRecords {
 				if _, err := clientStream.Write(payload); err != nil {
 					clientStream.Close()
 					b.Fatal(err)
 				}
+			}
+			select {
+			case <-warmed:
+			case err := <-serverErr:
+				clientStream.Close()
+				b.Fatalf("receiver failed during warmup: %v", err)
 			}
 
 			b.SetBytes(int64(size))
@@ -396,12 +553,17 @@ func BenchmarkAnyTLSStreamThroughput(b *testing.B) {
 					b.Fatal(err)
 				}
 			}
+			// Wait for receiver to confirm all benchmark bytes before stopping the timer.
+			select {
+			case <-allRead:
+			case err := <-serverErr:
+				b.Fatalf("receiver failed before confirming all bytes: %v", err)
+			}
 			b.StopTimer()
 			_ = clientStream.Close()
 			<-serverDone
-			if err := <-serverErr; err != nil && !errors.Is(err, net.ErrClosed) {
-				// Peer closed connection after benchmark completed.
-				_ = err
+			if err := <-serverErr; err != nil {
+				b.Fatalf("receiver error: %v", err)
 			}
 		})
 	}

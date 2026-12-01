@@ -338,9 +338,12 @@ type anyTLSStream struct {
 	client      bool
 	peerVersion atomic.Int32
 
-	writeDeadline atomic.Int64 // UnixNano of last SetWriteDeadline/SetDeadline; 0 means none.
-	closeOnce     sync.Once
-	closeErr      error
+	deadlineMu           sync.Mutex // Short critical section coordinating Conn write deadlines; never held across I/O.
+	userWriteDeadline    time.Time
+	controlWriteActive   bool
+	controlWriteDeadline time.Time
+	closeOnce            sync.Once
+	closeErr             error
 
 	readMu           sync.Mutex
 	readErr          error
@@ -356,21 +359,26 @@ type anyTLSStream struct {
 }
 
 func (s *anyTLSStream) SetWriteDeadline(t time.Time) error {
-	if t.IsZero() {
-		s.writeDeadline.Store(0)
-	} else {
-		s.writeDeadline.Store(t.UnixNano())
+	s.deadlineMu.Lock()
+	defer s.deadlineMu.Unlock()
+	s.userWriteDeadline = t
+	if s.controlWriteActive && !t.IsZero() && t.Before(s.controlWriteDeadline) {
+		return nil
 	}
 	return s.Conn.SetWriteDeadline(t)
 }
 
 func (s *anyTLSStream) SetDeadline(t time.Time) error {
-	if t.IsZero() {
-		s.writeDeadline.Store(0)
-	} else {
-		s.writeDeadline.Store(t.UnixNano())
+	s.deadlineMu.Lock()
+	defer s.deadlineMu.Unlock()
+	s.userWriteDeadline = t
+	if err := s.Conn.SetReadDeadline(t); err != nil {
+		return err
 	}
-	return s.Conn.SetDeadline(t)
+	if s.controlWriteActive && !t.IsZero() && t.Before(s.controlWriteDeadline) {
+		return nil
+	}
+	return s.Conn.SetWriteDeadline(t)
 }
 
 // Close unblocks concurrent Read/Write calls without acquiring readMu or writeMu.
@@ -551,16 +559,19 @@ func (s *anyTLSStream) writeControl(command anyTLSCommand, id uint32, payload []
 	}
 	// TCPDriver leaves write deadlines set between batches; extend a stale or
 	// near-expired deadline so idle heartbeat responses do not fail immediately,
-	// then restore whatever deadline is currently active.
-	prevNano := s.writeDeadline.Load()
-	needRestore := false
-	if prevNano != 0 {
-		now := time.Now()
-		if time.Unix(0, prevNano).Before(now.Add(anyTLSControlWriteTimeout)) {
-			_ = s.Conn.SetWriteDeadline(now.Add(anyTLSControlWriteTimeout))
-			needRestore = true
-		}
+	// then restore whatever caller deadline is latest once the write completes.
+	// Never hold deadlineMu across network I/O.
+	s.deadlineMu.Lock()
+	now := time.Now()
+	ext := now.Add(anyTLSControlWriteTimeout)
+	needRestore := !s.userWriteDeadline.IsZero() && s.userWriteDeadline.Before(ext)
+	if needRestore {
+		s.controlWriteActive = true
+		s.controlWriteDeadline = ext
+		_ = s.Conn.SetWriteDeadline(ext)
 	}
+	s.deadlineMu.Unlock()
+
 	wireLen := anyTLSHeaderSize + len(payload)
 	bp := getAnyTLSWriteBuf(wireLen)
 	buf := (*bp)[:wireLen]
@@ -569,12 +580,11 @@ func (s *anyTLSStream) writeControl(command anyTLSCommand, id uint32, payload []
 	_, err := s.writePacket(buf)
 	putAnyTLSWriteBuf(bp)
 	if needRestore {
-		curNano := s.writeDeadline.Load()
-		if curNano == 0 {
-			_ = s.Conn.SetWriteDeadline(time.Time{})
-		} else {
-			_ = s.Conn.SetWriteDeadline(time.Unix(0, curNano))
-		}
+		s.deadlineMu.Lock()
+		s.controlWriteActive = false
+		s.controlWriteDeadline = time.Time{}
+		_ = s.Conn.SetWriteDeadline(s.userWriteDeadline)
+		s.deadlineMu.Unlock()
 	}
 	return err
 }
