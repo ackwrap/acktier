@@ -1,8 +1,8 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
-	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -174,8 +174,16 @@ func main() {
 		passwordFile       = flag.String("admin-password-file", "", "Owner-only file containing the Web admin password (overrides ACKTIER_ADMIN_PASSWORD)")
 		resetPassword      = flag.Bool("reset-admin-password", false, "Reset the Web admin password on startup and invalidate prior sessions")
 		delegateController = flag.String("delegate-controller", "", "Optional controller-trust.json file to enable signed controller API delegation")
-		tlsCert            = flag.String("tls-cert", "", "TLS server certificate PEM file (enables HTTPS + TLS Relay)")
+		tlsCert            = flag.String("tls-cert", "", "TLS server certificate PEM file (enables HTTPS + TLS Relay with automatic hot-reload)")
 		tlsKey             = flag.String("tls-key", "", "TLS server private key PEM file")
+		acmeHosts          = flag.String("acme-hosts", "", "Comma-separated public IP(s) and/or domain(s) for built-in ACME auto-TLS (IPs automatically use Let's Encrypt shortlived profile)")
+		acmeEmail          = flag.String("acme-email", "", "Optional contact email for ACME account registration")
+		acmeHTTPAddr       = flag.String("acme-http", "", "Optional HTTP-01 challenge listen address (e.g. :80) for built-in ACME")
+		acmeALPNAddr       = flag.String("acme-tls-alpn", "", "Optional dedicated TLS-ALPN-01 listen address (e.g. :443) when -listen is not on port 443")
+		acmeProfile        = flag.String("acme-profile", "", "Optional ACME certificate profile override (default: auto, uses 'shortlived' for IP certificates)")
+		acmeStaging        = flag.Bool("acme-staging", false, "Use Let's Encrypt staging directory for ACME testing")
+		acmeDirectory      = flag.String("acme-directory", "", "Optional custom ACME directory URL (overrides default Let's Encrypt URL)")
+		acmeCacheDir       = flag.String("acme-cache-dir", "", "Directory to persist ACME account key and certificates (default: <dir-of--data>/acme)")
 		insecureHTTP       = flag.Bool("insecure-http", false, "Allow plaintext HTTP on non-loopback node listener (NEVER enables remote plaintext Web admin)")
 		credsFile          = flag.String("credentials-file", "", "Owner-only file path to write generated initial credentials")
 		printCreds         = flag.Bool("print-credentials", false, "Print generated bootstrap AuthKey to stdout (local debugging only; passwords are never printed)")
@@ -183,12 +191,28 @@ func main() {
 	)
 	flag.Parse()
 
-	useTLS := *tlsCert != "" || *tlsKey != ""
-	if useTLS && (*tlsCert == "" || *tlsKey == "") {
-		log.Fatalf("both -tls-cert and -tls-key must be provided when TLS is enabled")
+	tlsSetup, err := setupServerTLS(tlsOptions{
+		certFile:      *tlsCert,
+		keyFile:       *tlsKey,
+		acmeHosts:     *acmeHosts,
+		acmeEmail:     *acmeEmail,
+		acmeHTTPAddr:  *acmeHTTPAddr,
+		acmeALPNAddr:  *acmeALPNAddr,
+		acmeProfile:   *acmeProfile,
+		acmeStaging:   *acmeStaging,
+		acmeDirectory: *acmeDirectory,
+		acmeCacheDir:  *acmeCacheDir,
+		listenAddr:    *listenAddr,
+		adminAddr:     *adminListenAddr,
+		dataPath:      *dataPath,
+	})
+	if err != nil {
+		log.Fatalf("TLS configuration error: %v", err)
 	}
+	defer tlsSetup.close()
+	useTLS := tlsSetup.enabled
 	if !useTLS && !isLoopbackListenAddr(*listenAddr) && !*insecureHTTP {
-		log.Fatalf("refusing to serve plaintext HTTP/Relay on non-loopback %s; provide -tls-cert and -tls-key (or bind 127.0.0.1, or pass -insecure-http for isolated lab testing)", *listenAddr)
+		log.Fatalf("refusing to serve plaintext HTTP/Relay on non-loopback %s; provide -tls-cert/-tls-key or -acme-hosts (or bind 127.0.0.1, or pass -insecure-http for isolated lab testing)", *listenAddr)
 	}
 	if *adminListenAddr != "" {
 		if strings.EqualFold(strings.TrimSpace(*adminListenAddr), strings.TrimSpace(*listenAddr)) {
@@ -196,7 +220,7 @@ func main() {
 		}
 		// Never allow -insecure-http on the node port to expose remote plaintext Web management!
 		if !useTLS && !isLoopbackListenAddr(*adminListenAddr) {
-			log.Fatalf("refusing to serve Web management on non-loopback %s without TLS; bind 127.0.0.1 (e.g. via SSH tunnel) or configure -tls-cert and -tls-key", *adminListenAddr)
+			log.Fatalf("refusing to serve Web management on non-loopback %s without TLS; bind 127.0.0.1 (e.g. via SSH tunnel) or configure -tls-cert/-tls-key or -acme-hosts", *adminListenAddr)
 		}
 	}
 
@@ -302,7 +326,7 @@ func main() {
 			ReadTimeout:       20 * time.Second,
 			IdleTimeout:       120 * time.Second,
 			MaxHeaderBytes:    1 << 16,
-			TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12},
+			TLSConfig:         tlsSetup.tlsConfig.Clone(),
 		}
 	}
 
@@ -319,6 +343,9 @@ func main() {
 	fmt.Println("============================================================")
 	fmt.Printf(" AckTier Control & Relay Server\n")
 	fmt.Printf(" Node %s/Relay  : %s (advertised: %s, tls=%v)\n", strings.ToUpper(scheme), *listenAddr, advRelayAddr, useTLS)
+	if tlsSetup.summary != "" {
+		fmt.Printf(" TLS Mode          : %s\n", tlsSetup.summary)
+	}
 	if *disableRelayData {
 		fmt.Println(" Center Relay      : signaling only")
 	}
@@ -350,10 +377,13 @@ func main() {
 	}
 	fmt.Println("============================================================")
 
+	rootCtx, stopRoot := context.WithCancel(context.Background())
+	defer stopRoot()
+
 	serve := func(name string, srv *http.Server) {
 		var serveErr error
 		if useTLS {
-			serveErr = srv.ListenAndServeTLS(*tlsCert, *tlsKey)
+			serveErr = srv.ListenAndServeTLS("", "")
 		} else {
 			serveErr = srv.ListenAndServe()
 		}
@@ -365,11 +395,13 @@ func main() {
 	if adminSrv != nil {
 		go serve("admin server", adminSrv)
 	}
+	tlsSetup.startBackground(rootCtx)
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	<-sigCh
 	log.Println("shutting down acktier-server...")
+	stopRoot()
 	if stunConn != nil {
 		_ = stunConn.Close()
 	}
