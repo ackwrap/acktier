@@ -330,7 +330,7 @@ func (e *Engine) verifyExitNetwork(runCtx context.Context) {
 	if e.controlCtx == nil || (runCtx != nil && e.controlCtx != runCtx) {
 		return
 	}
-	if !e.exitCaptured || e.stateMgr.Get().ExitNode == "" {
+	if (!e.exitCaptured || e.stateMgr.Get().ExitNode == "") && (e.kernelGateway == nil || !e.kernelGateway.Active()) {
 		return
 	}
 	e.mu.RLock()

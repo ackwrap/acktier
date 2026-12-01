@@ -53,6 +53,13 @@ type forwarder struct {
 	v4WasOff       bool
 	v6WasOff       bool
 	packets        atomic.Uint64
+
+	// Optional test hooks (nil in production; default to real OS operations).
+	runCmdFn      func(input, program string, args ...string) error
+	verifyTableFn func() bool
+	ownedTableFn  func() (bool, error)
+	readSysctlFn  func(path string) ([]byte, error)
+	writeSysctlFn func(path string, data []byte) error
 }
 
 type sysctlChange struct {
@@ -115,16 +122,27 @@ func (f *forwarder) Sync(routes []netip.Prefix, acl []types.FilterRule, protecte
 	}
 	program := firewall(routes, acl, protected, f.overlay, f.v4WasOff, f.v6WasOff)
 	if f.active && program == f.program {
-		return nil
+		if f.verifyTable() {
+			return nil
+		}
+		// Protection table drifted or disappeared (e.g. host firewall reload):
+		// immediately pause kernel packet injection before attempting atomic rebuild.
+		f.active = false
+		if owned, err := f.checkOwnedTable(); err == nil {
+			f.table = owned
+		} else {
+			f.table = false
+		}
 	}
 	update := program
 	if f.table {
 		update = "delete table inet " + tableName + "\n" + program
 	}
 	f.active = false
-	if err := command(update, f.nft, "-f", "-"); err != nil {
-		err = errors.Join(err, f.stop())
-		if f.auto {
+	if err := f.runCmd(update, f.nft, "-f", "-"); err != nil {
+		stopErr := f.stop()
+		err = errors.Join(err, stopErr)
+		if f.auto && stopErr == nil {
 			f.logFallback(err.Error())
 			return nil
 		}
@@ -132,8 +150,9 @@ func (f *forwarder) Sync(routes []netip.Prefix, acl []types.FilterRule, protecte
 	}
 	f.table = true
 	if err := f.enableForwarding(); err != nil {
-		err = errors.Join(err, f.stop())
-		if f.auto {
+		stopErr := f.stop()
+		err = errors.Join(err, stopErr)
+		if f.auto && stopErr == nil {
 			f.logFallback(err.Error())
 			return nil
 		}
@@ -141,6 +160,54 @@ func (f *forwarder) Sync(routes []netip.Prefix, acl []types.FilterRule, protecte
 	}
 	f.active, f.program, f.fallbackReason = true, program, ""
 	return nil
+}
+
+func (f *forwarder) runCmd(input, program string, args ...string) error {
+	if f.runCmdFn != nil {
+		return f.runCmdFn(input, program, args...)
+	}
+	return command(input, program, args...)
+}
+
+func (f *forwarder) readSysctl(path string) ([]byte, error) {
+	if f.readSysctlFn != nil {
+		return f.readSysctlFn(path)
+	}
+	return os.ReadFile(path)
+}
+
+func (f *forwarder) writeSysctl(path string, data []byte) error {
+	if f.writeSysctlFn != nil {
+		return f.writeSysctlFn(path, data)
+	}
+	return os.WriteFile(path, data, 0o644)
+}
+
+func (f *forwarder) checkOwnedTable() (bool, error) {
+	if f.ownedTableFn != nil {
+		return f.ownedTableFn()
+	}
+	return linuxnet.OwnedTable(f.nft, tableName, tableOwner, strconv.Itoa(returnMark),
+		"classify", "forward", "ingress", "input", "nat", "replies")
+}
+
+func (f *forwarder) verifyTable() bool {
+	if f.verifyTableFn != nil {
+		return f.verifyTableFn()
+	}
+	owned, err := f.checkOwnedTable()
+	if err != nil || !owned {
+		return false
+	}
+	out, err := linuxnet.Command("", f.nft, "list", "table", "inet", tableName)
+	if err != nil {
+		return false
+	}
+	return strings.Contains(out, "hook prerouting") &&
+		strings.Contains(out, "hook input") &&
+		strings.Contains(out, "hook forward") &&
+		strings.Contains(out, "hook postrouting") &&
+		strings.Contains(out, deviceName)
 }
 
 func (f *forwarder) logFallback(reason string) {
@@ -258,7 +325,7 @@ func (f *forwarder) enableForwarding() error {
 }
 
 func (f *forwarder) sysctl(path, value string) error {
-	raw, err := os.ReadFile(path)
+	raw, err := f.readSysctl(path)
 	if err != nil {
 		return err
 	}
@@ -267,25 +334,29 @@ func (f *forwarder) sysctl(path, value string) error {
 		return nil
 	}
 	pending := append(f.sysctls, sysctlChange{path, old, value})
-	if err := f.saveSysctls(pending); err != nil {
-		return err
+	if f.lock != nil {
+		if err := f.saveSysctls(pending); err != nil {
+			return err
+		}
 	}
 	f.sysctls = pending
-	return os.WriteFile(path, []byte(value+"\n"), 0)
+	return f.writeSysctl(path, []byte(value+"\n"))
 }
 
 func (f *forwarder) stop() error {
 	f.active = false
 	var errs error
-	// Restore forwarding before dropping the firewall guard.
+	var sysctlErr error
+	// Restore forwarding sysctls FIRST and confirm restoration BEFORE tearing down
+	// the nftables isolation table so the host is never left forwarding unprotected.
 	for i := len(f.sysctls) - 1; i >= 0; i-- {
 		change := f.sysctls[i]
-		current, err := os.ReadFile(change.Path)
+		current, err := f.readSysctl(change.Path)
 		if err == nil && strings.TrimSpace(string(current)) == change.After {
-			err = os.WriteFile(change.Path, []byte(change.Before+"\n"), 0)
+			err = f.writeSysctl(change.Path, []byte(change.Before+"\n"))
 		}
 		if err != nil && !os.IsNotExist(err) {
-			errs = errors.Join(errs, err)
+			sysctlErr = errors.Join(sysctlErr, err)
 			continue
 		}
 		f.sysctls = append(f.sysctls[:i], f.sysctls[i+1:]...)
@@ -293,9 +364,14 @@ func (f *forwarder) stop() error {
 	if f.lock != nil {
 		errs = errors.Join(errs, f.saveSysctls(f.sysctls))
 	}
-	f.forwarding = false
-	if f.table {
-		if err := command("", f.nft, "delete", "table", "inet", tableName); err != nil {
+	errs = errors.Join(errs, sysctlErr)
+	forwardingSafe := sysctlErr == nil && len(f.sysctls) == 0
+	if forwardingSafe {
+		f.forwarding = false
+	}
+	// Only remove the firewall protection table once forwarding state is confirmed restored.
+	if f.table && forwardingSafe {
+		if err := f.runCmd("", f.nft, "delete", "table", "inet", tableName); err != nil {
 			if !linuxnet.Missing(err) {
 				errs = errors.Join(errs, err)
 			} else {
@@ -307,7 +383,7 @@ func (f *forwarder) stop() error {
 	}
 	for i, family := range f.families() {
 		if f.rule[i] {
-			err := command("", "ip", append([]string{family.flag, "rule", "del"}, returnRule()...)...)
+			err := f.runCmd("", "ip", append([]string{family.flag, "rule", "del"}, returnRule()...)...)
 			if err == nil || linuxnet.Missing(err) {
 				f.rule[i] = false
 			} else {
@@ -316,7 +392,7 @@ func (f *forwarder) stop() error {
 		}
 		if f.dev != nil {
 			for _, p := range family.prefixes[:f.routeCount[i]] {
-				if err := command("", "ip", family.flag, "route", "del", p.String(), "dev", f.dev.Name(), "table", returnTable); err != nil && !linuxnet.Missing(err) {
+				if err := f.runCmd("", "ip", family.flag, "route", "del", p.String(), "dev", f.dev.Name(), "table", returnTable); err != nil && !linuxnet.Missing(err) {
 					errs = errors.Join(errs, err)
 				}
 			}
@@ -327,7 +403,7 @@ func (f *forwarder) stop() error {
 		f.dev = nil
 		f.routeCount = [2]int{}
 	}
-	if errs == nil && f.lock != nil {
+	if errs == nil && !f.table && f.lock != nil {
 		errs = f.lock.Close()
 		f.lock = nil
 	}
