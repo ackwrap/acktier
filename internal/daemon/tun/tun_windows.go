@@ -51,11 +51,18 @@ type windowsTUN struct {
 	dnsFallbackActive      bool
 	dnsFallbackDirty       bool
 	dnsFallbackRecovered   bool
+	dnsOwnerID             string
+	dnsOwnerRelease        func()
+	dnsFallbackGen         uint64
 	openDNSGuard           func(uint64) (uintptr, error)
 	closeDNSGuard          func(uintptr) error
-	openFallbackDNSGuard   func(tunIface string) error
-	closeFallbackDNSGuard  func() error
-	detectFallbackDNSGuard func() (bool, error)
+	fallbackLockFn         func(func() error) error
+	acquireOwnerFn         func(ownerID string) (func(), error)
+	ownerAliveFn           func(ownerID string) bool
+	listPhysicalAdaptersFn func(tunIface string) ([]string, error)
+	listFallbackRulesFn    func() ([]winFallbackRuleInfo, error)
+	installFallbackGenFn   func(ownerID string, gen uint64, adapters []string) error
+	removeFallbackRulesFn  func(displayNames []string) error
 	addRouteFn             func(netip.Prefix, netip.Addr, uint32) error
 	deleteRouteFn          func(netip.Prefix, netip.Addr) error
 }
@@ -309,6 +316,10 @@ func (d *windowsTUN) Close() error {
 	var cleanupErr error
 	d.closeOnce.Do(func() {
 		cleanupErr = d.SyncRoutes(nil)
+		if d.dnsOwnerRelease != nil && !d.dnsFallbackActive && !d.dnsFallbackDirty {
+			d.dnsOwnerRelease()
+			d.dnsOwnerRelease = nil
+		}
 		close(d.closedCh)
 		d.mu.Lock()
 		if d.session != 0 {

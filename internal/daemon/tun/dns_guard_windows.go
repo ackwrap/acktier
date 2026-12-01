@@ -3,15 +3,11 @@
 package tun
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"runtime"
-	"strings"
 	"syscall"
-	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -165,29 +161,6 @@ type dnsGuardFilterSpec struct {
 	conditions []fwpmFilterCondition0
 }
 
-const (
-	winFallbackDNSGroup = "AckTier Exit DNS Fallback"
-	winFallbackDNSDesc  = "AckTier managed exit DNS fallback"
-	winFallbackDNSUDP   = "AckTier Exit DNS Fallback UDP"
-	winFallbackDNSTCP   = "AckTier Exit DNS Fallback TCP"
-)
-
-func (d *windowsTUN) recoverFallbackDNSGuard() error {
-	detectFn := detectWindowsFallbackDNSGuard
-	if d.detectFallbackDNSGuard != nil {
-		detectFn = d.detectFallbackDNSGuard
-	}
-	found, err := detectFn()
-	if err != nil {
-		return fmt.Errorf("recover Windows fallback DNS guard: %w", err)
-	}
-	if found {
-		d.dnsFallbackDirty = true
-	}
-	d.dnsFallbackRecovered = true
-	return nil
-}
-
 func (d *windowsTUN) syncDNSGuard(active bool) error {
 	if active && d.dnsGuardSession != 0 && !d.dnsFallbackActive && !d.dnsFallbackDirty {
 		return nil
@@ -208,15 +181,7 @@ func (d *windowsTUN) syncDNSGuard(active bool) error {
 			}
 		}
 		if d.dnsFallbackActive || d.dnsFallbackDirty {
-			closeFB := removeWindowsFallbackDNSGuard
-			if d.closeFallbackDNSGuard != nil {
-				closeFB = d.closeFallbackDNSGuard
-			}
-			fbErr = closeFB()
-			if fbErr == nil {
-				d.dnsFallbackActive = false
-				d.dnsFallbackDirty = false
-			}
+			fbErr = d.cleanupFallbackDNSGuard()
 		}
 		return errors.Join(wfpErr, fbErr)
 	}
@@ -228,20 +193,10 @@ func (d *windowsTUN) syncDNSGuard(active bool) error {
 		session, err := openFn(uint64(d.luid))
 		if err != nil {
 			wfpErr := fmt.Errorf("install WFP exit DNS guard: %w", err)
-			// Activate interface-scoped Windows Firewall fallback blocking outbound
-			// DNS/DoT (53/853) on ALL non-Wintun physical adapters with zero remote-IP
-			// exemptions (so overlapping physical DNS addresses cannot leak).
-			if !d.dnsFallbackActive {
-				openFB := installWindowsFallbackDNSGuard
-				if d.openFallbackDNSGuard != nil {
-					openFB = d.openFallbackDNSGuard
-				}
-				if fbErr := openFB(d.name); fbErr != nil {
-					d.dnsFallbackDirty = true
-					return errors.Join(wfpErr, fmt.Errorf("install Windows Firewall fallback DNS guard: %w", fbErr))
-				}
-				d.dnsFallbackActive = true
-				d.dnsFallbackDirty = true
+			// Always reconcile interface-scoped Windows Firewall fallback against
+			// the current physical adapter set (add new rules before removing old).
+			if fbErr := d.reconcileFallbackDNSGuard(); fbErr != nil {
+				return errors.Join(wfpErr, fbErr)
 			}
 			// Windows Firewall block rules cannot exempt AckTier's own process on
 			// physical interfaces, so mark AllowsUnderlayDNS=false.
@@ -250,87 +205,11 @@ func (d *windowsTUN) syncDNSGuard(active bool) error {
 		d.dnsGuardSession = session
 	}
 	if d.dnsFallbackActive || d.dnsFallbackDirty {
-		closeFB := removeWindowsFallbackDNSGuard
-		if d.closeFallbackDNSGuard != nil {
-			closeFB = d.closeFallbackDNSGuard
-		}
-		if fbErr := closeFB(); fbErr != nil {
+		if fbErr := d.cleanupFallbackDNSGuard(); fbErr != nil {
 			return fmt.Errorf("remove Windows Firewall fallback DNS guard: %w", fbErr)
 		}
-		d.dnsFallbackActive = false
-		d.dnsFallbackDirty = false
 	}
 	return nil
-}
-
-const detectFallbackDNSScript = `$ErrorActionPreference = 'Stop'
-$rules = @(Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {
-  $_.Group -eq '` + winFallbackDNSGroup + `' -and $_.Description -eq '` + winFallbackDNSDesc + `'
-})
-if ($rules.Count -gt 0) { 'FOUND' } else { 'NONE' }
-`
-
-const installFallbackDNSScript = `$ErrorActionPreference = 'Stop'
-$tun = $env:ACKTIER_TUN_IFACE
-Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {
-  $_.Group -eq '` + winFallbackDNSGroup + `' -and $_.Description -eq '` + winFallbackDNSDesc + `'
-} | Remove-NetFirewallRule -ErrorAction Stop
-$phys = @(Get-NetAdapter -IncludeHidden -ErrorAction Stop | Where-Object {
-  $_.Name -ne $tun -and $_.InterfaceDescription -notlike '*Loopback*' -and $_.Name -notlike '*Loopback*'
-} | Select-Object -ExpandProperty Name -Unique)
-if ($phys.Count -eq 0) {
-  throw 'no physical adapters found for interface-scoped DNS fallback guard'
-}
-try {
-  New-NetFirewallRule -DisplayName '` + winFallbackDNSUDP + `' -Group '` + winFallbackDNSGroup + `' -Description '` + winFallbackDNSDesc + `' -Direction Outbound -Action Block -Profile Any -Protocol UDP -RemotePort 53,853 -InterfaceAlias $phys | Out-Null
-  New-NetFirewallRule -DisplayName '` + winFallbackDNSTCP + `' -Group '` + winFallbackDNSGroup + `' -Description '` + winFallbackDNSDesc + `' -Direction Outbound -Action Block -Profile Any -Protocol TCP -RemotePort 53,853 -InterfaceAlias $phys | Out-Null
-} catch {
-  Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {
-    $_.Group -eq '` + winFallbackDNSGroup + `' -and $_.Description -eq '` + winFallbackDNSDesc + `'
-  } | Remove-NetFirewallRule -ErrorAction SilentlyContinue
-  throw
-}
-`
-
-const removeFallbackDNSScript = `$ErrorActionPreference = 'Stop'
-Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {
-  $_.Group -eq '` + winFallbackDNSGroup + `' -and $_.Description -eq '` + winFallbackDNSDesc + `'
-} | Remove-NetFirewallRule -ErrorAction Stop
-`
-
-func runPowerShellFirewall(script string, extraEnv ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
-	if len(extraEnv) > 0 {
-		cmd.Env = append(os.Environ(), extraEnv...)
-	}
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return strings.TrimSpace(string(out)), fmt.Errorf("powershell firewall: %w (%s)", err, strings.TrimSpace(string(out)))
-	}
-	return strings.TrimSpace(string(out)), nil
-}
-
-func detectWindowsFallbackDNSGuard() (bool, error) {
-	out, err := runPowerShellFirewall(detectFallbackDNSScript)
-	if err != nil {
-		return false, err
-	}
-	return strings.Contains(out, "FOUND"), nil
-}
-
-func installWindowsFallbackDNSGuard(tunIface string) error {
-	if strings.TrimSpace(tunIface) == "" {
-		return errors.New("tunnel interface name is required for interface-scoped DNS fallback guard")
-	}
-	_, err := runPowerShellFirewall(installFallbackDNSScript, "ACKTIER_TUN_IFACE="+tunIface)
-	return err
-}
-
-func removeWindowsFallbackDNSGuard() error {
-	_, err := runPowerShellFirewall(removeFallbackDNSScript)
-	return err
 }
 
 func buildDNSGuardSpecs(luidPtr *uint64, appID *fwpByteBlob) []dnsGuardFilterSpec {

@@ -1,0 +1,617 @@
+//go:build windows
+
+package tun
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/windows"
+)
+
+const (
+	winFallbackDNSGroup      = "AckTier Exit DNS Fallback"
+	winFallbackDNSDescPrefix = "AckTier managed exit DNS fallback"
+	winFallbackDNSUDPPrefix  = "AckTier Exit DNS Fallback UDP"
+	winFallbackDNSTCPPrefix  = "AckTier Exit DNS Fallback TCP"
+
+	winFallbackLockBase         = "AckTierExitDNSFallbackLock"
+	winFallbackOwnerMutexPrefix = "AckTierExitDNSFallbackOwner-"
+)
+
+type winFallbackRuleInfo struct {
+	DisplayName string
+	Description string
+	OwnerID     string
+	Gen         string
+	Protocol    string   // "UDP" | "TCP"
+	Interfaces  []string // sorted unique adapter aliases
+}
+
+func (d *windowsTUN) withFallbackLock(fn func() error) error {
+	if d.fallbackLockFn != nil {
+		return d.fallbackLockFn(fn)
+	}
+	return withWindowsFallbackLock(fn)
+}
+
+func (d *windowsTUN) ensureFallbackOwner() error {
+	if d.dnsOwnerID == "" {
+		var rnd [4]byte
+		_, _ = rand.Read(rnd[:])
+		d.dnsOwnerID = fmt.Sprintf("p%d-%s", os.Getpid(), hex.EncodeToString(rnd[:]))
+	}
+	if d.dnsOwnerRelease != nil {
+		return nil
+	}
+	acquireFn := acquireWindowsFallbackOwnerMutex
+	if d.acquireOwnerFn != nil {
+		acquireFn = d.acquireOwnerFn
+	} else if d.fallbackLockFn != nil {
+		// Unit tests injecting a synthetic lock do not need real kernel mutex handles.
+		d.dnsOwnerRelease = func() {}
+		return nil
+	}
+	rel, err := acquireFn(d.dnsOwnerID)
+	if err != nil {
+		return err
+	}
+	d.dnsOwnerRelease = rel
+	return nil
+}
+
+func (d *windowsTUN) releaseFallbackOwner() {
+	if d.dnsOwnerRelease != nil {
+		d.dnsOwnerRelease()
+		d.dnsOwnerRelease = nil
+	}
+}
+
+func (d *windowsTUN) isFallbackOwnerAlive(ownerID string) bool {
+	if ownerID == "" {
+		return false
+	}
+	if ownerID == d.dnsOwnerID && d.dnsOwnerRelease != nil {
+		return true
+	}
+	if d.ownerAliveFn != nil {
+		return d.ownerAliveFn(ownerID)
+	}
+	return isWindowsFallbackOwnerAlive(ownerID)
+}
+
+func (d *windowsTUN) listPhysicalAdapters(tunIface string) ([]string, error) {
+	if d.listPhysicalAdaptersFn != nil {
+		adapters, err := d.listPhysicalAdaptersFn(tunIface)
+		if err != nil {
+			return nil, err
+		}
+		return normalizeAdapterList(adapters), nil
+	}
+	return listWindowsPhysicalAdapters(tunIface)
+}
+
+func (d *windowsTUN) listFallbackRules() ([]winFallbackRuleInfo, error) {
+	if d.listFallbackRulesFn != nil {
+		return d.listFallbackRulesFn()
+	}
+	return listWindowsFallbackRules()
+}
+
+func (d *windowsTUN) installFallbackGen(ownerID string, gen uint64, adapters []string) error {
+	if d.installFallbackGenFn != nil {
+		return d.installFallbackGenFn(ownerID, gen, adapters)
+	}
+	return installWindowsFallbackGen(ownerID, gen, adapters)
+}
+
+func (d *windowsTUN) removeFallbackRules(displayNames []string) error {
+	if len(displayNames) == 0 {
+		return nil
+	}
+	if d.removeFallbackRulesFn != nil {
+		return d.removeFallbackRulesFn(displayNames)
+	}
+	return removeWindowsFallbackRules(displayNames)
+}
+
+// recoverFallbackDNSGuard inspects the host firewall under the host mutex and
+// claims only rules owned by this instance or by dead/crashed daemons.
+// Live rules owned by another running daemon are never claimed or removed.
+func (d *windowsTUN) recoverFallbackDNSGuard() error {
+	return d.withFallbackLock(func() error {
+		rules, err := d.listFallbackRules()
+		if err != nil {
+			return fmt.Errorf("recover Windows fallback DNS guard: %w", err)
+		}
+		for _, r := range rules {
+			if r.OwnerID == d.dnsOwnerID && d.dnsOwnerID != "" {
+				d.dnsFallbackDirty = true
+				break
+			}
+			if r.OwnerID == "" || !d.isFallbackOwnerAlive(r.OwnerID) {
+				d.dnsFallbackDirty = true
+				break
+			}
+		}
+		d.dnsFallbackRecovered = true
+		return nil
+	})
+}
+
+// reconcileFallbackDNSGuard ensures the active Windows Firewall fallback rules
+// cover the current physical adapter set. When adapters change, new rules are
+// added and verified BEFORE expired rules are removed so no leak window opens.
+func (d *windowsTUN) reconcileFallbackDNSGuard() error {
+	return d.withFallbackLock(func() error {
+		if err := d.ensureFallbackOwner(); err != nil {
+			d.dnsFallbackActive = false
+			return fmt.Errorf("acquire fallback DNS guard owner lock: %w", err)
+		}
+		adapters, err := d.listPhysicalAdapters(d.name)
+		if err != nil {
+			d.dnsFallbackActive = false
+			return fmt.Errorf("enumerate physical adapters for fallback DNS guard: %w", err)
+		}
+		if len(adapters) == 0 {
+			d.dnsFallbackActive = false
+			return errors.New("no physical adapters found for interface-scoped DNS fallback guard")
+		}
+		existing, err := d.listFallbackRules()
+		if err != nil {
+			d.dnsFallbackActive = false
+			return fmt.Errorf("inspect active fallback DNS guard rules: %w", err)
+		}
+
+		var ownRules []winFallbackRuleInfo
+		var deadNames []string
+		for _, r := range existing {
+			if r.OwnerID == d.dnsOwnerID {
+				ownRules = append(ownRules, r)
+			} else if r.OwnerID == "" || !d.isFallbackOwnerAlive(r.OwnerID) {
+				deadNames = append(deadNames, r.DisplayName)
+			}
+		}
+
+		if activeGen, ok := findMatchingFallbackGen(ownRules, adapters); ok {
+			var cleanup []string
+			for _, r := range ownRules {
+				if r.Gen != activeGen {
+					cleanup = append(cleanup, r.DisplayName)
+				}
+			}
+			cleanup = append(cleanup, deadNames...)
+			if len(cleanup) > 0 {
+				if err := d.removeFallbackRules(cleanup); err != nil {
+					d.dnsFallbackDirty = true
+					return fmt.Errorf("remove expired fallback DNS guard rules: %w", err)
+				}
+			}
+			d.dnsFallbackActive = true
+			d.dnsFallbackDirty = true
+			return nil
+		}
+
+		// Do not report fallback ready until the new generation is installed and verified.
+		d.dnsFallbackActive = false
+		d.dnsFallbackGen++
+		nextGen := d.dnsFallbackGen
+		nextGenStr := fmt.Sprintf("%d", nextGen)
+
+		// Step 1: Add replacement rules covering all current physical adapters FIRST.
+		if err := d.installFallbackGen(d.dnsOwnerID, nextGen, adapters); err != nil {
+			d.dnsFallbackDirty = true
+			return fmt.Errorf("install Windows Firewall fallback DNS guard: %w", err)
+		}
+		d.dnsFallbackDirty = true
+
+		// Step 2: Re-read active firewall policy and verify full coverage before reporting ready.
+		verified, err := d.listFallbackRules()
+		if err != nil {
+			return fmt.Errorf("verify Windows Firewall fallback DNS guard: %w", err)
+		}
+		if !genCoversAdapters(verified, d.dnsOwnerID, nextGenStr, adapters) {
+			return errors.New("Windows Firewall fallback DNS guard verification failed: current adapters not fully covered")
+		}
+
+		// Step 3: Remove older own-generation rules and crashed daemons' rules only after new coverage is active.
+		var removeNames []string
+		for _, r := range verified {
+			if r.OwnerID == d.dnsOwnerID && r.Gen != nextGenStr {
+				removeNames = append(removeNames, r.DisplayName)
+			} else if r.OwnerID != d.dnsOwnerID && (r.OwnerID == "" || !d.isFallbackOwnerAlive(r.OwnerID)) {
+				removeNames = append(removeNames, r.DisplayName)
+			}
+		}
+		if len(removeNames) > 0 {
+			if err := d.removeFallbackRules(removeNames); err != nil {
+				// New generation is active, but keep dirty set and surface cleanup error.
+				return fmt.Errorf("remove superseded fallback DNS guard rules: %w", err)
+			}
+		}
+		d.dnsFallbackActive = true
+		return nil
+	})
+}
+
+// cleanupFallbackDNSGuard removes only rules owned by this instance or dead/crashed
+// daemons under the host mutex, leaving any other live daemon's rules intact.
+func (d *windowsTUN) cleanupFallbackDNSGuard() error {
+	return d.withFallbackLock(func() error {
+		rules, err := d.listFallbackRules()
+		if err != nil {
+			return fmt.Errorf("list fallback DNS guard rules for cleanup: %w", err)
+		}
+		var toRemove []string
+		for _, r := range rules {
+			if d.dnsOwnerID != "" && r.OwnerID == d.dnsOwnerID {
+				toRemove = append(toRemove, r.DisplayName)
+			} else if r.OwnerID == "" || !d.isFallbackOwnerAlive(r.OwnerID) {
+				toRemove = append(toRemove, r.DisplayName)
+			}
+		}
+		if len(toRemove) > 0 {
+			if err := d.removeFallbackRules(toRemove); err != nil {
+				return fmt.Errorf("remove fallback DNS guard rules: %w", err)
+			}
+		}
+		d.dnsFallbackActive = false
+		d.dnsFallbackDirty = false
+		d.releaseFallbackOwner()
+		return nil
+	})
+}
+
+func normalizeAdapterList(in []string) []string {
+	out := make([]string, 0, len(in))
+	seen := make(map[string]struct{}, len(in))
+	for _, a := range in {
+		a = strings.TrimSpace(a)
+		if a == "" {
+			continue
+		}
+		key := strings.ToLower(a)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, a)
+	}
+	slices.SortFunc(out, func(a, b string) int {
+		return strings.Compare(strings.ToLower(a), strings.ToLower(b))
+	})
+	return out
+}
+
+func adaptersEqualFold(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !strings.EqualFold(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func findMatchingFallbackGen(ownRules []winFallbackRuleInfo, adapters []string) (string, bool) {
+	byGen := make(map[string][2]bool)
+	for _, r := range ownRules {
+		if !adaptersEqualFold(normalizeAdapterList(r.Interfaces), adapters) {
+			continue
+		}
+		st := byGen[r.Gen]
+		switch strings.ToUpper(strings.TrimSpace(r.Protocol)) {
+		case "UDP":
+			st[0] = true
+		case "TCP":
+			st[1] = true
+		}
+		byGen[r.Gen] = st
+	}
+	for gen, st := range byGen {
+		if st[0] && st[1] {
+			return gen, true
+		}
+	}
+	return "", false
+}
+
+func genCoversAdapters(rules []winFallbackRuleInfo, ownerID, gen string, adapters []string) bool {
+	var hasUDP, hasTCP bool
+	for _, r := range rules {
+		if r.OwnerID != ownerID || r.Gen != gen {
+			continue
+		}
+		if !adaptersEqualFold(normalizeAdapterList(r.Interfaces), adapters) {
+			continue
+		}
+		switch strings.ToUpper(strings.TrimSpace(r.Protocol)) {
+		case "UDP":
+			hasUDP = true
+		case "TCP":
+			hasTCP = true
+		}
+	}
+	return hasUDP && hasTCP
+}
+
+func parseFallbackDescription(desc string) (ownerID, gen string) {
+	for _, tok := range strings.Fields(desc) {
+		if strings.HasPrefix(tok, "owner=") {
+			ownerID = strings.TrimPrefix(tok, "owner=")
+		} else if strings.HasPrefix(tok, "gen=") {
+			gen = strings.TrimPrefix(tok, "gen=")
+		}
+	}
+	return ownerID, gen
+}
+
+func formatFallbackDescription(ownerID string, gen uint64) string {
+	return fmt.Sprintf("%s owner=%s gen=%d", winFallbackDNSDescPrefix, ownerID, gen)
+}
+
+func createNamedMutex(baseName string) (windows.Handle, error) {
+	for _, prefix := range []string{`Global\`, `Local\`} {
+		name16, err := windows.UTF16PtrFromString(prefix + baseName)
+		if err != nil {
+			return 0, err
+		}
+		h, err := windows.CreateMutex(nil, false, name16)
+		if h != 0 {
+			return h, nil
+		}
+		if errors.Is(err, windows.ERROR_ACCESS_DENIED) && prefix == `Global\` {
+			continue
+		}
+		return 0, err
+	}
+	return 0, errors.New("unable to create Windows named mutex")
+}
+
+func withWindowsFallbackLock(fn func() error) error {
+	h, err := createNamedMutex(winFallbackLockBase)
+	if err != nil {
+		return fmt.Errorf("create fallback firewall lock: %w", err)
+	}
+	defer windows.CloseHandle(h)
+
+	event, err := windows.WaitForSingleObject(h, 20_000)
+	if err != nil {
+		return fmt.Errorf("wait fallback firewall lock: %w", err)
+	}
+	if event != windows.WAIT_OBJECT_0 && event != uint32(windows.WAIT_ABANDONED) {
+		return fmt.Errorf("acquire fallback firewall lock: wait status %#x", event)
+	}
+	defer windows.ReleaseMutex(h)
+	return fn()
+}
+
+func acquireWindowsFallbackOwnerMutex(ownerID string) (func(), error) {
+	h, err := createNamedMutex(winFallbackOwnerMutexPrefix + ownerID)
+	if err != nil {
+		return nil, fmt.Errorf("create fallback owner mutex: %w", err)
+	}
+	return func() {
+		_ = windows.CloseHandle(h)
+	}, nil
+}
+
+func isWindowsFallbackOwnerAlive(ownerID string) bool {
+	if ownerID == "" {
+		return false
+	}
+	for _, prefix := range []string{`Global\`, `Local\`} {
+		name16, err := windows.UTF16PtrFromString(prefix + winFallbackOwnerMutexPrefix + ownerID)
+		if err != nil {
+			continue
+		}
+		h, err := windows.OpenMutex(windows.SYNCHRONIZE, false, name16)
+		if err == nil {
+			_ = windows.CloseHandle(h)
+			return true
+		}
+		if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+			return true
+		}
+	}
+	return false
+}
+
+const listPhysicalAdaptersScript = `$ErrorActionPreference = 'Stop'
+$tun = $env:ACKTIER_TUN_IFACE
+$phys = @(Get-NetAdapter -IncludeHidden -ErrorAction Stop | Where-Object {
+  $_.Name -ne $tun -and $_.InterfaceDescription -notlike '*Loopback*' -and $_.Name -notlike '*Loopback*'
+} | Select-Object -ExpandProperty Name -Unique)
+@{ adapters = @($phys) } | ConvertTo-Json -Depth 3 -Compress
+`
+
+const listFallbackRulesScript = `$ErrorActionPreference = 'Stop'
+$items = @()
+$rules = @(Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {
+  $_.Group -eq '` + winFallbackDNSGroup + `' -and $_.Description -like '` + winFallbackDNSDescPrefix + `*'
+})
+foreach ($r in $rules) {
+  if ($r.Enabled -ne 'True' -or $r.Direction -ne 'Outbound' -or $r.Action -ne 'Block') {
+    continue
+  }
+  $pf = Get-NetFirewallPortFilter -AssociatedNetFirewallRule $r -ErrorAction SilentlyContinue
+  $if = Get-NetFirewallInterfaceFilter -AssociatedNetFirewallRule $r -ErrorAction SilentlyContinue
+  $proto = ''
+  if ($null -ne $pf) { $proto = [string]$pf.Protocol }
+  $aliases = @()
+  if ($null -ne $if -and $null -ne $if.InterfaceAlias) { $aliases = @($if.InterfaceAlias) }
+  $items += [PSCustomObject]@{
+    DisplayName = [string]$r.DisplayName
+    Description = [string]$r.Description
+    Protocol    = $proto
+    Interfaces  = @($aliases)
+  }
+}
+@{ rules = @($items) } | ConvertTo-Json -Depth 4 -Compress
+`
+
+const installFallbackGenScript = `$ErrorActionPreference = 'Stop'
+$owner = $env:ACKTIER_RULE_OWNER
+$gen = $env:ACKTIER_RULE_GEN
+$desc = $env:ACKTIER_RULE_DESC
+$udpName = $env:ACKTIER_RULE_UDP
+$tcpName = $env:ACKTIER_RULE_TCP
+$phys = @($env:ACKTIER_PHYS_IFACES | ConvertFrom-Json)
+if ($phys.Count -eq 0) {
+  throw 'no physical adapters provided for interface-scoped DNS fallback guard'
+}
+try {
+  New-NetFirewallRule -DisplayName $udpName -Group '` + winFallbackDNSGroup + `' -Description $desc -Direction Outbound -Action Block -Profile Any -Protocol UDP -RemotePort 53,853 -InterfaceAlias $phys | Out-Null
+  New-NetFirewallRule -DisplayName $tcpName -Group '` + winFallbackDNSGroup + `' -Description $desc -Direction Outbound -Action Block -Profile Any -Protocol TCP -RemotePort 53,853 -InterfaceAlias $phys | Out-Null
+} catch {
+  Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {
+    $_.Group -eq '` + winFallbackDNSGroup + `' -and ($_.DisplayName -eq $udpName -or $_.DisplayName -eq $tcpName)
+  } | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+  throw
+}
+`
+
+const removeFallbackRulesScript = `$ErrorActionPreference = 'Stop'
+$names = @($env:ACKTIER_RULE_NAMES | ConvertFrom-Json)
+if ($names.Count -eq 0) { exit 0 }
+Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {
+  $_.Group -eq '` + winFallbackDNSGroup + `' -and $names -contains $_.DisplayName
+} | Remove-NetFirewallRule -ErrorAction Stop
+`
+
+func runPowerShellFirewall(script string, extraEnv ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
+	if len(extraEnv) > 0 {
+		cmd.Env = append(os.Environ(), extraEnv...)
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return strings.TrimSpace(string(out)), fmt.Errorf("powershell firewall: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func listWindowsPhysicalAdapters(tunIface string) ([]string, error) {
+	if strings.TrimSpace(tunIface) == "" {
+		return nil, errors.New("tunnel interface name is required for interface-scoped DNS fallback guard")
+	}
+	out, err := runPowerShellFirewall(listPhysicalAdaptersScript, "ACKTIER_TUN_IFACE="+tunIface)
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		Adapters jsonStringList `json:"adapters"`
+	}
+	if out != "" {
+		if err := json.Unmarshal([]byte(out), &payload); err != nil {
+			return nil, fmt.Errorf("parse physical adapters: %w", err)
+		}
+	}
+	return normalizeAdapterList(payload.Adapters), nil
+}
+
+func listWindowsFallbackRules() ([]winFallbackRuleInfo, error) {
+	out, err := runPowerShellFirewall(listFallbackRulesScript)
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		Rules []struct {
+			DisplayName string         `json:"DisplayName"`
+			Description string         `json:"Description"`
+			Protocol    string         `json:"Protocol"`
+			Interfaces  jsonStringList `json:"Interfaces"`
+		} `json:"rules"`
+	}
+	if out != "" {
+		if err := json.Unmarshal([]byte(out), &payload); err != nil {
+			return nil, fmt.Errorf("parse fallback firewall rules: %w", err)
+		}
+	}
+	res := make([]winFallbackRuleInfo, 0, len(payload.Rules))
+	for _, r := range payload.Rules {
+		ownerID, gen := parseFallbackDescription(r.Description)
+		res = append(res, winFallbackRuleInfo{
+			DisplayName: r.DisplayName,
+			Description: r.Description,
+			OwnerID:     ownerID,
+			Gen:         gen,
+			Protocol:    strings.ToUpper(strings.TrimSpace(r.Protocol)),
+			Interfaces:  normalizeAdapterList(r.Interfaces),
+		})
+	}
+	return res, nil
+}
+
+func installWindowsFallbackGen(ownerID string, gen uint64, adapters []string) error {
+	if len(adapters) == 0 {
+		return errors.New("physical adapters required for fallback DNS guard")
+	}
+	adaptersJSON, err := json.Marshal(adapters)
+	if err != nil {
+		return err
+	}
+	udpName := fmt.Sprintf("%s %s-%d", winFallbackDNSUDPPrefix, ownerID, gen)
+	tcpName := fmt.Sprintf("%s %s-%d", winFallbackDNSTCPPrefix, ownerID, gen)
+	_, err = runPowerShellFirewall(
+		installFallbackGenScript,
+		"ACKTIER_RULE_OWNER="+ownerID,
+		fmt.Sprintf("ACKTIER_RULE_GEN=%d", gen),
+		"ACKTIER_RULE_DESC="+formatFallbackDescription(ownerID, gen),
+		"ACKTIER_RULE_UDP="+udpName,
+		"ACKTIER_RULE_TCP="+tcpName,
+		"ACKTIER_PHYS_IFACES="+string(adaptersJSON),
+	)
+	return err
+}
+
+func removeWindowsFallbackRules(displayNames []string) error {
+	if len(displayNames) == 0 {
+		return nil
+	}
+	namesJSON, err := json.Marshal(displayNames)
+	if err != nil {
+		return err
+	}
+	_, err = runPowerShellFirewall(removeFallbackRulesScript, "ACKTIER_RULE_NAMES="+string(namesJSON))
+	return err
+}
+
+type jsonStringList []string
+
+func (l *jsonStringList) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*l = nil
+		return nil
+	}
+	if strings.HasPrefix(trimmed, "[") {
+		var arr []string
+		if err := json.Unmarshal(data, &arr); err != nil {
+			return err
+		}
+		*l = arr
+		return nil
+	}
+	var single string
+	if err := json.Unmarshal(data, &single); err != nil {
+		return err
+	}
+	if single != "" {
+		*l = []string{single}
+	}
+	return nil
+}
