@@ -502,7 +502,7 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 	}
 
 	var regResp types.RegisterResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4*1024*1024)).Decode(&regResp); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, types.MaxControlMessageBytes)).Decode(&regResp); err != nil {
 		return nil, fmt.Errorf("decode register response: %w", err)
 	}
 	if regResp.NodeToken == "" {

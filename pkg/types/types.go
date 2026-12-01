@@ -297,6 +297,10 @@ type HeartbeatRequest struct {
 	OwnerNetworkID   string         `json:"ownerNetworkId,omitempty"`
 }
 
+// MaxControlMessageBytes is the shared upper bound for JSON control responses
+// (RegisterResponse and NDJSON MapStreamEvent lines) between center and nodes.
+const MaxControlMessageBytes = 4 * 1024 * 1024
+
 // MapStreamEvent is streamed over NDJSON from acktier-server to acktierd.
 type MapStreamEvent struct {
 	Type     string  `json:"type"` // "netmap" | "keepalive"

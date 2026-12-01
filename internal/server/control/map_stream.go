@@ -1,10 +1,12 @@
 package control
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/ackwrap/acktier/internal/owner"
@@ -13,7 +15,11 @@ import (
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
-const defaultMaxMapStreams = 4096
+const (
+	defaultMaxMapStreams  = 4096
+	maxLiveStreamsPerNode = 2 // 1 active + at most 1 draining superseded handler
+	netMapWrapperHeadroom = 64 * 1024
+)
 
 func (s *Server) mapStreamLimit() int {
 	if s.maxMapStreams > 0 {
@@ -71,6 +77,13 @@ func (s *Server) captureTopologyWave(revision uint64) *topologyWave {
 				})
 			}
 		}
+		fixed := estimateFixedNetMapBytes(types.NetMap{
+			OwnerNetworkID:     w.networkID,
+			OwnerAuthorization: w.ownerEnv,
+			Revision:           w.revision,
+			UpdatedAt:          w.updatedAt,
+		})
+		w.ownerPeers = trimPeersToBudget(w.ownerPeers, types.MaxControlMessageBytes-netMapWrapperHeadroom-fixed)
 		return w
 	}
 
@@ -111,7 +124,112 @@ func (s *Server) captureTopologyWave(revision uint64) *topologyWave {
 			UseTLS:      s.cfg.UseTLS,
 		}}
 	}
+	fixed := estimateFixedNetMapBytes(types.NetMap{
+		Revision:     w.revision,
+		Relays:       w.relays,
+		PacketFilter: w.legacyRules,
+		DNS:          w.legacyDNS,
+		UpdatedAt:    w.updatedAt,
+	})
+	w.legacyPeers = trimPeersToBudget(w.legacyPeers, types.MaxControlMessageBytes-netMapWrapperHeadroom-fixed)
 	return w
+}
+
+func estimateFixedNetMapBytes(base types.NetMap) int {
+	raw, err := json.Marshal(base)
+	if err != nil {
+		return 0
+	}
+	// Add 16 KiB cushion for Self node metadata.
+	return len(raw) + 16*1024
+}
+
+// trimPeersToBudget ensures the JSON encoding of peers stays within budget so
+// RegisterResponse and MapStreamEvent never exceed types.MaxControlMessageBytes.
+// It preserves all peers and trims only dynamic Link hints first (retaining the
+// lowest-cost mesh links), then excess Endpoints if still needed.
+func trimPeersToBudget(peers []types.PeerNode, budget int) []types.PeerNode {
+	if len(peers) == 0 || budget <= 0 {
+		return peers
+	}
+	if raw, err := json.Marshal(peers); err == nil && len(raw) <= budget {
+		return peers
+	}
+
+	trimmed := make([]types.PeerNode, len(peers))
+	maxLinks := 0
+	for i, p := range peers {
+		trimmed[i] = p
+		if len(p.Links) > 0 {
+			links := slices.Clone(p.Links)
+			slices.SortFunc(links, func(a, b types.PeerLink) int {
+				return cmp.Compare(a.EffectiveCostMs(), b.EffectiveCostMs())
+			})
+			trimmed[i].Links = links
+			if len(links) > maxLinks {
+				maxLinks = len(links)
+			}
+		}
+	}
+
+	// Stage 1: progressively cap dynamic mesh links per peer.
+	for capLinks := maxLinks / 2; ; capLinks /= 2 {
+		for i := range trimmed {
+			if len(trimmed[i].Links) > capLinks {
+				if capLinks == 0 {
+					trimmed[i].Links = nil
+				} else {
+					trimmed[i].Links = trimmed[i].Links[:capLinks]
+				}
+			}
+		}
+		if raw, err := json.Marshal(trimmed); err == nil && len(raw) <= budget {
+			return trimmed
+		}
+		if capLinks == 0 {
+			break
+		}
+	}
+
+	// Stage 2: if still over budget after clearing all links, cap dynamic Endpoints
+	// (keeping non-LAN endpoints first).
+	maxEps := 0
+	for i := range trimmed {
+		if len(trimmed[i].Endpoints) > 0 {
+			eps := slices.Clone(trimmed[i].Endpoints)
+			slices.SortStableFunc(eps, func(a, b types.Endpoint) int {
+				if a.IsLAN == b.IsLAN {
+					return 0
+				}
+				if !a.IsLAN {
+					return -1
+				}
+				return 1
+			})
+			trimmed[i].Endpoints = eps
+			if len(eps) > maxEps {
+				maxEps = len(eps)
+			}
+		}
+	}
+	for capEps := maxEps / 2; ; capEps /= 2 {
+		for i := range trimmed {
+			if len(trimmed[i].Endpoints) > capEps {
+				if capEps == 0 {
+					trimmed[i].Endpoints = nil
+				} else {
+					trimmed[i].Endpoints = trimmed[i].Endpoints[:capEps]
+				}
+			}
+		}
+		if raw, err := json.Marshal(trimmed); err == nil && len(raw) <= budget {
+			return trimmed
+		}
+		if capEps == 0 {
+			break
+		}
+	}
+	return trimmed
 }
 
 func (w *topologyWave) netMapFor(selfID types.NodeID) (types.NetMap, bool) {
@@ -240,7 +358,8 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 
 	// Serialize admission with disconnectNodeSessions. Revalidate against the
 	// store while holding subMu so obsolete keys cannot attach after a kick,
-	// enforce the global stream cap, and replace any previous stream for this node.
+	// enforce both active and draining stream bounds, and replace any previous
+	// stream for this node.
 	var oldSub *subscriber
 	s.subMu.Lock()
 	sn, ok := s.store.AuthenticateNode(nodeKey, bearer)
@@ -250,7 +369,12 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	oldSubID, replacing := s.nodeSubscribers[sn.Node.ID]
-	if !replacing && len(s.subscribers) >= s.mapStreamLimit() {
+	if s.nodeLiveStreams[sn.Node.ID] >= maxLiveStreamsPerNode {
+		s.subMu.Unlock()
+		writeError(w, http.StatusServiceUnavailable, "too many concurrent map streams for node")
+		return
+	}
+	if !replacing && s.liveStreams >= s.mapStreamLimit() {
 		s.subMu.Unlock()
 		writeError(w, http.StatusServiceUnavailable, "too many active map streams")
 		return
@@ -278,15 +402,18 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 		delete(s.subscribers, oldSubID)
 	}
 	sub := &subscriber{
-		nodeID:  sn.Node.ID,
-		nodeKey: sn.Node.NodeKey,
-		ch:      make(chan types.NetMap, 2),
-		done:    make(chan struct{}),
+		nodeID:      sn.Node.ID,
+		nodeKey:     sn.Node.NodeKey,
+		ch:          make(chan types.NetMap, 2),
+		done:        make(chan struct{}),
+		cancelWrite: func() { _ = rc.SetWriteDeadline(time.Unix(1, 0)) },
 	}
 	s.nextSubID++
 	subID := s.nextSubID
 	s.subscribers[subID] = sub
 	s.nodeSubscribers[sn.Node.ID] = subID
+	s.liveStreams++
+	s.nodeLiveStreams[sn.Node.ID]++
 	s.subMu.Unlock()
 
 	if oldSub != nil {
@@ -300,6 +427,12 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 		sub.close()
 		s.subMu.Lock()
 		delete(s.subscribers, subID)
+		s.liveStreams--
+		if s.nodeLiveStreams[sn.Node.ID] <= 1 {
+			delete(s.nodeLiveStreams, sn.Node.ID)
+		} else {
+			s.nodeLiveStreams[sn.Node.ID]--
+		}
 		var wentOffline bool
 		if s.nodeSubscribers[sn.Node.ID] == subID {
 			delete(s.nodeSubscribers, sn.Node.ID)
@@ -327,14 +460,26 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 		if !s.authenticateNodeToken(nodeKey, bearer) {
 			return false
 		}
+		sub.deadlineMu.Lock()
+		if sub.closed {
+			sub.deadlineMu.Unlock()
+			return false
+		}
 		_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		sub.deadlineMu.Unlock()
+
 		if err := enc.Encode(ev); err != nil {
 			return false
 		}
 		if err := rc.Flush(); err != nil {
 			return false
 		}
-		_ = rc.SetWriteDeadline(time.Time{})
+
+		sub.deadlineMu.Lock()
+		if !sub.closed {
+			_ = rc.SetWriteDeadline(time.Time{})
+		}
+		sub.deadlineMu.Unlock()
 		return true
 	}
 	initMap, ok := s.buildNetMapFor(sn.Node.ID)

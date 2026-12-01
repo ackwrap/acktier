@@ -6,9 +6,12 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,6 +30,11 @@ func TestMapStreamPerNodeReplacementAndGlobalCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	trust := owner.NewTrust(pub, 1)
+	ov, err := owner.NewOverlay(types.DefaultPrivateIPv4Pool, types.DefaultPrivateIPv4LastSubnet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trust.Overlay = ov
 	if err := st.ConfigureOwner(trust); err != nil {
 		t.Fatal(err)
 	}
@@ -182,4 +190,253 @@ func TestMapStreamPerNodeReplacementAndGlobalCap(t *testing.T) {
 		t.Fatalf("stream 1C self-replacement at global cap status = %d, want 200", resp1C.StatusCode)
 	}
 	readFirstEvent(resp1C)
+}
+
+func TestNetMapSizeBoundedFor256NodesWith255Links(t *testing.T) {
+	st, err := store.NewFileStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trust := owner.NewTrust(pub, 1)
+	ov, err := owner.NewOverlay(types.DefaultPrivateIPv4Pool, types.DefaultPrivateIPv4LastSubnet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trust.Overlay = ov
+	if err := st.ConfigureOwner(trust); err != nil {
+		t.Fatal(err)
+	}
+	pak, err := st.CreatePreAuthKey("mesh256", true, false, nil, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const nodeCount = 256
+	srv := NewServer(Config{RequireOwner: true}, st)
+
+	keys := make([]types.PublicKey, nodeCount)
+	tokens := make([]string, nodeCount)
+	members := make([]owner.Member, nodeCount)
+	for i := 0; i < nodeCount; i++ {
+		mk, _ := types.GeneratePrivateKey()
+		nk, _ := types.GeneratePrivateKey()
+		keys[i] = nk.Public()
+		sn, _, err := st.RegisterNode(types.RegisterRequest{
+			MachineKey:     mk.Public(),
+			NodeKey:        nk.Public(),
+			Hostname:       fmt.Sprintf("node-%03d", i),
+			AuthKey:        pak.Key,
+			OwnerNetworkID: trust.NetworkID(),
+		}, "", srv.ipam.Allocate, srv.ipam.Release)
+		if err != nil {
+			t.Fatalf("register %d: %v", i, err)
+		}
+		tokens[i] = sn.NodeToken
+		v4 := netip.AddrFrom4([4]byte{10, 77, byte(78 + i/200), byte(2 + i%200)})
+		v6Bytes := trust.Overlay.IPv6Pool.Addr().As16()
+		v6Bytes[13] = 1
+		v6Bytes[14] = byte((i + 1) >> 8)
+		v6Bytes[15] = byte(i + 1)
+		members[i] = owner.Member{
+			ID:      types.NodeID(i + 1),
+			Name:    fmt.Sprintf("node-%03d", i),
+			NodeKey: nk.Public(),
+			IPv4:    v4,
+			IPv6:    netip.AddrFrom16(v6Bytes),
+		}
+	}
+
+	pol := owner.Policy{
+		Overlay: trust.Overlay,
+		Members: members,
+		ACL:     types.ACLPolicy{},
+	}
+	snap, err := pol.Snapshot(1, time.Now().UTC().Add(24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := owner.Sign(snap, priv, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.PublishOwner(env, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Populate 255 dynamic links per node (would be ~10 MB untrimmed).
+	for i := 0; i < nodeCount; i++ {
+		links := make([]types.PeerLink, 0, nodeCount-1)
+		for j := 0; j < nodeCount; j++ {
+			if i == j {
+				continue
+			}
+			links = append(links, types.PeerLink{
+				Target:    keys[j],
+				RTTMillis: float64(1 + (j % 50)),
+				LossRate:  0.01,
+				Proto:     types.ProtoUDP,
+			})
+		}
+		if err := st.UpdateAuthenticatedNode(keys[i], tokens[i], func(n *types.PeerNode) bool {
+			n.Links = links
+			n.Online = true
+			return true
+		}); err != nil {
+			t.Fatalf("update links %d: %v", i, err)
+		}
+	}
+
+	nm, ok := srv.buildNetMapFor(1)
+	if !ok {
+		t.Fatal("expected buildNetMapFor(1) to succeed")
+	}
+	if len(nm.Peers) != nodeCount-1 {
+		t.Fatalf("expected all %d peers preserved, got %d", nodeCount-1, len(nm.Peers))
+	}
+
+	regBytes, err := json.Marshal(types.RegisterResponse{NodeToken: tokens[0], NetMap: nm})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(regBytes) >= types.MaxControlMessageBytes {
+		t.Fatalf("RegisterResponse size %d >= MaxControlMessageBytes %d", len(regBytes), types.MaxControlMessageBytes)
+	}
+
+	evBytes, err := json.Marshal(types.MapStreamEvent{Type: "netmap", NetMap: &nm, SentAt: time.Now().UnixMilli()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evBytes)+1 >= types.MaxControlMessageBytes {
+		t.Fatalf("MapStreamEvent line size %d >= MaxControlMessageBytes %d", len(evBytes)+1, types.MaxControlMessageBytes)
+	}
+}
+
+type blockingStreamWriter struct {
+	header          http.Header
+	writeStarted    chan struct{}
+	unblock         chan struct{}
+	deadlineHit     chan time.Time
+	mu              sync.Mutex
+	code            int
+	writeStartedSet bool
+}
+
+func newBlockingStreamWriter() *blockingStreamWriter {
+	return &blockingStreamWriter{
+		header:       make(http.Header),
+		writeStarted: make(chan struct{}),
+		unblock:      make(chan struct{}),
+		deadlineHit:  make(chan time.Time, 8),
+	}
+}
+
+func (b *blockingStreamWriter) Header() http.Header { return b.header }
+func (b *blockingStreamWriter) WriteHeader(code int) {
+	b.mu.Lock()
+	b.code = code
+	b.mu.Unlock()
+}
+func (b *blockingStreamWriter) Flush() {}
+func (b *blockingStreamWriter) SetReadDeadline(time.Time) error { return nil }
+func (b *blockingStreamWriter) SetWriteDeadline(t time.Time) error {
+	if !t.IsZero() && t.Before(time.Now()) {
+		select {
+		case b.deadlineHit <- t:
+		default:
+		}
+		select {
+		case <-b.unblock:
+		default:
+			close(b.unblock)
+		}
+	}
+	return nil
+}
+func (b *blockingStreamWriter) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	if !b.writeStartedSet {
+		b.writeStartedSet = true
+		close(b.writeStarted)
+	}
+	b.mu.Unlock()
+	<-b.unblock
+	return 0, context.DeadlineExceeded
+}
+
+func TestMapStreamReplacementUnblocksBlockedWriterAndBoundsDrainingHandlers(t *testing.T) {
+	st, err := store.NewFileStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pak, err := st.CreatePreAuthKey("test", true, false, nil, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk, _ := types.GeneratePrivateKey()
+	nk, _ := types.GeneratePrivateKey()
+	srv := NewServer(Config{}, st)
+	sn, _, err := st.RegisterNode(types.RegisterRequest{
+		MachineKey: mk.Public(),
+		NodeKey:    nk.Public(),
+		Hostname:   "slow-writer",
+		AuthKey:    pak.Key,
+	}, "", srv.ipam.Allocate, srv.ipam.Release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeReq := func() *http.Request {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/node/map/stream?nodeKey="+url.QueryEscape(nk.Public().String()), nil)
+		req.Header.Set("Authorization", "Bearer "+sn.NodeToken)
+		return req
+	}
+
+	// Start stream 1 with a writer that blocks in Write until SetWriteDeadline(past) fires.
+	w1 := newBlockingStreamWriter()
+	done1 := make(chan struct{})
+	go func() {
+		defer close(done1)
+		srv.handleNodeMapStream(w1, makeReq())
+	}()
+	<-w1.writeStarted
+
+	// Start stream 2 for the same node; replacing stream 1 must immediately fire SetWriteDeadline(past).
+	w2 := newBlockingStreamWriter()
+	done2 := make(chan struct{})
+	go func() {
+		defer close(done2)
+		srv.handleNodeMapStream(w2, makeReq())
+	}()
+
+	select {
+	case <-w1.deadlineHit:
+	case <-time.After(2 * time.Second):
+		t.Fatal("replacing blocked stream 1 did not interrupt its writer via SetWriteDeadline")
+	}
+	select {
+	case <-done1:
+	case <-time.After(2 * time.Second):
+		t.Fatal("replaced stream 1 handler did not exit promptly after writer interruption")
+	}
+
+	<-w2.writeStarted
+	// Simulate 2 live handlers already held for this node (1 active + 1 draining) and verify a 3rd is rejected with 503.
+	srv.subMu.Lock()
+	srv.nodeLiveStreams[sn.Node.ID] = maxLiveStreamsPerNode
+	srv.subMu.Unlock()
+
+	rec3 := httptest.NewRecorder()
+	srv.handleNodeMapStream(rec3, makeReq())
+	if rec3.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when nodeLiveStreams at cap, got %d", rec3.Code)
+	}
+
+	srv.subMu.Lock()
+	srv.nodeLiveStreams[sn.Node.ID] = 1
+	srv.subMu.Unlock()
+	_ = w2.SetWriteDeadline(time.Unix(1, 0))
+	<-done2
 }

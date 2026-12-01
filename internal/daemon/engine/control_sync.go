@@ -175,7 +175,7 @@ func (e *Engine) mapStreamLoop(ctx context.Context, serverURL, token string) {
 			if err == nil && resp.StatusCode == http.StatusOK {
 				backoff = 300 * time.Millisecond
 				scanner := bufio.NewScanner(resp.Body)
-				scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+				scanner.Buffer(make([]byte, 64*1024), types.MaxControlMessageBytes)
 				for scanner.Scan() {
 					if streamCtx.Err() != nil {
 						break

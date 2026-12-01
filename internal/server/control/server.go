@@ -46,16 +46,26 @@ type Config struct {
 }
 
 type subscriber struct {
-	nodeID  types.NodeID
-	nodeKey types.PublicKey
-	ch      chan types.NetMap
-	done    chan struct{}
-	once    sync.Once
+	nodeID      types.NodeID
+	nodeKey     types.PublicKey
+	ch          chan types.NetMap
+	done        chan struct{}
+	deadlineMu  sync.Mutex
+	closed      bool
+	cancelWrite func()
+	once        sync.Once
 }
 
 func (sub *subscriber) close() {
 	sub.once.Do(func() {
 		close(sub.done)
+		sub.deadlineMu.Lock()
+		sub.closed = true
+		cancel := sub.cancelWrite
+		sub.deadlineMu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
 	})
 }
 
@@ -72,6 +82,8 @@ type Server struct {
 	subMu           sync.RWMutex
 	subscribers     map[uint64]*subscriber
 	nodeSubscribers map[types.NodeID]uint64
+	nodeLiveStreams map[types.NodeID]int
+	liveStreams     int
 	nextSubID       uint64
 	maxMapStreams   int
 }
@@ -89,6 +101,7 @@ func NewServer(cfg Config, st *store.FileStore) *Server {
 		controller:      newControllerAuth(),
 		subscribers:     make(map[uint64]*subscriber),
 		nodeSubscribers: make(map[types.NodeID]uint64),
+		nodeLiveStreams: make(map[types.NodeID]int),
 	}
 	s.revision.Store(1)
 	s.relay = relay.NewServer(func(key types.PublicKey, token string) bool {
