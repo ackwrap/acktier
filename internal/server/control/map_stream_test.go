@@ -693,6 +693,107 @@ func TestTrimPeersPreservesFourHopShortcutOverLongLowCostMST(t *testing.T) {
 	}
 }
 
+func TestTrimPeersPreservesTwoAdjacentShortcutsForFourHopEndToEnd(t *testing.T) {
+	// Topology: 5 online relays R0-R1-R2-R3-R4 in a 1ms chain, plus TWO adjacent
+	// high-cost shortcuts R0<->R2 (150ms) and R2<->R4 (150ms).
+	// Each shortcut individually has a 2-hop MST replacement (R0-R1-R2 and R2-R3-R4),
+	// so single-edge checks pass for both. Yet dropping both pushes LeafA->LeafB
+	// from 4 hops (LeafA->R0->R2->R4->LeafB) to 6 hops (> MaxMeshHops=4)!
+	const relays = 5
+	const cliqueLeaves = 14 // Dense local cliques at R0 and R4 to force budget trimming.
+	var peers []types.PeerNode
+	addPeer := func(id int, name string, canRelay bool) int {
+		var k types.PublicKey
+		k[0] = byte(id + 1)
+		k[1] = byte((id >> 8) + 7)
+		peers = append(peers, types.PeerNode{
+			ID:       types.NodeID(id + 1),
+			Name:     name,
+			NodeKey:  k,
+			IPv4:     netip.AddrFrom4([4]byte{100, 64, byte(id / 200), byte(id%200 + 1)}),
+			Online:   true,
+			CanRelay: canRelay,
+		})
+		return len(peers) - 1
+	}
+	addBiLink := func(a, b int, rtt float64) {
+		peers[a].Links = append(peers[a].Links, types.PeerLink{Target: peers[b].NodeKey, RTTMillis: rtt})
+		peers[b].Links = append(peers[b].Links, types.PeerLink{Target: peers[a].NodeKey, RTTMillis: rtt})
+	}
+
+	relayIdx := make([]int, relays)
+	for r := 0; r < relays; r++ {
+		relayIdx[r] = addPeer(len(peers), fmt.Sprintf("r%d", r), true)
+	}
+	for r := 0; r < relays-1; r++ {
+		addBiLink(relayIdx[r], relayIdx[r+1], 1.0)
+	}
+	// Two adjacent shortcuts, each individually replaceable in 2 relay hops.
+	addBiLink(relayIdx[0], relayIdx[2], 150.0)
+	addBiLink(relayIdx[2], relayIdx[4], 150.0)
+
+	leafA := addPeer(len(peers), "leaf-a", false)
+	leafB := addPeer(len(peers), "leaf-b", false)
+	addBiLink(leafA, relayIdx[0], 2.0)
+	addBiLink(leafB, relayIdx[4], 2.0)
+
+	// Add dense redundant local cliques attached to R0 and R4 to exceed budget.
+	for _, anchor := range []int{relayIdx[0], relayIdx[4]} {
+		group := make([]int, 0, cliqueLeaves)
+		for i := 0; i < cliqueLeaves; i++ {
+			idx := addPeer(len(peers), fmt.Sprintf("c-%d-%d", anchor, i), false)
+			group = append(group, idx)
+			addBiLink(idx, anchor, 1.5)
+		}
+		for i := 0; i < len(group); i++ {
+			for j := i + 1; j < len(group); j++ {
+				addBiLink(group[i], group[j], 1.2)
+			}
+		}
+	}
+
+	lookupRoute := func(snapshot []types.PeerNode, srcIdx, dstIdx int) (mesh.Route, bool) {
+		self := snapshot[srcIdx]
+		others := make([]types.PeerNode, 0, len(snapshot)-1)
+		for i, p := range snapshot {
+			if i != srcIdx {
+				others = append(others, p)
+			}
+		}
+		router := mesh.NewRouter(self.NodeKey)
+		router.Recompute(self.Links, others)
+		return router.Lookup(snapshot[dstIdx].NodeKey)
+	}
+
+	beforeAB, okAB := lookupRoute(peers, leafA, leafB)
+	if !okAB || len(beforeAB.Hops) > mesh.MaxMeshHops {
+		t.Fatalf("precondition failed: leafA->leafB should be <=4 hops before trim (ok=%v hops=%v)", okAB, beforeAB.Hops)
+	}
+
+	fullRaw, err := json.Marshal(peers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget := len(fullRaw) / 2
+	trimmed := trimPeersToBudget(peers, budget)
+	trimmedRaw, err := json.Marshal(trimmed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(trimmedRaw) > budget {
+		t.Fatalf("trimmed size %d exceeds budget %d", len(trimmedRaw), budget)
+	}
+
+	afterAB, okAfterAB := lookupRoute(trimmed, leafA, leafB)
+	if !okAfterAB || len(afterAB.Hops) > mesh.MaxMeshHops {
+		t.Fatalf("two adjacent shortcuts dropped: leafA->leafB unreachable within %d hops after trim (ok=%v hops=%v)", mesh.MaxMeshHops, okAfterAB, afterAB.Hops)
+	}
+	afterBA, okAfterBA := lookupRoute(trimmed, leafB, leafA)
+	if !okAfterBA || len(afterBA.Hops) > mesh.MaxMeshHops {
+		t.Fatalf("two adjacent shortcuts dropped: leafB->leafA unreachable within %d hops after trim (ok=%v hops=%v)", mesh.MaxMeshHops, okAfterBA, afterBA.Hops)
+	}
+}
+
 func TestMapStreamGlobalDrainingBudgetEnforcesHardCap(t *testing.T) {
 	st, err := store.NewFileStore("")
 	if err != nil {
