@@ -20,6 +20,76 @@ const (
 // DefaultInterfaceName is the default system TUN name on Linux and Windows.
 const DefaultInterfaceName = "acktier"
 
+// DNSGuardDegradedError reports that the primary exit DNS guard failed, while a
+// verified fallback firewall guard is actively blocking outbound DNS/DoT on all
+// physical interfaces. AllowsUnderlayDNS indicates whether AckTier's own
+// underlay bootstrap DNS lookups remain permitted under the fallback guard.
+type DNSGuardDegradedError struct {
+	Cause             error
+	AllowsUnderlayDNS bool
+}
+
+func (e *DNSGuardDegradedError) Error() string {
+	if e == nil || e.Cause == nil {
+		return "exit DNS guard degraded to fallback firewall"
+	}
+	return e.Cause.Error()
+}
+
+func (e *DNSGuardDegradedError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Cause
+}
+
+// IsDegradedDNSGuardOnly reports whether err is non-nil and consists solely of
+// DNSGuardDegradedError(s) with no hard errors. allowsUnderlayDNS is true only
+// if every degraded error permits AckTier's own underlay DNS resolution.
+func IsDegradedDNSGuardOnly(err error) (degraded bool, allowsUnderlayDNS bool) {
+	if err == nil {
+		return false, false
+	}
+	allows := true
+	seen := false
+	var walk func(error) bool
+	walk = func(e error) bool {
+		if e == nil {
+			return true
+		}
+		var dg *DNSGuardDegradedError
+		if errors.As(e, &dg) {
+			// Check if e itself is a multi-error wrapper containing other non-degraded errors.
+			if u, ok := e.(interface{ Unwrap() []error }); ok {
+				for _, sub := range u.Unwrap() {
+					if !walk(sub) {
+						return false
+					}
+				}
+				return true
+			}
+			seen = true
+			if !dg.AllowsUnderlayDNS {
+				allows = false
+			}
+			return true
+		}
+		if u, ok := e.(interface{ Unwrap() []error }); ok {
+			for _, sub := range u.Unwrap() {
+				if !walk(sub) {
+					return false
+				}
+			}
+			return true
+		}
+		return false
+	}
+	if !walk(err) || !seen {
+		return false, false
+	}
+	return true, allows
+}
+
 func interfaceNameOrDefault(name string) string {
 	if name == "" {
 		return DefaultInterfaceName

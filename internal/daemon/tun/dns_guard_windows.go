@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/netip"
 	"os"
 	"os/exec"
 	"runtime"
@@ -15,7 +14,6 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/ackwrap/acktier/pkg/types"
 	"golang.org/x/sys/windows"
 )
 
@@ -168,15 +166,33 @@ type dnsGuardFilterSpec struct {
 }
 
 const (
-	winFallbackDNSRuleUDP = "AckTier Exit DNS Fallback UDP"
-	winFallbackDNSRuleTCP = "AckTier Exit DNS Fallback TCP"
+	winFallbackDNSGroup = "AckTier Exit DNS Fallback"
+	winFallbackDNSDesc  = "AckTier managed exit DNS fallback"
+	winFallbackDNSUDP   = "AckTier Exit DNS Fallback UDP"
+	winFallbackDNSTCP   = "AckTier Exit DNS Fallback TCP"
 )
 
+func (d *windowsTUN) recoverFallbackDNSGuard() error {
+	detectFn := detectWindowsFallbackDNSGuard
+	if d.detectFallbackDNSGuard != nil {
+		detectFn = d.detectFallbackDNSGuard
+	}
+	found, err := detectFn()
+	if err != nil {
+		return fmt.Errorf("recover Windows fallback DNS guard: %w", err)
+	}
+	if found {
+		d.dnsFallbackDirty = true
+	}
+	d.dnsFallbackRecovered = true
+	return nil
+}
+
 func (d *windowsTUN) syncDNSGuard(active bool) error {
-	if active && d.dnsGuardSession != 0 {
+	if active && d.dnsGuardSession != 0 && !d.dnsFallbackActive && !d.dnsFallbackDirty {
 		return nil
 	}
-	if !active && d.dnsGuardSession == 0 && !d.dnsFallbackActive {
+	if !active && d.dnsGuardSession == 0 && !d.dnsFallbackActive && !d.dnsFallbackDirty {
 		return nil
 	}
 	if !active {
@@ -187,161 +203,134 @@ func (d *windowsTUN) syncDNSGuard(active bool) error {
 				closeFn = d.closeDNSGuard
 			}
 			wfpErr = closeFn(d.dnsGuardSession)
-			d.dnsGuardSession = 0
+			if wfpErr == nil {
+				d.dnsGuardSession = 0
+			}
 		}
-		if d.dnsFallbackActive {
+		if d.dnsFallbackActive || d.dnsFallbackDirty {
 			closeFB := removeWindowsFallbackDNSGuard
 			if d.closeFallbackDNSGuard != nil {
 				closeFB = d.closeFallbackDNSGuard
 			}
 			fbErr = closeFB()
-			d.dnsFallbackActive = false
+			if fbErr == nil {
+				d.dnsFallbackActive = false
+				d.dnsFallbackDirty = false
+			}
 		}
 		return errors.Join(wfpErr, fbErr)
 	}
-	openFn := openDNSGuardSession
-	if d.openDNSGuard != nil {
-		openFn = d.openDNSGuard
-	}
-	session, err := openFn(uint64(d.luid))
-	if err != nil {
-		wfpErr := fmt.Errorf("install WFP exit DNS guard: %w", err)
-		// Activate OS firewall fallback blocking interface-bound outbound DNS/DoT
-		// (ports 53/853) to all non-loopback, non-tunnel-resolver destinations.
-		if !d.dnsFallbackActive {
-			openFB := installWindowsFallbackDNSGuard
-			if d.openFallbackDNSGuard != nil {
-				openFB = d.openFallbackDNSGuard
-			}
-			if fbErr := openFB(d.dnsOverlay); fbErr != nil {
-				return errors.Join(wfpErr, fmt.Errorf("install Windows Firewall fallback DNS guard: %w", fbErr))
-			}
-			d.dnsFallbackActive = true
+	if d.dnsGuardSession == 0 {
+		openFn := openDNSGuardSession
+		if d.openDNSGuard != nil {
+			openFn = d.openDNSGuard
 		}
-		return wfpErr
+		session, err := openFn(uint64(d.luid))
+		if err != nil {
+			wfpErr := fmt.Errorf("install WFP exit DNS guard: %w", err)
+			// Activate interface-scoped Windows Firewall fallback blocking outbound
+			// DNS/DoT (53/853) on ALL non-Wintun physical adapters with zero remote-IP
+			// exemptions (so overlapping physical DNS addresses cannot leak).
+			if !d.dnsFallbackActive {
+				openFB := installWindowsFallbackDNSGuard
+				if d.openFallbackDNSGuard != nil {
+					openFB = d.openFallbackDNSGuard
+				}
+				if fbErr := openFB(d.name); fbErr != nil {
+					d.dnsFallbackDirty = true
+					return errors.Join(wfpErr, fmt.Errorf("install Windows Firewall fallback DNS guard: %w", fbErr))
+				}
+				d.dnsFallbackActive = true
+				d.dnsFallbackDirty = true
+			}
+			// Windows Firewall block rules cannot exempt AckTier's own process on
+			// physical interfaces, so mark AllowsUnderlayDNS=false.
+			return &DNSGuardDegradedError{Cause: wfpErr, AllowsUnderlayDNS: false}
+		}
+		d.dnsGuardSession = session
 	}
-	d.dnsGuardSession = session
-	if d.dnsFallbackActive {
+	if d.dnsFallbackActive || d.dnsFallbackDirty {
 		closeFB := removeWindowsFallbackDNSGuard
 		if d.closeFallbackDNSGuard != nil {
 			closeFB = d.closeFallbackDNSGuard
 		}
-		if fbErr := closeFB(); fbErr == nil {
-			d.dnsFallbackActive = false
+		if fbErr := closeFB(); fbErr != nil {
+			return fmt.Errorf("remove Windows Firewall fallback DNS guard: %w", fbErr)
 		}
+		d.dnsFallbackActive = false
+		d.dnsFallbackDirty = false
 	}
 	return nil
 }
 
-// fallbackDNSBlockRanges returns the IPv4+IPv6 CIDR list covering all remote
-// addresses EXCEPT loopback (127.0.0.0/8, ::1/128) and the overlay DNS resolvers.
-func fallbackDNSBlockRanges(overlay types.Overlay) []netip.Prefix {
-	excludeV4 := []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}
-	excludeV6 := []netip.Prefix{netip.MustParsePrefix("::1/128")}
-	dns4, dns6 := overlay.DNSAddrs()
-	if dns4.Is4() {
-		excludeV4 = append(excludeV4, netip.PrefixFrom(dns4, 32))
-	} else {
-		excludeV4 = append(excludeV4, netip.MustParsePrefix("10.77.77.53/32"))
+const detectFallbackDNSScript = `$ErrorActionPreference = 'Stop'
+$rules = @(Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {
+  $_.Group -eq '` + winFallbackDNSGroup + `' -and $_.Description -eq '` + winFallbackDNSDesc + `'
+})
+if ($rules.Count -gt 0) { 'FOUND' } else { 'NONE' }
+`
+
+const installFallbackDNSScript = `$ErrorActionPreference = 'Stop'
+$tun = $env:ACKTIER_TUN_IFACE
+Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {
+  $_.Group -eq '` + winFallbackDNSGroup + `' -and $_.Description -eq '` + winFallbackDNSDesc + `'
+} | Remove-NetFirewallRule -ErrorAction Stop
+$phys = @(Get-NetAdapter -IncludeHidden -ErrorAction Stop | Where-Object {
+  $_.Name -ne $tun -and $_.InterfaceDescription -notlike '*Loopback*' -and $_.Name -notlike '*Loopback*'
+} | Select-Object -ExpandProperty Name -Unique)
+if ($phys.Count -eq 0) {
+  throw 'no physical adapters found for interface-scoped DNS fallback guard'
+}
+try {
+  New-NetFirewallRule -DisplayName '` + winFallbackDNSUDP + `' -Group '` + winFallbackDNSGroup + `' -Description '` + winFallbackDNSDesc + `' -Direction Outbound -Action Block -Profile Any -Protocol UDP -RemotePort 53,853 -InterfaceAlias $phys | Out-Null
+  New-NetFirewallRule -DisplayName '` + winFallbackDNSTCP + `' -Group '` + winFallbackDNSGroup + `' -Description '` + winFallbackDNSDesc + `' -Direction Outbound -Action Block -Profile Any -Protocol TCP -RemotePort 53,853 -InterfaceAlias $phys | Out-Null
+} catch {
+  Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {
+    $_.Group -eq '` + winFallbackDNSGroup + `' -and $_.Description -eq '` + winFallbackDNSDesc + `'
+  } | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+  throw
+}
+`
+
+const removeFallbackDNSScript = `$ErrorActionPreference = 'Stop'
+Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {
+  $_.Group -eq '` + winFallbackDNSGroup + `' -and $_.Description -eq '` + winFallbackDNSDesc + `'
+} | Remove-NetFirewallRule -ErrorAction Stop
+`
+
+func runPowerShellFirewall(script string, extraEnv ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
+	if len(extraEnv) > 0 {
+		cmd.Env = append(os.Environ(), extraEnv...)
 	}
-	if dns6.Is6() {
-		excludeV6 = append(excludeV6, netip.PrefixFrom(dns6, 128))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return strings.TrimSpace(string(out)), fmt.Errorf("powershell firewall: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
-	v4 := subtractAllPrefixes(netip.MustParsePrefix("0.0.0.0/0"), excludeV4)
-	v6 := subtractAllPrefixes(netip.MustParsePrefix("::/0"), excludeV6)
-	return append(v4, v6...)
+	return strings.TrimSpace(string(out)), nil
 }
 
-func subtractAllPrefixes(base netip.Prefix, excludes []netip.Prefix) []netip.Prefix {
-	cur := []netip.Prefix{base.Masked()}
-	for _, ex := range excludes {
-		ex = ex.Masked()
-		if !ex.IsValid() || ex.Addr().Is4() != base.Addr().Is4() {
-			continue
-		}
-		next := make([]netip.Prefix, 0, len(cur))
-		for _, p := range cur {
-			next = append(next, subtractSinglePrefix(p, ex)...)
-		}
-		cur = next
+func detectWindowsFallbackDNSGuard() (bool, error) {
+	out, err := runPowerShellFirewall(detectFallbackDNSScript)
+	if err != nil {
+		return false, err
 	}
-	return cur
+	return strings.Contains(out, "FOUND"), nil
 }
 
-func subtractSinglePrefix(base, ex netip.Prefix) []netip.Prefix {
-	if !base.Overlaps(ex) {
-		return []netip.Prefix{base}
+func installWindowsFallbackDNSGuard(tunIface string) error {
+	if strings.TrimSpace(tunIface) == "" {
+		return errors.New("tunnel interface name is required for interface-scoped DNS fallback guard")
 	}
-	if ex.Bits() <= base.Bits() && ex.Contains(base.Addr()) {
-		return nil
-	}
-	bits := base.Bits() + 1
-	left := netip.PrefixFrom(base.Addr(), bits).Masked()
-	rightAddr := flipPrefixBit(base.Addr(), base.Bits())
-	right := netip.PrefixFrom(rightAddr, bits).Masked()
-	return append(subtractSinglePrefix(left, ex), subtractSinglePrefix(right, ex)...)
-}
-
-func flipPrefixBit(addr netip.Addr, bitIndex int) netip.Addr {
-	if addr.Is4() {
-		b := addr.As4()
-		b[bitIndex/8] ^= 1 << (7 - uint(bitIndex%8))
-		return netip.AddrFrom4(b)
-	}
-	b := addr.As16()
-	b[bitIndex/8] ^= 1 << (7 - uint(bitIndex%8))
-	return netip.AddrFrom16(b)
-}
-
-func installWindowsFallbackDNSGuard(overlay types.Overlay) error {
-	_ = removeWindowsFallbackDNSGuard()
-	ranges := fallbackDNSBlockRanges(overlay)
-	parts := make([]string, len(ranges))
-	for i, r := range ranges {
-		parts[i] = r.String()
-	}
-	remoteIPs := strings.Join(parts, ",")
-	for _, rule := range []struct {
-		name  string
-		proto string
-	}{
-		{name: winFallbackDNSRuleUDP, proto: "UDP"},
-		{name: winFallbackDNSRuleTCP, proto: "TCP"},
-	} {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		cmd := exec.CommandContext(ctx, "netsh", "advfirewall", "firewall", "add", "rule",
-			"name="+rule.name,
-			"dir=out",
-			"action=block",
-			"profile=any",
-			"protocol="+rule.proto,
-			"remoteport=53,853",
-			"remoteip="+remoteIPs,
-		)
-		out, err := cmd.CombinedOutput()
-		cancel()
-		if err != nil {
-			_ = removeWindowsFallbackDNSGuard()
-			return fmt.Errorf("netsh add %s: %w (%s)", rule.name, err, strings.TrimSpace(string(out)))
-		}
-	}
-	return nil
+	_, err := runPowerShellFirewall(installFallbackDNSScript, "ACKTIER_TUN_IFACE="+tunIface)
+	return err
 }
 
 func removeWindowsFallbackDNSGuard() error {
-	var firstErr error
-	for _, name := range []string{winFallbackDNSRuleUDP, winFallbackDNSRuleTCP} {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		cmd := exec.CommandContext(ctx, "netsh", "advfirewall", "firewall", "delete", "rule", "name="+name)
-		out, err := cmd.CombinedOutput()
-		cancel()
-		if err != nil && !strings.Contains(strings.ToLower(string(out)), "no rules match") {
-			if firstErr == nil {
-				firstErr = fmt.Errorf("netsh delete %s: %w (%s)", name, err, strings.TrimSpace(string(out)))
-			}
-		}
-	}
-	return firstErr
+	_, err := runPowerShellFirewall(removeFallbackDNSScript)
+	return err
 }
 
 func buildDNSGuardSpecs(luidPtr *uint64, appID *fwpByteBlob) []dnsGuardFilterSpec {

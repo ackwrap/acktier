@@ -37,9 +37,14 @@ type linuxTUN struct {
 	routes         routeSet
 	rules          [2]bool
 	marked         [2]bool
-	dnsGuard         bool
-	dnsCurrent       bool
-	dnsGuardIPTables bool
+	dnsGuard          bool
+	dnsCurrent        bool
+	dnsGuardIPv4      bool
+	dnsGuardIPv6      bool
+	dnsGuardIPv4Dirty bool
+	dnsGuardIPv6Dirty bool
+	dnsCmdFn       func(string, ...string) error
+	dnsLookPathFn  func(string) (string, error)
 	routeLock      *os.File
 	routeRecovered bool
 	addressChanged bool
