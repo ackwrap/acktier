@@ -153,7 +153,8 @@ func (e *Engine) mapStreamLoop(ctx context.Context, serverURL, token string) {
 		streamURL += "&ownerNetworkId=" + e.ownerNetworkID
 	}
 
-	backoff := 300 * time.Millisecond
+	const initialBackoff = 300 * time.Millisecond
+	backoff := initialBackoff
 	for {
 		select {
 		case <-ctx.Done():
@@ -173,7 +174,6 @@ func (e *Engine) mapStreamLoop(ctx context.Context, serverURL, token string) {
 			req.Header.Set("Authorization", "Bearer "+token)
 			resp, err := e.httpClient.Do(req)
 			if err == nil && resp.StatusCode == http.StatusOK {
-				backoff = 300 * time.Millisecond
 				scanner := bufio.NewScanner(resp.Body)
 				scanner.Buffer(make([]byte, 64*1024), types.MaxControlMessageBytes)
 				for scanner.Scan() {
@@ -183,6 +183,11 @@ func (e *Engine) mapStreamLoop(ctx context.Context, serverURL, token string) {
 					var ev types.MapStreamEvent
 					if json.Unmarshal(scanner.Bytes(), &ev) != nil || !e.acceptControlEvent(ctx, ev) {
 						break
+					}
+					// A one-shot signed withdrawal is a successful HTTP response,
+					// but only a live keepalive proves the stream is stable.
+					if ev.Type == "keepalive" {
+						backoff = initialBackoff
 					}
 					silence.Reset(controlStreamIdleTimeout)
 				}
@@ -200,9 +205,7 @@ func (e *Engine) mapStreamLoop(ctx context.Context, serverURL, token string) {
 			return
 		case <-time.After(backoff):
 		}
-		if backoff < 5*time.Second {
-			backoff *= 2
-		}
+		backoff = min(backoff*2, 5*time.Second)
 	}
 }
 

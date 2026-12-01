@@ -74,7 +74,9 @@ func (e *Engine) acceptOwnerMapLocked(hints *types.NetMap) bool {
 	nm, v, err := e.verifyOwnerMapLocked(*hints, e.ownerRelay)
 	if err != nil {
 		if v != nil && errors.Is(err, errAwaitingOwner) {
-			e.suspendAuthorizationLocked()
+			if e.controlUntil.Load() != nil {
+				e.suspendAuthorizationLocked()
+			}
 			return true
 		}
 		return false // Invalid hints never replace current authorization.

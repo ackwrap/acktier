@@ -2,7 +2,10 @@ package engine
 
 import (
 	"context"
+	"io"
+	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -12,6 +15,48 @@ import (
 	"github.com/ackwrap/acktier/internal/daemon/tun"
 	"github.com/ackwrap/acktier/pkg/types"
 )
+
+type controlRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f controlRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestShortMapStreamsBackOffUntilAValidKeepalive(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st, err := state.LoadOrCreate("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var attempts []time.Time
+		e := Engine{
+			stateMgr: st, controlCtx: ctx, running: true, controlLeaseTTL: time.Minute,
+			netMap: types.NetMap{Revision: 42},
+			httpClient: &http.Client{Transport: controlRoundTripFunc(func(*http.Request) (*http.Response, error) {
+				attempts = append(attempts, time.Now())
+				body := ""
+				switch len(attempts) {
+				case 3:
+					body = `{"type":"keepalive","revision":42}` + "\n"
+				case 4:
+					cancel()
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})},
+		}
+		deadline := time.Now().Add(time.Minute)
+		e.controlUntil.Store(&deadline)
+		e.mapStreamLoop(ctx, "http://center.invalid", "test-token")
+		if len(attempts) != 4 {
+			t.Fatalf("got %d stream attempts", len(attempts))
+		}
+		for i, want := range []time.Duration{300 * time.Millisecond, 600 * time.Millisecond, 300 * time.Millisecond} {
+			if got := attempts[i+1].Sub(attempts[i]); got != want {
+				t.Errorf("stream retry %d waited %v, want %v", i+1, got, want)
+			}
+		}
+	})
+}
 
 type recordingUDP struct {
 	targets []string
