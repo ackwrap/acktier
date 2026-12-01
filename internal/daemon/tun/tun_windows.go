@@ -41,12 +41,12 @@ type windowsTUN struct {
 	session   uintptr
 	readEvent syscall.Handle
 
-	closeOnce       sync.Once
-	closedCh        chan struct{}
-	mu              sync.RWMutex
-	routeMu         sync.Mutex
-	luid            winipcfg.LUID
-	routes          routeSet
+	closeOnce              sync.Once
+	closedCh               chan struct{}
+	mu                     sync.RWMutex
+	routeMu                sync.Mutex
+	luid                   winipcfg.LUID
+	routes                 routeSet
 	dnsGuardSession        uintptr
 	dnsFallbackActive      bool
 	dnsFallbackDirty       bool
@@ -54,13 +54,14 @@ type windowsTUN struct {
 	dnsOwnerID             string
 	dnsOwnerRelease        func()
 	dnsFallbackGen         uint64
+	dnsFallbackAdapters    []string
 	openDNSGuard           func(uint64) (uintptr, error)
 	closeDNSGuard          func(uintptr) error
 	fallbackLockFn         func(func() error) error
 	acquireOwnerFn         func(ownerID string) (func(), error)
 	ownerAliveFn           func(ownerID string) bool
 	listPhysicalAdaptersFn func(tunIface string) ([]string, error)
-	listFallbackRulesFn    func() ([]winFallbackRuleInfo, error)
+	listFallbackRulesFn    func(activeAdapters []string) ([]winFallbackRuleInfo, error)
 	installFallbackGenFn   func(ownerID string, gen uint64, adapters []string) error
 	removeFallbackRulesFn  func(displayNames []string) error
 	addRouteFn             func(netip.Prefix, netip.Addr, uint32) error

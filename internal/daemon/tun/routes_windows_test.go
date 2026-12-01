@@ -3,15 +3,21 @@
 package tun
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
+	"os/exec"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ackwrap/acktier/internal/daemon/underlay"
+	"golang.org/x/sys/windows"
 )
 
 type fakeWinFirewallStore struct {
@@ -21,7 +27,11 @@ type fakeWinFirewallStore struct {
 	adapters    []string
 	installErr  error
 	removeErr   error
+	listErr     error
+	profileErr  error
 	dropTCP     bool
+	inactive    bool
+	wrongPort   bool
 	events      []string
 }
 
@@ -58,11 +68,30 @@ func (s *fakeWinFirewallStore) attach(d *windowsTUN, ownerID string) {
 		defer s.mu.Unlock()
 		return slices.Clone(s.adapters), nil
 	}
-	d.listFallbackRulesFn = func() ([]winFallbackRuleInfo, error) {
+	d.listFallbackRulesFn = func(activeAdapters []string) ([]winFallbackRuleInfo, error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		if s.listErr != nil {
+			return nil, s.listErr
+		}
+		if activeAdapters != nil {
+			if s.profileErr != nil {
+				return nil, s.profileErr
+			}
+			if s.inactive {
+				return nil, nil
+			}
+		}
 		out := make([]winFallbackRuleInfo, 0, len(s.rules))
 		for _, r := range s.rules {
+			if activeAdapters != nil {
+				if r.Disabled {
+					continue
+				}
+				if s.wrongPort {
+					r.RemotePorts = []string{"53"}
+				}
+			}
 			out = append(out, r)
 		}
 		return out, nil
@@ -83,6 +112,7 @@ func (s *fakeWinFirewallStore) attach(d *windowsTUN, ownerID string) {
 			OwnerID:     id,
 			Gen:         fmt.Sprintf("%d", gen),
 			Protocol:    "UDP",
+			RemotePorts: []string{"53", "853"},
 			Interfaces:  slices.Clone(adapters),
 		}
 		if !s.dropTCP {
@@ -92,6 +122,7 @@ func (s *fakeWinFirewallStore) attach(d *windowsTUN, ownerID string) {
 				OwnerID:     id,
 				Gen:         fmt.Sprintf("%d", gen),
 				Protocol:    "TCP",
+				RemotePorts: []string{"53", "853"},
 				Interfaces:  slices.Clone(adapters),
 			}
 		}
@@ -266,6 +297,11 @@ func TestWindowsFallbackCrossProcessOwnershipAndCrashRecovery(t *testing.T) {
 		deleteRouteFn: func(netip.Prefix, netip.Addr) error { return nil },
 	}
 	store.attach(devC, "daemon-C")
+	store.listErr = errors.New("cannot enumerate persistent firewall policy")
+	if err := devC.SyncRoutes(nil); !errors.Is(err, store.listErr) || devC.dnsFallbackRecovered {
+		t.Fatalf("failed recovery must propagate and be retried: err=%v recovered=%v", err, devC.dnsFallbackRecovered)
+	}
+	store.listErr = nil
 	if err := devC.SyncRoutes(nil); !errors.Is(err, store.removeErr) {
 		t.Fatalf("expected delete error on crashed-rule cleanup, got %v", err)
 	}
@@ -282,8 +318,133 @@ func TestWindowsFallbackCrossProcessOwnershipAndCrashRecovery(t *testing.T) {
 	}
 }
 
+func TestWindowsFallbackRequiresEffectiveDNSRules(t *testing.T) {
+	store := newFakeWinFirewallStore("Ethernet")
+	dev := &windowsTUN{name: "acktier", openDNSGuard: func(uint64) (uintptr, error) {
+		return 0, errors.New("WFP unavailable")
+	}}
+	store.attach(dev, "daemon")
+	plan := RoutePlan{Exit: true}
+	dev.addRouteFn = func(netip.Prefix, netip.Addr, uint32) error { return nil }
+	dev.deleteRouteFn = func(netip.Prefix, netip.Addr) error { return nil }
+
+	store.inactive = true
+	if err := dev.SyncNetwork(plan); err == nil || dev.dnsFallbackActive || len(store.rules) != 2 {
+		t.Fatalf("persistent rules must not be considered effective: err=%v active=%v rules=%d", err, dev.dnsFallbackActive, len(store.rules))
+	}
+	if err := dev.SyncNetwork(plan); err == nil || dev.dnsFallbackActive || len(store.rules) != 2 {
+		t.Fatalf("inactive retry must not create duplicate generations: err=%v active=%v rules=%d", err, dev.dnsFallbackActive, len(store.rules))
+	}
+	store.inactive = false
+	store.wrongPort = true
+	if err := dev.SyncNetwork(plan); err == nil || dev.dnsFallbackActive || len(store.rules) != 2 {
+		t.Fatalf("incomplete ports must not be accepted or cause cleanup: err=%v active=%v rules=%d", err, dev.dnsFallbackActive, len(store.rules))
+	}
+	store.wrongPort = false
+	store.profileErr = errors.New("effective firewall profile is disabled")
+	if err := dev.SyncNetwork(plan); !errors.Is(err, store.profileErr) || dev.dnsFallbackActive || len(store.rules) != 2 {
+		t.Fatalf("profile verification failure must preserve existing rules: err=%v active=%v rules=%d", err, dev.dnsFallbackActive, len(store.rules))
+	}
+	store.profileErr = nil
+	if degraded, _ := IsDegradedDNSGuardOnly(dev.SyncNetwork(plan)); !degraded || !dev.dnsFallbackActive || len(store.rules) != 2 {
+		t.Fatalf("verified fallback must become ready and clean up old rules: active=%v rules=%d", dev.dnsFallbackActive, len(store.rules))
+	}
+
+	// Same adapters, but an external actor disables one persistent rule -> must mint a new clean generation and remove the disabled one!
+	for name, r := range store.rules {
+		if r.Protocol == "UDP" {
+			r.Disabled = true
+			store.rules[name] = r
+		}
+	}
+	prevGen := dev.dnsFallbackGen
+	if err := dev.SyncNetwork(plan); err == nil {
+		t.Fatal("expected degraded warning after rebuilding disabled rule")
+	} else if degraded, _ := IsDegradedDNSGuardOnly(err); !degraded {
+		t.Fatalf("expected disabled persistent rule to be rebuilt and become degraded-ready, got %v", err)
+	}
+	if dev.dnsFallbackGen <= prevGen || len(store.rules) != 2 {
+		t.Fatalf("expected new generation replacing disabled rule: prevGen=%d newGen=%d rules=%d", prevGen, dev.dnsFallbackGen, len(store.rules))
+	}
+	for _, r := range store.rules {
+		if r.Disabled {
+			t.Fatalf("disabled rule survived rebuild: %+v", r)
+		}
+	}
+
+	// Same adapters, but an external actor tampers with RemotePorts in persistent store -> must mint a new clean generation and remove tampered one!
+	for name, r := range store.rules {
+		if r.Protocol == "TCP" {
+			r.RemotePorts = []string{"53"} // missing 853
+			store.rules[name] = r
+		}
+	}
+	prevGen = dev.dnsFallbackGen
+	if err := dev.SyncNetwork(plan); err == nil {
+		t.Fatal("expected degraded warning after rebuilding tampered ports")
+	} else if degraded, _ := IsDegradedDNSGuardOnly(err); !degraded {
+		t.Fatalf("expected tampered persistent rule to be rebuilt and become degraded-ready, got %v", err)
+	}
+	if dev.dnsFallbackGen <= prevGen || len(store.rules) != 2 {
+		t.Fatalf("expected new generation replacing tampered-port rule: prevGen=%d newGen=%d rules=%d", prevGen, dev.dnsFallbackGen, len(store.rules))
+	}
+	for _, r := range store.rules {
+		if !slices.Contains(r.RemotePorts, "53") || !slices.Contains(r.RemotePorts, "853") {
+			t.Fatalf("tampered-port rule survived rebuild: %+v", r)
+		}
+	}
+}
+
+func TestWindowsFirewallPowerShellPreservesAdapterAlias(t *testing.T) {
+	const alias = "本地连接"
+	const script = `
+[string[]]$names = ConvertFrom-Json -InputObject $env:ACKTIER_TEST_ADAPTER_ALIASES
+if ($names.Count -ne 2 -or $names -notcontains 'Ethernet') { throw 'invalid alias array' }
+$names[1]
+`
+	out, err := runPowerShellFirewall(script, `ACKTIER_TEST_ADAPTER_ALIASES=["Ethernet","`+alias+`"]`)
+	if err != nil || out != alias {
+		t.Fatalf("PowerShell adapter alias = %q, err=%v; want %q", out, err, alias)
+	}
+}
+
+func TestWindowsFallbackChecksOnlyApplicableFirewallProfiles(t *testing.T) {
+	const script = `$ErrorActionPreference = 'Stop'
+` + validateFallbackProfilesScript + `
+$adapters = @(
+  [PSCustomObject]@{Name='Ethernet'; ifIndex=1}
+  [PSCustomObject]@{Name='Hidden vNIC'; ifIndex=2}
+)
+$connections = @([PSCustomObject]@{InterfaceIndex=1; NetworkCategory='Private'})
+$profiles = @(
+  [PSCustomObject]@{Name='Domain'; Enabled='False'}
+  [PSCustomObject]@{Name='Private'; Enabled='True'; AllowLocalFirewallRules='True'}
+  [PSCustomObject]@{Name='Public'; Enabled='False'}
+)
+
+# Hidden vNIC is unprofiled; Private is the only active profile.
+Assert-AckTierFallbackProfiles $adapters $connections $profiles 2
+
+# An actually active Public profile still must be enforced (Private|Public).
+$blocked = $false
+try { Assert-AckTierFallbackProfiles $adapters $connections $profiles 6 }
+catch { if ($_ -notlike '*profile Public*') { throw }; $blocked = $true }
+if (!$blocked) { throw 'disabled active profile was accepted' }
+
+# The explicit Ethernet profile must also be enforced.
+$profiles[1].AllowLocalFirewallRules = 'False'
+$blocked = $false
+try { Assert-AckTierFallbackProfiles $adapters $connections $profiles 2 }
+catch { if ($_ -notlike '*profile Private*Ethernet*') { throw }; $blocked = $true }
+if (!$blocked) { throw 'profile rejecting local rules was accepted' }
+`
+	if out, err := runPowerShellFirewall(script); err != nil {
+		t.Fatalf("validate fallback firewall profiles: %v\n%s", err, out)
+	}
+}
+
 func TestWindowsNamedMutexOwnerLiveness(t *testing.T) {
-	ownerID := "test-owner-liveness"
+	ownerID := fmt.Sprintf("test-owner-liveness-%d", os.Getpid())
 	if isWindowsFallbackOwnerAlive(ownerID) {
 		t.Fatal("owner mutex should not be alive before creation")
 	}
@@ -296,7 +457,7 @@ func TestWindowsNamedMutexOwnerLiveness(t *testing.T) {
 		t.Fatal("expected owner mutex to report alive while held")
 	}
 	var locked bool
-	if err := withWindowsFallbackLock(func() error {
+	if err := withWindowsFallbackLock(ownerID, func() error {
 		locked = true
 		return nil
 	}); err != nil || !locked {
@@ -306,5 +467,59 @@ func TestWindowsNamedMutexOwnerLiveness(t *testing.T) {
 	release()
 	if isWindowsFallbackOwnerAlive(ownerID) {
 		t.Fatal("expected owner mutex to report dead after release")
+	}
+}
+
+func TestWindowsFallbackLockAcrossProcesses(t *testing.T) {
+	const helper = "ACKTIER_TEST_FALLBACK_LOCK_HELPER"
+	const testLock = "ACKTIER_TEST_FALLBACK_LOCK_NAME"
+	if mode := os.Getenv(helper); mode != "" {
+		lockName := os.Getenv(testLock)
+		if mode == "busy" {
+			h, err := createNamedMutex(lockName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer windows.CloseHandle(h)
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			event, err := windows.WaitForSingleObject(h, 0)
+			if event == windows.WAIT_OBJECT_0 || event == uint32(windows.WAIT_ABANDONED) {
+				_ = windows.ReleaseMutex(h)
+			}
+			if err != nil || event != uint32(windows.WAIT_TIMEOUT) {
+				t.Fatalf("other process entered held mutex: event=%#x err=%v", event, err)
+			}
+		} else if err := withWindowsFallbackLock(lockName, func() error { return nil }); err != nil {
+			t.Fatalf("other process could not acquire released mutex: %v", err)
+		}
+		return
+	}
+
+	lockName := fmt.Sprintf("AckTierFallbackLockTest-%d", os.Getpid())
+	runChild := func(mode string) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestWindowsFallbackLockAcrossProcesses$")
+		cmd.Env = append(os.Environ(), helper+"="+mode, testLock+"="+lockName)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("mutex helper %s: %w: %s", mode, err, out)
+		}
+		return nil
+	}
+	if err := withWindowsFallbackLock(lockName, func() error {
+		thread := windows.GetCurrentThreadId()
+		if err := runChild("busy"); err != nil {
+			return err
+		}
+		if windows.GetCurrentThreadId() != thread {
+			return errors.New("mutex callback migrated to another OS thread")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runChild("free"); err != nil {
+		t.Fatal(err)
 	}
 }

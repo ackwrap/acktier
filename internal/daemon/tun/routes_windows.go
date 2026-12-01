@@ -83,8 +83,6 @@ func (d *windowsTUN) SyncNetwork(plan RoutePlan) error {
 	})
 	if !plan.Exit {
 		err = errors.Join(err, d.syncDNSGuard(false))
-	} else {
-		err = errors.Join(dnsGuardErr, err)
 	}
-	return err
+	return errors.Join(dnsGuardErr, err)
 }
