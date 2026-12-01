@@ -26,6 +26,13 @@ func (d *linuxTUN) dnsCmd(bin string, args ...string) error {
 	return runRouteCommand(bin, args...)
 }
 
+func (d *linuxTUN) dnsOutput(bin string, args ...string) (string, error) {
+	if d.dnsOutputFn != nil {
+		return d.dnsOutputFn(bin, args...)
+	}
+	return linuxnet.Command("", bin, args...)
+}
+
 func (d *linuxTUN) dnsLookPath(bin string) (string, error) {
 	if d.dnsLookPathFn != nil {
 		return d.dnsLookPathFn(bin)
@@ -50,10 +57,9 @@ func isIPTablesNotFound(err error) bool {
 		strings.Contains(msg, "bad rule")
 }
 
-func (d *linuxTUN) recoverDNSGuard() error {
+func (d *linuxTUN) recoverDNSGuard() (iptErr, nftErr error) {
 	// Claim any surviving owned iptables/ip6tables canonical or staging chains
-	// left by a crashed daemon. Leave rulesComplete=false so enable always swaps
-	// in a verified fresh chain while disable/nft-recovery always removes them.
+	// left by a crashed daemon. Enable rebuilds a canonical chain from scratch.
 	for _, fam := range []struct {
 		bin   string
 		state *iptFamilyState
@@ -65,26 +71,92 @@ func (d *linuxTUN) recoverDNSGuard() error {
 			continue
 		}
 		for _, chain := range []string{exitDNSIPTablesChain, exitDNSIPTablesStagingChain} {
-			if err := d.dnsCmd(fam.bin, "-w", "-L", chain, "-n"); err == nil {
-				fam.state.chainExists = true
-				if err := d.dnsCmd(fam.bin, "-w", "-C", "OUTPUT", "-j", chain); err == nil {
-					fam.state.hooked = true
+			if err := d.dnsCmd(fam.bin, "-w", "-L", chain, "-n"); err != nil {
+				if !isIPTablesNotFound(err) {
+					iptErr = errors.Join(iptErr, fmt.Errorf("%s inspect %s: %w", fam.bin, chain, err))
 				}
+			} else if chain == exitDNSIPTablesChain {
+				fam.state.chainExists = true
+			} else {
+				fam.state.stagingExists = true
 			}
 		}
 	}
-	d.dnsGuardRecovered = true
-
 	// Ordinary overlay use does not require nftables.
-	if _, err := d.dnsLookPath("nft"); err != nil {
-		return nil
+	if _, err := d.dnsLookPath("nft"); err == nil {
+		owned, err := d.ownedDNSGuard()
+		if err == nil {
+			d.dnsGuard = owned
+		} else if !errors.Is(err, linuxnet.ErrForeignTable) {
+			nftErr = errors.Join(nftErr, err)
+		}
 	}
-	var err error
-	d.dnsGuard, err = d.ownedDNSGuard()
-	if errors.Is(err, linuxnet.ErrForeignTable) {
-		return nil
+	d.dnsGuardRecovered = iptErr == nil && nftErr == nil
+	return iptErr, nftErr
+}
+
+// verifyNFTDNSGuard confirms the live kernel nft table still contains our
+// owned output chain and DNS/DoT reject rules (catching host firewall reloads).
+func (d *linuxTUN) verifyNFTDNSGuard() bool {
+	if d.nftVerifyFn != nil {
+		return d.nftVerifyFn()
 	}
-	return err
+	out, err := d.dnsOutput("nft", "list", "table", "inet", exitDNSFirewallTable)
+	if err != nil {
+		return false
+	}
+	markHex := fmt.Sprintf("%#x", underlay.SocketMark)
+	markDec := strconv.Itoa(underlay.SocketMark)
+	if !strings.Contains(out, exitDNSFirewallOwner) ||
+		!strings.Contains(out, "hook output") ||
+		!strings.Contains(out, `oifname "lo" return`) ||
+		(!strings.Contains(out, markHex) && !strings.Contains(out, markDec)) ||
+		!strings.Contains(out, "udp dport") ||
+		!strings.Contains(out, "tcp dport") ||
+		!strings.Contains(out, "53") ||
+		!strings.Contains(out, "853") ||
+		!strings.Contains(out, "reject") {
+		return false
+	}
+	if iface, err := net.InterfaceByName(d.name); err == nil {
+		if !strings.Contains(out, fmt.Sprintf("oif %q return", d.name)) &&
+			!strings.Contains(out, fmt.Sprintf("oif %d return", iface.Index)) &&
+			!strings.Contains(out, fmt.Sprintf("oifname %q return", d.name)) {
+			return false
+		}
+	}
+	return true
+}
+
+// verifyIPTablesDNSGuard confirms OUTPUT still jumps to ACKTIER_EXIT_DNS and
+// the chain retains all required allow/reject rules (catching firewall reloads).
+func (d *linuxTUN) verifyIPTablesDNSGuard(bin string) bool {
+	if err := d.dnsCmd(bin, "-w", "-C", "OUTPUT", "-j", exitDNSIPTablesChain); err != nil {
+		return false
+	}
+	out, err := d.dnsOutput(bin, "-w", "-S", exitDNSIPTablesChain)
+	if err != nil {
+		return false
+	}
+	markHex := fmt.Sprintf("%#x/%#x", underlay.SocketMark, underlay.SocketMark)
+	hasIface := strings.Contains(out, "-o "+d.name+" -j RETURN") ||
+		strings.Contains(out, fmt.Sprintf("-o %q -j RETURN", d.name))
+	if !strings.Contains(out, "-o lo -j RETURN") ||
+		!hasIface ||
+		!strings.Contains(strings.ToLower(out), strings.ToLower(markHex)) {
+		return false
+	}
+	hasRule := func(proto, port string) bool {
+		for _, line := range strings.Split(out, "\n") {
+			if strings.Contains(line, "-p "+proto) &&
+				strings.Contains(line, "--dport "+port) &&
+				strings.Contains(line, "-j REJECT") {
+				return true
+			}
+		}
+		return false
+	}
+	return hasRule("udp", "53") && hasRule("tcp", "53") && hasRule("udp", "853") && hasRule("tcp", "853")
 }
 
 func (d *linuxTUN) installNFTDNSGuard() error {
@@ -120,18 +192,14 @@ add rule inet %[1]s output tcp dport { 53, 853 } reject with tcp reset
 }
 
 func (d *linuxTUN) syncDNSGuard(active bool) error {
+	var iptRecoverErr, nftRecoverErr error
 	if !d.dnsGuardRecovered {
-		if err := d.recoverDNSGuard(); err != nil && !active {
-			return err
-		}
-	}
-	if active && d.dnsCurrent && !d.dnsGuardV4.needsCleanup() && !d.dnsGuardV6.needsCleanup() {
-		return nil
-	}
-	if !active && !d.dnsGuard && !d.dnsGuardV4.needsCleanup() && !d.dnsGuardV6.needsCleanup() {
-		return nil
+		iptRecoverErr, nftRecoverErr = d.recoverDNSGuard()
 	}
 	if !active {
+		if !d.dnsGuard && !d.dnsGuardV4.needsCleanup() && !d.dnsGuardV6.needsCleanup() {
+			return errors.Join(iptRecoverErr, nftRecoverErr)
+		}
 		var nftErr, iptErr error
 		if d.dnsGuard {
 			err := d.dnsCmd("nft", "delete", "table", "inet", exitDNSFirewallTable)
@@ -142,32 +210,39 @@ func (d *linuxTUN) syncDNSGuard(active bool) error {
 			}
 		}
 		iptErr = d.removeIPTablesDNSGuard()
-		return errors.Join(nftErr, iptErr)
+		return errors.Join(iptRecoverErr, nftRecoverErr, nftErr, iptErr)
 	}
 
+	// Re-verify live kernel nft guard instead of trusting cached dnsCurrent;
+	// a host firewall reload can remove the table without touching routes.
 	if d.dnsCurrent {
-		return d.removeIPTablesDNSGuard()
+		if d.verifyNFTDNSGuard() {
+			remErr := d.removeIPTablesDNSGuard()
+			return errors.Join(iptRecoverErr, remErr)
+		}
+		d.dnsCurrent = false
 	}
 
 	err := d.installNFTDNSGuard()
 	if err == nil {
 		d.dnsGuard, d.dnsCurrent = true, true
-		return d.removeIPTablesDNSGuard()
+		remErr := d.removeIPTablesDNSGuard()
+		return errors.Join(iptRecoverErr, remErr)
 	}
-	nftErr := fmt.Errorf("install nftables exit DNS guard: %w", err)
-	// Fall back to iptables + ip6tables OUTPUT chain (per-family 3-state tracked)
-	// using atomic staging-chain swap so live chains are never flushed in place.
+	primaryErr := errors.Join(nftRecoverErr, fmt.Errorf("install nftables exit DNS guard: %w", err))
+	// Fall back to iptables + ip6tables, verifying live kernel state and
+	// committing each family as one atomic transaction.
 	iptErr := d.installIPTablesDNSGuard()
-	if iptErr != nil {
-		// Partial or failed fallback is a HARD error (not degraded-only).
-		return errors.Join(nftErr, iptErr)
+	if iptErr != nil || iptRecoverErr != nil {
+		// Incomplete fallback or unverified iptables cleanup state is a HARD error.
+		return errors.Join(primaryErr, iptRecoverErr, iptErr)
 	}
-	// Both IPv4 and IPv6 fallback chains are active and exempt AckTier's SocketMark.
-	return &DNSGuardDegradedError{Cause: nftErr, AllowsUnderlayDNS: true}
+	// Both IPv4 and IPv6 fallback chains are verified active and exempt AckTier's SocketMark.
+	// Any primary nft probe/install error is a degraded warning, not a startup blocker.
+	return &DNSGuardDegradedError{Cause: primaryErr, AllowsUnderlayDNS: true}
 }
 
 func (d *linuxTUN) installIPTablesDNSGuard() error {
-	mark := fmt.Sprintf("%#x/%#x", underlay.SocketMark, underlay.SocketMark)
 	var errs error
 	for _, fam := range []struct {
 		bin   string
@@ -176,100 +251,98 @@ func (d *linuxTUN) installIPTablesDNSGuard() error {
 		{bin: "iptables", state: &d.dnsGuardV4},
 		{bin: "ip6tables", state: &d.dnsGuardV6},
 	} {
-		if fam.state.ready() {
-			continue
+		if fam.state.ready() && !d.verifyIPTablesDNSGuard(fam.bin) {
+			fam.state.hooked = false
+			fam.state.rulesComplete = false
 		}
-		if _, err := d.dnsLookPath(fam.bin); err != nil {
-			errs = errors.Join(errs, fmt.Errorf("%s unavailable for fallback DNS guard: %w", fam.bin, err))
-			continue
-		}
-		// Step 1: Prepare an unhooked staging chain so any existing live chain
-		// remains intact while the replacement ruleset is populated.
-		for {
-			err := d.dnsCmd(fam.bin, "-w", "-D", "OUTPUT", "-j", exitDNSIPTablesStagingChain)
-			if err == nil {
-				continue
-			}
-			if !isIPTablesNotFound(err) {
-				errs = errors.Join(errs, fmt.Errorf("%s unlink staging %s: %w", fam.bin, exitDNSIPTablesStagingChain, err))
-			}
-			break
-		}
-		if err := d.dnsCmd(fam.bin, "-w", "-N", exitDNSIPTablesStagingChain); err != nil && !strings.Contains(strings.ToLower(err.Error()), "chain already exists") {
-			if checkErr := d.dnsCmd(fam.bin, "-w", "-L", exitDNSIPTablesStagingChain, "-n"); checkErr != nil {
-				errs = errors.Join(errs, fmt.Errorf("%s create %s: %w", fam.bin, exitDNSIPTablesStagingChain, err))
+		if !fam.state.ready() {
+			if err := d.commitIPTablesDNSGuard(fam.bin, fam.state); err != nil {
+				errs = errors.Join(errs, err)
 				continue
 			}
 		}
-		fam.state.chainExists = true
-		if err := d.dnsCmd(fam.bin, "-w", "-F", exitDNSIPTablesStagingChain); err != nil {
-			errs = errors.Join(errs, fmt.Errorf("%s flush %s: %w", fam.bin, exitDNSIPTablesStagingChain, err))
-			continue
+		// A prior release could crash with its staging chain still in use.
+		// Retire it only after the canonical replacement is committed.
+		if fam.state.stagingExists {
+			_, err := d.removeIPTablesChain(fam.bin, exitDNSIPTablesStagingChain)
+			fam.state.stagingExists = err != nil
+			errs = errors.Join(errs, err)
 		}
-
-		var familyErr error
-		for _, rule := range [][]string{
-			{"-w", "-A", exitDNSIPTablesStagingChain, "-o", "lo", "-j", "RETURN"},
-			{"-w", "-A", exitDNSIPTablesStagingChain, "-o", d.name, "-j", "RETURN"},
-			{"-w", "-A", exitDNSIPTablesStagingChain, "-m", "mark", "--mark", mark, "-j", "RETURN"},
-			{"-w", "-A", exitDNSIPTablesStagingChain, "-p", "udp", "--dport", "53", "-j", "REJECT"},
-			{"-w", "-A", exitDNSIPTablesStagingChain, "-p", "tcp", "--dport", "53", "-j", "REJECT", "--reject-with", "tcp-reset"},
-			{"-w", "-A", exitDNSIPTablesStagingChain, "-p", "udp", "--dport", "853", "-j", "REJECT"},
-			{"-w", "-A", exitDNSIPTablesStagingChain, "-p", "tcp", "--dport", "853", "-j", "REJECT", "--reject-with", "tcp-reset"},
-		} {
-			if err := d.dnsCmd(fam.bin, rule...); err != nil {
-				familyErr = errors.Join(familyErr, fmt.Errorf("%s append %s: %w", fam.bin, exitDNSIPTablesStagingChain, err))
-				break
-			}
-		}
-		if familyErr != nil {
-			fam.state.rulesComplete = false
-			errs = errors.Join(errs, familyErr)
-			continue
-		}
-
-		// Step 2: Hook the complete replacement chain into OUTPUT FIRST.
-		if err := d.dnsCmd(fam.bin, "-w", "-I", "OUTPUT", "1", "-j", exitDNSIPTablesStagingChain); err != nil {
-			fam.state.rulesComplete = false
-			errs = errors.Join(errs, fmt.Errorf("%s jump OUTPUT -> %s: %w", fam.bin, exitDNSIPTablesStagingChain, err))
-			continue
-		}
-		fam.state.hooked = true
-
-		// Step 3: Unlink and delete the previous canonical chain while the staging chain protects OUTPUT.
-		for {
-			err := d.dnsCmd(fam.bin, "-w", "-D", "OUTPUT", "-j", exitDNSIPTablesChain)
-			if err == nil {
-				continue
-			}
-			if !isIPTablesNotFound(err) {
-				familyErr = errors.Join(familyErr, fmt.Errorf("%s unlink old %s: %w", fam.bin, exitDNSIPTablesChain, err))
-			}
-			break
-		}
-		if err := d.dnsCmd(fam.bin, "-w", "-F", exitDNSIPTablesChain); err != nil && !isIPTablesNotFound(err) {
-			familyErr = errors.Join(familyErr, fmt.Errorf("%s flush old %s: %w", fam.bin, exitDNSIPTablesChain, err))
-		}
-		if err := d.dnsCmd(fam.bin, "-w", "-X", exitDNSIPTablesChain); err != nil && !isIPTablesNotFound(err) {
-			familyErr = errors.Join(familyErr, fmt.Errorf("%s delete old %s: %w", fam.bin, exitDNSIPTablesChain, err))
-		}
-		if familyErr != nil {
-			fam.state.rulesComplete = false
-			errs = errors.Join(errs, familyErr)
-			continue
-		}
-
-		// Step 4: Atomically rename the live staging chain to the canonical name.
-		if err := d.dnsCmd(fam.bin, "-w", "-E", exitDNSIPTablesStagingChain, exitDNSIPTablesChain); err != nil {
-			fam.state.rulesComplete = false
-			errs = errors.Join(errs, fmt.Errorf("%s rename %s -> %s: %w", fam.bin, exitDNSIPTablesStagingChain, exitDNSIPTablesChain, err))
-			continue
-		}
-		fam.state.chainExists = true
-		fam.state.hooked = true
-		fam.state.rulesComplete = true
 	}
 	return errs
+}
+
+func (d *linuxTUN) commitIPTablesDNSGuard(bin string, state *iptFamilyState) error {
+	restore := bin + "-restore"
+	if _, err := d.dnsLookPath(restore); err != nil {
+		return fmt.Errorf("%s unavailable for fallback DNS guard: %w", restore, err)
+	}
+	chain := exitDNSIPTablesChain
+	var hooked bool
+	if state.chainExists {
+		err := d.dnsCmd(bin, "-w", "-L", chain, "-n")
+		if err == nil {
+			err = d.dnsCmd(bin, "-w", "-C", "OUTPUT", "-j", chain)
+			hooked = err == nil
+		}
+		if err != nil && !isIPTablesNotFound(err) {
+			return fmt.Errorf("%s inspect DNS guard chain: %w", bin, err)
+		}
+	}
+
+	// --noflush retains unrelated rules. The declaration replaces only the
+	// AckTier chain, and nothing changes in the kernel until COMMIT.
+	var rules strings.Builder
+	fmt.Fprintf(&rules, "*filter\n:%s - [0:0]\n", chain)
+	if !hooked {
+		fmt.Fprintf(&rules, "-I OUTPUT 1 -j %s\n", chain)
+	}
+	iface := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(d.name)
+	fmt.Fprintf(&rules, "-A %s -o lo -j RETURN\n-A %s -o \"%s\" -j RETURN\n", chain, chain, iface)
+	mark := underlay.SocketMark
+	fmt.Fprintf(&rules, "-A %s -m mark --mark %#x/%#x -j RETURN\n", chain, mark, mark)
+	for _, port := range []int{53, 853} {
+		fmt.Fprintf(&rules, "-A %s -p udp --dport %d -j REJECT\n", chain, port)
+		fmt.Fprintf(&rules, "-A %s -p tcp --dport %d -j REJECT --reject-with tcp-reset\n", chain, port)
+	}
+	rules.WriteString("COMMIT\n")
+
+	// A timeout can leave the outcome unknown; keep the chain on the cleanup list.
+	state.chainExists = true
+	var err error
+	if d.dnsRestoreFn != nil {
+		err = d.dnsRestoreFn(restore, rules.String())
+	} else {
+		_, err = linuxnet.Command(rules.String(), restore, "--wait", "--noflush")
+	}
+	if err != nil {
+		return fmt.Errorf("commit %s DNS guard: %w", bin, err)
+	}
+	state.hooked = true
+	state.rulesComplete = true
+	return nil
+}
+
+// removeIPTablesChain reports whether OUTPUT is known to no longer jump to
+// chain separately from whether the chain itself could be deleted.
+func (d *linuxTUN) removeIPTablesChain(bin, chain string) (unhooked bool, err error) {
+	for {
+		err := d.dnsCmd(bin, "-w", "-D", "OUTPUT", "-j", chain)
+		if err == nil {
+			continue
+		}
+		if !isIPTablesNotFound(err) {
+			return false, fmt.Errorf("%s unlink %s: %w", bin, chain, err)
+		}
+		break
+	}
+	if err := d.dnsCmd(bin, "-w", "-F", chain); err != nil && !isIPTablesNotFound(err) {
+		return true, fmt.Errorf("%s flush %s: %w", bin, chain, err)
+	}
+	if err := d.dnsCmd(bin, "-w", "-X", chain); err != nil && !isIPTablesNotFound(err) {
+		return true, fmt.Errorf("%s delete %s: %w", bin, chain, err)
+	}
+	return true, nil
 }
 
 func (d *linuxTUN) removeIPTablesDNSGuard() error {
@@ -289,41 +362,19 @@ func (d *linuxTUN) removeIPTablesDNSGuard() error {
 			continue
 		}
 
-		// Step 1: Unlink OUTPUT references FIRST. As soon as OUTPUT no longer jumps
-		// to our chains, clear hooked/rulesComplete immediately even if chain deletion fails.
-		var unlinkErr error
-		for _, chain := range []string{exitDNSIPTablesChain, exitDNSIPTablesStagingChain} {
-			for {
-				err := d.dnsCmd(fam.bin, "-w", "-D", "OUTPUT", "-j", chain)
-				if err == nil {
-					continue
-				}
-				if !isIPTablesNotFound(err) {
-					unlinkErr = errors.Join(unlinkErr, fmt.Errorf("%s unlink %s: %w", fam.bin, chain, err))
-				}
-				break
+		if fam.state.chainExists {
+			unhooked, err := d.removeIPTablesChain(fam.bin, exitDNSIPTablesChain)
+			if unhooked {
+				fam.state.hooked = false
+				fam.state.rulesComplete = false
 			}
+			fam.state.chainExists = err != nil
+			errs = errors.Join(errs, err)
 		}
-		if unlinkErr == nil {
-			fam.state.hooked = false
-			fam.state.rulesComplete = false
-		}
-
-		// Step 2: Flush and delete canonical and staging chains; clear chainExists
-		// ONLY after both unlink and delete succeed.
-		var deleteErr error
-		for _, chain := range []string{exitDNSIPTablesChain, exitDNSIPTablesStagingChain} {
-			if err := d.dnsCmd(fam.bin, "-w", "-F", chain); err != nil && !isIPTablesNotFound(err) {
-				deleteErr = errors.Join(deleteErr, fmt.Errorf("%s flush %s: %w", fam.bin, chain, err))
-			}
-			if err := d.dnsCmd(fam.bin, "-w", "-X", chain); err != nil && !isIPTablesNotFound(err) {
-				deleteErr = errors.Join(deleteErr, fmt.Errorf("%s delete %s: %w", fam.bin, chain, err))
-			}
-		}
-		if unlinkErr == nil && deleteErr == nil {
-			fam.state.chainExists = false
-		} else {
-			errs = errors.Join(errs, unlinkErr, deleteErr)
+		if fam.state.stagingExists {
+			_, err := d.removeIPTablesChain(fam.bin, exitDNSIPTablesStagingChain)
+			fam.state.stagingExists = err != nil
+			errs = errors.Join(errs, err)
 		}
 	}
 	return errs

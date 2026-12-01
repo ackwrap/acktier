@@ -28,13 +28,14 @@ type ifReq struct {
 }
 
 type iptFamilyState struct {
-	chainExists   bool // canonical or staging chain may exist in kernel
+	chainExists   bool // canonical chain may exist in kernel
 	hooked        bool // OUTPUT currently jumps to canonical chain
 	rulesComplete bool // canonical chain contains the full verified ruleset
+	stagingExists bool // a previous release may have left its staging chain
 }
 
 func (s iptFamilyState) ready() bool        { return s.chainExists && s.hooked && s.rulesComplete }
-func (s iptFamilyState) needsCleanup() bool { return s.chainExists || s.hooked || s.rulesComplete }
+func (s iptFamilyState) needsCleanup() bool { return s.chainExists || s.stagingExists }
 
 type linuxTUN struct {
 	name              string
@@ -52,9 +53,12 @@ type linuxTUN struct {
 	dnsGuardV4        iptFamilyState
 	dnsGuardV6        iptFamilyState
 	dnsCmdFn          func(string, ...string) error
+	dnsOutputFn       func(string, ...string) (string, error)
 	dnsLookPathFn     func(string) (string, error)
+	dnsRestoreFn      func(bin, rules string) error
 	nftOwnedFn        func() (bool, error)
 	nftInstallFn      func() error
+	nftVerifyFn       func() bool
 	routeLock         *os.File
 	routeRecovered    bool
 	addressChanged    bool

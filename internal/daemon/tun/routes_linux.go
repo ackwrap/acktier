@@ -89,11 +89,6 @@ func (d *linuxTUN) syncNetworkLocked(plan RoutePlan) error {
 				return err
 			}
 		}
-		// Always claim surviving nft and iptables/ip6tables rules on BOTH
-		// restore/enable and disable paths so old fallback chains are never orphaned.
-		if err := d.recoverDNSGuard(); err != nil && !plan.Exit {
-			return err
-		}
 		d.routeRecovered = true
 	}
 	var dnsGuardErr error

@@ -13,8 +13,8 @@ type fakeIPTablesState struct {
 	chains      map[string][]string // "iptables:CHAIN" -> rules
 	outputJumps map[string][]string // "iptables" -> targets
 	failDeleteX bool
-	failV6      bool
-	log         []string
+	restoreErr  error
+	commits     int
 }
 
 func newFakeIPTablesState() *fakeIPTablesState {
@@ -25,22 +25,11 @@ func newFakeIPTablesState() *fakeIPTablesState {
 }
 
 func (f *fakeIPTablesState) exec(bin string, args ...string) error {
-	f.log = append(f.log, bin+" "+strings.Join(args, " "))
-	if bin == "ip6tables" && f.failV6 {
-		return errors.New("ip6tables kernel module missing")
-	}
 	if len(args) < 2 || args[0] != "-w" {
 		return errors.New("unexpected args")
 	}
 	op := args[1]
 	switch op {
-	case "-N":
-		key := bin + ":" + args[2]
-		if _, exists := f.chains[key]; exists {
-			return errors.New("iptables: Chain already exists.")
-		}
-		f.chains[key] = nil
-		return nil
 	case "-L":
 		key := bin + ":" + args[2]
 		if _, exists := f.chains[key]; !exists {
@@ -57,18 +46,6 @@ func (f *fakeIPTablesState) exec(bin string, args ...string) error {
 			return errors.New("BUG: flushed live hooked chain " + args[2])
 		}
 		f.chains[key] = nil
-		return nil
-	case "-A":
-		key := bin + ":" + args[2]
-		if _, exists := f.chains[key]; !exists {
-			return errors.New("iptables: No chain/target/match by that name.")
-		}
-		f.chains[key] = append(f.chains[key], strings.Join(args[3:], " "))
-		return nil
-	case "-I":
-		// -w -I OUTPUT 1 -j CHAIN
-		target := args[5]
-		f.outputJumps[bin] = append([]string{target}, f.outputJumps[bin]...)
 		return nil
 	case "-C":
 		// -w -C OUTPUT -j CHAIN
@@ -96,22 +73,38 @@ func (f *fakeIPTablesState) exec(bin string, args ...string) error {
 		}
 		delete(f.chains, key)
 		return nil
-	case "-E":
-		oldKey := bin + ":" + args[2]
-		newKey := bin + ":" + args[3]
-		rules, exists := f.chains[oldKey]
-		if !exists {
-			return errors.New("iptables: No chain/target/match by that name.")
-		}
-		delete(f.chains, oldKey)
-		f.chains[newKey] = rules
-		for i, t := range f.outputJumps[bin] {
-			if t == args[2] {
-				f.outputJumps[bin][i] = args[3]
-			}
-		}
-		return nil
 	}
+	return errors.New("unexpected iptables operation: " + strings.Join(args, " "))
+}
+
+func (f *fakeIPTablesState) output(bin string, args ...string) (string, error) {
+	if len(args) >= 3 && args[0] == "-w" && args[1] == "-S" {
+		key := bin + ":" + args[2]
+		rules, exists := f.chains[key]
+		if !exists {
+			return "", errors.New("iptables: No chain/target/match by that name.")
+		}
+		return strings.Join(rules, "\n"), nil
+	}
+	return "", errors.New("unexpected iptables output operation: " + strings.Join(args, " "))
+}
+
+func (f *fakeIPTablesState) restore(bin, input string) error {
+	if f.restoreErr != nil {
+		return f.restoreErr
+	}
+	table, ok := strings.CutPrefix(input, "*filter\n:"+exitDNSIPTablesChain+" - [0:0]\n")
+	if !ok || !strings.HasSuffix(table, "\nCOMMIT\n") {
+		return errors.New("invalid DNS guard transaction")
+	}
+	bin = strings.TrimSuffix(bin, "-restore")
+	jump := "-I OUTPUT 1 -j " + exitDNSIPTablesChain + "\n"
+	if strings.HasPrefix(table, jump) {
+		f.outputJumps[bin] = append([]string{exitDNSIPTablesChain}, f.outputJumps[bin]...)
+		table = strings.TrimPrefix(table, jump)
+	}
+	f.chains[bin+":"+exitDNSIPTablesChain] = strings.Split(strings.TrimSuffix(table, "\nCOMMIT\n"), "\n")
+	f.commits++
 	return nil
 }
 
@@ -122,7 +115,8 @@ func TestLinuxIPTablesUnlinkSuccessDeleteFailureThenReenable(t *testing.T) {
 		dnsLookPathFn: func(bin string) (string, error) {
 			return "/usr/sbin/" + bin, nil
 		},
-		dnsCmdFn: st.exec,
+		dnsCmdFn:     st.exec,
+		dnsRestoreFn: st.restore,
 		nftOwnedFn: func() (bool, error) {
 			return false, nil
 		},
@@ -153,11 +147,11 @@ func TestLinuxIPTablesUnlinkSuccessDeleteFailureThenReenable(t *testing.T) {
 		t.Fatalf("unexpected v6 state after unlink+delete-fail: %+v", dev.dnsGuardV6)
 	}
 
-	// 3. Re-enable MUST NOT skip: rebuilds via atomic staging chain and re-hooks OUTPUT!
+	// 3. Re-enable commits a new ruleset and re-hooks OUTPUT.
 	st.failDeleteX = false
 	err = dev.syncDNSGuard(true)
 	if degraded, allows := IsDegradedDNSGuardOnly(err); !degraded || !allows {
-		t.Fatalf("expected re-enable to succeed via staging chain, got (%v, %v) err=%v", degraded, allows, err)
+		t.Fatalf("expected re-enable to commit the replacement, got (%v, %v) err=%v", degraded, allows, err)
 	}
 	if !dev.dnsGuardV4.ready() || !dev.dnsGuardV6.ready() {
 		t.Fatalf("expected v4 & v6 ready after re-enable, got v4=%+v v6=%+v", dev.dnsGuardV4, dev.dnsGuardV6)
@@ -224,8 +218,7 @@ func TestLinuxRestartWithStaleFallbackChainAndNFTRecoveryCleanup(t *testing.T) {
 		t.Fatalf("expected nft table deleted on exit disable, deleted=%v guard=%v current=%v", nftDeleted, dev.dnsGuard, dev.dnsCurrent)
 	}
 
-	// Also verify live atomic swap when restarting with a surviving hooked chain while nft stays unavailable:
-	// fakeIPTablesState fails if -F is ever called on a chain currently hooked into OUTPUT.
+	// A surviving canonical hook must be reused, not duplicated or flushed in place.
 	st2 := newFakeIPTablesState()
 	for _, bin := range []string{"iptables", "ip6tables"} {
 		st2.chains[bin+":"+exitDNSIPTablesChain] = []string{"old-live-rule"}
@@ -237,6 +230,7 @@ func TestLinuxRestartWithStaleFallbackChainAndNFTRecoveryCleanup(t *testing.T) {
 			return "/usr/sbin/" + bin, nil
 		},
 		dnsCmdFn:     st2.exec,
+		dnsRestoreFn: st2.restore,
 		nftOwnedFn:   func() (bool, error) { return false, nil },
 		nftInstallFn: func() error { return errors.New("nft still unavailable") },
 	}
@@ -246,5 +240,182 @@ func TestLinuxRestartWithStaleFallbackChainAndNFTRecoveryCleanup(t *testing.T) {
 	}
 	if !devSwap.dnsGuardV4.ready() || !devSwap.dnsGuardV6.ready() {
 		t.Fatalf("expected v4 & v6 ready after atomic live swap, got v4=%+v v6=%+v", devSwap.dnsGuardV4, devSwap.dnsGuardV6)
+	}
+	for _, bin := range []string{"iptables", "ip6tables"} {
+		if !slices.Equal(st2.outputJumps[bin], []string{exitDNSIPTablesChain}) {
+			t.Fatalf("%s canonical OUTPUT hook was replaced or duplicated: %v", bin, st2.outputJumps[bin])
+		}
+	}
+}
+
+func TestLinuxIPTablesFallbackPreservesProtectionAcrossFailedCommitAndCleanup(t *testing.T) {
+	st := newFakeIPTablesState()
+	for _, bin := range []string{"iptables", "ip6tables"} {
+		st.chains[bin+":"+exitDNSIPTablesStagingChain] = []string{"previous guard"}
+		st.outputJumps[bin] = []string{exitDNSIPTablesStagingChain}
+	}
+	dev := &linuxTUN{
+		name: "acktier0",
+		dnsLookPathFn: func(bin string) (string, error) {
+			return "/usr/sbin/" + bin, nil
+		},
+		dnsCmdFn:     st.exec,
+		dnsOutputFn:  st.output,
+		dnsRestoreFn: st.restore,
+		nftOwnedFn:   func() (bool, error) { return false, nil },
+		nftInstallFn: func() error { return errors.New("nft unavailable") },
+	}
+
+	st.restoreErr = errors.New("transaction rejected")
+	if err := dev.syncDNSGuard(true); !errors.Is(err, st.restoreErr) {
+		t.Fatalf("expected transaction error, got %v", err)
+	}
+	for _, bin := range []string{"iptables", "ip6tables"} {
+		if !slices.Equal(st.outputJumps[bin], []string{exitDNSIPTablesStagingChain}) {
+			t.Fatalf("%s lost its staging guard after the failed commit: %v", bin, st.outputJumps[bin])
+		}
+	}
+
+	st.restoreErr = nil
+	st.failDeleteX = true
+	if err := dev.syncDNSGuard(true); err == nil {
+		t.Fatal("expected obsolete chain deletion to fail")
+	}
+	if !dev.dnsGuardV4.ready() || !dev.dnsGuardV6.ready() || st.commits != 2 {
+		t.Fatalf("both replacements should be committed before retirement: v4=%+v v6=%+v commits=%d",
+			dev.dnsGuardV4, dev.dnsGuardV6, st.commits)
+	}
+	st.failDeleteX = false
+	if err := dev.syncDNSGuard(true); err == nil {
+		t.Fatal("expected active fallback warning")
+	} else if degraded, _ := IsDegradedDNSGuardOnly(err); !degraded {
+		t.Fatalf("expected degraded-ready after cleanup retry, got %v", err)
+	}
+	if st.commits != 2 {
+		t.Fatalf("cleanup retry must not rebuild live rules, commits=%d", st.commits)
+	}
+	for _, bin := range []string{"iptables", "ip6tables"} {
+		if !slices.Equal(st.outputJumps[bin], []string{exitDNSIPTablesChain}) {
+			t.Fatalf("%s wrong OUTPUT hooks after cleanup retry: %v", bin, st.outputJumps[bin])
+		}
+	}
+}
+
+func TestLinuxFirewallReloadDetectedAndRecoveredForNFTAndIPTables(t *testing.T) {
+	// 1. Primary nft guard wiped by firewall reload -> detected and rebuilt.
+	nftAlive := false
+	nftInstalls := 0
+	nftDev := &linuxTUN{
+		name: "acktier0",
+		dnsLookPathFn: func(bin string) (string, error) {
+			return "/usr/sbin/" + bin, nil
+		},
+		dnsCmdFn: func(string, ...string) error {
+			return errors.New("No chain/target/match by that name")
+		},
+		nftOwnedFn: func() (bool, error) { return nftAlive, nil },
+		nftInstallFn: func() error {
+			nftInstalls++
+			nftAlive = true
+			return nil
+		},
+		nftVerifyFn: func() bool { return nftAlive },
+	}
+	if err := nftDev.syncDNSGuard(true); err != nil {
+		t.Fatalf("initial nft syncDNSGuard(true) failed: %v", err)
+	}
+	if !nftDev.dnsCurrent || nftInstalls != 1 {
+		t.Fatalf("expected nft installed once, current=%v installs=%d", nftDev.dnsCurrent, nftInstalls)
+	}
+	// Steady state verify passes without unnecessary reinstall.
+	if err := nftDev.syncDNSGuard(true); err != nil || nftInstalls != 1 {
+		t.Fatalf("steady nft verify should not reinstall: err=%v installs=%d", err, nftInstalls)
+	}
+	// Simulate host firewall reload wiping the nft table.
+	nftAlive = false
+	if err := nftDev.syncDNSGuard(true); err != nil {
+		t.Fatalf("nft reload recovery failed: %v", err)
+	}
+	if !nftDev.dnsCurrent || nftInstalls != 2 || !nftAlive {
+		t.Fatalf("expected nft rebuilt after firewall reload: current=%v installs=%d alive=%v", nftDev.dnsCurrent, nftInstalls, nftAlive)
+	}
+
+	// 2. Fallback iptables/ip6tables OUTPUT jump or rules wiped by firewall reload -> detected and atomically re-committed.
+	st := newFakeIPTablesState()
+	iptDev := &linuxTUN{
+		name: "acktier0",
+		dnsLookPathFn: func(bin string) (string, error) {
+			return "/usr/sbin/" + bin, nil
+		},
+		dnsCmdFn:     st.exec,
+		dnsOutputFn:  st.output,
+		dnsRestoreFn: st.restore,
+		nftOwnedFn:   func() (bool, error) { return false, nil },
+		nftInstallFn: func() error { return errors.New("nft unavailable") },
+	}
+	if err := iptDev.syncDNSGuard(true); err == nil {
+		t.Fatal("expected degraded fallback warning")
+	} else if degraded, allows := IsDegradedDNSGuardOnly(err); !degraded || !allows {
+		t.Fatalf("expected degraded-only with underlay allowed, got (%v, %v) err=%v", degraded, allows, err)
+	}
+	if st.commits != 2 {
+		t.Fatalf("expected 2 initial commits, got %d", st.commits)
+	}
+	// Steady re-check should keep commits unchanged when live rules are intact.
+	if err := iptDev.syncDNSGuard(true); err == nil {
+		t.Fatal("expected degraded warning on steady re-check")
+	} else if degraded, _ := IsDegradedDNSGuardOnly(err); !degraded {
+		t.Fatalf("expected degraded warning, got %v", err)
+	}
+	if st.commits != 2 {
+		t.Fatalf("steady iptables verify should not re-commit intact chains, commits=%d", st.commits)
+	}
+
+	// Simulate firewall reload: IPv4 loses OUTPUT jump; IPv6 loses chain rules.
+	st.outputJumps["iptables"] = nil
+	st.chains["ip6tables:"+exitDNSIPTablesChain] = []string{"-A ACKTIER_EXIT_DNS -o lo -j RETURN"}
+
+	if err := iptDev.syncDNSGuard(true); err == nil {
+		t.Fatal("expected degraded warning after fallback rebuild")
+	} else if degraded, allows := IsDegradedDNSGuardOnly(err); !degraded || !allows {
+		t.Fatalf("expected degraded-ready after reload recovery, got (%v, %v) err=%v", degraded, allows, err)
+	}
+	if st.commits != 4 {
+		t.Fatalf("expected both families re-committed after firewall reload, commits=%d", st.commits)
+	}
+	if !iptDev.verifyIPTablesDNSGuard("iptables") || !iptDev.verifyIPTablesDNSGuard("ip6tables") {
+		t.Fatal("expected both iptables and ip6tables rules fully verified after rebuild")
+	}
+}
+
+func TestLinuxNFTProbeErrorDegradesCleanlyWhenDualStackIPTablesSucceeds(t *testing.T) {
+	st := newFakeIPTablesState()
+	dev := &linuxTUN{
+		name: "acktier0",
+		dnsLookPathFn: func(bin string) (string, error) {
+			return "/usr/sbin/" + bin, nil
+		},
+		dnsCmdFn:     st.exec,
+		dnsOutputFn:  st.output,
+		dnsRestoreFn: st.restore,
+		nftOwnedFn: func() (bool, error) {
+			return false, errors.New("nft netlink query failed")
+		},
+		nftInstallFn: func() error {
+			return errors.New("nft table create failed")
+		},
+	}
+
+	err := dev.syncDNSGuard(true)
+	if err == nil {
+		t.Fatal("expected degraded warning when nft probe fails and iptables succeeds")
+	}
+	degraded, allowsUnderlay := IsDegradedDNSGuardOnly(err)
+	if !degraded || !allowsUnderlay {
+		t.Fatalf("nft probe failure with working dual-stack iptables must be degraded-only (true, true), got (%v, %v) err=%v",
+			degraded, allowsUnderlay, err)
+	}
+	if !dev.dnsGuardV4.ready() || !dev.dnsGuardV6.ready() {
+		t.Fatalf("expected dual-stack fallback ready, got v4=%+v v6=%+v", dev.dnsGuardV4, dev.dnsGuardV6)
 	}
 }
