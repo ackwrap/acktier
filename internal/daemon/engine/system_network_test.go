@@ -1,14 +1,17 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"net/netip"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ackwrap/acktier/internal/daemon/state"
 	"github.com/ackwrap/acktier/internal/daemon/tun"
+	"github.com/ackwrap/acktier/internal/daemon/underlay"
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
@@ -206,5 +209,80 @@ func TestRestoreExitNodeInstallsCaptureAndDNSDespiteAddressAndGuardErrors(t *tes
 	dnsStub.mu.Unlock()
 	if !dnsEnabled {
 		t.Fatal("expected systemDNS.Enable to still be called when SyncNetwork reports a DNS guard error")
+	}
+}
+
+func TestPrepareForUpRetriesPhysicalDiscoveryAndAllowsDegradedFallback(t *testing.T) {
+	st, err := state.LoadOrCreate(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Update(func(c *state.ConfigState) {
+		c.ExitNode = "gw-exit"
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sysDev := &recordingSystemTUN{
+		MemoryDevice: tun.NewMemoryDevice("acktier-test", tun.DefaultMTU),
+		syncErr: &tun.DNSGuardDegradedError{
+			Cause:             errors.New("nft unavailable"),
+			AllowsUnderlayDNS: true,
+		},
+	}
+	dnsStub := &failingSystemDNS{}
+	eng, err := New(Options{State: st, TUN: sysDev})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	eng.systemDNS = dnsStub
+
+	var discoverCalls atomic.Int32
+	eng.underlay.SetDiscoverFunc(func(context.Context, string) (*underlay.Snapshot, error) {
+		if discoverCalls.Add(1) == 1 {
+			return nil, errors.New("physical NIC still initializing")
+		}
+		return &underlay.Snapshot{
+			Routes: []underlay.Route{{Prefix: netip.MustParsePrefix("0.0.0.0/0"), Interface: 2}},
+			DNS:    []netip.Addr{netip.MustParseAddr("1.1.1.1")},
+		}, nil
+	})
+
+	// Attempt 1: physical discovery fails while routes + degraded fallback succeed.
+	// Must fail prepareSystemNetworkForUp for a domain center because physical DNS is missing.
+	if err := eng.prepareSystemNetworkForUp(0, true, true); err == nil {
+		t.Fatal("expected prepareSystemNetworkForUp to fail when physical discovery failed")
+	}
+	if discoverCalls.Load() != 1 {
+		t.Fatalf("discoverCalls = %d, want 1", discoverCalls.Load())
+	}
+
+	// Attempt 2: even though exitCaptured=true and underlay.Active()=true, missing physical
+	// snapshot MUST trigger Refresh retry; once recovered, degraded fallback with
+	// AllowsUnderlayDNS=true allows domain registration to proceed safely.
+	if err := eng.prepareSystemNetworkForUp(0, true, true); err != nil {
+		t.Fatalf("expected second prepareSystemNetworkForUp to recover physical discovery and allow degraded fallback, got %v", err)
+	}
+	if discoverCalls.Load() < 2 {
+		t.Fatalf("expected physical discovery retry on second attempt, calls=%d", discoverCalls.Load())
+	}
+	if eng.underlay.Snapshot() == nil || len(eng.underlay.Snapshot().DNS) == 0 {
+		t.Fatal("expected physical DNS servers to be populated after discovery recovery")
+	}
+
+	// If fallback does NOT allow underlay DNS (e.g. Windows Firewall fallback),
+	// domain registration must be blocked while IP-literal registration is allowed.
+	sysDev.mu.Lock()
+	sysDev.syncErr = &tun.DNSGuardDegradedError{
+		Cause:             errors.New("wfp unavailable"),
+		AllowsUnderlayDNS: false,
+	}
+	sysDev.mu.Unlock()
+	if err := eng.prepareSystemNetworkForUp(0, true, true); err == nil {
+		t.Fatal("expected domain registration to be rejected when fallback blocks underlay DNS")
+	}
+	if err := eng.prepareSystemNetworkForUp(0, true, false); err != nil {
+		t.Fatalf("expected IP-literal registration to proceed under fallback DNS guard, got %v", err)
 	}
 }

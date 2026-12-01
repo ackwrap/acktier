@@ -74,17 +74,25 @@ type scopedListener interface {
 }
 
 type Network struct {
-	tunnel   string
-	snapshot atomic.Pointer[Snapshot]
-	active   atomic.Bool
-	mu       sync.Mutex
-	overlay  types.Overlay
-	sockets  []socket
-	scoped   []scopedListener
+	tunnel     string
+	snapshot   atomic.Pointer[Snapshot]
+	active     atomic.Bool
+	mu         sync.Mutex
+	overlay    types.Overlay
+	sockets    []socket
+	scoped     []scopedListener
+	discoverFn func(context.Context, string) (*Snapshot, error)
 }
 
 func New(tunnel string) *Network {
 	return &Network{tunnel: tunnel}
+}
+
+// SetDiscoverFunc overrides physical route/DNS discovery (for unit tests).
+func (n *Network) SetDiscoverFunc(fn func(context.Context, string) (*Snapshot, error)) {
+	n.mu.Lock()
+	n.discoverFn = fn
+	n.mu.Unlock()
 }
 
 func (n *Network) Snapshot() *Snapshot { return n.snapshot.Load() }
@@ -112,7 +120,11 @@ func PhysicalDNSServers(ctx context.Context, tunnel string) []netip.Addr {
 func (n *Network) Refresh(ctx context.Context) (bool, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	s, err := discover(ctx, n.tunnel)
+	fn := discover
+	if n.discoverFn != nil {
+		fn = n.discoverFn
+	}
+	s, err := fn(ctx, n.tunnel)
 	if err != nil {
 		return false, err
 	}

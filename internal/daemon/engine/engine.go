@@ -412,7 +412,9 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 	requestedExit := normalizeExitTarget(req.ExitNode)
 	disableExit := req.ExitNode != "" && requestedExit == ""
 	if e.underlay != nil && (disableExit || (cur.WantRunning && cur.ExitNode != "")) {
-		if err := e.prepareSystemNetworkForUp(epoch, !disableExit); err != nil {
+		_, isIPHost := netip.ParseAddr(parsedURL.Hostname())
+		needsUnderlayDNS := !isLoopbackCtrl && isIPHost != nil
+		if err := e.prepareSystemNetworkForUp(epoch, !disableExit, needsUnderlayDNS); err != nil {
 			return nil, err
 		}
 	}

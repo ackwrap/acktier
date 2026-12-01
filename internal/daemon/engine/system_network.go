@@ -27,7 +27,15 @@ func (e *Engine) AllowUnmanagedUnderlay() bool {
 	return true
 }
 
-func (e *Engine) prepareSystemNetworkForUp(epoch uint64, capture bool) error {
+func (e *Engine) needsPhysicalDiscovery() bool {
+	if e.underlay == nil {
+		return false
+	}
+	snap := e.underlay.Snapshot()
+	return snap == nil || len(snap.Routes) == 0 || len(snap.DNS) == 0
+}
+
+func (e *Engine) prepareSystemNetworkForUp(epoch uint64, capture, needsUnderlayDNS bool) error {
 	e.sessionMu.Lock()
 	defer e.sessionMu.Unlock()
 	if e.sessionEpoch != epoch {
@@ -47,8 +55,16 @@ func (e *Engine) prepareSystemNetworkForUp(epoch uint64, capture bool) error {
 	if !capture {
 		return e.clearSystemNetworkLocked()
 	}
-	if !e.exitCaptured || !e.underlay.Active() || e.networkStatusError() != nil {
-		return e.syncNetworkLocked(types.NetMap{}, nil)
+	if !e.exitCaptured || !e.underlay.Active() || e.needsPhysicalDiscovery() || e.networkStatusError() != nil {
+		err := e.syncNetworkLocked(types.NetMap{}, nil)
+		if err != nil {
+			degraded, allowsUnderlay := tun.IsDegradedDNSGuardOnly(err)
+			if degraded && e.exitCaptured && e.underlay.Active() && (!needsUnderlayDNS || (allowsUnderlay && !e.needsPhysicalDiscovery())) {
+				log.Printf("[engine] proceeding with registration under fallback DNS guard: %v", err)
+				return nil
+			}
+			return err
+		}
 	}
 	return nil
 }
@@ -155,11 +171,11 @@ func (e *Engine) syncSystemRoutesLocked(system tun.SystemDevice, nm types.NetMap
 
 	plan := tun.RoutePlan{Prefixes: desired, Exit: true, AllowLAN: lan, Overlay: addressPlan}
 	var underlayErr error
-	if !e.exitCaptured || !e.underlay.Active() {
+	if !e.exitCaptured || !e.underlay.Active() || e.needsPhysicalDiscovery() {
 		if e.unmanagedUnderlay {
 			return errors.New("system exit requires AckTier-managed underlay sockets")
 		}
-		if !e.exitCaptured || e.underlay.Snapshot() == nil {
+		if !e.exitCaptured || e.needsPhysicalDiscovery() {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			_, err := e.underlay.Refresh(ctx)
 			cancel()
@@ -182,6 +198,9 @@ func (e *Engine) syncSystemRoutesLocked(system tun.SystemDevice, nm types.NetMap
 	}
 	syncErr := system.SyncNetwork(plan)
 	if syncErr == nil {
+		e.exitCaptured = true
+	} else if degraded, _ := tun.IsDegradedDNSGuardOnly(syncErr); degraded {
+		// Capture routes and verified fallback firewall guard are both active.
 		e.exitCaptured = true
 	}
 	// Always attempt to point system DNS into the tunnel while capture is active,
