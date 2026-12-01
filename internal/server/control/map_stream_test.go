@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ackwrap/acktier/internal/daemon/mesh"
 	"github.com/ackwrap/acktier/internal/owner"
 	"github.com/ackwrap/acktier/internal/server/store"
 	"github.com/ackwrap/acktier/pkg/types"
@@ -439,4 +440,122 @@ func TestMapStreamReplacementUnblocksBlockedWriterAndBoundsDrainingHandlers(t *t
 	srv.subMu.Unlock()
 	_ = w2.SetWriteDeadline(time.Unix(1, 0))
 	<-done2
+}
+
+func TestTrimPeersPreservesCrossRegionBridgeConnectivity(t *testing.T) {
+	// Two dense 1ms clusters (20 nodes each) bridged by ONE slow 180ms link A0 <-> B0.
+	const clusterSize = 20
+	const total = clusterSize * 2
+	peers := make([]types.PeerNode, total)
+	for i := 0; i < total; i++ {
+		k, _ := types.GeneratePrivateKey()
+		peers[i] = types.PeerNode{
+			ID:       types.NodeID(i + 1),
+			Name:     fmt.Sprintf("p-%d", i),
+			NodeKey:  k.Public(),
+			Online:   true,
+			CanRelay: true,
+		}
+	}
+	for c := 0; c < 2; c++ {
+		base := c * clusterSize
+		for i := base; i < base+clusterSize; i++ {
+			for j := base; j < base+clusterSize; j++ {
+				if i == j {
+					continue
+				}
+				peers[i].Links = append(peers[i].Links, types.PeerLink{
+					Target:    peers[j].NodeKey,
+					RTTMillis: 1.0,
+					Proto:     types.ProtoUDP,
+				})
+			}
+		}
+	}
+	// Sole cross-region bridge between A0 (index 0) and B0 (index clusterSize).
+	peers[0].Links = append(peers[0].Links, types.PeerLink{
+		Target:    peers[clusterSize].NodeKey,
+		RTTMillis: 180.0,
+		Proto:     types.ProtoUDP,
+	})
+	peers[clusterSize].Links = append(peers[clusterSize].Links, types.PeerLink{
+		Target:    peers[0].NodeKey,
+		RTTMillis: 180.0,
+		Proto:     types.ProtoUDP,
+	})
+
+	fullRaw, err := json.Marshal(peers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Force aggressive trimming to ~30% of full size so naive lowest-cost pruning would drop the 180ms bridge.
+	budget := len(fullRaw) / 3
+	trimmed := trimPeersToBudget(peers, budget)
+	trimmedRaw, err := json.Marshal(trimmed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(trimmedRaw) > budget {
+		t.Fatalf("trimmed size %d exceeds budget %d", len(trimmedRaw), budget)
+	}
+
+	// Verify A5 (index 5) can still route via Mesh across the bridge to B5 (index clusterSize+5).
+	self := trimmed[5]
+	others := make([]types.PeerNode, 0, total-1)
+	for i, p := range trimmed {
+		if i != 5 {
+			others = append(others, p)
+		}
+	}
+	router := mesh.NewRouter(self.NodeKey)
+	router.Recompute(self.Links, others)
+	route, ok := router.Lookup(trimmed[clusterSize+5].NodeKey)
+	if !ok {
+		t.Fatalf("cross-region mesh route severed after NetMap trimming (A5 -> B5 unreachable)")
+	}
+	if len(route.Hops) < 2 {
+		t.Fatalf("unexpected short hop chain across bridge: %v", route.Hops)
+	}
+}
+
+func TestMapStreamGlobalDrainingBudgetEnforcesHardCap(t *testing.T) {
+	st, err := store.NewFileStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pak, err := st.CreatePreAuthKey("test", true, false, nil, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(Config{}, st)
+	srv.maxMapStreams = 2
+	srv.maxDrainingStreams = 1
+
+	mk, _ := types.GeneratePrivateKey()
+	nk, _ := types.GeneratePrivateKey()
+	sn, _, err := st.RegisterNode(types.RegisterRequest{
+		MachineKey: mk.Public(),
+		NodeKey:    nk.Public(),
+		Hostname:   "drain-cap-node",
+		AuthKey:    pak.Key,
+	}, "", srv.ipam.Allocate, srv.ipam.Release)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate 1 active subscriber + 1 already-draining stream (draining == maxDrainingStreams).
+	srv.subMu.Lock()
+	srv.subscribers[1] = &subscriber{nodeID: sn.Node.ID, nodeKey: nk.Public(), ch: make(chan types.NetMap, 1), done: make(chan struct{})}
+	srv.nodeSubscribers[sn.Node.ID] = 1
+	srv.nodeLiveStreams[sn.Node.ID] = 1
+	srv.liveStreams = 2 // 1 active + 1 draining from another node
+	srv.subMu.Unlock()
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/node/map/stream?nodeKey="+url.QueryEscape(nk.Public().String()), nil)
+	req.Header.Set("Authorization", "Bearer "+sn.NodeToken)
+	rec := httptest.NewRecorder()
+	srv.handleNodeMapStream(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when global draining budget exhausted, got %d", rec.Code)
+	}
 }

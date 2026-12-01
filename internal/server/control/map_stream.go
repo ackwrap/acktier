@@ -16,9 +16,10 @@ import (
 )
 
 const (
-	defaultMaxMapStreams  = 4096
-	maxLiveStreamsPerNode = 2 // 1 active + at most 1 draining superseded handler
-	netMapWrapperHeadroom = 64 * 1024
+	defaultMaxMapStreams       = 4096
+	defaultMaxDrainingStreams  = 256
+	maxLiveStreamsPerNode      = 2 // 1 active + at most 1 draining superseded handler
+	netMapWrapperHeadroom      = 64 * 1024
 )
 
 func (s *Server) mapStreamLimit() int {
@@ -26,6 +27,20 @@ func (s *Server) mapStreamLimit() int {
 		return s.maxMapStreams
 	}
 	return defaultMaxMapStreams
+}
+
+func (s *Server) drainingStreamLimit() int {
+	if s.maxDrainingStreams > 0 {
+		return s.maxDrainingStreams
+	}
+	limit := s.mapStreamLimit() / 4
+	if limit < 1 {
+		limit = 1
+	}
+	if limit > defaultMaxDrainingStreams {
+		limit = defaultMaxDrainingStreams
+	}
+	return limit
 }
 
 // topologyWave captures a consistent store snapshot once per broadcast or lookup
@@ -144,10 +159,84 @@ func estimateFixedNetMapBytes(base types.NetMap) int {
 	return len(raw) + 16*1024
 }
 
+// essentialMeshEdges computes a Minimum Spanning Forest across peers using
+// Kruskal's algorithm so cross-region bridge links connecting otherwise
+// separate clusters are preserved ahead of redundant intra-cluster links.
+func essentialMeshEdges(peers []types.PeerNode) map[[2]int]bool {
+	n := len(peers)
+	if n < 2 {
+		return nil
+	}
+	idxByKey := make(map[types.PublicKey]int, n)
+	for i, p := range peers {
+		idxByKey[p.NodeKey] = i
+	}
+	type edge struct {
+		u, v int
+		cost float64
+	}
+	bestEdge := make(map[[2]int]float64)
+	for i, p := range peers {
+		for _, lk := range p.Links {
+			j, ok := idxByKey[lk.Target]
+			if !ok || j == i {
+				continue
+			}
+			u, v := i, j
+			if u > v {
+				u, v = v, u
+			}
+			k := [2]int{u, v}
+			cost := lk.EffectiveCostMs()
+			if prev, exists := bestEdge[k]; !exists || cost < prev {
+				bestEdge[k] = cost
+			}
+		}
+	}
+	if len(bestEdge) == 0 {
+		return nil
+	}
+	edges := make([]edge, 0, len(bestEdge))
+	for k, cost := range bestEdge {
+		edges = append(edges, edge{u: k[0], v: k[1], cost: cost})
+	}
+	slices.SortFunc(edges, func(a, b edge) int {
+		if c := cmp.Compare(a.cost, b.cost); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.u, b.u); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.v, b.v)
+	})
+
+	parent := make([]int, n)
+	for i := range parent {
+		parent[i] = i
+	}
+	var find func(int) int
+	find = func(x int) int {
+		for parent[x] != x {
+			parent[x] = parent[parent[x]]
+			x = parent[x]
+		}
+		return x
+	}
+	essential := make(map[[2]int]bool, n)
+	for _, e := range edges {
+		ru, rv := find(e.u), find(e.v)
+		if ru != rv {
+			parent[ru] = rv
+			essential[[2]int{e.u, e.v}] = true
+		}
+	}
+	return essential
+}
+
 // trimPeersToBudget ensures the JSON encoding of peers stays within budget so
 // RegisterResponse and MapStreamEvent never exceed types.MaxControlMessageBytes.
-// It preserves all peers and trims only dynamic Link hints first (retaining the
-// lowest-cost mesh links), then excess Endpoints if still needed.
+// It preserves all peers and keeps Minimum Spanning Forest bridge links first
+// when trimming redundant dynamic Links, then excess Endpoints if still needed.
 func trimPeersToBudget(peers []types.PeerNode, budget int) []types.PeerNode {
 	if len(peers) == 0 || budget <= 0 {
 		return peers
@@ -156,24 +245,80 @@ func trimPeersToBudget(peers []types.PeerNode, budget int) []types.PeerNode {
 		return peers
 	}
 
+	idxByKey := make(map[types.PublicKey]int, len(peers))
+	for i, p := range peers {
+		idxByKey[p.NodeKey] = i
+	}
+	essential := essentialMeshEdges(peers)
+	isEssential := func(i int, target types.PublicKey) bool {
+		j, ok := idxByKey[target]
+		if !ok || j == i {
+			return false
+		}
+		u, v := i, j
+		if u > v {
+			u, v = v, u
+		}
+		return essential[[2]int{u, v}]
+	}
+
 	trimmed := make([]types.PeerNode, len(peers))
-	maxLinks := 0
+	essentialCount := make([]int, len(peers))
+	maxExtraLinks := 0
 	for i, p := range peers {
 		trimmed[i] = p
 		if len(p.Links) > 0 {
 			links := slices.Clone(p.Links)
 			slices.SortFunc(links, func(a, b types.PeerLink) int {
+				ea, eb := isEssential(i, a.Target), isEssential(i, b.Target)
+				if ea != eb {
+					if ea {
+						return -1
+					}
+					return 1
+				}
 				return cmp.Compare(a.EffectiveCostMs(), b.EffectiveCostMs())
 			})
-			trimmed[i].Links = links
-			if len(links) > maxLinks {
-				maxLinks = len(links)
+			ec := 0
+			for ec < len(links) && isEssential(i, links[ec].Target) {
+				ec++
 			}
+			essentialCount[i] = ec
+			if extra := len(links) - ec; extra > maxExtraLinks {
+				maxExtraLinks = extra
+			}
+			trimmed[i].Links = links
 		}
 	}
 
-	// Stage 1: progressively cap dynamic mesh links per peer.
-	for capLinks := maxLinks / 2; ; capLinks /= 2 {
+	// Stage 1a: progressively trim non-essential links while preserving all MST bridge links.
+	for capExtra := maxExtraLinks / 2; ; capExtra /= 2 {
+		for i := range trimmed {
+			limit := essentialCount[i] + capExtra
+			if len(trimmed[i].Links) > limit {
+				if limit == 0 {
+					trimmed[i].Links = nil
+				} else {
+					trimmed[i].Links = trimmed[i].Links[:limit]
+				}
+			}
+		}
+		if raw, err := json.Marshal(trimmed); err == nil && len(raw) <= budget {
+			return trimmed
+		}
+		if capExtra == 0 {
+			break
+		}
+	}
+
+	// Stage 1b: only if even the pure spanning tree exceeds budget, trim remaining links.
+	maxRemaining := 0
+	for i := range trimmed {
+		if len(trimmed[i].Links) > maxRemaining {
+			maxRemaining = len(trimmed[i].Links)
+		}
+	}
+	for capLinks := maxRemaining / 2; maxRemaining > 0; capLinks /= 2 {
 		for i := range trimmed {
 			if len(trimmed[i].Links) > capLinks {
 				if capLinks == 0 {
@@ -369,12 +514,19 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	oldSubID, replacing := s.nodeSubscribers[sn.Node.ID]
+	draining := s.liveStreams - len(s.subscribers)
 	if s.nodeLiveStreams[sn.Node.ID] >= maxLiveStreamsPerNode {
 		s.subMu.Unlock()
 		writeError(w, http.StatusServiceUnavailable, "too many concurrent map streams for node")
 		return
 	}
-	if !replacing && s.liveStreams >= s.mapStreamLimit() {
+	if replacing {
+		if draining >= s.drainingStreamLimit() {
+			s.subMu.Unlock()
+			writeError(w, http.StatusServiceUnavailable, "too many draining map streams")
+			return
+		}
+	} else if len(s.subscribers) >= s.mapStreamLimit() || s.liveStreams >= s.mapStreamLimit()+s.drainingStreamLimit() {
 		s.subMu.Unlock()
 		writeError(w, http.StatusServiceUnavailable, "too many active map streams")
 		return

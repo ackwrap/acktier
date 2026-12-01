@@ -78,14 +78,15 @@ type Server struct {
 	controller *controllerAuth
 	revision   atomic.Uint64
 
-	broadcastMu     sync.Mutex
-	subMu           sync.RWMutex
-	subscribers     map[uint64]*subscriber
-	nodeSubscribers map[types.NodeID]uint64
-	nodeLiveStreams map[types.NodeID]int
-	liveStreams     int
-	nextSubID       uint64
-	maxMapStreams   int
+	broadcastMu        sync.Mutex
+	subMu              sync.RWMutex
+	subscribers        map[uint64]*subscriber
+	nodeSubscribers    map[types.NodeID]uint64
+	nodeLiveStreams    map[types.NodeID]int
+	liveStreams        int
+	nextSubID          uint64
+	maxMapStreams      int
+	maxDrainingStreams int
 }
 
 func NewServer(cfg Config, st *store.FileStore) *Server {
@@ -449,23 +450,30 @@ func (s *Server) handleRelayUpgrade(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUpgradeRequired, "expected Upgrade: acktier-relay")
 		return
 	}
+	releasePreAuth, ok := s.relay.AcquirePreAuth()
+	if !ok {
+		writeError(w, http.StatusServiceUnavailable, "relay pre-auth capacity reached")
+		return
+	}
 	hj, ok := w.(http.Hijacker)
 	if !ok {
+		releasePreAuth()
 		writeError(w, http.StatusInternalServerError, "hijacking not supported")
 		return
 	}
 	conn, rw, err := hj.Hijack()
 	if err != nil {
+		releasePreAuth()
 		return
 	}
 	_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: acktier-relay\r\nConnection: Upgrade\r\n\r\n")
 	_ = rw.Flush()
 
 	if rw.Reader.Buffered() > 0 {
-		s.relay.ServeConn(&bufferedConn{Conn: conn, r: rw.Reader})
+		s.relay.ServeConnWithPreAuth(&bufferedConn{Conn: conn, r: rw.Reader}, releasePreAuth)
 		return
 	}
-	s.relay.ServeConn(conn)
+	s.relay.ServeConnWithPreAuth(conn, releasePreAuth)
 }
 
 type bufferedConn struct {
