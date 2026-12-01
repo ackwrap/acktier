@@ -52,6 +52,7 @@ type StatusResponse struct {
 	ExitSystemRoutes   bool                            `json:"exitSystemRoutes"`
 	AllowLANAccess     bool                            `json:"allowLanAccess"`
 	NetworkError       string                          `json:"networkError,omitempty"`
+	NetworkWarning     string                          `json:"networkWarning,omitempty"`
 	WantRunning        bool                            `json:"wantRunning"`
 	RelayMode          types.RelayMode                 `json:"relayMode"`
 	CanRelay           bool                            `json:"canRelay"`
@@ -146,7 +147,7 @@ func (e *Engine) Status() StatusResponse {
 	authorized := e.isRunning()
 	nm := e.netMap
 	exitPeer := e.exitNodePeer
-	systemExit, networkErr := e.systemExitActive, e.networkError
+	systemExit, networkErr, networkWarn := e.systemExitActive, e.networkError, e.networkWarning
 	var exitStatus PeerStatus
 	var confirmedExit, missedExit bool
 	peers := make([]PeerStatus, 0, len(nm.Peers))
@@ -238,6 +239,7 @@ func (e *Engine) Status() StatusResponse {
 		ExitSystemRoutes:   systemExit,
 		AllowLANAccess:     st.AllowLANAccess,
 		NetworkError:       networkErr,
+		NetworkWarning:     networkWarn,
 		WantRunning:        st.WantRunning,
 		RelayMode:          relayMode,
 		CanRelay:           e.effectiveCanRelay(),

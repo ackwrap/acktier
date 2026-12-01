@@ -7,7 +7,9 @@ import (
 	"log"
 	"net"
 	"net/netip"
+	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/ackwrap/acktier/internal/daemon/nat"
@@ -35,6 +37,42 @@ func (e *Engine) needsPhysicalDiscovery() bool {
 	return snap == nil || len(snap.Routes) == 0 || len(snap.DNS) == 0
 }
 
+func hostNeedsUnderlayDNS(host string) bool {
+	host = strings.TrimSpace(host)
+	if host == "" || strings.EqualFold(host, "localhost") {
+		return false
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return false
+	}
+	return true
+}
+
+func (e *Engine) activeNeedsUnderlayDNS() bool {
+	e.mu.RLock()
+	host := e.activeControlHost
+	e.mu.RUnlock()
+	if host == "" {
+		if serverURL := strings.TrimSpace(e.stateMgr.Get().ServerURL); serverURL != "" {
+			if u, err := url.Parse(serverURL); err == nil {
+				host = u.Hostname()
+			}
+		}
+	}
+	return hostNeedsUnderlayDNS(host)
+}
+
+func (e *Engine) isAcceptedDegradedGuard(err error, needsUnderlayDNS bool) bool {
+	degraded, allowsUnderlay := tun.IsDegradedDNSGuardOnly(err)
+	if !degraded || !e.exitCaptured || e.underlay == nil || !e.underlay.Active() {
+		return false
+	}
+	if needsUnderlayDNS && (!allowsUnderlay || e.needsPhysicalDiscovery()) {
+		return false
+	}
+	return true
+}
+
 func (e *Engine) prepareSystemNetworkForUp(epoch uint64, capture, needsUnderlayDNS bool) error {
 	e.sessionMu.Lock()
 	defer e.sessionMu.Unlock()
@@ -55,16 +93,8 @@ func (e *Engine) prepareSystemNetworkForUp(epoch uint64, capture, needsUnderlayD
 	if !capture {
 		return e.clearSystemNetworkLocked()
 	}
-	if !e.exitCaptured || !e.underlay.Active() || e.needsPhysicalDiscovery() || e.networkStatusError() != nil {
-		err := e.syncNetworkLocked(types.NetMap{}, nil)
-		if err != nil {
-			degraded, allowsUnderlay := tun.IsDegradedDNSGuardOnly(err)
-			if degraded && e.exitCaptured && e.underlay.Active() && (!needsUnderlayDNS || (allowsUnderlay && !e.needsPhysicalDiscovery())) {
-				log.Printf("[engine] proceeding with registration under fallback DNS guard: %v", err)
-				return nil
-			}
-			return err
-		}
+	if !e.exitCaptured || !e.underlay.Active() || e.needsPhysicalDiscovery() || e.networkStatusError() != nil || e.networkStatusWarning() != "" {
+		return e.syncNetworkWithBootstrapLocked(types.NetMap{}, nil, needsUnderlayDNS)
 	}
 	return nil
 }
@@ -72,6 +102,10 @@ func (e *Engine) prepareSystemNetworkForUp(epoch uint64, capture, needsUnderlayD
 // syncNetworkLocked runs after a NetMap or a local exit configuration change.
 // The desired default routes follow the local selection, not peer liveness.
 func (e *Engine) syncNetworkLocked(nm types.NetMap, subnets []netip.Prefix) error {
+	return e.syncNetworkWithBootstrapLocked(nm, subnets, e.activeNeedsUnderlayDNS())
+}
+
+func (e *Engine) syncNetworkWithBootstrapLocked(nm types.NetMap, subnets []netip.Prefix, needsUnderlayDNS bool) error {
 	cfg := e.stateMgr.Get()
 	var kernelErr error
 	if e.kernelGateway != nil {
@@ -88,13 +122,18 @@ func (e *Engine) syncNetworkLocked(nm types.NetMap, subnets []netip.Prefix) erro
 	if system, ok := e.tunDev.(tun.SystemDevice); ok {
 		err := e.syncSystemRoutesLocked(system, nm, subnets, cfg.ExitNode != "", cfg.AllowLANAccess)
 		err = errors.Join(err, kernelErr)
-		e.setNetworkStatus(err, e.exitCaptured)
+		if err != nil && e.isAcceptedDegradedGuard(err, needsUnderlayDNS) {
+			log.Printf("[engine] system exit active under fallback DNS guard: %v", err)
+			e.setNetworkStatus(nil, err.Error(), e.exitCaptured)
+			return nil
+		}
+		e.setNetworkStatus(err, "", e.exitCaptured)
 		return err
 	}
 	v4, v6 := overlayAddresses(nm)
 	subnets = append(overlayHostRoutes(nm), subnets...)
 	if v4 == e.configuredV4 && v6 == e.configuredV6 && slices.Equal(subnets, e.configuredSubnets) {
-		e.setNetworkStatus(kernelErr, false)
+		e.setNetworkStatus(kernelErr, "", false)
 		return kernelErr
 	}
 	err := e.tunDev.Configure(v4, v6, subnets)
@@ -103,7 +142,7 @@ func (e *Engine) syncNetworkLocked(nm types.NetMap, subnets []netip.Prefix) erro
 		e.configuredSubnets = slices.Clone(subnets)
 	}
 	err = errors.Join(err, kernelErr)
-	e.setNetworkStatus(err, false)
+	e.setNetworkStatus(err, "", false)
 	return err
 }
 
@@ -219,17 +258,18 @@ func (e *Engine) clearSystemNetworkLocked() error {
 			err = e.underlay.Deactivate()
 		}
 		err = errors.Join(dnsErr, err)
-		e.setNetworkStatus(err, e.exitCaptured)
+		e.setNetworkStatus(err, "", e.exitCaptured)
 		return err
 	}
 	return e.syncNetworkLocked(types.NetMap{}, nil)
 }
 
-func (e *Engine) setNetworkStatus(err error, captured bool) {
+func (e *Engine) setNetworkStatus(err error, warning string, captured bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.systemExitActive = captured
 	e.networkError = ""
+	e.networkWarning = warning
 	if err != nil {
 		e.networkError = err.Error()
 	}
@@ -242,6 +282,12 @@ func (e *Engine) networkStatusError() error {
 		return fmt.Errorf("configure system network: %s", e.networkError)
 	}
 	return nil
+}
+
+func (e *Engine) networkStatusWarning() string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.networkWarning
 }
 
 func (e *Engine) watchSystemNetwork(runCtx context.Context) {
@@ -263,7 +309,7 @@ func (e *Engine) refreshSystemNetwork(runCtx context.Context, force, addressesCh
 		return
 	}
 	if err != nil {
-		e.setNetworkStatus(fmt.Errorf("refresh physical interfaces: %w", err), e.exitCaptured)
+		e.setNetworkStatus(fmt.Errorf("refresh physical interfaces: %w", err), "", e.exitCaptured)
 	}
 	e.mu.RLock()
 	nm := e.netMap
@@ -273,13 +319,13 @@ func (e *Engine) refreshSystemNetwork(runCtx context.Context, force, addressesCh
 	}
 	stream := e.mapStreamCancel
 	e.mu.RUnlock()
-	if err == nil && (changed || force || addressesChanged || e.networkStatusError() != nil) {
+	if err == nil && (changed || force || addressesChanged || e.networkStatusError() != nil || e.networkStatusWarning() != "") {
 		if err := e.syncNetworkLocked(nm, subnets); err != nil {
 			log.Printf("[engine] synchronize network after roaming: %v", err)
 		}
 	} else if err == nil && e.exitCaptured {
 		if err := e.systemDNS.Refresh(); err != nil {
-			e.setNetworkStatus(fmt.Errorf("refresh exit DNS: %w", err), true)
+			e.setNetworkStatus(fmt.Errorf("refresh exit DNS: %w", err), "", true)
 			log.Printf("[engine] refresh exit DNS: %v", err)
 		}
 	}

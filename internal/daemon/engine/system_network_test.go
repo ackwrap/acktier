@@ -2,9 +2,13 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -284,5 +288,142 @@ func TestPrepareForUpRetriesPhysicalDiscoveryAndAllowsDegradedFallback(t *testin
 	}
 	if err := eng.prepareSystemNetworkForUp(0, true, false); err != nil {
 		t.Fatalf("expected IP-literal registration to proceed under fallback DNS guard, got %v", err)
+	}
+	if st := eng.Status(); st.NetworkError != "" || st.NetworkWarning == "" {
+		t.Fatalf("expected NetworkWarning set and NetworkError empty, got err=%q warn=%q", st.NetworkError, st.NetworkWarning)
+	}
+}
+
+func TestUpAndSetExitNodeSucceedWithDegradedFallbackGuardAndRollbackOnHardError(t *testing.T) {
+	st, err := state.LoadOrCreate(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var exitKey1, exitKey2 types.PublicKey
+	exitKey1[0] = 0x11
+	exitKey2[0] = 0x22
+
+	selfKey := st.Get().NodeKey.Public()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/node/register":
+			resp := types.RegisterResponse{
+				NodeToken: "test-node-token",
+				NetMap: types.NetMap{
+					Revision: 1,
+					Self: types.PeerNode{
+						ID:      1,
+						Name:    "node-self",
+						NodeKey: selfKey,
+						IPv4:    netip.MustParseAddr("100.64.0.2"),
+						Online:  true,
+					},
+					Peers: []types.PeerNode{
+						{
+							ID:             2,
+							Name:           "exit-gw-1",
+							NodeKey:        exitKey1,
+							IPv4:           netip.MustParseAddr("100.64.0.10"),
+							Online:         true,
+							ApprovedRoutes: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")},
+						},
+						{
+							ID:             3,
+							Name:           "exit-gw-2",
+							NodeKey:        exitKey2,
+							IPv4:           netip.MustParseAddr("100.64.0.11"),
+							Online:         true,
+							ApprovedRoutes: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")},
+						},
+					},
+				},
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(resp)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	sysDev := &recordingSystemTUN{
+		MemoryDevice: tun.NewMemoryDevice("acktier-up-test", tun.DefaultMTU),
+		syncErr: &tun.DNSGuardDegradedError{
+			Cause:             errors.New("wfp unavailable"),
+			AllowsUnderlayDNS: false,
+		},
+	}
+	dnsStub := &failingSystemDNS{}
+	eng, err := New(Options{
+		State:             st,
+		TUN:               sysDev,
+		AllowInsecureHTTP: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	eng.systemDNS = dnsStub
+	eng.underlay.SetDiscoverFunc(func(context.Context, string) (*underlay.Snapshot, error) {
+		return &underlay.Snapshot{
+			Routes: []underlay.Route{{Prefix: netip.MustParsePrefix("0.0.0.0/0"), Interface: 2}},
+			DNS:    []netip.Addr{netip.MustParseAddr("1.1.1.1")},
+		}, nil
+	})
+
+	// 1. Full Up() with a selected exit node under verified fallback DNS guard MUST succeed!
+	if _, err := eng.Up(context.Background(), UpRequest{
+		ServerURL: srv.URL,
+		ExitNode:  "exit-gw-1",
+	}); err != nil {
+		t.Fatalf("Up() failed under degraded fallback DNS guard: %v", err)
+	}
+	status := eng.Status()
+	if !status.ExitSystemRoutes || status.ExitNode != "exit-gw-1" {
+		t.Fatalf("unexpected exit status after Up(): routes=%v exit=%q", status.ExitSystemRoutes, status.ExitNode)
+	}
+	if status.NetworkError != "" {
+		t.Fatalf("expected NetworkError empty under verified fallback guard, got %q", status.NetworkError)
+	}
+	if !strings.Contains(status.NetworkWarning, "wfp unavailable") {
+		t.Fatalf("expected degraded warning surfaced in NetworkWarning, got %q", status.NetworkWarning)
+	}
+
+	// 2. Manual SetExitNodeOptions() switch under fallback DNS guard MUST succeed and NOT roll back!
+	allowLAN := true
+	if err := eng.SetExitNodeOptions("exit-gw-2", &allowLAN); err != nil {
+		t.Fatalf("SetExitNodeOptions failed under degraded fallback DNS guard: %v", err)
+	}
+	status = eng.Status()
+	if status.ExitNode != "exit-gw-2" || !status.AllowLANAccess || status.NetworkError != "" || status.NetworkWarning == "" {
+		t.Fatalf("unexpected status after SetExitNodeOptions: exit=%q lan=%v err=%q warn=%q",
+			status.ExitNode, status.AllowLANAccess, status.NetworkError, status.NetworkWarning)
+	}
+
+	// 3. Hard DNS init error during SetExitNodeOptions() MUST fail and roll back to exit-gw-2!
+	dnsStub.mu.Lock()
+	dnsStub.enableErr = errors.New("system DNS daemon down")
+	dnsStub.mu.Unlock()
+	if err := eng.SetExitNodeOptions("exit-gw-1", nil); err == nil {
+		t.Fatal("expected SetExitNodeOptions to fail on hard system DNS error")
+	}
+	if got := eng.Status().ExitNode; got != "exit-gw-2" {
+		t.Fatalf("expected SetExitNodeOptions rollback to exit-gw-2, got %q", got)
+	}
+
+	// 4. Primary guard recovery clears both NetworkError and NetworkWarning.
+	dnsStub.mu.Lock()
+	dnsStub.enableErr = nil
+	dnsStub.mu.Unlock()
+	sysDev.mu.Lock()
+	sysDev.syncErr = nil
+	sysDev.mu.Unlock()
+	if err := eng.SetExitNodeOptions("exit-gw-1", nil); err != nil {
+		t.Fatalf("SetExitNodeOptions after primary recovery failed: %v", err)
+	}
+	status = eng.Status()
+	if status.ExitNode != "exit-gw-1" || status.NetworkError != "" || status.NetworkWarning != "" {
+		t.Fatalf("expected clean status after primary guard recovery, got exit=%q err=%q warn=%q",
+			status.ExitNode, status.NetworkError, status.NetworkWarning)
 	}
 }

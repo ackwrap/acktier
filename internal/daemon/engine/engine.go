@@ -144,6 +144,7 @@ type Engine struct {
 	runCancel          context.CancelFunc
 	mapStreamCancel    context.CancelFunc
 	networkError       string
+	networkWarning     string
 	systemExitActive   bool
 	controlUntil       atomic.Pointer[time.Time] // Published under sessionMu; nil means the data plane is stopped.
 	ownerExpiresAt     time.Time
@@ -412,8 +413,7 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 	requestedExit := normalizeExitTarget(req.ExitNode)
 	disableExit := req.ExitNode != "" && requestedExit == ""
 	if e.underlay != nil && (disableExit || (cur.WantRunning && cur.ExitNode != "")) {
-		_, isIPHost := netip.ParseAddr(parsedURL.Hostname())
-		needsUnderlayDNS := !isLoopbackCtrl && isIPHost != nil
+		needsUnderlayDNS := !isLoopbackCtrl && hostNeedsUnderlayDNS(parsedURL.Hostname())
 		if err := e.prepareSystemNetworkForUp(epoch, !disableExit, needsUnderlayDNS); err != nil {
 			return nil, err
 		}

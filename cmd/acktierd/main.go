@@ -216,6 +216,9 @@ func runStatus(apiBase string, args []string) {
 	if st.NetworkError != "" {
 		fmt.Printf("System network error: %s\n", st.NetworkError)
 	}
+	if st.NetworkWarning != "" {
+		fmt.Printf("System network warning: %s\n", st.NetworkWarning)
+	}
 	if st.IPv4 != "" {
 		fmt.Printf("Self : %-15s %-20s (%s)\n\n", st.IPv4, st.SelfName, st.SelfNodeKey)
 	}
