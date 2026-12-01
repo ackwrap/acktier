@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -95,37 +96,20 @@ func (d *linuxTUN) recoverDNSGuard() (iptErr, nftErr error) {
 	return iptErr, nftErr
 }
 
-// verifyNFTDNSGuard confirms the live kernel nft table still contains our
-// owned output chain and DNS/DoT reject rules (catching host firewall reloads).
 func (d *linuxTUN) verifyNFTDNSGuard() bool {
 	if d.nftVerifyFn != nil {
 		return d.nftVerifyFn()
 	}
-	out, err := d.dnsOutput("nft", "list", "table", "inet", exitDNSFirewallTable)
+	digest, err := d.readNFTDNSGuard()
+	return err == nil && digest == d.dnsGuardDigest
+}
+
+func (d *linuxTUN) readNFTDNSGuard() ([32]byte, error) {
+	out, err := d.dnsOutput("nft", "-j", "list", "table", "inet", exitDNSFirewallTable)
 	if err != nil {
-		return false
+		return [32]byte{}, err
 	}
-	markHex := fmt.Sprintf("%#x", underlay.SocketMark)
-	markDec := strconv.Itoa(underlay.SocketMark)
-	if !strings.Contains(out, exitDNSFirewallOwner) ||
-		!strings.Contains(out, "hook output") ||
-		!strings.Contains(out, `oifname "lo" return`) ||
-		(!strings.Contains(out, markHex) && !strings.Contains(out, markDec)) ||
-		!strings.Contains(out, "udp dport") ||
-		!strings.Contains(out, "tcp dport") ||
-		!strings.Contains(out, "53") ||
-		!strings.Contains(out, "853") ||
-		!strings.Contains(out, "reject") {
-		return false
-	}
-	if iface, err := net.InterfaceByName(d.name); err == nil {
-		if !strings.Contains(out, fmt.Sprintf("oif %q return", d.name)) &&
-			!strings.Contains(out, fmt.Sprintf("oif %d return", iface.Index)) &&
-			!strings.Contains(out, fmt.Sprintf("oifname %q return", d.name)) {
-			return false
-		}
-	}
-	return true
+	return linuxnet.NFTTableDigest(out, exitDNSFirewallTable, exitDNSFirewallOwner, 5)
 }
 
 // isIPTablesHookFirst inspects OUTPUT via `iptables -w -S OUTPUT` and reports
@@ -165,25 +149,45 @@ func (d *linuxTUN) verifyIPTablesDNSGuard(bin string) bool {
 	if err != nil {
 		return false
 	}
-	markHex := fmt.Sprintf("%#x/%#x", underlay.SocketMark, underlay.SocketMark)
-	hasIface := strings.Contains(out, "-o "+d.name+" -j RETURN") ||
-		strings.Contains(out, fmt.Sprintf("-o %q -j RETURN", d.name))
-	if !strings.Contains(out, "-o lo -j RETURN") ||
-		!hasIface ||
-		!strings.Contains(strings.ToLower(out), strings.ToLower(markHex)) {
-		return false
+	var rules []string
+	udpDefault := "icmp-port-unreachable"
+	if bin == "ip6tables" {
+		udpDefault = "icmp6-port-unreachable"
 	}
-	hasRule := func(proto, port string) bool {
-		for _, line := range strings.Split(out, "\n") {
-			if strings.Contains(line, "-p "+proto) &&
-				strings.Contains(line, "--dport "+port) &&
-				strings.Contains(line, "-j REJECT") {
-				return true
-			}
+	for line := range strings.Lines(out) {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || (len(fields) == 2 && fields[0] == "-N" && fields[1] == exitDNSIPTablesChain) {
+			continue
 		}
-		return false
+		rule := strings.Join(fields, " ")
+		// xtables can print implicit protocol matches and reject codes.
+		rule = strings.ReplaceAll(rule, " -p udp -m udp --dport ", " -p udp --dport ")
+		rule = strings.ReplaceAll(rule, " -p tcp -m tcp --dport ", " -p tcp --dport ")
+		if strings.Contains(rule, " -p udp ") {
+			rule = strings.TrimSuffix(rule, " --reject-with "+udpDefault)
+		}
+		rule = strings.Replace(rule, " -o "+d.name+" -j RETURN", " -o "+quoteIPTablesInterface(d.name)+" -j RETURN", 1)
+		rules = append(rules, rule)
 	}
-	return hasRule("udp", "53") && hasRule("tcp", "53") && hasRule("udp", "853") && hasRule("tcp", "853")
+	return slices.Equal(rules, d.iptablesDNSRules())
+}
+
+func quoteIPTablesInterface(name string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(name) + `"`
+}
+
+func (d *linuxTUN) iptablesDNSRules() []string {
+	chain := "-A " + exitDNSIPTablesChain
+	mark := underlay.SocketMark
+	return []string{
+		chain + " -o lo -j RETURN",
+		chain + " -o " + quoteIPTablesInterface(d.name) + " -j RETURN",
+		fmt.Sprintf("%s -m mark --mark %#x/%#x -j RETURN", chain, mark, mark),
+		chain + " -p udp --dport 53 -j REJECT",
+		chain + " -p tcp --dport 53 -j REJECT --reject-with tcp-reset",
+		chain + " -p udp --dport 853 -j REJECT",
+		chain + " -p tcp --dport 853 -j REJECT --reject-with tcp-reset",
+	}
 }
 
 func (d *linuxTUN) installNFTDNSGuard() error {
@@ -215,6 +219,11 @@ add rule inet %[1]s output tcp dport { 53, 853 } reject with tcp reset
 		rules = "delete table inet " + exitDNSFirewallTable + "\n" + rules
 	}
 	_, err = linuxnet.Command(rules, "nft", "-f", "-")
+	if err != nil {
+		return err
+	}
+	d.dnsGuard = true
+	d.dnsGuardDigest, err = d.readNFTDNSGuard()
 	return err
 }
 
@@ -328,14 +337,8 @@ func (d *linuxTUN) commitIPTablesDNSGuard(bin string, state *iptFamilyState) err
 		}
 		fmt.Fprintf(&rules, "-I OUTPUT 1 -j %s\n", chain)
 	}
-	iface := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(d.name)
-	fmt.Fprintf(&rules, "-A %s -o lo -j RETURN\n-A %s -o \"%s\" -j RETURN\n", chain, chain, iface)
-	mark := underlay.SocketMark
-	fmt.Fprintf(&rules, "-A %s -m mark --mark %#x/%#x -j RETURN\n", chain, mark, mark)
-	for _, port := range []int{53, 853} {
-		fmt.Fprintf(&rules, "-A %s -p udp --dport %d -j REJECT\n", chain, port)
-		fmt.Fprintf(&rules, "-A %s -p tcp --dport %d -j REJECT --reject-with tcp-reset\n", chain, port)
-	}
+	rules.WriteString(strings.Join(d.iptablesDNSRules(), "\n"))
+	rules.WriteByte('\n')
 	rules.WriteString("COMMIT\n")
 
 	// A timeout can leave the outcome unknown; keep the chain on the cleanup list.

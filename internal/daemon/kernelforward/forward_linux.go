@@ -47,6 +47,7 @@ type forwarder struct {
 	rule           [2]bool
 	sysctls        []sysctlChange
 	program        string
+	tableDigest    [32]byte
 	overlay        types.Overlay
 	fallbackReason string
 	forwarding     bool
@@ -56,7 +57,7 @@ type forwarder struct {
 
 	// Optional test hooks (nil in production; default to real OS operations).
 	runCmdFn      func(input, program string, args ...string) error
-	verifyTableFn func() bool
+	tableOutputFn func() (string, error)
 	ownedTableFn  func() (bool, error)
 	readSysctlFn  func(path string) ([]byte, error)
 	writeSysctlFn func(path string, data []byte) error
@@ -112,54 +113,57 @@ func (f *forwarder) Sync(routes []netip.Prefix, acl []types.FilterRule, protecte
 	}
 	if f.dev == nil {
 		if err := f.start(); err != nil {
-			err = errors.Join(err, f.stop())
-			if f.auto {
-				f.logFallback(err.Error())
-				return nil
-			}
-			return err
+			return f.fallbackAfterError(err)
 		}
 	}
 	program := firewall(routes, acl, protected, f.overlay, f.v4WasOff, f.v6WasOff)
 	if f.active && program == f.program {
-		if f.verifyTable() {
+		digest, err := f.readTableDigest(program)
+		if err == nil && digest == f.tableDigest {
 			return nil
 		}
-		// Protection table drifted or disappeared (e.g. host firewall reload):
-		// immediately pause kernel packet injection before attempting atomic rebuild.
-		f.active = false
-		if owned, err := f.checkOwnedTable(); err == nil {
-			f.table = owned
-		} else {
-			f.table = false
+	}
+	// Pause injection before replacing rules, including after firewall drift.
+	f.active = false
+	if f.table {
+		owned, err := f.checkOwnedTable()
+		if err != nil && !errors.Is(err, linuxnet.ErrForeignTable) {
+			// Restore forwarding state without deleting an unverified table.
+			return f.fallbackAfterError(fmt.Errorf("inspect kernel forwarding table: %w", err))
+		}
+		f.table = owned
+		if err != nil {
+			return f.fallbackAfterError(err)
 		}
 	}
 	update := program
 	if f.table {
 		update = "delete table inet " + tableName + "\n" + program
 	}
-	f.active = false
 	if err := f.runCmd(update, f.nft, "-f", "-"); err != nil {
-		stopErr := f.stop()
-		err = errors.Join(err, stopErr)
-		if f.auto && stopErr == nil {
-			f.logFallback(err.Error())
-			return nil
-		}
-		return err
+		return f.fallbackAfterError(err)
 	}
 	f.table = true
+	digest, err := f.readTableDigest(program)
+	if err != nil {
+		return f.fallbackAfterError(fmt.Errorf("verify installed kernel forwarding table: %w", err))
+	}
 	if err := f.enableForwarding(); err != nil {
-		stopErr := f.stop()
-		err = errors.Join(err, stopErr)
-		if f.auto && stopErr == nil {
-			f.logFallback(err.Error())
-			return nil
-		}
-		return err
+		return f.fallbackAfterError(err)
 	}
 	f.active, f.program, f.fallbackReason = true, program, ""
+	f.tableDigest = digest
 	return nil
+}
+
+func (f *forwarder) fallbackAfterError(err error) error {
+	stopErr := f.stop()
+	err = errors.Join(err, stopErr)
+	if f.auto && stopErr == nil {
+		f.logFallback(err.Error())
+		return nil
+	}
+	return err
 }
 
 func (f *forwarder) runCmd(input, program string, args ...string) error {
@@ -191,23 +195,26 @@ func (f *forwarder) checkOwnedTable() (bool, error) {
 		"classify", "forward", "ingress", "input", "nat", "replies")
 }
 
-func (f *forwarder) verifyTable() bool {
-	if f.verifyTableFn != nil {
-		return f.verifyTableFn()
+func (f *forwarder) readTableDigest(program string) ([32]byte, error) {
+	var out string
+	var err error
+	if f.tableOutputFn != nil {
+		out, err = f.tableOutputFn()
+	} else {
+		out, err = linuxnet.Command("", f.nft, "-j", "list", "table", "inet", tableName)
 	}
-	owned, err := f.checkOwnedTable()
-	if err != nil || !owned {
-		return false
-	}
-	out, err := linuxnet.Command("", f.nft, "list", "table", "inet", tableName)
 	if err != nil {
-		return false
+		return [32]byte{}, err
 	}
-	return strings.Contains(out, "hook prerouting") &&
-		strings.Contains(out, "hook input") &&
-		strings.Contains(out, "hook forward") &&
-		strings.Contains(out, "hook postrouting") &&
-		strings.Contains(out, deviceName)
+	// Rules are the indented lines in firewall(); chain hook declarations
+	// are indented too but do not create a rule.
+	rules := 0
+	for line := range strings.Lines(program) {
+		if strings.HasPrefix(line, "\t") && !strings.HasPrefix(line, "\ttype ") {
+			rules++
+		}
+	}
+	return linuxnet.NFTTableDigest(out, tableName, tableOwner, rules)
 }
 
 func (f *forwarder) logFallback(reason string) {
@@ -371,12 +378,13 @@ func (f *forwarder) stop() error {
 	}
 	// Only remove the firewall protection table once forwarding state is confirmed restored.
 	if f.table && forwardingSafe {
-		if err := f.runCmd("", f.nft, "delete", "table", "inet", tableName); err != nil {
-			if !linuxnet.Missing(err) {
-				errs = errors.Join(errs, err)
-			} else {
-				f.table = false
-			}
+		owned, err := f.checkOwnedTable()
+		if err != nil && !errors.Is(err, linuxnet.ErrForeignTable) {
+			errs = errors.Join(errs, err)
+		} else if !owned {
+			f.table = false
+		} else if err := f.runCmd("", f.nft, "delete", "table", "inet", tableName); err != nil && !linuxnet.Missing(err) {
+			errs = errors.Join(errs, err)
 		} else {
 			f.table = false
 		}

@@ -49,6 +49,7 @@ type linuxTUN struct {
 	marked            [2]bool
 	failClosed        [2]bool
 	dnsGuard          bool
+	dnsGuardDigest    [32]byte
 	dnsCurrent        bool
 	dnsGuardRecovered bool
 	dnsGuardV4        iptFamilyState

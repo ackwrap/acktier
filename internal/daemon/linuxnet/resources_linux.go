@@ -61,15 +61,24 @@ func Missing(err error) bool {
 		strings.Contains(err.Error(), "FIB table does not exist"))
 }
 
-// ExistingRule recognizes a single exact priority/mark/table(/protocol)
-// rule. More specific selectors or additional rules at that priority
-// belong to other configuration.
+// ExistingRule recognizes a single exact AckTier rule. More specific selectors
+// or additional rules at that priority belong to other configuration.
 func ExistingRule(family string, spec []string) (bool, error) {
-	all, err := Command("", "ip", family, "rule", "show", "pref", spec[1])
+	return existingRule(family, spec, Command)
+}
+
+func existingRule(family string, spec []string, command func(string, string, ...string) (string, error)) (bool, error) {
+	all, err := command("", "ip", family, "rule", "show", "pref", spec[1])
 	if err != nil || all == "" {
 		return false, err
 	}
-	matching, err := Command("", "ip", append([]string{family, "rule", "show"}, spec...)...)
+	selector := spec
+	action := slices.Index(spec, "unreachable")
+	if action >= 0 {
+		// ip rule show accepts selectors, but not a bare unreachable action.
+		selector = slices.Delete(slices.Clone(spec), action, action+1)
+	}
+	matching, err := command("", "ip", append([]string{family, "rule", "show"}, selector...)...)
 	if err != nil {
 		return false, err
 	}
@@ -79,7 +88,8 @@ func ExistingRule(family string, spec []string) (bool, error) {
 		from = 2
 	}
 	if all != matching || strings.Contains(all, "\n") || len(fields) != len(spec)+1 ||
-		fields[from] != "from" || fields[from+1] != "all" || (fields[1] == "not") != (from == 2) {
+		fields[from] != "from" || fields[from+1] != "all" || (fields[1] == "not") != (from == 2) ||
+		(action >= 0 && !slices.Contains(fields, "unreachable")) {
 		return false, fmt.Errorf("%s routing rule priority %s is in use by a different rule", family, spec[1])
 	}
 	return true, nil

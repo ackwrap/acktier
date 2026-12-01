@@ -201,6 +201,13 @@ func TestKernelForwarderTableDriftSysctlFailureAndAutoFallback(t *testing.T) {
 	tableAlive := true
 	tableApplies := 0
 	tableDeletes := 0
+	const inputDrop = `{"rule":{"chain":"input","expr":[{"drop":null}]}}`
+	const inputAccept = `{"rule":{"chain":"input","expr":[{"accept":null}]}}`
+	// This fixture has the expected number of rules. Keep its structure intact
+	// while editing the input verdict to exercise the live digest comparison.
+	table := `{"nftables":[{"table":{"family":"inet","name":"` + tableName + `","comment":"` + tableOwner + `"}},` +
+		strings.Repeat(`{"rule":{"chain":"forward","expr":[{"drop":null}]}},`, 19) + inputDrop + `]}`
+	liveTable := table
 	var nftApplyErr error
 	sysctls := map[string]string{
 		"/proc/sys/net/ipv4/ip_forward":          "1",
@@ -221,8 +228,13 @@ func TestKernelForwarderTableDriftSysctlFailureAndAutoFallback(t *testing.T) {
 		sysctls: []sysctlChange{
 			{Path: "/proc/sys/net/ipv4/ip_forward", Before: "0", After: "1"},
 		},
-		verifyTableFn: func() bool { return tableAlive },
-		ownedTableFn:  func() (bool, error) { return tableAlive, nil },
+		tableOutputFn: func() (string, error) {
+			if !tableAlive {
+				return "", errors.New("table missing")
+			}
+			return liveTable, nil
+		},
+		ownedTableFn: func() (bool, error) { return tableAlive, nil },
 		runCmdFn: func(input, program string, args ...string) error {
 			if program == "nft" && len(args) >= 1 && args[0] == "-f" {
 				tableApplies++
@@ -230,6 +242,7 @@ func TestKernelForwarderTableDriftSysctlFailureAndAutoFallback(t *testing.T) {
 					return nftApplyErr
 				}
 				tableAlive = true
+				liveTable = table
 				return nil
 			}
 			if program == "nft" && len(args) >= 1 && args[0] == "delete" {
@@ -251,6 +264,11 @@ func TestKernelForwarderTableDriftSysctlFailureAndAutoFallback(t *testing.T) {
 		},
 	}
 	f.program = firewall(routes, nil, netip.Addr{}, overlay, true, true)
+	digest, err := f.readTableDigest(f.program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.tableDigest = digest
 
 	// 1. Steady state: table intact -> no rebuild.
 	if err := f.Sync(routes, nil, netip.Addr{}, overlay); err != nil {
@@ -260,12 +278,17 @@ func TestKernelForwarderTableDriftSysctlFailureAndAutoFallback(t *testing.T) {
 		t.Fatalf("expected steady active with 0 applies, active=%v applies=%d", f.Active(), tableApplies)
 	}
 
-	// 2. Table wiped by firewall reload -> Sync detects drift and atomically rebuilds.
+	liveTable = strings.Replace(table, inputDrop, inputAccept, 1)
+	if err := f.Sync(routes, nil, netip.Addr{}, overlay); err != nil || !f.Active() || tableApplies != 1 || liveTable != table {
+		t.Fatalf("in-place verdict drift not repaired: err=%v active=%v applies=%d", err, f.Active(), tableApplies)
+	}
+
+	// Table wiped by firewall reload -> Sync detects drift and atomically rebuilds.
 	tableAlive = false
 	if err := f.Sync(routes, nil, netip.Addr{}, overlay); err != nil {
 		t.Fatalf("Sync rebuild after table drift failed: %v", err)
 	}
-	if !f.Active() || !tableAlive || tableApplies != 1 {
+	if !f.Active() || !tableAlive || tableApplies != 2 {
 		t.Fatalf("expected table rebuilt and active restored, active=%v alive=%v applies=%d", f.Active(), tableAlive, tableApplies)
 	}
 

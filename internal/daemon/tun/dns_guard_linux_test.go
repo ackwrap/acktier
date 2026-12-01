@@ -127,6 +127,48 @@ func (f *fakeIPTablesState) restore(bin, input string) error {
 	return nil
 }
 
+func TestLinuxDNSGuardRejectsPartialAndReorderedRules(t *testing.T) {
+	const udpReject = `{"rule":{"chain":"output","expr":[{"match":{"op":"==","left":{"payload":{"protocol":"udp","field":"dport"}},"right":{"set":[53,853]}}},{"reject":null}]}}`
+	table := `{"nftables":[{"table":{"family":"inet","name":"` + exitDNSFirewallTable + `","comment":"` + exitDNSFirewallOwner + `"}},` +
+		strings.Repeat(`{"rule":{"chain":"output","expr":[{"return":null}]}},`, 4) + udpReject + `]}`
+	nftDump := table
+	ipt := newFakeIPTablesState()
+	dev := &linuxTUN{
+		name: "acktier0",
+		dnsOutputFn: func(bin string, args ...string) (string, error) {
+			if bin == "nft" {
+				return nftDump, nil
+			}
+			return ipt.output(bin, args...)
+		},
+	}
+	digest, err := dev.readNFTDNSGuard()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev.dnsGuardDigest = digest
+	if !dev.verifyNFTDNSGuard() {
+		t.Fatal("unchanged nft guard rejected")
+	}
+	nftDump = strings.Replace(table, "[53,853]", "[53]", 1)
+	if dev.verifyNFTDNSGuard() {
+		t.Fatal("partial nft DNS port coverage accepted")
+	}
+
+	const bin = "ip6tables"
+	key := bin + ":" + exitDNSIPTablesChain
+	ipt.outputJumps[bin] = []string{exitDNSIPTablesChain}
+	ipt.chains[key] = dev.iptablesDNSRules()
+	ipt.chains[key][3] = strings.Replace(ipt.chains[key][3], " -p udp ", " -p udp -m udp ", 1) + " --reject-with icmp6-port-unreachable"
+	if !dev.verifyIPTablesDNSGuard(bin) {
+		t.Fatal("canonical ip6tables guard rejected")
+	}
+	ipt.chains[key][0], ipt.chains[key][3] = ipt.chains[key][3], ipt.chains[key][0]
+	if dev.verifyIPTablesDNSGuard(bin) {
+		t.Fatal("out-of-order ip6tables guard accepted")
+	}
+}
+
 func TestLinuxIPTablesUnlinkSuccessDeleteFailureThenReenable(t *testing.T) {
 	st := newFakeIPTablesState()
 	dev := &linuxTUN{
