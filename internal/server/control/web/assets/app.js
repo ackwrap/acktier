@@ -1,13 +1,13 @@
 import { applyDocumentLanguage, language, navigateWithLanguage, translateMessage } from './i18n.js';
 import {
-  api, el, callout, bindDropzone, setSessionCSRF, onSessionExpired, initPlatformEnhancements, toggleColorScheme, toast,
+  api, el, callout, bindDropzone, setSessionCSRF, onSessionExpired, initPlatformEnhancements, toggleColorScheme, toast, closeModal,
 } from './api.js';
 import { readPublicArtifact } from './artifacts.js';
-import { renderOverview, renderRequests } from './views_overview.js';
-import { renderNodes } from './views_nodes.js';
+import { renderRequests } from './views_overview.js';
 import { renderPolicy, renderPublish } from './views_policy.js';
 import { confirmDiscardACL } from './acl_editor.js';
 import { renderSecurity } from './views_security.js';
+import { renderAudit } from './views_audit.js';
 
 const authShell = document.getElementById('auth-shell');
 const setupShell = document.getElementById('setup-shell');
@@ -17,9 +17,18 @@ const mainContent = document.getElementById('main-content');
 let currentSession = { authenticated: false, setupPending: true };
 let acceptedHash = window.location.hash;
 let changingLanguage = false;
+let unmountView;
 const canLeaveView = () => appShell.hidden || confirmDiscardACL(mainContent);
 
+function clearView() {
+  closeModal();
+  unmountView?.();
+  unmountView = undefined;
+  mainContent.replaceChildren();
+}
+
 function showShell(which) {
+  if (which !== 'app') clearView();
   authShell.hidden = which !== 'auth';
   setupShell.hidden = which !== 'setup';
   appShell.hidden = which !== 'app';
@@ -85,9 +94,11 @@ async function refreshGlobalChrome() {
 
 function parseRoute() {
   const raw = (window.location.hash || '#overview').replace(/^#\/?/, '');
-  const slash = raw.indexOf('/');
-  if (slash < 0) return { page: raw || 'overview', param: '' };
-  return { page: raw.slice(0, slash) || 'overview', param: decodeURIComponent(raw.slice(slash + 1)) };
+  const [page, segment = '', section = ''] = raw.split('/');
+  const decode = (value) => {
+    try { return decodeURIComponent(value); } catch { return value; }
+  };
+  return { page: page || 'overview', param: decode(segment), section: decode(section) };
 }
 
 export function navTo(route) {
@@ -109,7 +120,11 @@ async function renderCurrentRoute() {
     return;
   }
   showShell('app');
-  const { page, param } = parseRoute();
+  const { page, param, section } = parseRoute();
+  clearView();
+  // A previous route's asynchronous render can only update its detached container.
+  const container = el('div', { class: 'route-content' });
+  mainContent.append(container);
 
   for (const link of document.querySelectorAll('.nav-item')) {
     if (link.dataset.route === page) link.setAttribute('aria-current', 'page');
@@ -119,31 +134,48 @@ async function renderCurrentRoute() {
   try {
     switch (page) {
       case 'requests':
-        await renderRequests(mainContent, navTo);
+        await renderRequests(container, navTo);
         await refreshGlobalChrome();
         break;
-      case 'nodes':
-        await renderNodes(mainContent, navTo, param);
-        await refreshGlobalChrome();
+      case 'policy': {
+        if (param === 'device' && section) {
+          await renderPolicy(container, navTo, refreshGlobalChrome, '', { initialTab: 'members', memberKey: section });
+          break;
+        }
+        const tabs = new Map([['review', 'diff'], ['access', 'access'], ['members', 'members']]);
+        const initialTab = tabs.get(section) || 'acl';
+        await renderPolicy(container, navTo, refreshGlobalChrome, param, { initialTab });
         break;
-      case 'policy':
-        await renderPolicy(mainContent, navTo, refreshGlobalChrome, param);
+      }
+      case 'dns':
+        await renderPolicy(container, navTo, refreshGlobalChrome, param, { dnsPage: true });
         break;
       case 'publish':
-        await renderPublish(mainContent, navTo, refreshGlobalChrome);
+        await renderPublish(container, refreshGlobalChrome, param);
         await refreshGlobalChrome();
         break;
       case 'security':
-        await renderSecurity(mainContent, refreshGlobalChrome);
+        await renderSecurity(container, refreshGlobalChrome, param);
         await refreshGlobalChrome();
         break;
-      case 'overview':
-      default:
-        await renderOverview(mainContent, navTo, updateTopChrome);
+      case 'audit':
+        await renderAudit(container);
+        await refreshGlobalChrome();
         break;
+      case 'nodes':
+      case 'overview':
+      default: {
+        const { mountAdminView } = await import('./vue/views.js');
+        if (!container.isConnected) return;
+        unmountView = mountAdminView(container, page, { navTo, param, updateChrome: updateTopChrome });
+        if (page === 'nodes') await refreshGlobalChrome();
+        break;
+      }
     }
   } catch (err) {
-    mainContent.replaceChildren(callout('error', translateMessage("Could not load the page. ") + err.message));
+    if (container.isConnected) {
+      container.replaceChildren(callout('error', translateMessage("Could not load the page. ") + err.message));
+    }
   }
 }
 
@@ -294,6 +326,11 @@ async function boot() {
   wireLoginView();
   wireSetupWizard();
   wireCompactNavigation();
+  appShell.querySelector('.skip-link').addEventListener('click', (event) => {
+    event.preventDefault();
+    window.scrollTo(0, 0);
+    mainContent.focus();
+  });
 
   for (const selector of document.querySelectorAll('[data-language-select]')) {
     selector.addEventListener('change', () => {
@@ -332,10 +369,11 @@ async function boot() {
       return;
     }
     acceptedHash = window.location.hash;
+    window.scrollTo(0, 0);
     renderCurrentRoute();
   });
   window.addEventListener('beforeunload', (event) => {
-    if (!changingLanguage && !appShell.hidden && mainContent.querySelector('[data-acl-dirty]')) {
+    if (!changingLanguage && !appShell.hidden && mainContent.querySelector('[data-acl-dirty], [data-dns-dirty]')) {
       event.preventDefault();
       event.returnValue = '';
     }

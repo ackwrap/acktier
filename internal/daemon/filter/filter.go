@@ -262,7 +262,14 @@ func buildLookupKey(pkt pktutil.ParsedPacket) (flowKey, bool) {
 }
 
 func evalRules(rules []types.FilterRule, pkt pktutil.ParsedPacket) bool {
-	for _, r := range rules {
+	i := FirstMatch(rules, pkt)
+	return i >= 0 && rules[i].Action == types.FilterAccept
+}
+
+// FirstMatch returns the zero-based matching rule for a new packet, or -1.
+// Authorization and the console's stateless preview use the same matcher.
+func FirstMatch(rules []types.FilterRule, pkt pktutil.ParsedPacket) int {
+	for i, r := range rules {
 		if r.IPProto != 0 && r.IPProto != pkt.Proto {
 			continue
 		}
@@ -277,9 +284,9 @@ func evalRules(rules []types.FilterRule, pkt pktutil.ParsedPacket) bool {
 				continue
 			}
 		}
-		return r.Action == types.FilterAccept
+		return i
 	}
-	return false
+	return -1
 }
 
 func prefixSliceContains(pfxs []netip.Prefix, ip netip.Addr) bool {

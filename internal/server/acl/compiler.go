@@ -153,6 +153,21 @@ func Compile(pol types.ACLPolicy, allNodes []types.PeerNode) ([]types.FilterRule
 
 // CompileOverlay uses the owning network's pools when expanding node routes.
 func CompileOverlay(pol types.ACLPolicy, allNodes []types.PeerNode, overlay types.Overlay) ([]types.FilterRule, error) {
+	return compileOverlay(pol, allNodes, overlay, nil)
+}
+
+// CompileOverlayWithOrigins also returns the one-based policy entry for each
+// compiled rule. The implicit final deny has no entry.
+func CompileOverlayWithOrigins(pol types.ACLPolicy, allNodes []types.PeerNode, overlay types.Overlay) ([]types.FilterRule, []int, error) {
+	var origins []int
+	rules, err := compileOverlay(pol, allNodes, overlay, &origins)
+	if err != nil {
+		return nil, nil, err
+	}
+	return rules, origins, nil
+}
+
+func compileOverlay(pol types.ACLPolicy, allNodes []types.PeerNode, overlay types.Overlay, origins *[]int) ([]types.FilterRule, error) {
 	if len(pol.ACLs) == 0 {
 		return nil, nil
 	}
@@ -163,7 +178,7 @@ func CompileOverlay(pol types.ACLPolicy, allNodes []types.PeerNode, overlay type
 		return internetPrefixes(allNodes, &resolver.work)
 	})
 	prefixesLeft := maxCompiledPrefixes - 4 // Reserve the final default-drop rule's prefixes.
-	for _, entry := range pol.ACLs {
+	for i, entry := range pol.ACLs {
 		if !resolver.work.take(1) {
 			return nil, ErrTooComplex
 		}
@@ -208,6 +223,11 @@ func CompileOverlay(pol types.ACLPolicy, allNodes []types.PeerNode, overlay type
 				return nil, ErrTooComplex
 			}
 			prefixesLeft -= nRules * prefixesPerRule
+			if origins != nil {
+				for range nRules {
+					*origins = append(*origins, i+1)
+				}
+			}
 			for _, proto := range protos {
 				for _, pr := range pRanges {
 					out = append(out, types.FilterRule{

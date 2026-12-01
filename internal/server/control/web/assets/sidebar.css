@@ -1,5 +1,5 @@
 .sidebar {
-  --rail-bg: color-mix(in oklab, var(--surface), var(--bg) 38%);
+  --rail-bg: var(--surface);
   --rail-line: var(--border);
   --rail-ink: var(--text);
   --rail-muted: var(--muted);
@@ -10,12 +10,12 @@
   border-inline-end: 1px solid var(--rail-line);
   display: flex;
   flex-direction: column;
-  gap: 1.5rem;
+  gap: 1.2rem;
   position: sticky;
   inset-block-start: 0;
   block-size: 100vh;
   block-size: 100dvh;
-  padding: 1.2rem 0.85rem 1rem;
+  padding: 1rem 0.75rem;
   min-inline-size: 0;
   overflow-y: auto;
 }
@@ -61,7 +61,7 @@
 
 .nav-list {
   display: grid;
-  gap: 1.2rem;
+  gap: 1rem;
 }
 
 .nav-group {
@@ -69,12 +69,11 @@
 }
 
 .nav-group-label {
-  margin: 0 0 0.35rem;
+  margin: 0 0 0.28rem;
   padding-inline: 0.65rem;
   color: var(--rail-muted);
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.06em;
+  font-size: var(--text-small);
+  font-weight: 600;
 }
 
 .nav-links {
@@ -89,14 +88,13 @@
   display: flex;
   align-items: center;
   gap: 0.62rem;
-  position: relative;
-  min-block-size: 2.45rem;
-  padding: 0.45rem 0.68rem;
-  border-radius: 0.55rem;
+  min-block-size: var(--control-height);
+  padding: 0.38rem 0.65rem;
+  border-radius: var(--control-radius);
   color: var(--rail-muted);
   text-decoration: none;
   line-height: 1.4;
-  font-size: 0.875rem;
+  font-size: var(--text-control);
   font-weight: 500;
   transition: background-color 0.12s, color 0.12s;
 }
@@ -110,16 +108,6 @@
   background: var(--rail-active);
   color: var(--rail-accent);
   font-weight: 600;
-}
-
-.nav-item[aria-current="page"]::before {
-  content: "";
-  position: absolute;
-  inset-inline-start: 0;
-  inset-block: 24%;
-  border-inline-start: 3px solid var(--rail-accent);
-  border-start-end-radius: 3px;
-  border-end-end-radius: 3px;
 }
 
 .nav-icon {
@@ -145,10 +133,9 @@
   margin-inline-start: auto;
   padding: 0.06rem 0.46rem;
   border-radius: 999px;
-  background: var(--surface);
-  border: 1px solid var(--rail-line);
+  background: var(--surface-subtle);
   color: var(--rail-muted);
-  font-size: 0.72rem;
+  font-size: var(--text-small);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
@@ -156,32 +143,11 @@
 #nav-badge-requests {
   background: var(--warn-bg);
   color: var(--warn-fg);
-  border-color: color-mix(in oklab, var(--warn-border), transparent 55%);
 }
 
 .sidebar :is(a, button):focus-visible {
   outline: 2px solid var(--rail-accent);
   outline-offset: 2px;
-}
-
-.sidebar-footer {
-  margin-block-start: auto;
-  padding: 0.65rem 0.7rem;
-  border: 1px solid var(--rail-line);
-  border-radius: 0.6rem;
-  background: var(--surface);
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  color: var(--rail-muted);
-  font-size: 0.74rem;
-  font-weight: 500;
-}
-
-.sidebar-footer .nav-icon {
-  inline-size: 0.95rem;
-  block-size: 0.95rem;
-  color: var(--ok-border);
 }
 
 @media (pointer: coarse) {
@@ -233,8 +199,7 @@
     gap: 0.8rem;
   }
 
-  .nav-list.is-collapsed,
-  .sidebar-footer {
+  .nav-list.is-collapsed {
     display: none;
   }
 
@@ -244,8 +209,9 @@
 }
 
 @media (forced-colors: active) {
-  .nav-item[aria-current="page"]::before {
-    border-color: Highlight;
+  .nav-item[aria-current="page"] {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
   }
 
   .sidebar :is(a, button):focus-visible {

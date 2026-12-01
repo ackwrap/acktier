@@ -1,5 +1,5 @@
 import { buildFixtures, emptyPolicy, hour, mockController, mockTrust, networkId } from './fixtures.mjs';
-import { policyAnalysis, publicationView } from './policy.mjs';
+import { mockPreviewAccess, policyAnalysis, publicationView } from './policy.mjs';
 
 export const mockPassword = 'mock-preview';
 export const scenarios = ['demo', 'empty', 'expired', 'setup', 'login'];
@@ -57,12 +57,18 @@ export function createMockAPI(scenario) {
     return [...new Set([...signed.keys(), ...s.reports.keys()])].map((key) => {
       const m = signed.get(key);
       const r = s.reports.get(key);
+      const approvedRoutes = m?.routes ?? [];
+      const advertisedRoutes = r?.advertisedRoutes ?? [];
       return {
         nodeKey: key, status: m ? 'member' : r?.keyRevoked ? 'revoked' : 'request',
-        name: m?.name, memberId: m?.id, ipv4: m?.ipv4, tags: m?.tags,
+        name: m?.name, memberId: m?.id, ipv4: m?.ipv4, ipv6: m?.ipv6, tags: m?.tags,
         hostname: r?.hostname, os: r?.os, online: r?.online ?? false, reported: Boolean(r), lastSeen: r?.lastSeen,
         transportPorts: r?.transportPorts, transports: r?.transports ?? [], endpoints: r?.endpoints.length ?? 0,
-        advertisedRoutes: r?.advertisedRoutes ?? [], inventory: s.inventories.has(key),
+        advertisedRoutes, approvedRoutes, inventory: s.inventories.has(key),
+        routesReview: Boolean(m && r && !r.keyRevoked && (
+          advertisedRoutes.some((prefix) => !approvedRoutes.includes(prefix)) ||
+          approvedRoutes.some((prefix) => !prefix.endsWith('/0') && !advertisedRoutes.includes(prefix))
+        )),
       };
     });
   }
@@ -96,12 +102,12 @@ export function createMockAPI(scenario) {
         missingReport: !reported, offline: Boolean(reported && !reported.online), revoked: reported?.keyRevoked ?? false,
         notMember: !signed, authorizationExpired: auth?.expired ?? false,
         unapprovedRoutes: signed && reported ? reportedRoutes.filter((r) => !signedRoutes.includes(r)) : [],
-        unadvertisedRoutes: signed && reported ? signedRoutes.filter((r) => !reportedRoutes.includes(r)) : [],
+        unadvertisedRoutes: signed && reported ? signedRoutes.filter((r) => !r.endsWith('/0') && !reportedRoutes.includes(r)) : [],
       },
     };
   }
 
-  function drafts(method, id, action, key, body) {
+  function drafts(method, id, action, key, params, body) {
     const analysis = (d) => policyAnalysis(d.policy, d.baseVersion, active());
     if (method === 'GET' && !id) {
       const summaries = s.drafts.toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(({ policy, ...d }) => {
@@ -112,7 +118,7 @@ export function createMockAPI(scenario) {
     }
     const storeDraft = (d, type, status = 200) => {
       const at = s.drafts.findIndex((v) => v.id === d.id);
-      const updated = { ...d, updatedAt: now() };
+      const updated = { ...d, updatedAt: new Date(Math.max(Date.now(), Date.parse(d.updatedAt || d.createdAt) + 1)).toISOString() };
       if (at === -1) s.drafts.unshift(updated);
       else s.drafts[at] = updated;
       audit(type, d.id, d.name);
@@ -133,6 +139,11 @@ export function createMockAPI(scenario) {
     }
     const current = s.drafts.find((d) => d.id === id);
     if (!current) return missing();
+    const revision = params.get('revision');
+    if (revision && revision !== current.updatedAt) {
+      return error(409, 'draft_changed', '草稿已经更新，请刷新并核对最新内容后重试。');
+    }
+    if (method === 'POST' && action === 'preview-access') return previewAccess(body, current);
     if (method === 'GET' && !action) return ok({ draft: current, analysis: analysis(current) });
     if (method === 'GET' && action === 'export') {
       if (!analysis(current).valid) return error(409, 'invalid_draft', '这个 Mock 草稿有校验错误，请修正后再导出。');
@@ -146,11 +157,16 @@ export function createMockAPI(scenario) {
     if (method === 'PUT' && !action) {
       const policy = body.policy ?? current.policy;
       if (!acceptablePolicy(policy)) return error(400, 'invalid_policy', '策略格式不正确。');
-      return storeDraft({
+      const next = {
         ...current, policy, name: typeof body.name === 'string' && body.name ? body.name : current.name,
         note: typeof body.note === 'string' ? body.note : current.note,
         baseVersion: body.rebase ? active()?.version ?? 0 : current.baseVersion,
-      }, 'draft.update');
+      };
+      const result = analysis(next);
+      if (body.requireValid && !result.valid) {
+        return error(400, 'invalid_policy', result.issues.find((issue) => issue.level === 'error')?.message || '策略校验未通过');
+      }
+      return storeDraft(next, 'draft.update');
     }
     if (method === 'POST' && action === 'acl') {
       const policy = { ...current.policy, acl: body };
@@ -211,6 +227,15 @@ export function createMockAPI(scenario) {
     return ok({ version: next.version, idempotent, authorization: authorization() });
   }
 
+  function previewAccess(body, draft) {
+    if (!draft && !active()) return error(409, 'no_publication', '尚未发布签名授权。');
+    if (draft && !policyAnalysis(draft.policy, draft.baseVersion, active()).valid) {
+      return error(400, 'invalid_policy', '策略校验未通过');
+    }
+    const result = mockPreviewAccess(body, active(), draft);
+    return result ? ok(result) : error(400, 'bad_preview', '访问预览参数无效。');
+  }
+
   function dispatch(method, [resource, id, action, key], params, body) {
     if (method === 'GET' && resource === 'session') return ok(session());
     if (method === 'POST' && resource === 'login') {
@@ -238,8 +263,27 @@ export function createMockAPI(scenario) {
     if (method === 'GET' && resource === 'overview') return ok(overview());
     if (method === 'GET' && (resource === 'requests' || (resource === 'nodes' && !id))) {
       const status = resource === 'requests' ? 'request' : params.get('status');
-      const items = rows().filter((r) => !status || r.status === status);
-      return ok(filteredPage(items, params, (r) => [r.name, r.hostname, r.os, r.nodeKey, r.ipv4]));
+      const allRows = rows();
+      const { os, tag, seen, route } = Object.fromEntries(params);
+      const items = allRows.filter((r) => {
+        if (status && r.status !== status) return false;
+        if (resource === 'requests') return true;
+        const presence = !r.reported ? 'unreported' : r.online ? 'online' : 'offline';
+        const prefixes = [...r.advertisedRoutes, ...r.approvedRoutes];
+        return (!os || r.os === os) && (!tag || r.tags?.includes(tag)) && (!seen || presence === seen) &&
+          (!route || (route === 'review' ? r.routesReview : ['subnet', 'exit'].includes(route) &&
+            prefixes.some((prefix) => prefix.endsWith('/0') === (route === 'exit'))));
+      });
+      items.sort((a, b) => {
+        if (a.status === 'request' && b.status === 'request') return b.lastSeen.localeCompare(a.lastSeen);
+        return Number(b.status === 'request') - Number(a.status === 'request');
+      });
+      const data = filteredPage(items, params, (r) => [r.name, r.hostname, r.os, r.nodeKey, r.ipv4, r.ipv6]);
+      if (resource === 'nodes') data.filters = {
+        systems: [...new Set(allRows.map(({ os }) => os).filter(Boolean))].sort(),
+        tags: [...new Set(allRows.flatMap(({ tags }) => tags || []))].sort(),
+      };
+      return ok(data);
     }
     if (resource === 'nodes' && id) {
       const key = id.startsWith('nodekey:') ? id : `nodekey:${id}`;
@@ -275,10 +319,29 @@ export function createMockAPI(scenario) {
       if (!acceptablePolicy(body.policy)) return error(400, 'invalid_policy', '策略格式不正确。');
       return ok(policyAnalysis(body.policy, body.baseVersion ?? active()?.version ?? 0, active()));
     }
-    if (resource === 'drafts') return drafts(method, id, action, key, body);
+    if (method === 'POST' && resource === 'policy' && id === 'preview-access') return previewAccess(body);
+    if (resource === 'drafts') return drafts(method, id, action, key, params, body);
     if (resource === 'authorization') return publish(method, id, action, body);
     if (method === 'GET' && resource === 'audit') {
-      return ok(filteredPage(s.audit, params, (a) => [a.action, a.actor, a.target, a.detail, a.result]));
+      const { q = '', result, action, actor, from, until } = Object.fromEntries(params);
+      const start = from ? Date.parse(from) : -Infinity;
+      const end = until ? Date.parse(until) : Infinity;
+      if (!(start < end)) return error(400, 'bad_date_range', '审计日期范围无效。');
+      const text = q.trim().toLowerCase();
+      const items = s.audit.filter((a) => {
+        const at = Date.parse(a.at);
+        return (!action || a.action === action) && (!actor || a.actor === actor) && at >= start && at < end &&
+          (result !== 'success' && result !== 'failure' || (a.result === 'success') === (result === 'success')) &&
+          (!text || [a.action, a.actor, a.target, a.detail, a.result].join(' ').toLowerCase().includes(text));
+      });
+      if (params.get('format') === 'json') return ok(items, 200, { 'Content-Disposition': 'attachment; filename="acktier-audit.json"' });
+      return ok({
+        ...filteredPage(items, params, (a) => [[a.action, a.actor, a.target, a.detail, a.result].join(' ')]),
+        filters: {
+          actions: [...new Set(s.audit.map(({ action }) => action).filter(Boolean))].sort(),
+          actors: [...new Set(s.audit.map(({ actor }) => actor).filter(Boolean))].sort(),
+        },
+      });
     }
     if (method === 'GET' && resource === 'keys') return ok(s.keys);
     if (method === 'POST' && resource === 'keys' && !id) {

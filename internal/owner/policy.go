@@ -32,31 +32,50 @@ func (p Policy) Peers() []types.PeerNode {
 // Rules validates the ACL and compiles the network-wide packet filter. An
 // empty ACL compiles to an explicit deny-all rule.
 func (p Policy) Rules() ([]types.FilterRule, error) {
+	rules, _, err := p.compileRules(false)
+	return rules, err
+}
+
+func (p Policy) compileRules(withOrigins bool) (rules []types.FilterRule, origins []int, err error) {
 	if err := acl.Validate(p.ACL); err != nil {
-		return nil, fmt.Errorf("invalid ACL: %w", err)
+		return nil, nil, fmt.Errorf("invalid ACL: %w", err)
 	}
-	rules, err := acl.CompileOverlay(p.ACL, p.Peers(), p.Overlay)
+	if withOrigins {
+		rules, origins, err = acl.CompileOverlayWithOrigins(p.ACL, p.Peers(), p.Overlay)
+	} else {
+		rules, err = acl.CompileOverlay(p.ACL, p.Peers(), p.Overlay)
+	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(rules) == 0 {
 		rules = []types.FilterRule{DenyAll()}
 	}
-	return rules, nil
+	return rules, origins, nil
 }
 
 // Snapshot builds the payload that the owner would sign. NetworkID is filled
 // in by Sign from the signing key.
 func (p Policy) Snapshot(version uint64, expiresAt time.Time) (Snapshot, error) {
-	rules, err := p.Rules()
+	snap, _, err := p.snapshot(version, expiresAt, false)
+	return snap, err
+}
+
+// Preview returns the validated, unsigned snapshot with source ACL rule numbers.
+func (p Policy) Preview() (Snapshot, []int, error) {
+	return p.snapshot(1, time.Now().Add(time.Hour), true)
+}
+
+func (p Policy) snapshot(version uint64, expiresAt time.Time, withOrigins bool) (Snapshot, []int, error) {
+	rules, origins, err := p.compileRules(withOrigins)
 	if err != nil {
-		return Snapshot{}, err
+		return Snapshot{}, nil, err
 	}
 	s := Snapshot{
 		Version: version, ExpiresAt: expiresAt, Members: p.Members,
 		PacketFilter: rules, DNS: p.DNS, Overlay: p.Overlay, STUNAddr: p.STUNAddr, STUNAltAddr: p.STUNAltAddr,
 	}
-	return s, s.validate()
+	return s, origins, s.validate()
 }
 
 // Check reports whether the owner's CLI would accept this policy for signing.

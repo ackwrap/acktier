@@ -3,6 +3,7 @@ package control
 import (
 	"errors"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -31,6 +32,8 @@ func (a *webAdmin) mountConsoleAPI(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /admin/api/delegation", a.pinned(a.putDelegation))
 	mux.HandleFunc("DELETE /admin/api/delegation", a.pinned(a.deleteDelegation))
 	mux.HandleFunc("GET /admin/api/audit", a.auth(a.auditLog))
+	mux.HandleFunc("POST /admin/api/policy/preview-access", a.pinned(a.previewAccess))
+	mux.HandleFunc("POST /admin/api/drafts/{id}/preview-access", a.pinned(a.previewAccess))
 }
 
 type authorizationMeta struct {
@@ -135,6 +138,7 @@ type nodeRow struct {
 	Name           string               `json:"name,omitempty"`
 	MemberID       uint64               `json:"memberId,omitempty"`
 	IPv4           string               `json:"ipv4,omitempty"`
+	IPv6           string               `json:"ipv6,omitempty"`
 	Tags           []string             `json:"tags,omitempty"`
 	Hostname       string               `json:"hostname,omitempty"`
 	OS             string               `json:"os,omitempty"`
@@ -145,6 +149,8 @@ type nodeRow struct {
 	Transports     []string             `json:"transports"`
 	Endpoints      int                  `json:"endpoints"`
 	Routes         []string             `json:"advertisedRoutes,omitempty"`
+	ApprovedRoutes []string             `json:"approvedRoutes,omitempty"`
+	RoutesReview   bool                 `json:"routesReview,omitempty"`
 	Inventory      bool                 `json:"inventory"`
 }
 
@@ -190,9 +196,13 @@ func (a *webAdmin) nodeRows() []nodeRow {
 	if verified != nil {
 		for _, m := range verified.Snapshot.Members {
 			row := nodeRow{NodeKey: m.NodeKey.String(), Status: "member", Name: m.Name, MemberID: uint64(m.ID),
-				IPv4: m.IPv4.String(), Tags: m.Tags, Transports: []string{}}
+				IPv4: m.IPv4.String(), Tags: m.Tags, ApprovedRoutes: prefixStrings(m.Routes), Transports: []string{}}
+			if m.IPv6.IsValid() {
+				row.IPv6 = m.IPv6.String()
+			}
 			if n, ok := byKey[m.NodeKey]; ok && !n.KeyRevoked {
 				fill(&row, n)
+				row.RoutesReview = routesNeedReview(row)
 			}
 			_, row.Inventory = inv[m.NodeKey]
 			listed[m.NodeKey] = true
@@ -219,7 +229,7 @@ func matchesQuery(row nodeRow, q string) bool {
 	if q == "" {
 		return true
 	}
-	for _, f := range []string{row.Name, row.Hostname, row.OS, row.NodeKey, row.IPv4} {
+	for _, f := range []string{row.Name, row.Hostname, row.OS, row.NodeKey, row.IPv4, row.IPv6} {
 		if strings.Contains(strings.ToLower(f), q) {
 			return true
 		}
@@ -261,9 +271,74 @@ func (a *webAdmin) requests(w http.ResponseWriter, r *http.Request, s webSession
 }
 
 func (a *webAdmin) nodes(w http.ResponseWriter, r *http.Request, s webSession) {
-	status := r.URL.Query().Get("status")
-	rows := a.filteredRows(r, func(row nodeRow) bool { return status == "" || row.Status == status })
-	writeJSON(w, http.StatusOK, paginate(r, rows))
+	params := r.URL.Query()
+	status, os, tag := params.Get("status"), params.Get("os"), params.Get("tag")
+	q := strings.ToLower(strings.TrimSpace(params.Get("q")))
+	seen, route := params.Get("seen"), params.Get("route")
+	systems, tags := make(map[string]struct{}), make(map[string]struct{})
+	rows := a.nodeRows()
+	for _, row := range rows {
+		if row.OS != "" {
+			systems[row.OS] = struct{}{}
+		}
+		for _, tag := range row.Tags {
+			tags[tag] = struct{}{}
+		}
+	}
+	rows = slices.DeleteFunc(rows, func(row nodeRow) bool {
+		return (status != "" && row.Status != status) || (os != "" && row.OS != os) ||
+			(tag != "" && !slices.Contains(row.Tags, tag)) || !matchesQuery(row, q) ||
+			!matchesPresence(row, seen) || !matchesRoute(row, route)
+	})
+	if status == "" || status == "request" {
+		slices.SortStableFunc(rows, func(x, y nodeRow) int {
+			switch {
+			case x.Status == "request" && y.Status == "request":
+				return y.LastSeen.Compare(x.LastSeen)
+			case x.Status == "request":
+				return -1
+			case y.Status == "request":
+				return 1
+			default:
+				return 0
+			}
+		})
+	}
+	page := paginate(r, rows)
+	page["filters"] = map[string][]string{"systems": slices.Sorted(maps.Keys(systems)), "tags": slices.Sorted(maps.Keys(tags))}
+	writeJSON(w, http.StatusOK, page)
+}
+
+func routesNeedReview(row nodeRow) bool {
+	return slices.ContainsFunc(row.Routes, func(prefix string) bool { return !slices.Contains(row.ApprovedRoutes, prefix) }) ||
+		slices.ContainsFunc(row.ApprovedRoutes, func(prefix string) bool {
+			return !strings.HasSuffix(prefix, "/0") && !slices.Contains(row.Routes, prefix)
+		})
+}
+
+func matchesPresence(row nodeRow, seen string) bool {
+	switch seen {
+	case "online":
+		return row.Reported && row.Online
+	case "offline":
+		return row.Reported && !row.Online
+	case "unreported":
+		return !row.Reported
+	default:
+		return seen == ""
+	}
+}
+
+func matchesRoute(row nodeRow, route string) bool {
+	switch route {
+	case "subnet", "exit":
+		hasKind := func(prefix string) bool { return strings.HasSuffix(prefix, "/0") == (route == "exit") }
+		return slices.ContainsFunc(row.Routes, hasKind) || slices.ContainsFunc(row.ApprovedRoutes, hasKind)
+	case "review":
+		return row.RoutesReview
+	default:
+		return route == ""
+	}
 }
 
 type linkView struct {
@@ -564,10 +639,44 @@ func (a *webAdmin) revokeKey(w http.ResponseWriter, r *http.Request, s webSessio
 
 func (a *webAdmin) auditLog(w http.ResponseWriter, r *http.Request, s webSession) {
 	entries := a.server.store.Audit()
-	if q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q"))); q != "" {
-		entries = slices.DeleteFunc(entries, func(e store.AuditEntry) bool {
-			return !strings.Contains(strings.ToLower(e.Action+" "+e.Actor+" "+e.Target+" "+e.Detail+" "+e.Result), q)
-		})
+	params := r.URL.Query()
+	q := strings.ToLower(strings.TrimSpace(params.Get("q")))
+	result := params.Get("result")
+	action, actor := params.Get("action"), params.Get("actor")
+	from, through := params.Get("from"), params.Get("until")
+	start, startErr := time.Parse(time.RFC3339Nano, from)
+	end, endErr := time.Parse(time.RFC3339Nano, through)
+	if (from != "" && startErr != nil) || (through != "" && endErr != nil) ||
+		(from != "" && through != "" && !start.Before(end)) {
+		apiError(w, http.StatusBadRequest, "bad_date_range", "审计日期范围无效。")
+		return
 	}
-	writeJSON(w, http.StatusOK, paginate(r, entries))
+	actions, actors := make(map[string]struct{}), make(map[string]struct{})
+	for _, e := range entries {
+		if e.Action != "" {
+			actions[e.Action] = struct{}{}
+		}
+		if e.Actor != "" {
+			actors[e.Actor] = struct{}{}
+		}
+	}
+	entries = slices.DeleteFunc(entries, func(e store.AuditEntry) bool {
+		if (action != "" && e.Action != action) || (actor != "" && e.Actor != actor) ||
+			(from != "" && e.At.Before(start)) || (through != "" && !e.At.Before(end)) ||
+			(result == "success" && e.Result != "success") || (result == "failure" && e.Result == "success") {
+			return true
+		}
+		return q != "" && !strings.Contains(strings.ToLower(e.Action+" "+e.Actor+" "+e.Target+" "+e.Detail+" "+e.Result), q)
+	})
+	if params.Get("format") == "json" {
+		if entries == nil {
+			entries = []store.AuditEntry{}
+		}
+		w.Header().Set("Content-Disposition", `attachment; filename="acktier-audit.json"`)
+		writeJSON(w, http.StatusOK, entries)
+		return
+	}
+	page := paginate(r, entries)
+	page["filters"] = map[string][]string{"actions": slices.Sorted(maps.Keys(actions)), "actors": slices.Sorted(maps.Keys(actors))}
+	writeJSON(w, http.StatusOK, page)
 }

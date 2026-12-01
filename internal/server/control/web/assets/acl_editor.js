@@ -1,17 +1,22 @@
 import { translateMessage } from './i18n.js';
-import { api, badge, el, makeDropzone, toast } from './api.js';
-import { aclSelectorOptions, openACLRuleForm } from './acl_rule_form.js';
+import { api, badge, createSearchInput, el, makeDropzone, toast } from './api.js';
+import { aclSelectorOptions, createACLRulePreview, openACLRuleForm } from './acl_rule_form.js';
+import { createACLRuleActions } from './acl_rule_actions.js';
 import { openACLQuickRuleModal } from './acl_presets.js';
 import { aclAction, aclProtocol, splitACLTarget, usesBusinessPorts } from './acl_values.js';
 import { parseACLSource } from './artifacts.js';
 
 const maxACLBytes = 256 * 1024;
+let ruleSerial = 0;
 
 export function confirmDiscardACL(scope) {
   const has = (selector) => scope.matches(selector) || scope.querySelector(selector);
-  if (has('[data-acl-saving]')) {
-    toast(translateMessage("Saving the ACL draft. Please wait."));
+  if (has('[data-acl-saving], [data-dns-saving]')) {
+    toast(translateMessage("Saving the draft. Please wait."));
     return false;
+  }
+  if (has('[data-dns-dirty]')) {
+    return window.confirm(translateMessage("DNS settings have unsaved changes. Discard them?"));
   }
   return !has('[data-acl-dirty]') || window.confirm(translateMessage("The ACL has unsaved changes. Discard them?"));
 }
@@ -23,7 +28,7 @@ function selectorLabel(value, names) {
   return el('span', { class: 'acl-selector-label' }, name, el('code', { class: 'chip' }, selector));
 }
 
-export function renderACLEditor(draft, compiledPreview, onSaved, onPendingChange) {
+export function renderACLEditor(draft, onSaved, onPendingChange) {
   const saved = { ...draft.policy.acl, acls: draft.policy.acl?.acls ?? [] };
   const savedText = JSON.stringify(saved, null, 2);
   let working, rows, selectors, appliedText;
@@ -31,22 +36,35 @@ export function renderACLEditor(draft, compiledPreview, onSaved, onPendingChange
   let reading = false;
   let fileSeq = 0;
   let rowsEditable;
+  let rowsMovable;
+  let searchTerms = [];
 
   const status = el('span', { role: 'status', class: 'acl-status' });
   const error = el('div', { id: 'acl-editor-error', class: 'callout error', role: 'alert', tabindex: '-1', hidden: true });
-  const count = el('span', { class: 'acl-rule-count' });
+  const count = el('span', { class: 'acl-rule-count', role: 'status' });
+  const search = createSearchInput({
+    placeholder: translateMessage("Search by source, destination, port, or protocol…"),
+    ariaLabel: translateMessage("Search access rules"),
+    onSearch: (value) => {
+      searchTerms = value ? value.toLowerCase().split(/\s+/) : [];
+      filterRows();
+      updateState();
+    },
+  });
+  const searchInput = search.querySelector('input');
+  const filterHint = el('p', { class: 'field-hint', hidden: true }, translateMessage("Clear the search to change rule order."));
   const tbody = el('tbody');
-  const table = el('div', { class: 'table-wrapper', tabindex: '0', role: 'region', 'aria-label': translateMessage("ACL draft rules") },
+  const table = el('div', { class: 'table-wrapper acl-table-wrapper', tabindex: '0', role: 'region', 'aria-label': translateMessage("ACL draft rules") },
     el('table', { class: 'acl-rule-table' },
       el('thead', {}, el('tr', {}, [translateMessage("Rule"), translateMessage("Source"), translateMessage("Destination / port"), translateMessage("Protocol"), translateMessage("Actions")]
         .map((label) => el('th', { scope: 'col' }, label)))),
       tbody,
     ));
-  const empty = el('div', { class: 'empty-state' },
-    el('strong', {}, translateMessage("No ACL rules yet")),
-    el('p', {}, translateMessage("An empty ACL denies traffic between members by default. Select Add rule to begin.")));
+  const emptyTitle = el('strong');
+  const emptyMessage = el('p');
+  const empty = el('div', { class: 'empty-state' }, emptyTitle, emptyMessage);
   const quickAdd = el('button', {
-    type: 'button', class: 'btn secondary', onClick: () => openQuickRule(),
+    type: 'button', class: 'btn ghost', onClick: () => openQuickRule(),
   }, translateMessage("Quick rule"));
   const add = el('button', {
     type: 'button', class: 'btn primary btn-plus icon-start', onClick: () => editRow(),
@@ -90,11 +108,14 @@ export function renderACLEditor(draft, compiledPreview, onSaved, onPendingChange
     json.focus();
   } }, translateMessage("Restore from rule table"));
   const root = el('div', { class: 'form-stack acl-editor' },
-    el('div', { class: 'toolbar-row between acl-editor-head' },
-      el('div', {}, el('h3', { tabindex: '-1' }, translateMessage("Access rules"), count),
-        el('p', { class: 'field-hint' }, translateMessage("Rules match from top to bottom. The first match applies. Unmatched traffic is denied. Return traffic for allowed connections is permitted automatically."))),
+    el('div', { class: 'acl-editor-head' },
+      el('h3', { tabindex: '-1' }, translateMessage("Access rules"), count),
+      el('p', { class: 'field-hint' }, translateMessage("Rules match from top to bottom. The first match applies. Unmatched traffic is denied.")),
+    ),
+    el('div', { class: 'acl-rule-toolbar' }, search,
       el('div', { class: 'acl-head-actions' }, quickAdd, add),
     ),
+    filterHint,
     table, empty,
     el('div', { class: 'acl-savebar' },
       el('div', {}, status, el('p', { class: 'field-hint' }, translateMessage("Edits affect the draft. The owner must sign and publish it to apply the rules."))),
@@ -115,8 +136,6 @@ export function renderACLEditor(draft, compiledPreview, onSaved, onPendingChange
         el('div', { class: 'form-actions' }, loadJSON, resetJSON),
       ),
     ),
-    el('details', { class: 'acl-details' }, el('summary', {}, translateMessage("Preview the compiled saved draft")),
-      el('div', { class: 'acl-details-body' }, compiledPreview)),
   );
 
   function showError(message) {
@@ -133,6 +152,7 @@ export function renderACLEditor(draft, compiledPreview, onSaved, onPendingChange
     const jsonDirty = unappliedJSON();
     const changed = appliedText !== savedText;
     const editable = canEdit();
+    const movable = editable && !searchTerms.length;
     root.toggleAttribute('data-acl-dirty', changed || jsonDirty);
     root.toggleAttribute('data-acl-saving', saving);
     lock(add, !editable);
@@ -144,26 +164,48 @@ export function renderACLEditor(draft, compiledPreview, onSaved, onPendingChange
     file.disabled = saving;
     json.readOnly = saving || reading;
     loadJSON.disabled = resetJSON.disabled = saving || reading || !jsonDirty;
-    if (rowsChanged || editable !== rowsEditable) {
+    if (rowsChanged || editable !== rowsEditable || movable !== rowsMovable) {
       rowsEditable = editable;
-      count.textContent = translateMessage("{0} rule(s)", rows.length);
+      rowsMovable = movable;
       rows.forEach((r, i) => {
-        r.order.textContent = String(i + 1);
-        for (const [button, label, unavailable] of [
-          [r.edit, translateMessage("Edit"), false], [r.up, translateMessage("Move up"), i === 0], [r.down, translateMessage("Move down"), i === rows.length - 1], [r.remove, translateMessage("Delete"), false],
-        ]) {
-          button.setAttribute('aria-label', translateMessage("{0} rule {1}", label, i + 1));
-          lock(button, unavailable || !editable);
-        }
+        const position = i + 1;
+        r.order.textContent = String(position);
+        r.toggle.setAttribute('aria-label', translateMessage("Details for rule {0}: {1}", position, r.action.textContent));
+        r.actions.trigger.setAttribute('aria-label', translateMessage("Rule {0} actions", position));
+        if (!editable) r.actions.close();
+        r.actions.trigger.disabled = !editable;
+        const disabled = [!editable, !movable || i === 0, !movable || i === rows.length - 1, !editable];
+        r.actions.items.forEach((button, index) => {
+          button.setAttribute('aria-label', translateMessage("{0} rule {1}", button.textContent, position));
+          button.disabled = disabled[index];
+        });
       });
     }
-    empty.hidden = rows.length > 0;
-    table.hidden = rows.length === 0;
     const state = saving ? translateMessage("Validating and saving…") : reading ? translateMessage("Reading ACL file…") :
       jsonDirty ? translateMessage("The JSON has unapplied changes. Load the rule table or restore the previous JSON first.") : changed ? translateMessage("Unsaved changes") : translateMessage("No changes to save");
     const text = note ? `${note} · ${state}` : state;
     if (status.textContent !== text) status.textContent = text;
     onPendingChange(changed || jsonDirty || saving);
+  }
+
+  function filterRows() {
+    let visible = 0;
+    for (const row of rows) {
+      const matches = searchTerms.every((term) => row.searchText.includes(term));
+      if (matches) visible++;
+      else row.actions.close();
+      row.node.hidden = !matches;
+      row.details.hidden = !matches || !row.expanded;
+    }
+    const filtered = searchTerms.length > 0;
+    const label = filtered ? translateMessage("{0} of {1} rules", visible, rows.length) : translateMessage("{0} rule(s)", rows.length);
+    if (count.textContent !== label) count.textContent = label;
+    table.hidden = visible === 0;
+    empty.hidden = visible > 0;
+    filterHint.hidden = !filtered || rows.length < 2;
+    emptyTitle.textContent = filtered ? translateMessage("No matching rules") : translateMessage("No ACL rules yet");
+    emptyMessage.textContent = filtered ? translateMessage("Try a different source, destination, port, or protocol.")
+      : translateMessage("An empty ACL denies traffic between members by default. Select Add rule to begin.");
   }
 
   function replaceACL(acl, note) {
@@ -172,7 +214,7 @@ export function renderACLEditor(draft, compiledPreview, onSaved, onPendingChange
     selectors = aclSelectorOptions(draft.policy.members ?? [], working);
     rows = working.acls.map(makeRow);
     const fragment = document.createDocumentFragment();
-    for (const row of rows) fragment.append(row.node);
+    for (const row of rows) fragment.append(row.node, row.details);
     tbody.replaceChildren(fragment);
     syncJSON(note);
   }
@@ -180,6 +222,7 @@ export function renderACLEditor(draft, compiledPreview, onSaved, onPendingChange
   function syncJSON(note) {
     appliedText = JSON.stringify(working, null, 2);
     json.value = appliedText;
+    filterRows();
     updateState(note, true);
   }
 
@@ -208,30 +251,47 @@ export function renderACLEditor(draft, compiledPreview, onSaved, onPendingChange
     row.protocol.replaceChildren(proto
       ? el('code', { class: 'chip' }, number ? `IP ${proto}` : proto === 'any' ? translateMessage("Any") : proto.toUpperCase())
       : badge(translateMessage("Unsupported: {0}", rawProto), 'err'));
+    row.preview.update(row.rule);
+    row.searchText = [rawAction, row.action.textContent, row.sources.textContent, row.targets.textContent, row.protocol.textContent]
+      .join(' ').toLowerCase();
   }
 
   function makeRow(rule) {
-    const row = { rule, order: el('span', { class: 'acl-order mono' }), action: el('span', {}),
+    const id = `acl-rule-${++ruleSerial}`;
+    const row = { rule, expanded: false, order: el('span', { class: 'acl-order mono' }), action: el('span', {}),
       sources: el('td'), targets: el('td'), protocol: el('td') };
-    const button = (text, onClick, label = text, move = false) => el('button', {
-      type: 'button', class: `btn ghost sm${move ? ' acl-move-rule' : ''}`, title: label, onClick,
-    }, text);
-    row.edit = button(translateMessage("Edit"), () => editRow(row));
-    row.up = button('↑', () => moveRow(row, -1), translateMessage("Move up"), true);
-    row.down = button('↓', () => moveRow(row, 1), translateMessage("Move down"), true);
-    row.remove = button(translateMessage("Delete"), () => {
-      if (!canEdit()) return;
-      const i = rows.indexOf(row);
-      rows.splice(i, 1);
-      row.node.remove();
-      rulesChanged(translateMessage("Deleted rule {0}", i + 1));
-      (rows[i]?.edit ?? rows.at(-1)?.edit ?? add).focus();
-    });
-    row.node = el('tr', {}, el('th', { scope: 'row' }, el('div', { class: 'acl-rule-heading' }, row.order, row.action)),
-      row.sources, row.targets, row.protocol,
-      el('td', {}, el('div', { class: 'acl-row-actions' }, row.edit, row.up, row.down, row.remove)));
+    row.preview = createACLRulePreview(`${id}-json`);
+    row.details = el('tr', { class: 'acl-rule-detail', id: `${id}-details`, hidden: true },
+      el('td', { colspan: 5 }, row.preview.root));
+    row.toggle = el('button', {
+      type: 'button', class: 'btn ghost sm acl-rule-heading', 'aria-controls': row.details.id, 'aria-expanded': 'false',
+      onClick: () => {
+        row.expanded = !row.expanded;
+        row.toggle.setAttribute('aria-expanded', String(row.expanded));
+        row.details.hidden = row.node.hidden || !row.expanded;
+      },
+    }, el('span', { class: 'acl-rule-chevron', 'aria-hidden': 'true' }), row.order, row.action);
+    row.actions = createACLRuleActions(`${id}-actions`, [
+      { label: translateMessage("Edit"), run: () => editRow(row) },
+      { label: translateMessage("Move up"), run: () => moveRow(row, -1) },
+      { label: translateMessage("Move down"), run: () => moveRow(row, 1) },
+      { label: translateMessage("Delete"), danger: true, run: () => removeRow(row) },
+    ]);
+    row.node = el('tr', { class: 'acl-rule-row' }, el('th', { scope: 'row' }, row.toggle),
+      row.sources, row.targets, row.protocol, el('td', {}, row.actions.root));
     fillCells(row);
     return row;
+  }
+
+  function removeRow(row) {
+    if (!canEdit()) return;
+    const i = rows.indexOf(row);
+    rows.splice(i, 1);
+    row.node.remove();
+    row.details.remove();
+    rulesChanged(translateMessage("Deleted rule {0}", i + 1));
+    const closest = rows.slice(i).find((r) => !r.node.hidden) ?? rows.findLast((r) => !r.node.hidden);
+    (closest?.actions.trigger ?? (searchTerms.length ? searchInput : add)).focus();
   }
 
   function openQuickRule() {
@@ -241,12 +301,12 @@ export function renderACLEditor(draft, compiledPreview, onSaved, onPendingChange
       const topRows = prepend.map(makeRow);
       if (topRows.length) {
         rows.unshift(...topRows);
-        tbody.prepend(...topRows.map((r) => r.node));
+        tbody.prepend(...topRows.flatMap((r) => [r.node, r.details]));
       }
       const bottomRows = append.map(makeRow);
       if (bottomRows.length) {
         rows.push(...bottomRows);
-        tbody.append(...bottomRows.map((r) => r.node));
+        tbody.append(...bottomRows.flatMap((r) => [r.node, r.details]));
       }
       rulesChanged(translateMessage("Added {0} rule(s)", topRows.length + bottomRows.length));
     });
@@ -263,10 +323,10 @@ export function renderACLEditor(draft, compiledPreview, onSaved, onPendingChange
         const added = makeRow(rule);
         if (opts?.insertTop) {
           rows.unshift(added);
-          tbody.prepend(added.node);
+          tbody.prepend(added.node, added.details);
         } else {
           rows.push(added);
-          tbody.append(added.node);
+          tbody.append(added.node, added.details);
         }
       }
       rulesChanged(row ? translateMessage("Rule changes applied") : translateMessage("Rule added"));
@@ -274,7 +334,7 @@ export function renderACLEditor(draft, compiledPreview, onSaved, onPendingChange
   }
 
   function moveRow(row, delta) {
-    if (!canEdit()) return;
+    if (!canEdit() || searchTerms.length) return;
     const from = rows.indexOf(row);
     const to = from + delta;
     if (to < 0 || to >= rows.length) return;
@@ -283,10 +343,12 @@ export function renderACLEditor(draft, compiledPreview, onSaved, onPendingChange
     const before = rows[to + 1]?.node ?? null;
     if (tbody.moveBefore) {
       tbody.moveBefore(row.node, before);
+      tbody.moveBefore(row.details, before);
     } else {
       const focused = document.activeElement;
       tbody.insertBefore(row.node, before);
-      if (row.node.contains(focused)) focused.focus({ preventScroll: true });
+      tbody.insertBefore(row.details, before);
+      if (row.node.contains(focused) || row.details.contains(focused)) focused.focus({ preventScroll: true });
     }
     rulesChanged(translateMessage("Rule moved to position {0}", to + 1));
   }

@@ -1,0 +1,206 @@
+.settings-group {
+  display: grid;
+  gap: 0.7rem;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0.8rem 0.95rem 0.95rem;
+  border: 1px solid var(--border);
+  border-radius: 0.7rem;
+}
+
+.settings-group legend {
+  padding-inline: 0.35rem;
+  font-weight: 700;
+  font-size: 0.9rem;
+}
+
+.settings-group .form-row {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+}
+
+.dns-nameservers {
+  resize: vertical;
+}
+
+.device-link {
+  color: var(--accent);
+  overflow-wrap: anywhere;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
+}
+
+.request-list {
+  gap: 0.65rem;
+}
+
+.request-list-toolbar > .search-field {
+  max-inline-size: 27rem;
+  min-inline-size: 0;
+}
+
+.request-result-count {
+  font-size: var(--text-small);
+}
+
+.request-pager,
+.request-seen {
+  font-size: var(--text-control);
+}
+
+.request-device {
+  inline-size: 52%;
+}
+
+.request-seen {
+  inline-size: 12rem;
+  color: var(--muted);
+}
+
+@container compact-table (inline-size < 44rem) {
+  .request-device {
+    grid-area: 1 / 1;
+  }
+  .request-seen {
+    grid-area: 1 / 2;
+    text-align: end;
+  }
+  .request-status {
+    grid-area: 2 / 1;
+  }
+}
+
+.device-routes {
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: var(--surface-subtle);
+}
+
+.device-routes .split-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  align-items: start;
+}
+
+.device-routes h4 {
+  margin: 0;
+}
+
+.device-route-list {
+  display: grid;
+  gap: 0.32rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.route-option {
+  flex-wrap: wrap;
+}
+
+.route-option > .toolbar-row {
+  margin-inline-start: auto;
+}
+
+.route-option > code {
+  overflow-wrap: anywhere;
+}
+
+.publication-steps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: 0.65rem;
+  margin: 0;
+  padding: 0;
+  list-style-position: inside;
+}
+
+.publication-steps li {
+  padding: 0.62rem 0.7rem;
+  border-block-start: 2px solid var(--border-strong);
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.publication-steps li[aria-current="step"] {
+  border-block-start-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.management-filters {
+  padding: 0.65rem 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+  background: var(--surface-subtle);
+}
+
+.management-filters summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.management-filters[open] > :not(summary) {
+  margin-block-start: 0.75rem;
+}
+
+.management-filter-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: 0.7rem;
+}
+
+.management-filter-grid label {
+  font-size: var(--text-control);
+  font-weight: 600;
+}
+
+.management-filter-grid select {
+  font-weight: 400;
+}
+
+.management-filter-grid input[type="date"] {
+  inline-size: 100%;
+  min-block-size: 2.35rem;
+  padding: 0.48rem 0.65rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 0.55rem;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+
+.tbl-access-preview {
+  --c2: "Draft policy";
+}
+.tbl-access-preview[data-published] {
+  --c2: "Published policy";
+  --c3: "Draft policy";
+}
+.tbl-access-preview:lang(zh-CN) {
+  --c2: "草稿策略";
+}
+.tbl-access-preview[data-published]:lang(zh-CN) {
+  --c2: "已发布策略";
+  --c3: "草稿策略";
+}
+
+.tbl-peer-links {
+  --c2: "Transport";
+  --c3: "RTT";
+  --c4: "Jitter";
+  --c5: "Loss";
+}
+.tbl-peer-links:lang(zh-CN) {
+  --c2: "传输";
+  --c3: "RTT";
+  --c4: "抖动";
+  --c5: "丢包";
+}
+
+@media (pointer: coarse) {
+  .settings-group .checkbox-row {
+    min-block-size: 3rem;
+  }
+}

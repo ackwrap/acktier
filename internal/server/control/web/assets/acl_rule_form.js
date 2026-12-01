@@ -89,14 +89,17 @@ function targetPicker(id, groups, isDst, initial = '') {
   };
 }
 
-function selectorList(kind, groups, initial, currentProtocol) {
+function selectorList(kind, groups, initial, currentProtocol, onStructureChange) {
   const isDst = kind === 'dst';
   const label = isDst ? translateMessage("Destination") : translateMessage("Source");
   const rows = [];
   let serial = 0;
   const container = el('div', { class: 'acl-form-list' });
   const add = el('button', {
-    type: 'button', class: 'btn secondary btn-plus icon-start', onClick: () => append().focus(),
+    type: 'button', class: 'btn ghost btn-plus icon-start', onClick: () => {
+      append().focus();
+      onStructureChange();
+    },
   }, translateMessage("Add {0}", label));
   function append(raw) {
     const id = `acl-${kind}-${++serial}`;
@@ -117,6 +120,7 @@ function selectorList(kind, groups, initial, currentProtocol) {
         syncRemovals();
         if (rows[index]) rows[index].picker.focus();
         else add.focus();
+        onStructureChange();
       },
     }, translateMessage("Remove"));
     const row = {
@@ -147,12 +151,12 @@ function selectorList(kind, groups, initial, currentProtocol) {
   }
   const existing = Array.isArray(initial) ? initial.filter((item) => typeof item === 'string') : [];
   for (const raw of existing.length ? existing : [undefined]) append(raw);
-  const values = () => {
+  const values = (reportErrors) => {
     const result = [];
     for (const { picker, ports, parsed, raw } of rows) {
       const selector = picker.value();
       if (!selector) {
-        invalid(picker.control(), translateMessage("Enter a selector for {0}.", label));
+        if (reportErrors) invalid(picker.control(), translateMessage("Enter a selector for {0}.", label));
         return null;
       }
       if (!isDst) {
@@ -162,7 +166,7 @@ function selectorList(kind, groups, initial, currentProtocol) {
       const portSpec = ports.disabled ? '*' : ports.value.trim();
       // Retain the owner's exact source spelling if this destination wasn't edited.
       if (!validBusinessPorts(portSpec)) {
-        invalid(ports, translateMessage("Enter a port from 1 to 65535, a range such as 8000-8010, or * for all ports. Separate multiple entries with commas."));
+        if (reportErrors) invalid(ports, translateMessage("Enter a port from 1 to 65535, a range such as 8000-8010, or * for all ports. Separate multiple entries with commas."));
         return null;
       }
       if (parsed && selector === parsed.selector && (ports.disabled ? validBusinessPorts(parsed.ports) : portSpec === parsed.ports)) {
@@ -171,7 +175,7 @@ function selectorList(kind, groups, initial, currentProtocol) {
       }
       const encoded = formatACLTarget(selector, portSpec);
       if (splitACLTarget(encoded).selector !== selector) {
-        invalid(picker.control(), translateMessage("Enter the destination without a port. IPv6 addresses need no brackets."));
+        if (reportErrors) invalid(picker.control(), translateMessage("Enter the destination without a port. IPv6 addresses need no brackets."));
         return null;
       }
       result.push(encoded);
@@ -188,6 +192,26 @@ function selectorList(kind, groups, initial, currentProtocol) {
       add,
     ),
   };
+}
+
+export function createACLRulePreview(id) {
+  const code = el('code', { id });
+  const copy = el('button', {
+    type: 'button', class: 'copy-button icon-start', command: '--copy', commandfor: id,
+    'aria-label': translateMessage("Copy rule JSON"),
+  }, translateMessage("Copy"));
+  const root = el('div', { class: 'acl-json-preview' },
+    el('div', { class: 'acl-json-preview-head' },
+      el('strong', {}, translateMessage("JSON preview")),
+      el('span', { class: 'copy' }, copy, el('span', { class: 'tip', role: 'status' })),
+    ),
+    el('pre', {}, code),
+  );
+  const update = (rule) => {
+    code.textContent = rule ? JSON.stringify(rule, null, 2) : translateMessage("Complete the rule to preview its JSON.");
+    copy.disabled = !rule;
+  };
+  return { root, update };
 }
 
 export function openACLRuleForm(rule, position, groups, onApply) {
@@ -208,8 +232,9 @@ export function openACLRuleForm(rule, position, groups, onApply) {
   const numberField = field(translateMessage("IP protocol number (0–255)"), protoNum);
   const currentProtocol = () => proto.value === 'number'
     ? (/^\d+$/.test(protoNum.value.trim()) ? aclProtocol(protoNum.value.trim()) : '') : proto.value;
-  const sources = selectorList('src', groups, rule?.src, currentProtocol);
-  const destinations = selectorList('dst', groups, rule?.dst, currentProtocol);
+  const preview = createACLRulePreview('acl-rule-form-preview');
+  const sources = selectorList('src', groups, rule?.src, currentProtocol, refreshPreview);
+  const destinations = selectorList('dst', groups, rule?.dst, currentProtocol, refreshPreview);
   const syncProtocol = () => {
     const custom = proto.value === 'number';
     numberField.hidden = !custom;
@@ -227,24 +252,28 @@ export function openACLRuleForm(rule, position, groups, onApply) {
     onChange: () => { topTouched = true; },
   }) : null;
 
-  const form = el('form', {
-    class: 'form-stack acl-rule-form', 'aria-labelledby': 'modal-title',
-    onSubmit: (event) => {
-      event.preventDefault();
-      const selectedAction = new FormData(form).get('action');
-      const selectedProto = currentProtocol();
-      if (!selectedProto) return invalid(protoNum, translateMessage("Enter an IP protocol number from 0 to 255."));
-      const src = sources.values();
-      if (!src) return;
-      const dst = destinations.values();
-      if (!dst) return;
-      const next = { ...rule, action: rule && selectedAction === action ? rule.action : selectedAction, src, dst };
-      if (!rule || selectedProto !== protocol) next.proto = selectedProto;
-      onApply(next, { insertTop: Boolean(insertTop?.checked) });
-      closeModal();
-    },
-  },
-    el('fieldset', { class: 'acl-form-section' }, el('legend', {}, translateMessage("Action")),
+  function readRule(reportErrors = false) {
+    const selectedAction = form.querySelector('input[name="action"]:checked')?.value;
+    if (!selectedAction) return null;
+    const selectedProto = currentProtocol();
+    if (!selectedProto) {
+      if (reportErrors && proto.value === 'number') invalid(protoNum, translateMessage("Enter an IP protocol number from 0 to 255."));
+      return null;
+    }
+    const src = sources.values(reportErrors);
+    if (!src) return null;
+    const dst = destinations.values(reportErrors);
+    if (!dst) return null;
+    const next = { ...rule, action: rule && selectedAction === action ? rule.action : selectedAction, src, dst };
+    if (!rule || selectedProto !== protocol) next.proto = selectedProto;
+    return next;
+  }
+
+  function refreshPreview() {
+    preview.update(readRule());
+  }
+
+  const actionPicker = el('fieldset', { class: 'acl-form-section' }, el('legend', {}, translateMessage("Action")),
       el('div', { class: 'acl-action-options' }, [['accept', translateMessage("Allow")], ['drop', translateMessage("Deny")]].map(([value, label]) =>
         el('label', {},
           el('input', {
@@ -258,14 +287,29 @@ export function openACLRuleForm(rule, position, groups, onApply) {
         ))),
       insertTop ? el('label', { class: 'acl-check-row acl-insert-top' }, insertTop,
         el('span', {}, translateMessage("Insert at top (highest priority)"))) : null,
+  );
+  const form = el('form', {
+    class: 'form-stack acl-rule-form', 'aria-labelledby': 'modal-title',
+    onInput: refreshPreview, onChange: refreshPreview,
+    onSubmit: (event) => {
+      event.preventDefault();
+      const next = readRule(true);
+      if (!next) return;
+      onApply(next, { insertTop: Boolean(insertTop?.checked) });
+      closeModal();
+    },
+  },
+    el('div', { class: 'acl-rule-form-layout' },
+      el('div', { class: 'form-stack acl-rule-editor-fields' }, actionPicker, sources.root,
+        el('div', { class: 'acl-form-protocol' }, field(translateMessage("Traffic protocol"), proto), numberField),
+        destinations.root),
+      preview.root,
     ),
-    el('div', { class: 'acl-form-protocol' }, field(translateMessage("Traffic protocol"), proto), numberField),
-    sources.root,
-    destinations.root,
     el('div', { class: 'form-actions' },
       el('button', { type: 'submit', class: 'btn primary' }, rule ? translateMessage("Apply changes") : translateMessage("Add to rule table")),
       el('button', { type: 'button', class: 'btn secondary', onClick: closeModal }, translateMessage("Cancel")),
     ),
   );
+  refreshPreview();
   openModal(rule ? translateMessage("Edit ACL rule {0}", position) : translateMessage("Add ACL rule"), form, { closedBy: 'closerequest' });
 }

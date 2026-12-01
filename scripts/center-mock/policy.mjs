@@ -1,3 +1,4 @@
+import { BlockList, isIP } from 'node:net';
 import { hash, networkId } from './fixtures.mjs';
 import { aclAction, aclProtocol, splitACLTarget, validBusinessPorts } from '../../internal/server/control/web/assets/acl_values.js';
 
@@ -18,20 +19,75 @@ function ruleRows(policy) {
     }
     if (typeof selector === 'string' && /^(node|id|tag|nodekey):/.test(selector)) {
       return policy.members.filter((m) => m.nodeKey === selector || `node:${m.id}` === selector ||
-        `id:${m.id}` === selector || m.tags?.includes(selector)).map((m) => `${m.name} · ${m.ipv4}/32`);
+        `id:${m.id}` === selector || m.tags?.includes(selector)).flatMap((m) => [
+          `${m.name} · ${m.ipv4}/32`, ...(m.ipv6 ? [`${m.name} · ${m.ipv6}/128`] : []),
+        ]);
     }
     return [selector];
   };
   return [
-    ...aclEntries(policy).flatMap(({ action, proto, src, dst }) => dst.flatMap((raw) => {
+    ...aclEntries(policy).flatMap(({ index, action, proto, src, dst }) => dst.flatMap((raw) => {
       const target = splitACLTarget(raw);
       return (proto === 'icmp' ? ['icmp', 'icmpv6'] : [proto]).flatMap((p) =>
         target.ports.split(',').map((ports) => ({
-          action, proto: p, src: src.flatMap((s) => labels(s.trim())), dst: labels(target.selector), ports: ports.trim(),
+          action, proto: p, src: src.flatMap((s) => labels(s.trim())), dst: labels(target.selector), ports: ports.trim(), rule: index,
         })));
     })),
     { action: 'drop', proto: 'any', src: all, dst: all, ports: '*' },
   ];
+}
+
+function previewMatches(labels, ip, version) {
+  const family = version === 4 ? 'ipv4' : 'ipv6';
+  const ranges = new BlockList();
+  for (const label of labels) {
+    const [address, length] = label.split(' · ').at(-1).split('（')[0].split('/');
+    if (isIP(address) !== version) continue;
+    if (length === undefined) {
+      ranges.addAddress(address, family);
+    } else if (/^\d+$/.test(length) && Number(length) <= (version === 4 ? 32 : 128)) {
+      ranges.addSubnet(address, Number(length), family);
+    }
+  }
+  return ranges.check(ip, family);
+}
+
+export function mockPreviewAccess({ source = '', destination = '', protocol, port, page }, published, draft) {
+  if (typeof source !== 'string' || typeof destination !== 'string') return null;
+  const version = isIP(source);
+  if (!version || source.includes('%') || (destination && (isIP(destination) !== version || destination.includes('%')))) return null;
+  if (!['tcp', 'udp', 'icmp', 'gre'].includes(protocol)) return null;
+  const hasPort = protocol === 'tcp' || protocol === 'udp';
+  if (hasPort ? !Number.isInteger(port) || port < 1 || port > 65535 : port !== 0) return null;
+  const proto = protocol === 'icmp' && version === 6 ? 'icmpv6' : protocol;
+  const targets = destination ? [{ ip: destination }] : (draft || published).policy.members
+    .map((member) => ({ name: member.name, ip: version === 4 ? member.ipv4 : member.ipv6 }))
+    .filter(({ ip }) => ip && ip !== source);
+  const pages = Math.max(1, Math.ceil(targets.length / 20));
+  const current = Math.min(Math.max(1, Number.isInteger(page) ? page : 1), pages);
+  const publishedRules = published ? ruleRows(published.policy) : null;
+  const draftRules = draft ? ruleRows(draft.policy) : null;
+  const check = (rules, ip, includeOrigin) => {
+    if (!rules) return undefined;
+    const i = rules.findIndex((rule) => {
+      if (rule.proto !== 'any' && rule.proto !== proto) return false;
+      if (protocol === 'gre' && rule.ports !== '*') return false;
+      if (hasPort && rule.ports !== '*') {
+        const [start, end = start] = rule.ports.split('-').map(Number);
+        if (port < start || port > end) return false;
+      }
+      return previewMatches(rule.src, source, version) && previewMatches(rule.dst, ip, version);
+    });
+    if (i === -1 || !rules[i].rule) return { action: 'drop' };
+    return { action: rules[i].action, compiled: i + 1, ...(includeOrigin && { rule: rules[i].rule }) };
+  };
+  return {
+    items: targets.slice((current - 1) * 20, current * 20).map((target) => ({
+      ...target, published: check(publishedRules, target.ip, false), draft: check(draftRules, target.ip, true),
+    })),
+    total: targets.length, page: current, pages, hasPublished: Boolean(published),
+    publishedExpired: Boolean(published && Date.parse(published.expiresAt) <= Date.now()),
+  };
 }
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);

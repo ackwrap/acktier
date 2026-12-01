@@ -11,6 +11,8 @@
   <link rel="stylesheet" href="/admin/assets/login.css">
   <link rel="stylesheet" href="/admin/assets/sidebar.css">
   <link rel="stylesheet" href="/admin/assets/acl.css">
+  <link rel="stylesheet" href="/admin/assets/workflows.css">
+  <link rel="stylesheet" href="/admin/assets/vue/views.css">
   <script type="module" src="/admin/assets/app.js"></script>
 </head>
 <body>
@@ -250,7 +252,7 @@
                   <rect x="3" y="13.5" width="18" height="6" rx="1.5"/>
                   <path d="M7 7.5h.01M7 16.5h.01M13 7.5h4m-4 9h4"/>
                 </svg>
-                <span class="nav-label" data-i18n>Nodes and capabilities</span>
+                <span class="nav-label" data-i18n>Devices</span>
               </a>
             </li>
           </ul>
@@ -264,8 +266,17 @@
                   <path d="M12 21c4.3-1.9 7-4.9 7-9V6l-7-3-7 3v6c0 4.1 2.7 7.1 7 9Z"/>
                   <path d="M9 10.5h6m-6 3h6"/>
                 </svg>
-                <span class="nav-label" data-i18n>ACL drafts</span>
+                <span class="nav-label" data-i18n>Access controls</span>
                 <span id="nav-badge-drafts" class="nav-count" hidden>0</span>
+              </a>
+            </li>
+            <li>
+              <a href="#dns" data-route="dns" class="nav-item">
+                <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <circle cx="12" cy="12" r="8"/>
+                  <path d="M4 12h16M12 4a13 13 0 0 1 0 16 13 13 0 0 1 0-16Z"/>
+                </svg>
+                <span class="nav-label" data-i18n>DNS</span>
               </a>
             </li>
             <li>
@@ -288,20 +299,21 @@
                   <circle cx="8" cy="16" r="4"/>
                   <path d="m10.8 13.2 8.7-8.7m-5 5 2.5 2.5m.5-5.5L20 9"/>
                 </svg>
-                <span class="nav-label" data-i18n>Credentials and audit</span>
+                <span class="nav-label" data-i18n>Settings</span>
+              </a>
+            </li>
+            <li>
+              <a href="#audit" data-route="audit" class="nav-item">
+                <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <rect x="5" y="4" width="14" height="16" rx="2"/>
+                  <path d="M8 8h8M8 12h8m-8 4h5"/>
+                </svg>
+                <span class="nav-label" data-i18n>Audit logs</span>
               </a>
             </li>
           </ul>
         </div>
       </nav>
-
-      <div class="sidebar-footer">
-        <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-          <rect x="5" y="10" width="14" height="10" rx="2"/>
-          <path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v2"/>
-        </svg>
-        <span data-i18n>The signing key stays with the owner</span>
-      </div>
     </div>
 
     <div class="workspace">
@@ -321,7 +333,7 @@
         <div class="topbar-actions">
           <label class="language-control" for="console-language">
             <span data-i18n>Language</span>
-            <select id="console-language" data-language-select>
+            <select id="console-language" aria-label="Language" data-i18n-attrs="aria-label" data-language-select>
               <option value="en" lang="en">English</option>
               <option value="zh-CN" lang="zh-CN">简体中文</option>
             </select>

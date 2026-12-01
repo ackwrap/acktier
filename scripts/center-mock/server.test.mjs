@@ -26,6 +26,8 @@ test('serves the real frontend shell and independent Mock data', async (t) => {
   assert.equal(html.headers.get('Cache-Control'), 'no-store');
   assert.match(await html.text(), /MOCK · 演示数据/);
   assert.match((await request('/admin/assets/app.js')).headers.get('Content-Type'), /javascript/);
+  assert.match((await request('/admin/assets/vue/views.js')).headers.get('Content-Type'), /javascript/);
+  assert.match((await request('/admin/assets/vue/views.css')).headers.get('Content-Type'), /text\/css/);
   assert.match((await request('/admin/assets/acl_values.js')).headers.get('Content-Type'), /javascript/);
   assert.equal((await request('/api/v1/admin/nodes')).status, 404);
   assert.equal((await request('/admin/api/overview', { headers: { Origin: 'https://example.invalid' } })).status, 403);
@@ -38,12 +40,22 @@ test('serves the real frontend shell and independent Mock data', async (t) => {
   const queue = await api('requests?page=2&size=15');
   assert.equal(queue.total, 18);
   assert.equal(queue.items.length, 3);
+  assert.ok((await api('nodes?size=3')).items.every((item) => item.status === 'request'));
   const sh = await api('nodes?q=sh-gateway&status=member');
   const detail = await api(`nodes/${encodeURIComponent(sh.items[0].nodeKey)}`);
   assert.ok(detail.signed && detail.reported && detail.inventory);
   assert.notEqual(detail.inventory.transports.find((t) => t.proto === 'hy2').port, detail.reported.transportPorts.hy2);
   assert.equal((await api('drafts')).filter((d) => d.valid).length, 1);
   assert.equal((await api('audit?size=15&page=2')).items.length, 4);
+  const failures = await api('audit?q=authorization.publish&result=failure&size=1');
+  assert.equal(failures.total, 2);
+  assert.equal(failures.items[0].result, 'failure');
+  const actor = encodeURIComponent(failures.items[0].actor);
+  const events = await api(`audit?action=authorization.publish&result=failure&actor=${actor}&format=json&page=99`);
+  assert.deepEqual(events, failures.items, 'export should ignore pagination and honor filters');
+  const filtered = await api('nodes?status=member&os=Linux&tag=tag%3Ainfra&seen=online&route=review&size=1');
+  assert.deepEqual(filtered.items.map((row) => row.name), ['sh-gateway']);
+  assert.ok(filtered.filters.tags.includes('tag:storage'), 'filter values must include other pages and results');
 });
 
 test('draft, inventory and application code actions are in-memory only', async (t) => {
@@ -54,6 +66,8 @@ test('draft, inventory and application code actions are in-memory only', async (
   const [request] = (await api('requests')).items;
   const updated = await api(`drafts/${draft.id}/members`, 'POST', { nodeKey: request.nodeKey });
   assert.equal(updated.draft.policy.members.length, current.snapshot.members.length + 1);
+  const stale = await api(`drafts/${draft.id}?revision=${encodeURIComponent(draft.updatedAt)}`, 'PUT', { note: 'stale update' }, 409);
+  assert.equal(stale.error.code, 'draft_changed');
   assert.equal((await api(`drafts/${draft.id}/export`)).members.length, updated.draft.policy.members.length);
   assert.deepEqual((await api('policy/active')).snapshot, current.snapshot);
 
@@ -102,6 +116,16 @@ test('only the bundled demo envelope can be previewed and published', async (t) 
   assert.equal((await api('authorization', 'POST', sample)).idempotent, true);
   assert.equal((await api('authorization/history/8')).active, true);
   assert.equal((await api('overview')).counts.requests, 17);
+});
+
+test('Mock compares draft rule origins against the published policy', async (t) => {
+  const { api } = await start(t);
+  const [draft] = await api('drafts');
+  const result = await api(`drafts/${draft.id}/preview-access`, 'POST',
+    { source: '100.64.0.51', destination: '100.64.0.13', protocol: 'tcp', port: 5001 });
+  assert.equal(result.items[0].draft.rule, 4);
+  assert.equal(result.items[0].draft.action, 'accept');
+  assert.deepEqual(result.items[0].published, { action: 'drop' });
 });
 
 test('supports empty, expired, setup and login states without real credentials', async (t) => {

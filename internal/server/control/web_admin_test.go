@@ -150,7 +150,10 @@ func TestWebAdminIsolationPasswordSetupInventoryAndDraftWorkflow(t *testing.T) {
 		indexW.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("missing strict CSP or Cache-Control headers: csp=%q", csp)
 	}
-	for _, asset := range []string{"/admin/assets/icons.css", "/admin/assets/base.css", "/admin/assets/components.css", "/admin/assets/app.js"} {
+	for _, asset := range []string{
+		"/admin/assets/icons.css", "/admin/assets/base.css", "/admin/assets/components.css", "/admin/assets/app.js",
+		"/admin/assets/vue/views.css", "/admin/assets/vue/views.js", "/admin/assets/vue/LICENSES.txt",
+	} {
 		cli.doJSON(http.MethodGet, asset, nil, http.StatusOK, nil)
 	}
 

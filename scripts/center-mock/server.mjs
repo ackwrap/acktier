@@ -8,6 +8,7 @@ const types = {
   css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8', mjs: 'text/javascript; charset=utf-8',
   svg: 'image/svg+xml', png: 'image/png', webp: 'image/webp', jpg: 'image/jpeg', jpeg: 'image/jpeg',
   ico: 'image/x-icon', woff: 'font/woff', woff2: 'font/woff2',
+  txt: 'text/plain; charset=utf-8',
 };
 
 function send(res, method, status, type, body, headers) {

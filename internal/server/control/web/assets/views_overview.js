@@ -1,8 +1,7 @@
 import { translateMessage } from './i18n.js';
 import {
-  api, el, badge, callout, createSearchInput, copyableCode, fmtTime, fmtRelative, fmtBytes, fmtPortsMap, toast, openModal, closeModal,
+  api, el, badge, callout, createSearchInput, copyableCode, draftRevisionPath, fmtTime, fmtRelative, toast, openModal, closeModal, runDialogSubmit,
 } from './api.js';
-import { renderAuditRow } from './views_audit.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 function svgEl(tag, attrs = {}) {
@@ -13,7 +12,7 @@ function svgEl(tag, attrs = {}) {
   return n;
 }
 
-function buildTopologyCanvas(topo) {
+export function buildTopologyCanvas(topo) {
   const nodes = topo?.nodes || [];
   const links = topo?.links || [];
   if (!nodes.length) {
@@ -30,8 +29,6 @@ function buildTopologyCanvas(topo) {
   const svg = svgEl('svg', {
     viewBox: `0 0 ${width} ${height}`,
     class: 'topo-svg',
-    role: 'img',
-    'aria-label': translateMessage("Network members and observed link topology"),
   });
 
   // Subtle dot-matrix background pattern + soft card drop-shadow
@@ -139,139 +136,39 @@ function buildTopologyCanvas(topo) {
       ),
       el('span', { class: 'muted' }, translateMessage("Select a node to compare its capabilities.")),
     ),
-    svg,
+    el('div', {
+      class: 'topo-scroll',
+      tabindex: '0',
+      role: 'region',
+      'aria-label': translateMessage("Network members and observed link topology"),
+    }, svg),
   );
 }
 
-function kpiCard(label, value, foot, iconClass, href = '') {
-  const titleNode = href
-    ? el('a', { class: 'card-link kpi-label', href }, label)
-    : el('span', { class: 'kpi-label' }, label);
-  return el('article', { class: 'kpi-card' },
-    el('div', { class: 'kpi-top' },
-      titleNode,
-      el('span', { class: `kpi-glyph icon ${iconClass}`, 'aria-hidden': 'true' }),
-    ),
-    el('span', { class: 'kpi-value' }, value),
-    el('span', { class: 'kpi-foot' }, foot),
-  );
-}
-
-export async function renderOverview(container, navTo, updateChrome) {
-  const data = await api('overview');
-  updateChrome(data);
-
-  const auth = data.authorization;
-  const counts = data.counts || {};
-  const relay = data.relay || {};
-
-  let authSection;
-  if (!auth) {
-    authSection = callout('warn',
-      el('strong', {}, translateMessage("No signed authorization published.")),
-      translateMessage(" The owner key is pinned. To authorize members, verify their keys in Join requests, add them to a draft, export the policy, and run "),
-      el('code', {}, 'acktier owner sign'),
-      translateMessage(" on the owner computer. Then open Publish authorization and upload "),
-      el('code', {}, 'authorization.json'),
-      '。',
-    );
-  } else {
-    const expMs = new Date(auth.expiresAt).getTime() - Date.now();
-    const hoursLeft = Math.max(0, Math.round(expMs / 3600000));
-    const pct = auth.expired ? 0 : Math.min(100, Math.max(6, Math.round((hoursLeft / 168) * 100)));
-    const barState = auth.expired ? 'err' : hoursLeft < 24 ? 'warn' : 'ok';
-    authSection = el('div', { class: 'form-stack' },
-      el('div', { class: 'toolbar-row between' },
-        auth.expired ? badge(translateMessage("Authorization expired (node data plane suspended)"), 'err') : badge(translateMessage("Valid · About {0} hour(s) remaining", hoursLeft), hoursLeft < 24 ? 'warn' : 'ok'),
-        el('span', { class: 'muted' }, translateMessage("Expires {0}", fmtTime(auth.expiresAt))),
-      ),
-      el('progress', { class: `expiry-bar ${barState}`, value: pct, max: 100, 'aria-label': translateMessage("Remaining authorization lifetime") }),
-      el('dl', { class: 'kv-grid' },
-        el('div', {}, el('dt', {}, translateMessage("Snapshot SHA-256 digest")), el('dd', {}, copyableCode(auth.digest, translateMessage("Copy snapshot digest"), true))),
-        el('div', {}, el('dt', {}, translateMessage("Signed members / compiled rules")), el('dd', {}, translateMessage("{0} member(s) · {1} filter rule(s)", auth.members, auth.rules))),
-      ),
-    );
-  }
-
-  const auditRows = (data.recentAudit || []).map(renderAuditRow);
-
-  container.replaceChildren(
-    el('div', { class: 'page-head' },
-      el('div', {},
-        el('h1', {}, translateMessage("Overview and coordination")),
-        el('p', {}, translateMessage("Root binding, signed membership, and control-stream heartbeats represent independent states.")),
-      ),
-      el('div', { class: 'toolbar-row' },
-        el('button', { type: 'button', class: 'btn secondary', onClick: () => navTo('requests') }, translateMessage("Join requests ({0})", counts.requests || 0)),
-        el('button', { type: 'button', class: 'btn primary btn-upload icon-start', onClick: () => navTo('publish') }, translateMessage("Upload signed authorization")),
-      ),
-    ),
-
-    el('div', { class: 'kpi-grid' },
-      kpiCard(translateMessage("Root trust"), translateMessage("Pinned"), translateMessage("View authorization and history"), 'kpi-icon-trust', '#publish'),
-      kpiCard(translateMessage("Signed members"), String(counts.members || 0), auth ? translateMessage("Show all signed members") : translateMessage("No authorization published"), 'kpi-icon-members', '#nodes/status:member'),
-      kpiCard(translateMessage("Control stream online"), `${counts.membersOnline || 0} / ${counts.members || 0}`, translateMessage("Based on the center's control-stream heartbeat"), 'kpi-icon-online', '#nodes/status:member'),
-      kpiCard(translateMessage("Pending join requests"), String(counts.requests || 0), translateMessage("Review keys and add to a draft"), 'kpi-icon-requests', '#requests'),
-      kpiCard(translateMessage("Unsigned policy drafts"), String(counts.drafts || 0), translateMessage("{0} available enrollment key(s)", counts.keysActive || 0), 'kpi-icon-drafts', '#policy'),
-      kpiCard(translateMessage("Center relay"), translateMessage("{0} session(s)", relay.clients || 0), translateMessage("Forwarded {0} frames ({1})", relay.frames || 0, fmtBytes(relay.bytes)), 'kpi-icon-relay'),
-    ),
-
-    el('section', { class: 'card form-stack' },
-      el('h2', {}, translateMessage("Authorization status")),
-      authSection,
-    ),
-
-    el('section', { class: 'card form-stack' },
-      el('div', { class: 'toolbar-row between' },
-        el('h2', {}, translateMessage("Member and link topology")),
-        el('button', { type: 'button', class: 'btn ghost sm', onClick: () => navTo('nodes') }, translateMessage("View all nodes")),
-      ),
-      buildTopologyCanvas(data.topology),
-    ),
-
-    el('section', { class: 'card form-stack' },
-      el('div', { class: 'toolbar-row between' },
-        el('h2', {}, translateMessage("Recent audit events")),
-        el('button', { type: 'button', class: 'btn ghost sm', onClick: () => navTo('security') }, translateMessage("View full audit log")),
-      ),
-      auditRows.length
-        ? el('div', { class: 'table-wrapper', tabindex: '0', role: 'region', 'aria-label': translateMessage("Recent actions") },
-          el('table', { class: 'tbl-audit' },
-            el('thead', {}, el('tr', {},
-              el('th', { scope: 'col' }, translateMessage("Time")),
-              el('th', { scope: 'col' }, translateMessage("Actor")),
-              el('th', { scope: 'col' }, translateMessage("Action")),
-              el('th', { scope: 'col' }, translateMessage("Destination")),
-              el('th', { scope: 'col' }, translateMessage("Result and details")),
-            )),
-            el('tbody', {}, auditRows),
-          ),
-        )
-        : el('div', { class: 'empty-state' }, translateMessage("No audit events yet.")),
-    ),
-  );
-}
-
-export async function openAddMemberModal(reqRow, navTo) {
-  const drafts = await api('drafts');
-  const draftSelect = el('select', { id: 'add-draft-id' },
+export async function openAddMemberModal(reqRow, navTo, { signal, trigger } = {}) {
+  const drafts = await api('drafts', { signal });
+  if (trigger && !trigger.isConnected) return;
+  const draftSelect = el('select', { id: 'add-draft-id', name: 'draft' },
     el('option', { value: '__new__' }, translateMessage("＋ Create a draft from the active snapshot")),
     ...drafts.map((d) => el('option', { value: d.id }, translateMessage("{0} ({1} member(s))", d.name, d.members))),
   );
   if (drafts.length > 0) draftSelect.value = drafts[0].id;
 
   const nameInput = el('input', {
-    type: 'text', id: 'add-member-name', placeholder: translateMessage("Leave blank to derive a name from the request"),
-    value: (reqRow.hostname || '').toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, ''),
+    type: 'text', id: 'add-member-name', name: 'name', placeholder: translateMessage("Leave blank to derive a name from the request"),
+    autocapitalize: 'none', spellcheck: 'false',
   });
-  const ipInput = el('input', { type: 'text', id: 'add-member-ip', placeholder: translateMessage("Leave blank to assign an address in 100.64.x.y") });
-  const tagsInput = el('input', { type: 'text', id: 'add-member-tags', placeholder: translateMessage("Optional comma-separated tags, such as tag:dev, tag:server") });
+  const ipInput = el('input', { type: 'text', id: 'add-member-ip', name: 'ipv4', placeholder: translateMessage("Leave blank to assign from the draft's IPv4 pool") });
+  const tagsInput = el('input', { type: 'text', id: 'add-member-tags', name: 'tags', placeholder: translateMessage("Optional comma-separated tags, such as tag:dev, tag:server") });
 
-  const routeChecks = (reqRow.advertisedRoutes || []).map((rt) => {
-    const cb = el('input', { type: 'checkbox', value: rt });
+  const routeChecks = [...new Set(reqRow.advertisedRoutes)].map((rt) => {
+    const cb = el('input', { type: 'checkbox', name: 'advertisedRoutes', value: rt });
     return { cb, row: el('label', { class: 'checkbox-row' }, cb, el('code', {}, rt)) };
   });
-  const extraRoutes = el('input', { type: 'text', id: 'add-member-routes', placeholder: translateMessage("Additional approved CIDRs (optional, comma-separated)") });
+  const extraRoutes = el('input', {
+    type: 'text', id: 'add-member-routes', name: 'routes',
+    placeholder: translateMessage("Additional approved CIDRs (optional, comma-separated)"),
+  });
   const addExitChip = el('button', {
     type: 'button', class: 'preset-chip',
     onClick: () => {
@@ -280,91 +177,116 @@ export async function openAddMemberModal(reqRow, navTo) {
       extraRoutes.value = parts.join(', ');
     },
   }, translateMessage("＋ Add default exit route 0.0.0.0/0"));
-  const errBox = el('div', { class: 'callout error icon-start', hidden: true });
+  const verified = el('input', { type: 'checkbox', id: 'add-member-verified', name: 'verified', required: true, autofocus: true, 'aria-describedby': 'enrollment-verification-hint' });
+  const errBox = el('div', { class: 'callout error icon-start', role: 'alert', hidden: true, tabindex: '-1' });
+  const importLink = el('a', { class: 'btn secondary', href: '#policy', hidden: true }, translateMessage("Open policy drafts"));
+  const reviewLink = el('a', { class: 'btn secondary', hidden: true }, translateMessage("Review and export"));
+  const progress = el('div', { class: 'field-hint', role: 'status' });
+  const cancel = el('button', { type: 'button', class: 'btn secondary', onClick: closeModal }, translateMessage("Cancel"));
+  const submit = el('button', { type: 'submit', class: 'btn primary btn-plus icon-start' }, translateMessage("Add to policy draft"));
+  const deviceName = reqRow.hostname || translateMessage("Unnamed node");
+  const csv = (value) => value.split(',').map((part) => part.trim()).filter(Boolean);
 
   const form = el('form', {
-    class: 'form-stack',
+    class: 'form-stack', method: 'post',
     onSubmit: async (e) => {
       e.preventDefault();
-      errBox.hidden = true;
-      try {
-        let draftId = draftSelect.value;
-        if (draftId === '__new__') {
-          const created = await api('drafts', {
-            method: 'POST',
-            body: { name: translateMessage("Enrollment draft ({0})", reqRow.hostname || translateMessage("New node")), fromActive: true },
-          });
-          draftId = created.draft.id;
+      if (!verified.checked) return;
+      const controls = [draftSelect, nameInput, ipInput, tagsInput, extraRoutes, addExitChip, verified, cancel, submit, ...routeChecks.map(({ cb }) => cb)];
+      await runDialogSubmit(form, controls, async () => {
+        errBox.hidden = importLink.hidden = reviewLink.hidden = true;
+        progress.textContent = translateMessage("Validating and saving…");
+        const routes = [...new Set([...routeChecks.filter(({ cb }) => cb.checked).map(({ cb }) => cb.value), ...csv(extraRoutes.value)])];
+        const member = { nodeKey: reqRow.nodeKey, name: nameInput.value.trim(), ipv4: ipInput.value.trim(), tags: csv(tagsInput.value), routes };
+        try {
+          let draft;
+          if (draftSelect.value === '__new__') {
+            ({ draft } = await api('drafts', {
+              method: 'POST',
+              body: { name: translateMessage("Enrollment draft ({0})", deviceName), fromActive: true },
+            }));
+            draftSelect.append(el('option', { value: draft.id }, draft.name));
+            draftSelect.value = draft.id;
+          } else {
+            ({ draft } = await api(`drafts/${encodeURIComponent(draftSelect.value)}`));
+          }
+          if (!form.closest('dialog')?.open) return;
+          const review = `policy/${encodeURIComponent(draft.id)}/review`;
+          if (draft.policy.members.some(({ nodeKey }) => nodeKey === reqRow.nodeKey)) {
+            reviewLink.href = `#${review}`;
+            reviewLink.hidden = false;
+            throw new Error(translateMessage("This device is already in the selected draft. Open the draft to review it."));
+          }
+          await api(draftRevisionPath(draft, '/members'), { method: 'POST', body: member });
+          if (!form.closest('dialog')?.open) return;
+          closeModal();
+          toast(translateMessage("Node added to the draft. The owner must sign and publish it to grant access."));
+          navTo(review);
+        } catch (err) {
+          importLink.hidden = err.code !== 'policy_source_required';
+          errBox.textContent = err.message;
+          errBox.hidden = false;
+          errBox.focus();
+        } finally {
+          progress.textContent = '';
         }
-        const tags = tagsInput.value.split(',').map((s) => s.trim()).filter(Boolean);
-        const routes = [
-          ...routeChecks.filter((x) => x.cb.checked).map((x) => x.cb.value),
-          ...extraRoutes.value.split(',').map((s) => s.trim()).filter(Boolean),
-        ];
-        await api(`drafts/${encodeURIComponent(draftId)}/members`, {
-          method: 'POST',
-          body: {
-            nodeKey: reqRow.nodeKey,
-            name: nameInput.value.trim(),
-            ipv4: ipInput.value.trim(),
-            tags,
-            routes,
-          },
-        });
-        closeModal();
-        toast(translateMessage("Node added to the draft. The owner must sign and publish it to grant access."));
-        navTo(`policy/${draftId}`);
-      } catch (err) {
-        errBox.textContent = err.message;
-        errBox.hidden = false;
-      }
+      });
     },
   },
-    callout('warn',
+    el('div', { class: 'toolbar-row between' },
+      el('p', {}, `${deviceName} · ${reqRow.os || translateMessage("Unknown OS")}`),
+      badge(translateMessage("Awaiting approval"), 'warn'),
+    ),
+    el('p', { class: 'field-hint', id: 'enrollment-verification-hint' },
       translateMessage("Verify the public key before granting access. Run "),
       el('code', {}, 'acktier owner node-key'),
       translateMessage(" on the node or use another trusted channel."),
     ),
-    errBox,
     el('div', { class: 'field' },
-      el('label', {}, translateMessage("Node public key to verify")),
+      el('strong', {}, translateMessage("Node public key to verify")),
       copyableCode(reqRow.nodeKey, translateMessage("Copy requesting node's public key")),
     ),
+    el('label', { class: 'checkbox-row', for: verified.id }, verified, translateMessage("I verified this public key through a trusted channel.")),
     el('div', { class: 'field' },
       el('label', { for: 'add-draft-id' }, translateMessage("Target policy draft")),
       draftSelect,
     ),
-    el('div', { class: 'form-row' },
-      el('div', { class: 'field' }, el('label', { for: 'add-member-name' }, translateMessage("Signed DNS name")), nameInput),
-      el('div', { class: 'field' }, el('label', { for: 'add-member-ip' }, translateMessage("Signed overlay IPv4")), ipInput),
-    ),
-    el('div', { class: 'field' },
-      el('label', { for: 'add-member-tags' }, translateMessage("Administrator-assigned ACL tags")),
-      tagsInput,
-    ),
     routeChecks.length
-      ? el('div', { class: 'field' },
-        el('label', {}, translateMessage("Node-advertised subnets (select only after verification)")),
-        ...routeChecks.map((x) => x.row),
+      ? el('fieldset', { class: 'settings-group' },
+        el('legend', {}, translateMessage("Advertised routes")),
+        routeChecks.map(({ row }) => row),
       )
       : null,
-    el('div', { class: 'field' },
-      el('label', { for: 'add-member-routes' }, translateMessage("Additional approved subnets and exits")),
-      extraRoutes,
-      el('div', { class: 'preset-row' }, addExitChip),
+    el('details', { class: 'acl-details' },
+      el('summary', {}, translateMessage("Customize identity and routes")),
+      el('div', { class: 'acl-details-body form-stack' },
+        el('div', { class: 'form-row' },
+          el('div', { class: 'field' }, el('label', { for: 'add-member-name' }, translateMessage("Signed DNS name")), nameInput),
+          el('div', { class: 'field' }, el('label', { for: 'add-member-ip' }, translateMessage("Signed overlay IPv4")), ipInput),
+        ),
+        el('div', { class: 'field' }, el('label', { for: 'add-member-tags' }, translateMessage("Administrator-assigned ACL tags")), tagsInput),
+        el('div', { class: 'field' },
+          el('label', { for: 'add-member-routes' }, translateMessage("Additional approved subnets and exits")),
+          extraRoutes,
+          el('div', { class: 'preset-row' }, addExitChip),
+        ),
+      ),
     ),
+    el('p', { class: 'muted' }, translateMessage("The device stays pending until the signed authorization is published.")),
+    errBox, progress,
     el('div', { class: 'form-actions' },
-      el('button', { type: 'button', class: 'btn secondary', onClick: closeModal, autofocus: true }, translateMessage("Cancel")),
-      el('button', { type: 'submit', class: 'btn primary btn-plus icon-start' }, translateMessage("Add to policy draft")),
+      importLink, reviewLink, cancel, submit,
     ),
   );
-  openModal(translateMessage("Review request and add to a draft"), form);
+  openModal(translateMessage("Review request and add to a draft"), form, { closedBy: 'closerequest' });
 }
 
 export async function renderRequests(container, navTo) {
-  let state = { q: '', page: 1, size: 15 };
-  const tableMount = el('div', {});
-  const pagerMount = el('div', { class: 'toolbar-row between' });
+  const state = { q: '', page: 1, size: 15 };
+  let request;
+  const tableMount = el('div', {}, el('p', { class: 'muted', role: 'status' }, translateMessage("Loading join requests…")));
+  const resultCount = el('span', { class: 'request-result-count muted', role: 'status' });
+  const pagerMount = el('div', { class: 'request-pager toolbar-row between', hidden: true });
 
   const searchWidget = createSearchInput({
     placeholder: translateMessage("Search by reported hostname, OS, or node public key…"),
@@ -377,63 +299,93 @@ export async function renderRequests(container, navTo) {
   });
 
   async function load() {
-    const res = await api(`requests?q=${encodeURIComponent(state.q)}&page=${state.page}&size=${state.size}`);
+    if (!container.isConnected) return;
+    request?.abort();
+    request = new AbortController();
+    const { signal } = request;
+    tableMount.setAttribute('aria-busy', 'true');
+    for (const button of pagerMount.querySelectorAll('button')) button.disabled = true;
+    let res;
+    try {
+      const params = new URLSearchParams(state);
+      res = await api(`requests?${params}`, { signal });
+    } catch (err) {
+      if (signal.aborted || !container.isConnected) return;
+      tableMount.replaceChildren(callout('error', err.message));
+      resultCount.textContent = '';
+      pagerMount.replaceChildren();
+      pagerMount.hidden = true;
+      return;
+    } finally {
+      if (!signal.aborted) tableMount.removeAttribute('aria-busy');
+    }
+    if (signal.aborted || !container.isConnected) return;
+    resultCount.textContent = translateMessage("Requests: {0}", res.total);
     const items = res.items || [];
     if (!items.length) {
       tableMount.replaceChildren(el('div', { class: 'empty-state' },
         state.q ? translateMessage("No join requests match the filters.") : translateMessage("No pending join requests. Requests appear after a node runs acktier up with an enrollment key.")));
     } else {
       const rows = items.map((r) => {
-        const ports = fmtPortsMap(r.transportPorts);
-        return el('tr', {},
-          el('th', { scope: 'row' },
-            el('div', { class: 'node-title' },
-              el('span', { class: 'status-dot warn' }),
-              r.hostname || translateMessage("No hostname provided"),
+        const name = r.hostname || translateMessage("Unnamed node");
+        const href = `#nodes/${encodeURIComponent(r.nodeKey)}`;
+        let opening = false;
+        return el('tr', { role: 'row' },
+          el('th', { class: 'request-device', scope: 'row', role: 'rowheader' },
+            el('div', { class: 'compact-table-heading' },
+              el('a', { class: 'device-link', href }, name),
+              el('span', { class: 'field-hint' }, `${r.os || translateMessage("Unknown OS")} · ${translateMessage("Unverified hostname")}`),
             ),
-            el('span', { class: 'muted' }, translateMessage("Unverified hostname")),
           ),
-          el('td', {}, el('span', { class: 'chip' }, r.os || 'unknown')),
-          el('td', {}, copyableCode(r.nodeKey, translateMessage("Copy node public key"), true)),
-          el('td', {},
-            ports
-              ? el('div', { class: 'chip-list' }, ...ports.map((p) => el('code', { class: 'chip' }, p)))
-              : badge(translateMessage("No transport listeners reported"), 'neutral'),
-            el('div', { class: 'muted' }, translateMessage("{0} candidate(s) · {1}", r.endpoints || 0, fmtRelative(r.lastSeen))),
+          el('td', { class: 'request-status', role: 'cell' },
+            badge(translateMessage("Awaiting approval"), 'warn'),
           ),
-          el('td', {},
-            (r.advertisedRoutes || []).length
-              ? el('div', { class: 'chip-list' }, ...r.advertisedRoutes.map((rt) => el('code', { class: 'chip' }, rt)))
-              : '—',
+          el('td', { class: 'request-seen', role: 'cell' }, r.lastSeen
+            ? el('time', { datetime: r.lastSeen, title: fmtTime(r.lastSeen) }, fmtRelative(r.lastSeen))
+            : translateMessage("Never reported"),
           ),
-          el('td', {},
-            el('div', { class: 'toolbar-row' },
-              el('button', { type: 'button', class: 'btn primary sm btn-plus icon-start', onClick: () => openAddMemberModal(r, navTo) }, translateMessage("Add to draft")),
-              el('button', { type: 'button', class: 'btn secondary sm', onClick: () => navTo(`nodes/${encodeURIComponent(r.nodeKey)}`) }, translateMessage("Details")),
-            ),
+          el('td', { class: 'compact-table-actions', role: 'cell' },
+            el('button', {
+              type: 'button', class: 'btn ghost sm',
+              'aria-label': translateMessage("Review enrollment for {0}", name),
+              onClick: async (event) => {
+                if (opening) return;
+                opening = true;
+                try {
+                  await openAddMemberModal(r, navTo, { trigger: event.currentTarget });
+                } catch (err) {
+                  if (container.isConnected) toast(err.message);
+                } finally {
+                  opening = false;
+                }
+              },
+            }, translateMessage("Review enrollment")),
           ),
         );
       });
       tableMount.replaceChildren(
-        el('div', { class: 'table-wrapper', tabindex: '0', role: 'region', 'aria-labelledby': 'req-cap' },
-          el('table', { class: 'tbl-requests' },
-            el('caption', { id: 'req-cap' }, translateMessage("Pending join requests ({0} total, page {1})", res.total, res.page)),
-            el('thead', {}, el('tr', {},
-              el('th', { scope: 'col' }, translateMessage("Requesting node")),
-              el('th', { scope: 'col' }, translateMessage("OS")),
-              el('th', { scope: 'col' }, translateMessage("Node public key")),
-              el('th', { scope: 'col' }, translateMessage("Transports and reports")),
-              el('th', { scope: 'col' }, translateMessage("Advertised subnets")),
-              el('th', { scope: 'col' }, translateMessage("Actions")),
+        el('div', { class: 'table-wrapper compact-table-wrapper', tabindex: '0', role: 'region', 'aria-labelledby': 'req-cap' },
+          el('table', { class: 'tbl-requests compact-table', role: 'table' },
+            el('caption', { id: 'req-cap' }, translateMessage("Pending join requests")),
+            el('thead', { role: 'rowgroup' }, el('tr', { role: 'row' },
+              el('th', { class: 'request-device', scope: 'col', role: 'columnheader' }, translateMessage("Requesting node")),
+              el('th', { scope: 'col', role: 'columnheader' }, translateMessage("Status")),
+              el('th', { class: 'request-seen', scope: 'col', role: 'columnheader' }, translateMessage("Last heartbeat")),
+              el('th', { class: 'compact-table-actions', scope: 'col', role: 'columnheader' }, translateMessage("Actions")),
             )),
-            el('tbody', {}, rows),
+            el('tbody', { role: 'rowgroup' }, rows),
           ),
         ),
       );
     }
     const maxPage = Math.max(1, Math.ceil((res.total || 0) / state.size));
+    pagerMount.hidden = maxPage <= 1 && state.page === 1;
+    if (pagerMount.hidden) {
+      pagerMount.replaceChildren();
+      return;
+    }
     pagerMount.replaceChildren(
-      el('span', { class: 'muted' }, translateMessage("{0} result(s) · Page {1} of {2}", res.total, res.page, maxPage)),
+      el('span', { class: 'muted', role: 'status' }, translateMessage("Page {0} of {1}", res.page, maxPage)),
       el('div', { class: 'toolbar-row' },
         el('button', { type: 'button', class: 'btn secondary sm', disabled: state.page <= 1, onClick: () => { state.page--; load(); } }, translateMessage("Previous")),
         el('button', { type: 'button', class: 'btn secondary sm', disabled: state.page >= maxPage, onClick: () => { state.page++; load(); } }, translateMessage("Next")),
@@ -447,10 +399,16 @@ export async function renderRequests(container, navTo) {
         el('h1', {}, translateMessage("Review join requests")),
         el('p', {}, translateMessage("The center lists unverified requests submitted with enrollment keys. Verify each public key before adding a node to a draft for the owner to sign.")),
       ),
-      el('button', { type: 'button', class: 'btn secondary btn-key icon-start', onClick: () => navTo('security') }, translateMessage("Manage enrollment keys")),
+      el('div', { class: 'toolbar-row' },
+        el('a', { class: 'btn secondary', href: '#nodes/status:request' }, translateMessage("View pending devices")),
+        el('a', { class: 'btn secondary btn-key icon-start', href: '#security/keys' }, translateMessage("Manage enrollment keys")),
+      ),
     ),
-    el('section', { class: 'card form-stack' },
-      el('div', { class: 'toolbar-row between' }, searchWidget),
+    el('section', { class: 'form-stack request-list' },
+      el('search', { class: 'toolbar-row between request-list-toolbar', 'aria-label': translateMessage("Search join requests") },
+        searchWidget,
+        resultCount,
+      ),
       tableMount,
       pagerMount,
     ),

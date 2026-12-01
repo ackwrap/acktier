@@ -1,10 +1,12 @@
 import { translateMessage } from './i18n.js';
 import { translateCenterMessage } from './center_messages.js';
 import {
-  api, downloadFile, el, badge, callout, bindDropzone, copyableCode, terminalSnippet, fmtTime, toast, openModal, closeModal, confirmModal, buildTabs,
+  api, downloadFile, draftRevisionPath, el, badge, callout, bindDropzone, copyableCode, terminalSnippet, fmtTime, toast, openModal, closeModal, confirmModal, buildTabs,
 } from './api.js';
 import { confirmDiscardACL, renderACLEditor } from './acl_editor.js';
 import { parsePolicySource, readPublicArtifact } from './artifacts.js';
+import { renderDNSDraft, renderPublishedDNS } from './views_dns.js';
+import { renderAccessPreview } from './views_access_preview.js';
 
 function renderRuleTable(rules, captionText) {
   if (!rules || !rules.length) {
@@ -120,7 +122,7 @@ async function openEditDraftMemberModal(draft, member, onSaved) {
         if (ip6) updatedMember.ipv6 = ip6;
         else delete updatedMember.ipv6;
         nextPol.members[idx] = updatedMember;
-        await api(`drafts/${encodeURIComponent(draft.id)}`, { method: 'PUT', body: { policy: nextPol, requireValid: true } });
+        await api(draftRevisionPath(draft), { method: 'PUT', body: { policy: nextPol, note: draft.note || '', requireValid: true } });
         closeModal();
         toast(translateMessage("Updated draft member {0}", name));
         onSaved();
@@ -189,7 +191,7 @@ function openDraftMetaModal({ mode, draft, onTriggerImport, onDone }) {
           toast(translateMessage("Policy draft created"));
           onDone(created.draft.id);
         } else {
-          await api(`drafts/${encodeURIComponent(draft.id)}`, {
+          await api(draftRevisionPath(draft), {
             method: 'PUT',
             body: { name: nameIn.value.trim(), note: noteIn.value.trim() },
           });
@@ -217,16 +219,19 @@ function openDraftMetaModal({ mode, draft, onTriggerImport, onDone }) {
   requestAnimationFrame(() => nameIn.select());
 }
 
-export async function renderPolicy(container, navTo, refreshGlobal, initialDraftId = '') {
+export async function renderPolicy(container, navTo, refreshGlobal, initialDraftId = '', { dnsPage = false, initialTab = 'acl', memberKey = '' } = {}) {
   const [activeData, draftsList] = await Promise.all([api('policy/active'), api('drafts')]);
-  let selectedId = initialDraftId || draftsList[0]?.id || '';
+  if (!container.isConnected) return;
+  const hasRequestedDraft = draftsList.some((draft) => draft.id === initialDraftId);
+  let selectedId = hasRequestedDraft ? initialDraftId : draftsList[0]?.id || '';
   let workspaceSeq = 0;
 
   const draftSidebarMount = el('div', { class: 'draft-list' });
   const workspaceMount = el('div', { class: 'form-stack' });
 
-  async function reloadSidebar() {
-    const list = await api('drafts');
+  async function reloadSidebar(list) {
+    list ??= await api('drafts');
+    if (!container.isConnected) return;
     if (!selectedId && list.length) selectedId = list[0].id;
     if (selectedId && !list.some((d) => d.id === selectedId)) selectedId = list[0]?.id || '';
     draftSidebarMount.replaceChildren(
@@ -259,15 +264,20 @@ export async function renderPolicy(container, navTo, refreshGlobal, initialDraft
     refreshGlobal();
   }
 
-  async function loadDraftWorkspace(initialTab = 'acl', data = null) {
+  async function loadDraftWorkspace(tab = memberKey ? 'members' : 'acl', data = null) {
     const seq = ++workspaceSeq;
     const afterACLSave = data !== null;
     if (!selectedId) {
+      if (dnsPage) {
+        workspaceMount.replaceChildren(el('div', { class: 'empty-state' }, translateMessage("Create or import a draft to edit DNS settings.")));
+        return;
+      }
       workspaceMount.replaceChildren(
         el('section', { class: 'card form-stack' },
           el('h2', {}, translateMessage("Published signed rules (read only)")),
           activeData.hasActive
-            ? renderRuleTable(activeData.rules, translateMessage("Signed packet filter rules"))
+            ? el('div', { class: 'form-stack' }, renderAccessPreview(activeData.snapshot),
+              renderRuleTable(activeData.rules, translateMessage("Signed packet filter rules")))
             : el('div', { class: 'empty-state' }, translateMessage("No signed policy published. Create a draft to define members and ACLs.")),
         ),
       );
@@ -286,6 +296,19 @@ export async function renderPolicy(container, navTo, refreshGlobal, initialDraft
     }
     if (seq !== workspaceSeq || id !== selectedId) return;
     const { draft, analysis } = data;
+    if (dnsPage) {
+      workspaceMount.replaceChildren(renderDNSDraft(draft, analysis, {
+        onSaved: (saved) => {
+          if (seq !== workspaceSeq || !workspaceMount.isConnected) return;
+          toast(translateMessage("DNS and STUN settings saved to draft"));
+          loadDraftWorkspace('acl', saved);
+          workspaceMount.querySelector('h2')?.focus({ preventScroll: true });
+          reloadSidebar().catch((err) => toast(err.message));
+        },
+        onReload: () => loadDraftWorkspace(),
+      }));
+      return;
+    }
     const pol = draft.policy;
     let tabsRef = null;
 
@@ -305,7 +328,7 @@ export async function renderPolicy(container, navTo, refreshGlobal, initialDraft
             type: 'button', class: 'btn secondary sm btn-check icon-start',
             onClick: async () => {
               if (!confirmDiscardACL(workspaceMount)) return;
-              await api(`drafts/${encodeURIComponent(draft.id)}`, {
+              await api(draftRevisionPath(draft), {
                 method: 'PUT',
                 body: { name: draft.name, note: draft.note || '', rebase: true },
               });
@@ -318,18 +341,15 @@ export async function renderPolicy(container, navTo, refreshGlobal, initialDraft
       );
     });
 
-    // Members & DNS/STUN
-    const dnsEnable = el('input', { type: 'checkbox', checked: !!pol.dns?.enableMagicDNS });
-    const dnsSuffix = el('input', { type: 'text', value: pol.dns?.magicDNSSuffix || 'ack.internal', placeholder: 'ack.internal' });
-    const stun1 = el('input', { type: 'text', value: pol.stunAddr || '', placeholder: translateMessage("Literal IP and port, such as 203.0.113.10:3478") });
-    const stun2 = el('input', { type: 'text', value: pol.stunAltAddr || '', placeholder: translateMessage("Optional secondary STUN IP and port") });
-
+    const members = (pol.members || []).filter((member) => !memberKey || member.nodeKey === memberKey);
     const membersTab = el('div', { class: 'form-stack' },
       el('div', { class: 'toolbar-row between' },
         el('span', { class: 'muted' }, translateMessage("Edit names, tags, and approved routes here. Use Join requests to add new nodes.")),
-        el('button', { type: 'button', class: 'btn secondary sm btn-plus icon-start', onClick: () => navTo('requests') }, translateMessage("Open join requests")),
+        memberKey
+          ? el('a', { class: 'btn secondary sm', href: `#policy/${encodeURIComponent(draft.id)}/members` }, translateMessage("Show all draft members"))
+          : el('button', { type: 'button', class: 'btn secondary sm btn-plus icon-start', onClick: () => navTo('requests') }, translateMessage("Open join requests")),
       ),
-      (pol.members || []).length
+      members.length
         ? el('div', { class: 'table-wrapper', tabindex: '0', role: 'region', 'aria-label': translateMessage("Draft members") },
           el('table', { class: 'tbl-members' },
             el('thead', {}, el('tr', {},
@@ -340,7 +360,7 @@ export async function renderPolicy(container, navTo, refreshGlobal, initialDraft
               el('th', { scope: 'col' }, translateMessage("Tags and approved routes")),
               el('th', { scope: 'col' }, translateMessage("Actions")),
             )),
-            el('tbody', {}, pol.members.map((m) => el('tr', {},
+            el('tbody', {}, members.map((m) => el('tr', {},
               el('th', { scope: 'row', class: 'mono' }, `#${m.id}`),
               el('td', {}, el('code', {}, m.name)),
               el('td', {}, el('code', {}, m.ipv4), m.ipv6 ? el('div', {}, el('code', {}, m.ipv6)) : null),
@@ -376,7 +396,12 @@ export async function renderPolicy(container, navTo, refreshGlobal, initialDraft
                         confirmText: translateMessage("Confirm removal"),
                       });
                       if (!ok) return;
-                      await api(`drafts/${encodeURIComponent(draft.id)}/members/${encodeURIComponent(m.nodeKey)}`, { method: 'DELETE' });
+                       try {
+                         await api(draftRevisionPath(draft, `/members/${encodeURIComponent(m.nodeKey)}`), { method: 'DELETE' });
+                       } catch (err) {
+                         toast(err.message);
+                         return;
+                       }
                       toast(translateMessage("Removed {0} from the draft", m.name));
                       reloadSidebar();
                       if (seq === workspaceSeq) loadDraftWorkspace('members');
@@ -387,45 +412,40 @@ export async function renderPolicy(container, navTo, refreshGlobal, initialDraft
             ))),
           ),
         )
-        : el('div', { class: 'empty-state' }, translateMessage("This draft has no members.")),
+        : el('div', { class: 'empty-state' }, memberKey
+          ? translateMessage("This device is not in the selected draft. Choose a draft that includes it.")
+          : translateMessage("This draft has no members.")),
 
-      el('div', { class: 'card form-stack' },
-        el('h3', {}, translateMessage("DNS and signed STUN settings")),
-        el('label', { class: 'checkbox-row' }, dnsEnable, el('span', {}, translateMessage("Enable MagicDNS (100.100.100.100)"))),
-        el('div', { class: 'form-row' },
-          el('div', { class: 'field' }, el('label', {}, translateMessage("MagicDNS suffix")), dnsSuffix),
-          el('div', { class: 'field' }, el('label', {}, translateMessage("Primary STUN (literal IP:port)")), stun1),
-          el('div', { class: 'field' }, el('label', {}, translateMessage("Secondary STUN (literal IP:port)")), stun2),
-        ),
-        el('div', { class: 'form-actions' },
-          el('button', {
-            type: 'button', class: 'btn primary sm btn-check icon-start',
-            onClick: async () => {
-              if (!confirmDiscardACL(workspaceMount)) return;
-              const nextPol = structuredClone(pol);
-              nextPol.dns = { enableMagicDNS: dnsEnable.checked, magicDNSSuffix: dnsSuffix.value.trim(), nameservers: pol.dns?.nameservers };
-              nextPol.stunAddr = stun1.value.trim();
-              nextPol.stunAltAddr = stun2.value.trim();
-              await api(`drafts/${encodeURIComponent(draft.id)}`, { method: 'PUT', body: { policy: nextPol } });
-              toast(translateMessage("DNS and STUN settings saved to draft"));
-              reloadSidebar();
-              if (seq === workspaceSeq) loadDraftWorkspace('members');
-            },
-          }, translateMessage("Save DNS / STUN to draft")),
-        ),
-      ),
+      el('div', { class: 'toolbar-row' },
+        el('a', { class: 'btn secondary', href: `#dns/${encodeURIComponent(draft.id)}` }, translateMessage("Open DNS settings"))),
     );
 
-    const exportButtons = [];
     const pendingNotice = el('p', { class: 'callout warn icon-start', hidden: true }, translateMessage("Save the unsaved changes in ACL rules before comparing or exporting the draft."));
+    const jsonPendingNotice = el('p', { class: 'callout warn icon-start', hidden: true },
+      translateMessage("The visual editor has unsaved changes. This tab shows the saved draft."));
+    const previewPendingNotice = el('p', { class: 'callout warn icon-start', hidden: true },
+      translateMessage("The visual editor has unsaved changes. This tab shows the saved draft."));
+    const exportButton = el('button', {
+      type: 'button', class: 'btn primary btn-download icon-start', disabled: !analysis.valid,
+      onClick: async () => {
+        try {
+           await downloadFile(draftRevisionPath(draft, '/export'), `${draft.id}-policy.json`);
+          toast(translateMessage("Exported policy.json for signing"));
+        } catch (err) {
+          toast(err.message);
+        }
+      },
+    }, translateMessage("Export policy.json for signing"));
     const diffPreview = el('div', { class: 'form-stack' },
       renderDiffSummary(analysis.diff),
-      renderRuleTable(analysis.rules, translateMessage("Packet filter rules for signing")),
+      el('details', { class: 'acl-details' },
+        el('summary', {}, translateMessage("Preview the compiled saved draft")),
+        el('div', { class: 'acl-details-body' }, analysis.valid
+          ? renderRuleTable(analysis.rules, translateMessage("Compiled packet filter rules ({0})", analysis.rules.length))
+          : callout('warn', translateMessage("Fix the validation errors and save the draft to see compiled rules."))),
+      ),
     );
     const aclTab = renderACLEditor(draft,
-      analysis.valid
-        ? renderRuleTable(analysis.rules, translateMessage("Compiled packet filter rules ({0})", analysis.rules.length))
-        : callout('warn', translateMessage("Fix the validation errors and save the draft to see compiled rules.")),
       (saved) => {
         if (seq !== workspaceSeq || !workspaceMount.isConnected) return;
         toast(translateMessage("ACL draft saved. The active authorization is unchanged."));
@@ -434,17 +454,19 @@ export async function renderPolicy(container, navTo, refreshGlobal, initialDraft
       },
       (pending) => {
         pendingNotice.hidden = !pending;
+        jsonPendingNotice.hidden = !pending;
+        previewPendingNotice.hidden = !pending;
         diffPreview.hidden = pending;
-        for (const button of exportButtons) button.disabled = pending || !analysis.valid;
+        exportButton.disabled = pending || !analysis.valid;
       });
 
     // Full policy.json editor & stateless check
-    const fullEditor = el('textarea', { class: 'code-editor', spellcheck: 'false' }, JSON.stringify(pol, null, 2));
+    const fullEditor = el('textarea', { id: 'policy-json-editor', class: 'code-editor', spellcheck: 'false' }, JSON.stringify(pol, null, 2));
     const fullMsg = el('div', { hidden: true });
     const fullTab = el('div', { class: 'form-stack' },
-      fullMsg,
+      jsonPendingNotice, fullMsg,
       el('div', { class: 'field' },
-        el('label', {}, translateMessage("Complete policy.json (members, acl, dns, and stunAddr)")),
+        el('label', { for: fullEditor.id }, translateMessage("Complete policy.json (members, acl, dns, and stunAddr)")),
         el('div', { class: 'editor-frame' },
           el('div', { class: 'editor-bar' },
             el('span', { class: 'mono' }, `${draft.id}-policy.json`),
@@ -483,7 +505,7 @@ export async function renderPolicy(container, navTo, refreshGlobal, initialDraft
             try {
               const candidate = parsePolicySource(fullEditor.value);
               if (!confirmDiscardACL(workspaceMount)) return;
-              await api(`drafts/${encodeURIComponent(draft.id)}`, { method: 'PUT', body: { policy: candidate } });
+               await api(draftRevisionPath(draft), { method: 'PUT', body: { policy: candidate, note: draft.note || '' } });
               toast(translateMessage("Full policy draft saved"));
               reloadSidebar();
               if (seq === workspaceSeq) loadDraftWorkspace('json');
@@ -499,21 +521,6 @@ export async function renderPolicy(container, navTo, refreshGlobal, initialDraft
 
     // Diff vs Active & Export for offline signing
     const signCmd = `acktier owner sign --dir ./data/owner --policy ./${draft.id}-policy.json --valid-for 168h`;
-    const downloadDraft = async () => {
-      try {
-        await downloadFile(`drafts/${encodeURIComponent(draft.id)}/export`, `${draft.id}-policy.json`);
-        toast(translateMessage("Exported policy.json for signing"));
-      } catch (err) {
-        toast(err.message);
-      }
-    };
-    const exportButton = (label, size = '') => {
-      const button = el('button', {
-        type: 'button', class: `btn primary ${size} btn-download icon-start`, disabled: !analysis.valid, onClick: downloadDraft,
-      }, label);
-      exportButtons.push(button);
-      return button;
-    };
     const diffTab = el('div', { class: 'form-stack' },
       pendingNotice,
       diffPreview,
@@ -522,18 +529,26 @@ export async function renderPolicy(container, navTo, refreshGlobal, initialDraft
         el('p', { class: 'muted' }, translateMessage("Export the JSON. Verify member public keys and changes on the owner computer, then run the signing command there. Upload the resulting authorization.json under Publish authorization.")),
         terminalSnippet(signCmd, translateMessage("Copy local signing command")),
         el('div', { class: 'form-actions' },
-          exportButton(translateMessage("Export policy.json for signing")),
-          el('button', { type: 'button', class: 'btn secondary btn-upload icon-start', onClick: () => navTo('publish') }, translateMessage("Upload authorization.json")),
+          exportButton,
+          el('a', { class: 'btn secondary btn-upload icon-start', href: `#publish/${encodeURIComponent(draft.id)}` }, translateMessage("Upload authorization.json")),
         ),
       ),
     );
 
     tabsRef = buildTabs(translateMessage("Policy draft workspace"), [
-      { id: 'acl', title: translateMessage("ACL rules"), content: aclTab },
+      { id: 'acl', title: translateMessage("Visual rules"), content: aclTab },
+      { id: 'json', title: translateMessage("Policy JSON"), content: fullTab },
       { id: 'members', title: translateMessage("Members and routes ({0})", pol.members?.length || 0), content: membersTab },
-      { id: 'diff', title: translateMessage("Compare and export"), content: diffTab },
-      { id: 'json', title: translateMessage("Full policy JSON"), content: fullTab },
-    ], initialTab);
+      { id: 'access', title: translateMessage("Preview access"), content: el('div', { class: 'form-stack' },
+        previewPendingNotice,
+        analysis.valid ? renderAccessPreview(activeData.snapshot, draft)
+          : [
+            callout('warn', translateMessage("Fix the validation errors and save the draft to see compiled rules.")),
+            activeData.snapshot ? renderAccessPreview(activeData.snapshot) : null,
+          ],
+      ) },
+      { id: 'diff', title: translateMessage("Review and export"), content: diffTab },
+    ], tab);
 
     workspaceMount.replaceChildren(
       el('section', { class: 'card form-stack' },
@@ -543,7 +558,7 @@ export async function renderPolicy(container, navTo, refreshGlobal, initialDraft
               el('h2', {}, draft.name),
               analysis.valid ? badge(translateMessage("Validation passed"), 'ok') : badge(translateMessage("Errors found"), 'err'),
             ),
-            el('span', { class: 'muted' },
+            el('p', { class: 'draft-metadata muted' },
               draft.note ? `${draft.note} · ` : '',
               translateMessage("Last saved {0}", fmtTime(draft.updatedAt)),
             ),
@@ -563,9 +578,8 @@ export async function renderPolicy(container, navTo, refreshGlobal, initialDraft
                 });
               },
             }, translateMessage("Rename or edit note")),
-            exportButton(translateMessage("Export policy.json"), 'sm'),
             el('button', {
-              type: 'button', class: 'btn danger sm btn-trash icon-start',
+               type: 'button', class: 'btn ghost sm btn-trash icon-start draft-delete',
               onClick: async () => {
                 if (!confirmDiscardACL(workspaceMount)) return;
                 const ok = await confirmModal({
@@ -575,7 +589,12 @@ export async function renderPolicy(container, navTo, refreshGlobal, initialDraft
                   confirmText: translateMessage("Confirm draft deletion"),
                 });
                 if (!ok) return;
-                await api(`drafts/${encodeURIComponent(draft.id)}`, { method: 'DELETE' });
+                try {
+                  await api(draftRevisionPath(draft), { method: 'DELETE' });
+                } catch (err) {
+                  toast(err.message);
+                  return;
+                }
                 selectedId = '';
                 toast(translateMessage("Draft deleted"));
                 await reloadSidebar();
@@ -619,15 +638,16 @@ export async function renderPolicy(container, navTo, refreshGlobal, initialDraft
   container.replaceChildren(
     el('div', { class: 'page-head' },
       el('div', {},
-        el('h1', {}, translateMessage("ACL and policy drafts")),
-        el('p', {}, translateMessage("Edit access rules and members in a draft, review the changes, and export it for the owner to sign offline.")),
+        el('h1', {}, dnsPage ? 'DNS' : translateMessage("Access controls")),
+        el('p', {}, dnsPage ? translateMessage("Review published settings and edit MagicDNS and STUN in a policy draft.")
+          : translateMessage("Edit access rules and members in a draft, review the changes, and export it for the owner to sign offline.")),
       ),
       el('div', { class: 'toolbar-row' },
         importFullInput,
-        el('button', { type: 'button', class: 'btn secondary btn-upload icon-start',
+        el('button', { type: 'button', class: 'btn ghost btn-upload icon-start',
           onClick: () => { if (confirmDiscardACL(workspaceMount)) importFullInput.click(); } }, translateMessage("Import full policy.json")),
         el('button', {
-          type: 'button', class: 'btn primary btn-plus icon-start',
+          type: 'button', class: 'btn secondary btn-plus icon-start',
           onClick: () => {
             if (!confirmDiscardACL(workspaceMount)) return;
             openDraftMetaModal({
@@ -643,8 +663,12 @@ export async function renderPolicy(container, navTo, refreshGlobal, initialDraft
         }, translateMessage("New draft")),
       ),
     ),
+    ...(initialDraftId && !hasRequestedDraft
+      ? [callout('warn', translateMessage("The linked draft no longer exists. Choose another draft to continue."))]
+      : []),
+    ...(dnsPage ? [renderPublishedDNS(activeData)] : []),
     el('div', { class: 'draft-layout' },
-      el('aside', { class: 'card form-stack' },
+      el('aside', { class: 'draft-rail form-stack' },
         el('h2', {}, translateMessage("Policy drafts")),
         draftSidebarMount,
       ),
@@ -652,14 +676,16 @@ export async function renderPolicy(container, navTo, refreshGlobal, initialDraft
     ),
   );
 
-  await reloadSidebar();
-  await loadDraftWorkspace();
+  await reloadSidebar(draftsList);
+  await loadDraftWorkspace(!initialDraftId || hasRequestedDraft ? initialTab : 'acl');
 }
 
-export async function renderPublish(container, navTo, refreshGlobal) {
-  const previewMount = el('div', {});
+export async function renderPublish(container, refreshGlobal, draftId = '') {
+  const previewMount = el('div', { class: 'form-stack', 'aria-live': 'polite' });
   const uploadAlert = el('div', { id: 'auth-upload-alert', class: 'callout error icon-start', role: 'alert', hidden: true });
   const historyMount = el('div', {});
+  const activeMount = el('div', { class: 'form-stack' });
+  const backToDraft = draftId ? `#policy/${encodeURIComponent(draftId)}/review` : '#policy';
   let stagedEnvelope = null;
   let previewSeq = 0;
 
@@ -669,19 +695,25 @@ export async function renderPublish(container, navTo, refreshGlobal) {
       if (!stagedEnvelope || publishBtn.disabled) return;
       publishBtn.disabled = true;
       fileInput.disabled = true;
+      uploadAlert.hidden = true;
+      publishBtn.textContent = translateMessage("Publishing…");
       try {
         const res = await api('authorization', { method: 'POST', body: stagedEnvelope });
-        toast(res.idempotent ? translateMessage("This authorization is already published.") : translateMessage("Signed authorization published."));
+        if (!container.isConnected) return;
         stagedEnvelope = null;
-        publishBtn.disabled = true;
-        previewMount.replaceChildren(callout('ok', translateMessage("Saved the signed authorization. Online nodes will receive it.")));
+        fileInput.value = '';
+        resetDropzoneLabel();
+        previewMount.replaceChildren(callout('ok', res.idempotent ? translateMessage("This authorization is already published.")
+          : translateMessage("Saved the signed authorization. Online nodes will receive it.")));
         refreshGlobal();
         loadHistory();
       } catch (err) {
-        previewMount.replaceChildren(callout('error', err.message));
+        uploadAlert.textContent = err.message;
+        uploadAlert.hidden = false;
       } finally {
         fileInput.disabled = false;
         publishBtn.disabled = !stagedEnvelope;
+        publishBtn.textContent = translateMessage("Verify and publish");
       }
     },
   }, translateMessage("Verify and publish"));
@@ -699,16 +731,18 @@ export async function renderPublish(container, navTo, refreshGlobal) {
       stagedEnvelope = null;
       publishBtn.disabled = true;
       previewMount.replaceChildren();
+      if (f) previewMount.append(el('p', { class: 'muted' }, translateMessage("Checking the signed authorization…")));
       uploadAlert.hidden = true;
       fileInput.removeAttribute('aria-invalid');
       if (!f) return;
       try {
         const env = await readPublicArtifact(f, 'authorization');
-        if (seq !== previewSeq) return;
+        if (seq !== previewSeq || !container.isConnected) return;
         const prev = await api('authorization/preview', { method: 'POST', body: env });
-        if (seq !== previewSeq) return;
+        if (seq !== previewSeq || !container.isConnected) return;
         if (!prev.valid) {
           dropzone.classList.remove('has-file');
+          fileInput.setAttribute('aria-invalid', 'true');
           previewMount.replaceChildren(
             callout('error', el('strong', {}, translateMessage("Authorization check failed. ")), prev.reason || translateMessage("Unknown error")),
             ...(prev.authorization ? [renderDiffSummary(prev.diff)] : []),
@@ -720,10 +754,11 @@ export async function renderPublish(container, navTo, refreshGlobal) {
         const auth = prev.authorization;
         previewMount.replaceChildren(
           el('div', { class: 'preview-card form-stack' },
-            el('div', { class: 'toolbar-row' },
+            el('div', { class: 'toolbar-row between' },
+              el('h3', {}, translateMessage("Review before publishing")),
               badge(translateMessage("Ed25519 signature verified"), 'ok'),
-              prev.idempotent ? badge(translateMessage("Matches active authorization"), 'neutral') : null,
             ),
+            prev.idempotent ? callout('', translateMessage("This authorization is already published.")) : null,
             el('dl', { class: 'kv-grid' },
               el('div', {}, el('dt', {}, translateMessage("Snapshot digest")), el('dd', {}, copyableCode(auth.digest, translateMessage("Copy snapshot digest"), true))),
               el('div', {}, el('dt', {}, translateMessage("Expires")), el('dd', {}, fmtTime(auth.expiresAt))),
@@ -734,6 +769,7 @@ export async function renderPublish(container, navTo, refreshGlobal) {
         );
       } catch (err) {
         if (seq !== previewSeq) return;
+        previewMount.replaceChildren();
         dropzone.classList.remove('has-file');
         fileInput.setAttribute('aria-invalid', 'true');
         uploadAlert.textContent = err.message;
@@ -747,10 +783,11 @@ export async function renderPublish(container, navTo, refreshGlobal) {
     el('span', { class: 'dropzone-glyph icon', 'aria-hidden': 'true' }),
     el('div', { class: 'dropzone-copy' }, dzTitle, dzSub),
   );
-  bindDropzone(dropzone, fileInput, dzTitle, dzSub, uploadTitle, uploadHint);
+  const resetDropzoneLabel = bindDropzone(dropzone, fileInput, dzTitle, dzSub, uploadTitle, uploadHint);
 
   async function inspectPublication(version) {
     const detail = await api(`authorization/history/${version}`);
+    if (!container.isConnected) return;
     openModal(translateMessage("Signed authorization details"), el('div', { class: 'form-stack' },
       callout('', translateMessage("Use publication history to review previous authorizations.")),
       el('dl', { class: 'kv-grid' },
@@ -763,7 +800,30 @@ export async function renderPublish(container, navTo, refreshGlobal) {
   }
 
   async function loadHistory() {
-    const list = await api('authorization/history');
+    try {
+      const list = await api('authorization/history');
+      if (!container.isConnected) return;
+      const active = list.find((entry) => entry.active);
+      activeMount.replaceChildren(
+        el('div', { class: 'toolbar-row between' },
+          el('h2', {}, translateMessage("Published authorization")),
+          active ? badge(active.expired ? translateMessage("Expired") : translateMessage("Active"), active.expired ? 'err' : 'ok') : null,
+        ),
+        active
+          ? el('dl', { class: 'kv-grid' },
+            el('div', {}, el('dt', {}, translateMessage("Published")), el('dd', {}, fmtTime(active.publishedAt))),
+            el('div', {}, el('dt', {}, translateMessage("Expires")), el('dd', {}, fmtTime(active.expiresAt))),
+            el('div', {}, el('dt', {}, translateMessage("Members / filter rules")), el('dd', {}, translateMessage("{0} member(s) · {1} rule(s)", active.members, active.rules))),
+          )
+          : el('p', { class: 'muted' }, translateMessage("No signed authorization published.")),
+      );
+      renderHistory(list);
+    } catch (err) {
+      historyMount.replaceChildren(callout('error', err.message));
+    }
+  }
+
+  function renderHistory(list) {
     if (!list.length) {
       historyMount.replaceChildren(el('div', { class: 'empty-state' }, translateMessage("No signed publication history yet.")));
       return;
@@ -790,7 +850,7 @@ export async function renderPublish(container, navTo, refreshGlobal) {
             el('td', {}, el('button', {
               type: 'button', class: 'btn secondary sm',
               'aria-label': translateMessage("View snapshot published {0}", fmtTime(h.publishedAt)),
-              onClick: () => inspectPublication(h.version),
+               onClick: () => inspectPublication(h.version).catch((err) => toast(err.message)),
             }, translateMessage("View snapshot"))),
           ))),
         ),
@@ -804,9 +864,15 @@ export async function renderPublish(container, navTo, refreshGlobal) {
         el('h1', {}, translateMessage("Publish authorization")),
         el('p', {}, translateMessage("Upload authorization.json signed by the owner. The center verifies it and distributes it unchanged.")),
       ),
-      el('button', { type: 'button', class: 'btn secondary', onClick: () => navTo('policy') }, translateMessage("Back to policy drafts")),
+      el('a', { class: 'btn secondary', href: backToDraft }, draftId ? translateMessage("Back to draft review") : translateMessage("Back to policy drafts")),
     ),
+    el('section', { class: 'card form-stack' }, activeMount),
     el('section', { class: 'card form-stack' },
+      el('ol', { class: 'publication-steps', 'aria-label': translateMessage("Publication steps") },
+        el('li', {}, el('a', { href: backToDraft }, translateMessage("Review and export"))),
+        el('li', {}, translateMessage("Sign on the owner computer")),
+        el('li', { 'aria-current': 'step' }, translateMessage("Verify and publish")),
+      ),
       el('h2', {}, translateMessage("Upload and verify authorization.json")),
       el('div', { class: 'field' },
         el('label', { for: 'auth-upload-input' }, translateMessage("Signed authorization.json")),

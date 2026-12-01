@@ -211,15 +211,21 @@ try {
   });
   await noVersionLabel('#trust-preview-box');
   await js(`document.querySelector('#setup-confirm-check').click(); document.querySelector('#setup-form').requestSubmit()`);
-  await waitFor('dashboard', () => js(`document.querySelector('#app-shell')?.hidden === false`));
+  await waitFor('unsigned dashboard', () => js(`document.querySelector('.overview-authorization')?.innerText.includes('No signed authorization published.')`));
+  assert.equal(await js(`getComputedStyle(document.querySelector('.overview-brief')).display`), 'grid');
 
   const acl = { acls: [{ action: 'accept', proto: 'tcp', src: ['*'], dst: ['*:8443'] }] };
-  const draft = await web('drafts', { method: 'POST', body: { name: 'Valid draft', policy: { members: [], acl } } });
+  const member = {
+    id: 7, name: 'browser-node', ipv4: '10.77.77.7', nodeKey: `nodekey:${'07'.repeat(32)}`,
+    routes: ['192.0.2.0/24', '0.0.0.0/0'], tags: ['tag:browser'],
+  };
+  const draft = await web('drafts', { method: 'POST', body: { name: 'Valid draft', policy: { members: [member], acl } } });
+  assert.ok(draft.analysis.valid, JSON.stringify(draft.analysis.issues));
   const invalid = await web('drafts', { method: 'POST', body: { name: 'Invalid draft', policy: {
     members: [], acl: { groups: { 'group:cycle': ['group:cycle'] }, acls: [{ src: ['group:cycle'], dst: ['*:443'] }] },
   } } });
   assert.equal(invalid.analysis.valid, false);
-  await view(`policy/${draft.draft.id}`, 'ACL and policy drafts');
+  await view(`policy/${draft.draft.id}`, 'Access controls');
   const heading = (name) => `document.querySelector('.draft-layout section h2')?.textContent === ${JSON.stringify(name)}`;
   await waitFor('valid draft workspace', () => js(heading('Valid draft')));
   assert.equal(await js(`document.querySelectorAll('.draft-list button').length`), 2);
@@ -230,7 +236,12 @@ try {
   await waitFor('valid draft reopened', () => js(heading('Valid draft')));
 
   const policyPath = join(ownerDir, 'policy.json');
-  await writeFile(policyPath, await js(`fetch('/admin/api/drafts/${draft.draft.id}/export').then(r => r.text())`, true));
+  const exported = await js(`fetch('/admin/api/drafts/${draft.draft.id}/export').then(async (response) => {
+    const text = await response.text();
+    if (!response.ok) throw new Error(text);
+    return text;
+  })`, true);
+  await writeFile(policyPath, exported);
   await cli(['owner', 'sign', '--dir', ownerDir, '--policy', policyPath, '--valid-for', '1h']);
   const authPath = join(ownerDir, 'authorization.json');
   const envelope = JSON.parse(await readFile(authPath, 'utf8'));
@@ -257,15 +268,52 @@ try {
   await js(`document.querySelector('#modal-dialog').close()`);
 
   await view('overview', 'Overview and coordination');
+  await waitFor('signed dashboard', () => js(`document.querySelector('.authorization-state time')?.dateTime`));
   await noVersionLabel('.topbar');
   await noVersionLabel('#main-content');
-  await view(`policy/${draft.draft.id}`, 'ACL and policy drafts');
+  await js(`document.querySelector('.overview-metrics a[href="#nodes/status:member"]').click()`);
+  const memberRow = `document.querySelector('.node-table tbody tr')`;
+  await waitFor('signed node row', () => js(`${memberRow}?.innerText.includes('browser-node')`));
+  assert.equal(await js(`document.querySelector('.node-inventory .seg-btn[aria-pressed="true"]').textContent`), 'Signed members');
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+  await waitFor('mobile device details fit the screen', () => js(`(() => {
+    const wrapper = document.querySelector('.node-table-scroll');
+    const address = wrapper.querySelector('.code-pill');
+    return address && getComputedStyle(document.querySelector('.node-table tbody tr')).display === 'grid'
+      && address.getBoundingClientRect().right <= wrapper.getBoundingClientRect().right
+      && document.documentElement.scrollWidth <= 390;
+  })()`));
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 350, height: 844, deviceScaleFactor: 1, mobile: true });
+  await waitFor('device inventory needs no inner scrolling', () => js(`(() => {
+    const wrapper = document.querySelector('.node-table-scroll');
+    return wrapper.scrollWidth <= wrapper.clientWidth && wrapper.scrollHeight <= wrapper.clientHeight
+      && document.documentElement.scrollWidth <= 350;
+  })()`));
+  await cdp.send('Emulation.clearDeviceMetricsOverride');
+  const searchNodes = (query) => js(`(() => {
+    const input = document.querySelector('.node-inventory input[type=search]');
+    input.value = ${JSON.stringify(query)};
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await searchNodes('no-matching-browser-node');
+  await waitFor('node search empty state', () => js(`document.querySelector('.node-inventory .empty-state')?.textContent.includes('No nodes or keys')`));
+  await searchNodes(member.ipv4);
+  await waitFor('node search by overlay address', () => js(`${memberRow}?.innerText.includes(${JSON.stringify(member.ipv4)})`));
+  await js(`(${memberRow}).querySelector('a').click()`);
+  await waitFor('node capability details', () => js(`document.querySelector('.nodes-view h2')?.textContent.includes('browser-node')
+    && document.querySelector('.nodes-view code[data-full-text="${member.nodeKey}"]')`));
+  await js(`[...document.querySelectorAll('.nodes-view button')].find(b => b.textContent === 'Upload inventory').click()`);
+  await waitFor('inventory dialog', () => js(`document.querySelector('#modal-dialog').open && document.querySelector('#inv-json-editor')`));
+  await js(`document.querySelector('#modal-dialog form').requestSubmit()`);
+  await waitFor('updated inventory detail and row', () => js(`document.querySelector('.nodes-view .source-card.inventory')?.innerText.includes('Update inventory')
+    && ${memberRow}?.innerText.includes('Imported inventory')`));
+  await view(`policy/${draft.draft.id}`, 'Access controls');
   await waitFor('stale draft warning', () => js(`document.querySelector('.draft-layout section')?.innerText.includes('The active policy has changed')`));
   await noVersionLabel('#main-content');
 
   const cloned = await web('drafts', { method: 'POST', body: { name: 'Clone of active', fromActive: true } });
   assert.deepEqual(cloned.draft.policy.acl, acl);
-  await view(`policy/${cloned.draft.id}`, 'ACL and policy drafts');
+  await view(`policy/${cloned.draft.id}`, 'Access controls');
   await waitFor('cloned draft workspace', () => js(heading('Clone of active')));
   const clonePath = `drafts/${cloned.draft.id}`;
   const openDraftDelete = async () => {
@@ -300,7 +348,7 @@ try {
   const activeBefore = await web('policy/active');
   const visual = await web('drafts', { method: 'POST', body: { name: 'Visual ACL', policy: {
     members: [{
-      id: 19, name: 'test-node', ipv4: '100.64.0.19', nodeKey: `nodekey:${'19'.repeat(32)}`,
+      id: 19, name: 'test-node', ipv4: '10.77.77.19', nodeKey: `nodekey:${'19'.repeat(32)}`,
       tags: ['tag:dev'], routes: ['192.168.20.0/24'],
     }],
     dns: { enableMagicDNS: true, magicDNSSuffix: 'test.internal' },
@@ -317,7 +365,7 @@ try {
   const visualPath = `drafts/${visual.draft.id}`;
   const visualRoute = `policy/${visual.draft.id}`;
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 960, deviceScaleFactor: 1, mobile: false });
-  await view(visualRoute, 'ACL and policy drafts');
+  await view(visualRoute, 'Access controls');
 
   const one = (selector) => `document.querySelector(${JSON.stringify(selector)})`;
   const click = (selector) => js(`${one(selector)}.click()`);
@@ -330,9 +378,26 @@ try {
     field.dispatchEvent(new Event(${JSON.stringify(event)}, {bubbles: true}));
   })()`);
   const editor = '.acl-editor';
-  const rows = '.acl-rule-table tbody tr';
+  const rows = '.acl-rule-table .acl-rule-row';
+  const visibleRows = `${rows}:not([hidden])`;
   const modal = '#modal-dialog';
   const ruleForm = '.acl-rule-form';
+  const searchRules = `${editor} input[type=search]`;
+  const livePreview = '#acl-rule-form-preview';
+  const actions = (n) => `button[aria-label="Rule ${n} actions"]`;
+  const openActions = async (n) => {
+    await click(actions(n));
+    await waitFor('rule actions menu', () => js(`${one(actions(n))}.getAttribute('aria-expanded') === 'true'`));
+  };
+  const ruleAction = async (label, n) => {
+    await openActions(n);
+    await click(`button[aria-label="${label} rule ${n}"]`);
+  };
+  const press = async (key, windowsVirtualKeyCode) => {
+    const params = { key, code: key, windowsVirtualKeyCode };
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', ...params });
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...params });
+  };
   const save = byText(editor, 'button', 'Validate and save draft');
   const chooseManual = (selector) => js(`(() => {
     const field = ${one(selector)};
@@ -340,47 +405,85 @@ try {
     field.dispatchEvent(new Event('change'));
   })()`);
   const waitClean = () => waitFor('ACL saved and reloaded', () => js(`!${one(editor)}?.hasAttribute('data-acl-dirty') && !!${one(editor)}`));
-  await waitFor('visual ACL default tab', () => js(`${one('.tablist [aria-selected=true]')}?.innerText === 'ACL rules' && !!${one(rows)}`));
+  await waitFor('visual rules default tab', () => js(`${one('.tablist [aria-selected=true]')}?.innerText === 'Visual rules' && !!${one(rows)}`));
   assert.match(await js(`${one(rows)}.innerText`), /2001:db8::443[\s\S]*All ports/);
 
-  await click('button[aria-label="Edit rule 1"]');
+  await enter(searchRules, 'office-lan 443 tcp');
+  await waitFor('search by destination, port, and protocol', () => js(`
+    document.querySelectorAll(${JSON.stringify(visibleRows)}).length === 1
+      && ${one(`${visibleRows} .acl-order`)}.textContent === '2'`));
+  await openActions(2);
+  assert.ok(await js(`${one('button[aria-label="Move up rule 2"]')}.disabled`), 'reordering while filtered must be blocked');
+  await press('Escape', 27);
+  await click(`${visibleRows} .acl-rule-heading`);
+  assert.deepEqual(await js(`JSON.parse(${one('.acl-rule-detail:not([hidden]) pre code')}.textContent)`), visual.draft.policy.acl.acls[1]);
+  await enter(searchRules, 'no-matching-rule');
+  await waitFor('no matching access rules', () => js(`${one(`${editor} .empty-state:not([hidden])`)}?.innerText.includes('No matching rules')`));
+  await enter(searchRules, '');
+  await waitFor('complete rule order restored', () => js(`document.querySelectorAll(${JSON.stringify(visibleRows)}).length === 2`));
+  assert.ok(await js(`!!${one('.acl-rule-detail:not([hidden])')}`), 'filtering discarded disclosure state');
+
+  await js(`${one(actions(1))}.focus()`);
+  await press('ArrowDown', 40);
+  await waitFor('keyboard focus enters rule menu', () => js(`document.activeElement.getAttribute('aria-label') === 'Edit rule 1'`));
+  await press('ArrowDown', 40);
+  assert.equal(await js(`document.activeElement.getAttribute('aria-label')`), 'Move down rule 1');
+  await press('Escape', 27);
+  await waitFor('menu closes and restores focus', () => js(`document.activeElement === ${one(actions(1))}
+    && ${one(actions(1))}.getAttribute('aria-expanded') === 'false'`));
+
+  await ruleAction('Edit', 1);
   assert.equal(await js(`${one(modal)}.open && document.activeElement.name`), 'action');
+  assert.equal(await js(`getComputedStyle(${one('.acl-rule-form-layout')}).gridTemplateColumns.split(' ').length`), 2);
   await click(`${ruleForm} input[value=drop]`);
+  assert.deepEqual(await js(`JSON.parse(${one(livePreview)}.textContent)`), { ...visual.draft.policy.acl.acls[0], action: 'drop' });
   await js(`${one(ruleForm)}.requestSubmit()`);
   assert.equal(await js(`${one(modal)}.open`), false);
   await clickText(editor, 'button', 'Add rule');
   await click(`${ruleForm} input[value=accept]`);
+  await enter('#acl-rule-proto', 'tcp', 'change');
   await enter('#acl-src-1-selector', 'node:19', 'change');
   await chooseManual('#acl-dst-1-selector');
   await enter('#acl-dst-1-selector-manual', '2001:db8:19::/64');
   await enter('#acl-dst-1-ports', '0');
   await js(`${one(ruleForm)}.requestSubmit()`);
   assert.ok(await js(`${one(modal)}.open && ${one('#acl-dst-1-ports')}.getAttribute('aria-invalid') === 'true'`));
+  assert.ok(await js(`${one(`${ruleForm} [aria-label="Copy rule JSON"]`)}.disabled`), 'invalid ports produced copyable preview JSON');
   await enter('#acl-dst-1-ports', '443, 8000-8010');
   await clickText(ruleForm, 'button', 'Add Destination');
   await enter('#acl-dst-2-selector', 'office-lan', 'change');
   await enter('#acl-dst-2-ports', '*');
+  const addedRule = await js(`JSON.parse(${one(livePreview)}.textContent)`);
   await js(`${one(ruleForm)}.requestSubmit()`);
   assert.equal(await js(`${one(modal)}.open`), false);
   assert.equal(await js(`document.querySelectorAll(${JSON.stringify(rows)}).length`), 3);
 
-  // Both the modern move and its fallback must retain row/control identity and keyboard focus.
-  const move = (n, fallback) => js(`(() => {
-    const button = ${one(`button[aria-label="Move up rule ${n}"]`)};
-    const row = button.closest('tr');
-    if (${fallback}) row.parentElement.moveBefore = undefined;
-    button.focus();
-    button.click();
-    return document.activeElement === button && row === document.querySelectorAll(${JSON.stringify(rows)})[${n - 2}];
-  })()`);
+  // Moving a rule must keep its open details, row identity, and keyboard focus.
+  await click(`${rows}:nth-last-child(2) .acl-rule-heading`);
+  const move = async (n, fallback) => {
+    await openActions(n);
+    return js(`(() => {
+      const trigger = ${one(actions(n))};
+      const row = trigger.closest('tr');
+      const details = row.nextElementSibling;
+      const button = ${one(`button[aria-label="Move up rule ${n}"]`)};
+      if (${fallback}) row.parentElement.moveBefore = undefined;
+      button.click();
+      return document.activeElement === trigger && row === document.querySelectorAll(${JSON.stringify(rows)})[${n - 2}]
+        && details === row.nextElementSibling && !details.hidden;
+    })()`);
+  };
   assert.ok(await move(3, false), 'moving a rule lost focus or row identity');
   assert.ok(await move(2, true), 'the fallback move lost focus or row identity');
-  await click('button[aria-label="Delete rule 3"]');
+  await ruleAction('Delete', 3);
   assert.equal(await js(`document.querySelectorAll(${JSON.stringify(rows)}).length`), 2);
   assert.deepEqual((await web(visualPath)).draft.policy, visual.draft.policy, 'staged edits saved before confirmation');
-  await clickText('.tablist', 'button', 'Compare and export');
+  await clickText('.tablist', 'button', 'Policy JSON');
+  assert.match(await js(`${one('[role=tabpanel]:not([hidden])')}.innerText`), /This tab shows the saved draft/);
+  assert.deepEqual(await js(`JSON.parse(${one('#policy-json-editor')}.value)`), visual.draft.policy);
+  await clickText('.tablist', 'button', 'Review and export');
   assert.ok(await js(`${byText('#main-content', 'button', 'Export policy.json for signing')}.disabled`));
-  await clickText('.tablist', 'button', 'ACL rules');
+  await clickText('.tablist', 'button', 'Visual rules');
   await js(`window.confirmDraftOriginal = window.confirm; window.confirm = () => false; location.hash = '#overview';`);
   await waitFor('declined navigation preserves ACL', () => js(`location.hash === ${JSON.stringify(`#${visualRoute}`)}`));
   await selectLanguage('#console-language', 'zh-CN');
@@ -399,12 +502,16 @@ try {
     ] },
   };
   assert.deepEqual(savedVisual.draft.policy, expectedPolicy);
+  assert.deepEqual(savedVisual.draft.policy.acl.acls[0], addedRule, 'live preview differs from the saved rule');
+  await clickText('.tablist', 'button', 'Review and export');
+  assert.equal(await js(`${byText('#main-content', 'button', 'Export policy.json for signing')}.disabled`), false);
+  await clickText('.tablist', 'button', 'Visual rules');
   assert.equal(savedVisual.analysis.rules[0].action, 'accept');
   assert.equal(savedVisual.analysis.rules[0].ports, '443');
   assert.deepEqual(savedVisual.analysis.rules[0].dst, ['2001:db8:19::/64']);
   assert.deepEqual(await web('policy/active'), activeBefore);
 
-  await click('button[aria-label="Edit rule 1"]');
+  await ruleAction('Edit', 1);
   await chooseManual('#acl-src-1-selector');
   await enter('#acl-src-1-selector-manual', 'untrusted-hostname');
   await js(`${one(ruleForm)}.requestSubmit()`);
@@ -443,17 +550,228 @@ try {
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   await waitFor('compact ACL layout', () => js(`getComputedStyle(${one(rows)}).display === 'block' && innerWidth === 390`));
   assert.ok(await js('document.documentElement.scrollWidth <= innerWidth'), 'ACL overflows at mobile width');
-  await click('button[aria-label="Edit rule 1"]');
+  await ruleAction('Edit', 1);
   assert.ok(await js(`${one(modal)}.open && ${one('#acl-dst-1-ports')}.disabled`), 'ICMP should not have an editable port');
+  assert.equal(await js(`getComputedStyle(${one('.acl-rule-form-layout')}).gridTemplateColumns.split(' ').length`), 1);
   await clickText(ruleForm, 'button', 'Cancel');
   assert.equal(await js(`${one(modal)}.open`), false);
   await selectLanguage('#console-language', 'zh-CN');
   await waitForLanguage('zh-CN', '#app-shell', `location.hash === ${JSON.stringify(`#${visualRoute}`)}
-    && document.querySelector('.tablist [aria-selected=true]')?.innerText === 'ACL 规则'`);
+    && document.querySelector('.tablist [aria-selected=true]')?.innerText === '可视化规则'`);
   await waitFor('Chinese ACL layout', () => js(`getComputedStyle(${one('.acl-rule-table tbody tr td')}, '::before').content.includes('来源')`));
   assert.ok(await js('document.documentElement.scrollWidth <= innerWidth'), 'Chinese ACL overflows at mobile width');
   assert.deepEqual((await web(visualPath)).draft.policy, savedVisual.draft.policy);
-  console.log('Browser check passed: language and session persistence, signed publication, private file rejection, and mobile ACL editing.');
+
+  await view('dns', 'DNS');
+  await waitFor('Chinese DNS panels', () => js(`${one('main h2')}?.textContent === '已发布的 DNS 设置' && !!${one('#draft-dns-nameservers')}`));
+  assert.ok(await js('document.documentElement.scrollWidth <= innerWidth'), 'DNS overflows at mobile width');
+  await cdp.send('Emulation.clearDeviceMetricsOverride');
+  await selectLanguage('#console-language', 'en');
+  await waitForLanguage('en', '#app-shell', `${one('main h2')}?.textContent === 'Published DNS settings'`);
+
+  await view('security/keys', 'Settings');
+  await clickText('main', 'button', 'Generate enrollment key');
+  await enter('#new-key-label', 'browser-workflow-enrollment');
+  await click('#new-key-reuse');
+  await js(`${one(`${modal} form`)}.requestSubmit()`);
+  const keySelector = `${modal} code[data-full-text]`;
+  const enrollmentKey = await waitFor('one-time key reveal', () => js(`${one(keySelector)}?.dataset.fullText`));
+  const overview = await web('overview');
+  const pendingKey = `nodekey:${'18'.repeat(32)}`;
+  const newSubnet = '198.51.100.0/24';
+  for (const [key, hostname, machine, advertisedRoutes] of [
+    [member.nodeKey, member.name, '08', [newSubnet]],
+    [pendingKey, 'browser-pending', '17', ['203.0.113.0/24']],
+  ]) {
+    const res = await fetch(`http://${nodeAddr}/api/v1/node/register`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        authKey: enrollmentKey, ownerNetworkId: overview.networkId, machineKey: `nodekey:${machine.repeat(32)}`,
+        nodeKey: key, hostname, os: 'linux', advertisedRoutes,
+      }),
+    });
+    assert.equal(res.status, 200, `register ${hostname}`);
+    await res.json();
+  }
+  await press('Escape', 27);
+  await waitFor('key reveal removed on close', () => js(`!${one(modal)}.open && !${one(keySelector)}`));
+  assert.ok(!JSON.stringify(await web('keys')).includes(enrollmentKey), 'key inventory returned the plaintext');
+  await enter('.tabs-block input[type=search]', 'browser-workflow-enrollment');
+  await enter('select[aria-label="Filter key status"]', 'active', 'change');
+  await clickText('.tbl-keys', 'button', 'Revoke');
+  await click(`${modal} button[value=confirm]`);
+  await waitFor('revoked key leaves the active filter', () => js(`${one('.tabs-block .empty-state')}?.textContent.includes('No enrollment keys match')`));
+  await enter('select[aria-label="Filter key status"]', 'revoked', 'change');
+  await waitFor('revoked key is listed', () => js(`${one('.tbl-keys tbody')}?.innerText.includes('browser-workflow-enrollment')`));
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+  await waitFor('mobile enrollment table title spans the table', () => js(`
+    innerWidth === 390 && document.documentElement.scrollWidth <= innerWidth
+    && ${one('.tbl-keys caption')}.offsetWidth === ${one('.tbl-keys')}.clientWidth
+    && ${one('.tbl-keys caption')}.offsetWidth >= 240`));
+  await cdp.send('Emulation.clearDeviceMetricsOverride');
+  await clickText('.tablist', 'button', 'Controller API delegation');
+  assert.equal(await js(`${one('[role=tabpanel]:not([hidden]) h2')}.textContent`), 'Controller API delegation');
+  await clickText('.tablist', 'button', 'Administrator password');
+  assert.ok(await js(`!!${one('[role=tabpanel]:not([hidden]) input[autocomplete=new-password]')}`));
+
+  const workflow = (await web('drafts', { method: 'POST', body: {
+    name: 'Workflow review', note: 'Keep this note', policy: { members: [member], acl },
+  } })).draft;
+  const workflowPath = `drafts/${workflow.id}`;
+  const reviewHash = `#policy/${workflow.id}/review`;
+  await view('nodes', 'Devices');
+  await waitFor('pending devices appear first', () => js(`${one('.node-table tbody tr')}?.innerText.includes('browser-pending')`));
+  assert.match(await js(`${one('.node-table tbody')}.innerText`), /Routes need review/);
+  await view('requests', 'Review join requests');
+  const reviewRequest = 'button[aria-label="Review enrollment for browser-pending"]';
+  await waitFor('enrollment in request queue', () => js(`!!${one(reviewRequest)}`));
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+  await waitFor('mobile request details and review action fit', () => js(`(() => {
+    const review = ${one(reviewRequest)};
+    const wrapper = review.closest('.table-wrapper');
+    return getComputedStyle(review.closest('tr')).display === 'grid'
+      && review.getBoundingClientRect().right <= wrapper.getBoundingClientRect().right
+      && wrapper.scrollHeight <= wrapper.clientHeight && document.documentElement.scrollWidth <= 390;
+  })()`));
+  await click(reviewRequest);
+  await waitFor('public-key verification dialog', () => js(`${one(modal)}.open && !!${one('#add-member-verified')}`));
+  await cdp.send('Emulation.clearDeviceMetricsOverride');
+  await enter('#add-draft-id', workflow.id, 'change');
+  await js(`${one(`${modal} form`)}.requestSubmit()`);
+  assert.ok(await js(`${one(modal)}.open && ${one('#add-member-verified')}.validity.valueMissing`));
+  await click('#add-member-verified');
+  await js(`${one(`${modal} form`)}.requestSubmit()`);
+  const inReview = `location.hash === ${JSON.stringify(reviewHash)} && ${one('.tablist [aria-selected=true]')}?.textContent === 'Review and export'`;
+  await waitFor('enrollment opened draft review', () => js(inReview));
+  assert.ok((await web(workflowPath)).draft.policy.members.some((item) => item.nodeKey === pendingKey));
+  assert.ok((await web('requests')).items.some((item) => item.nodeKey === pendingKey));
+
+  await view(`nodes/${encodeURIComponent(member.nodeKey)}`, 'Devices');
+  await waitFor('published and advertised routes', () => js(`${one('.device-routes')}?.innerText.includes(${JSON.stringify(newSubnet)})`));
+  await clickText('.device-routes', 'button', 'Edit route settings');
+  await waitFor('route draft choices', () => js(`${one('#route-draft-id')}?.disabled === false`));
+  await enter('#route-draft-id', workflow.id, 'change');
+  const checkRoute = (prefix) => `${modal} input[name=routes][value="${prefix}"]`;
+  await waitFor('draft routes are preselected', () => js(`${one(checkRoute(member.routes[0]))}?.checked === true`));
+  assert.ok(await js(`${one(checkRoute(member.routes[1]))}.checked`), 'signed exit route did not appear in the route editor');
+  await click(checkRoute(member.routes[0]));
+  await click(checkRoute(newSubnet));
+  await js(`${one(`${modal} form`)}.requestSubmit()`);
+  await waitFor('route changes opened draft review', () => js(inReview));
+  const updatedRoutes = ['0.0.0.0/0', newSubnet];
+  assert.deepEqual((await web(workflowPath)).draft.policy.members.find((item) => item.nodeKey === member.nodeKey).routes, updatedRoutes);
+
+  await view(`dns/${workflow.id}`, 'DNS');
+  await waitFor('draft DNS controls', () => js(`!!${one('#draft-dns-title')}`));
+  await enter('#draft-dns-suffix', 'workflow.internal');
+  await js(`window.confirmDraftOriginal = window.confirm; window.confirm = () => false; location.hash = '#overview';`);
+  await waitFor('unsaved DNS navigation is guarded', () => js(`location.hash === '#dns/${workflow.id}' && ${one('[data-dns-dirty]')} != null`));
+  await js(`window.confirm = window.confirmDraftOriginal; delete window.confirmDraftOriginal;`);
+  await web(workflowPath, { method: 'PUT', body: { note: 'Concurrent note' } });
+  await clickText('main', 'button', 'Save DNS / STUN to draft');
+  const reload = byText('main', 'button', 'Reload latest draft');
+  await waitFor('stale DNS draft is rejected', () => js(`${reload}?.hidden === false`));
+  assert.equal(await js(`${one('#draft-dns-suffix')}.value`), 'workflow.internal', 'conflict discarded the user input');
+  await js(`${reload}.click()`);
+  await waitFor('latest draft loaded', () => js(`!!${one('#draft-dns-nameservers')} && !${one('[data-dns-dirty]')}`));
+  await click('#draft-dns-enabled');
+  await enter('#draft-dns-suffix', 'workflow.internal');
+  await enter('#draft-dns-nameservers', '192.0.2.53\n[2001:db8::53]:5353');
+  await enter('#draft-stun-primary', '192.0.2.10:3478');
+  await clickText('main', 'button', 'Save DNS / STUN to draft');
+  await waitFor('saved DNS draft', () => js(`${one('#draft-dns-suffix')}?.value === 'workflow.internal' && !${one('[data-dns-dirty]')}`));
+  const savedWorkflow = (await web(workflowPath)).draft;
+  assert.equal(savedWorkflow.note, 'Concurrent note');
+  assert.deepEqual(savedWorkflow.policy.dns.nameservers, ['192.0.2.53', '[2001:db8::53]:5353']);
+  assert.deepEqual(await web('policy/active'), activeBefore, 'draft changes altered the published authorization');
+
+  await clickText('main', 'a', 'Review and export');
+  await waitFor('DNS links to draft review', () => js(inReview));
+  await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: dir });
+  const exportedPath = join(dir, `${workflow.id}-policy.json`);
+  await clickText('main', 'button', 'Export policy.json for signing');
+  const workflowExport = await waitFor('exported draft download', () => readFile(exportedPath, 'utf8').catch(() => ''));
+  assert.deepEqual(JSON.parse(workflowExport), savedWorkflow.policy);
+  await cli(['owner', 'sign', '--dir', ownerDir, '--policy', exportedPath, '--valid-for', '1h']);
+  await clickText('main', 'a', 'Upload authorization.json');
+  await waitFor('linked publication page', () => js(`${one(`a[href="${reviewHash}"]`)}?.textContent === 'Back to draft review'`));
+  await selectFile('#auth-upload-input', authPath);
+  await waitFor('signed preview ready', () => js(`(${publishBtn})?.disabled === false`));
+  await js(`(${publishBtn}).click()`);
+  await waitFor('workflow publication', () => js(`${one('#main-content')}.textContent.includes('Saved the signed authorization')`));
+  const nowActive = await web('policy/active');
+  assert.deepEqual(nowActive.snapshot.dns, savedWorkflow.policy.dns);
+  assert.deepEqual(nowActive.snapshot.members.find((item) => item.nodeKey === member.nodeKey).routes, updatedRoutes);
+  assert.ok(!(await web('requests')).items.some((item) => item.nodeKey === pendingKey));
+
+  await view('audit', 'Audit logs');
+  const resultFilter = 'select[aria-label="Filter audit results"]';
+  await enter(resultFilter, 'failure', 'change');
+  await enter('input[aria-label="Filter audit events"]', 'login');
+  await waitFor('audit search and failed result both apply', () => js(`${one('.tbl-audit tbody')}?.innerText.includes('login') && ${one('.tbl-audit tbody')}?.innerText.includes('Failure')
+    && !${one('.tbl-audit tbody')}?.innerText.includes('Success')`));
+  await enter(resultFilter, 'success', 'change');
+  await waitFor('audit result switch', () => js(`${one('.tbl-audit tbody')}?.innerText.includes('Success') && !${one('.tbl-audit tbody')}?.innerText.includes('Failure')`));
+  const [login] = (await web('audit?action=login&result=success')).items;
+  assert.ok(login);
+  await clickText('.management-filters', 'summary', 'Audit filters');
+  await enter('#audit-action', 'login', 'change');
+  await enter('#audit-actor', login.actor, 'change');
+  const day = await js(`(() => {
+    const date = new Date(${JSON.stringify(login.at)});
+    const pad = (part) => String(part).padStart(2, '0');
+    return [date.getFullYear(), pad(date.getMonth() + 1), pad(date.getDate())].join('-');
+  })()`);
+  await enter('#audit-start', day, 'change');
+  await enter('#audit-end', day, 'change');
+  const auditExport = byText('#main-content', 'button', 'Export filtered JSON');
+  await waitFor('audit filters and date range applied', () => js(`!${auditExport}?.disabled
+    && ${one('.tbl-audit tbody tr')}?.innerText.includes(${JSON.stringify(login.actor)})`));
+  await js(`${auditExport}.click()`);
+  const auditFile = await waitFor('filtered audit downloaded', () => readFile(join(dir, 'acktier-audit.json'), 'utf8').catch(() => ''));
+  assert.deepEqual(JSON.parse(auditFile), [login]);
+
+  const p = (await web('drafts', { method: 'POST', body: {
+    name: 'Access comparison', policy: { ...savedWorkflow.policy, acl: { acls: [
+      { action: 'accept', proto: 'tcp', src: ['tag:empty'], dst: ['*:8443'] },
+      { action: 'drop', proto: 'tcp', src: ['*'], dst: ['*:8443'] },
+      { action: 'accept', proto: 'tcp', src: ['*'], dst: ['*:8443'] },
+    ] } },
+  } })).draft;
+  await view(`policy/${p.id}/access`, 'Access controls');
+  await waitFor('access preview tab open', () => js(`${one('.tablist [aria-selected=true]')}?.textContent === 'Preview access'`));
+  await enter('#access-preview-source', member.ipv4);
+  await enter('#access-preview-port', 8443);
+  await clickText('#main-content', 'button', 'Run preview');
+  const comparison = one('.tbl-access-preview tbody tr');
+  await waitFor('compiled and source rules shown for each target', () => js(`${comparison}?.innerText.includes('browser-pending')
+    && ${comparison}?.innerText.includes('Allow') && ${comparison}?.innerText.includes('Deny')
+    && ${comparison}?.innerText.includes('Policy rule #2')`));
+  await enter('#access-preview-port', 8444);
+  await clickText('#main-content', 'button', 'Run preview');
+  await waitFor('both policies default deny for unmatched port', () =>
+    js(`(${comparison}?.innerText.match(/Default deny/g) || []).length === 2`));
+
+  await view('nodes/status:member', 'Devices');
+  await waitFor('device filters available', () => js(`!!${one('select[name=os] option[value=linux]')}`));
+  await click('#node-filter-toggle');
+  assert.equal(await js(`${one('#node-inventory-filters')}.hidden`), false);
+  await enter('select[name=os]', 'linux', 'change');
+  await enter('select[name=tag]', 'tag:browser', 'change');
+  await enter('select[name=seen]', 'online', 'change');
+  await enter('select[name=route]', 'exit', 'change');
+  await waitFor('device filter combination results', () => js(`document.querySelectorAll('.node-table tbody tr').length === 1
+    && ${one('.node-table tbody tr')}?.innerText.includes('browser-node') && ${one('#node-filter-toggle .badge')}?.textContent === '4'`));
+  await click('#node-filter-toggle');
+  assert.equal(await js(`${one('#node-inventory-filters')}.hidden`), true);
+  await click('.node-row-link');
+  const deviceDraft = byText('#main-content', 'a', 'Manage device in draft');
+  await waitFor('signed device draft action', () => js(`!!${deviceDraft}`));
+  await js(`${deviceDraft}.click()`);
+  await waitFor('signed device shown in draft', () => js(`${one('.tablist [aria-selected=true]')}?.textContent.startsWith('Members and routes')
+    && document.querySelectorAll('.tbl-members tbody tr').length === 1 && ${one('.tbl-members tbody tr')}?.innerText.includes('browser-node')`));
+  assert.deepEqual(await web('policy/active'), nowActive, 'access preview and draft inspection changed the published policy');
+  console.log('Browser check passed: per-source ACL decisions, combined device and audit filters, filtered export, device draft actions, signed publication, and mobile editing.');
 } finally {
   if (cdp) {
     await Promise.race([cdp.send('Browser.close').catch(() => {}), delay(250)]);

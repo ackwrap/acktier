@@ -13,7 +13,7 @@ export function onSessionExpired(fn) {
   onUnauthenticated = fn;
 }
 
-export async function api(path, { method = 'GET', body, headers = {} } = {}) {
+export async function api(path, { method = 'GET', body, headers = {}, signal } = {}) {
   const reqHeaders = { ...headers };
   if (method !== 'GET' && method !== 'HEAD' && csrfToken) {
     reqHeaders['X-CSRF-Token'] = csrfToken;
@@ -28,9 +28,11 @@ export async function api(path, { method = 'GET', body, headers = {} } = {}) {
     headers: reqHeaders,
     body: payload,
     credentials: 'same-origin',
+    signal,
   });
   const isJSON = (resp.headers.get('content-type') || '').includes('application/json');
   const data = isJSON ? await resp.json().catch(() => null) : await resp.text();
+  signal?.throwIfAborted();
   if (!resp.ok) {
     if (resp.status === 401 && path !== 'login' && onUnauthenticated) {
       onUnauthenticated();
@@ -62,6 +64,11 @@ export async function downloadFile(path, fallbackName) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function draftRevisionPath(draft, suffix = '') {
+  const params = new URLSearchParams({ revision: draft.updatedAt });
+  return `drafts/${encodeURIComponent(draft.id)}${suffix}?${params}`;
 }
 
 // Safe DOM helper: sets textContent for strings/numbers and never parses untrusted HTML.
@@ -283,6 +290,7 @@ export function openModal(title, contentNode, { closedBy = 'any' } = {}) {
   const bodyEl = document.getElementById('modal-body');
   titleEl.textContent = title;
   bodyEl.replaceChildren(contentNode);
+  document.getElementById('modal-close-btn').disabled = false;
   dlg.returnValue = '';
   dlg.setAttribute('closedby', closedBy);
   if (!dlg.open) dlg.showModal();
@@ -291,6 +299,26 @@ export function openModal(title, contentNode, { closedBy = 'any' } = {}) {
 export function closeModal() {
   const dlg = document.getElementById('modal-dialog');
   if (dlg?.open) dlg.close();
+}
+
+export async function runDialogSubmit(form, controls, task) {
+  const dialog = form.closest('dialog');
+  if (!dialog?.open || form.hasAttribute('data-submitting')) return;
+  const close = dialog.querySelector('#modal-close-btn');
+  const enabled = [...controls, close].filter((control) => !control.disabled);
+  const preventCancel = (event) => { if (dialog.contains(form)) event.preventDefault(); };
+  form.setAttribute('data-submitting', '');
+  dialog.addEventListener('cancel', preventCancel);
+  for (const control of enabled) control.disabled = true;
+  try {
+    await task();
+  } finally {
+    dialog.removeEventListener('cancel', preventCancel);
+    for (const control of enabled) {
+      if (control !== close || dialog.contains(form)) control.disabled = false;
+    }
+    form.removeAttribute('data-submitting');
+  }
 }
 
 // Accessible confirmation modal focusing the safe Cancel control first (modern-web-guidance: dialog).
