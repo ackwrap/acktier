@@ -233,6 +233,27 @@ func (s *Server) Disconnect(nodeKey types.PublicKey) {
 	}
 }
 
+// disconnectIfSessionExpired closes expected only if it is still the active
+// session for nodeKey and remains expired at now, preventing a stale forward
+// check from closing a freshly reconnected or renewed session.
+func (s *Server) disconnectIfSessionExpired(nodeKey types.PublicKey, expected *clientSession, now time.Time) {
+	if expected == nil || !expected.isExpired(now) {
+		return
+	}
+	s.mu.Lock()
+	cur, ok := s.sessions[nodeKey]
+	if ok && cur == expected && cur.isExpired(now) {
+		delete(s.sessions, nodeKey)
+		s.sessionGen.Add(1)
+	} else {
+		cur = nil
+	}
+	s.mu.Unlock()
+	if cur != nil {
+		cur.close()
+	}
+}
+
 // ServeConn handles an upgraded TLS/TCP stream from an AckTier node.
 func (s *Server) ServeConn(conn net.Conn) {
 	// Use a small 4 KiB buffer prior to token authentication to limit pre-auth memory use.
@@ -488,10 +509,10 @@ func (s *Server) ServeConn(conn net.Conn) {
 				qf.release()
 				continue
 			}
-			if target.isExpired(s.now()) {
+			if now := s.now(); target.isExpired(now) {
 				qf.release()
 				lastTarget = nil
-				s.Disconnect(dst)
+				s.disconnectIfSessionExpired(dst, target, now)
 				continue
 			}
 			// Owned frame slice; forwarding reuses it in place after decrementing TTL.

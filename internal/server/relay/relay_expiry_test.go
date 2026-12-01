@@ -124,3 +124,68 @@ func TestRelayRefreshAuthorizationsExtendsAndRevokesSessions(t *testing.T) {
 		t.Fatalf("expected 1 renewed session remaining after refresh, got %d", clients)
 	}
 }
+
+func TestRelayDisconnectIfSessionExpiredDoesNotCloseReconnectedSession(t *testing.T) {
+	key, _ := types.GeneratePrivateKey()
+	pub := key.Public()
+
+	srv := NewServer(nil, false)
+	now := time.Now()
+	cOld1, cOld2 := net.Pipe()
+	defer cOld1.Close()
+	defer cOld2.Close()
+	cNew1, cNew2 := net.Pipe()
+	defer cNew1.Close()
+	defer cNew2.Close()
+
+	oldSess := &clientSession{
+		nodeKey: pub,
+		conn:    cOld2,
+		sendCh:  make(chan queuedFrame, 4),
+		done:    make(chan struct{}),
+	}
+	oldSess.setExpiresAt(now.Add(-time.Second))
+
+	newSess := &clientSession{
+		nodeKey: pub,
+		conn:    cNew2,
+		sendCh:  make(chan queuedFrame, 4),
+		done:    make(chan struct{}),
+	}
+	newSess.setExpiresAt(now.Add(time.Hour))
+
+	// Install newSess as the currently active session, then attempt stale cleanup of oldSess.
+	srv.mu.Lock()
+	srv.sessions[pub] = newSess
+	srv.mu.Unlock()
+
+	srv.disconnectIfSessionExpired(pub, oldSess, now)
+
+	srv.mu.RLock()
+	cur := srv.sessions[pub]
+	srv.mu.RUnlock()
+	if cur != newSess {
+		t.Fatal("stale expired session cleanup removed freshly reconnected session")
+	}
+	select {
+	case <-newSess.done:
+		t.Fatal("stale expired session cleanup closed freshly reconnected session")
+	default:
+	}
+
+	// Now expire newSess and verify cleanup DOES remove and close it when pointer matches.
+	newSess.setExpiresAt(now.Add(-time.Second))
+	srv.disconnectIfSessionExpired(pub, newSess, now)
+
+	srv.mu.RLock()
+	_, stillPresent := srv.sessions[pub]
+	srv.mu.RUnlock()
+	if stillPresent {
+		t.Fatal("expected expired matching session to be removed")
+	}
+	select {
+	case <-newSess.done:
+	default:
+		t.Fatal("expected expired matching session to be closed")
+	}
+}
