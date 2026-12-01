@@ -39,10 +39,11 @@ func (d *windowsTUN) SyncRoutes(desired []netip.Prefix) error {
 func (d *windowsTUN) SyncNetwork(plan RoutePlan) error {
 	d.routeMu.Lock()
 	defer d.routeMu.Unlock()
+	var dnsGuardErr error
 	if plan.Exit {
-		if err := d.syncDNSGuard(true); err != nil {
-			return err
-		}
+		// Decouple WFP DNS guard failures from default-route capture so fail-closed
+		// tunnel routes are always installed even if DNS guard initialization fails.
+		dnsGuardErr = d.syncDNSGuard(true)
 	}
 	nextHop := func(p netip.Prefix) netip.Addr {
 		if p.Addr().Is4() {
@@ -50,13 +51,21 @@ func (d *windowsTUN) SyncNetwork(plan RoutePlan) error {
 		}
 		return netip.IPv6Unspecified()
 	}
+	addRoute := d.addRouteFn
+	if addRoute == nil {
+		addRoute = d.luid.AddRoute
+	}
+	deleteRoute := d.deleteRouteFn
+	if deleteRoute == nil {
+		deleteRoute = d.luid.DeleteRoute
+	}
 	err := d.routes.sync(captureRoutes(plan), func(p netip.Prefix, _ routeTarget, _ bool) error {
-		if err := d.luid.AddRoute(p, nextHop(p), 0); err != nil && !errors.Is(err, windows.ERROR_OBJECT_ALREADY_EXISTS) {
+		if err := addRoute(p, nextHop(p), 0); err != nil && !errors.Is(err, windows.ERROR_OBJECT_ALREADY_EXISTS) {
 			return fmt.Errorf("add Wintun route %s: %w", p, err)
 		}
 		return nil
 	}, func(p netip.Prefix, _ routeTarget) error {
-		err := d.luid.DeleteRoute(p, nextHop(p))
+		err := deleteRoute(p, nextHop(p))
 		if err != nil && !errors.Is(err, windows.ERROR_NOT_FOUND) && !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
 			return fmt.Errorf("remove Wintun route %s: %w", p, err)
 		}
@@ -64,6 +73,8 @@ func (d *windowsTUN) SyncNetwork(plan RoutePlan) error {
 	})
 	if !plan.Exit {
 		err = errors.Join(err, d.syncDNSGuard(false))
+	} else {
+		err = errors.Join(dnsGuardErr, err)
 	}
 	return err
 }

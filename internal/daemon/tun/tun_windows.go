@@ -50,6 +50,8 @@ type windowsTUN struct {
 	dnsGuardSession uintptr
 	openDNSGuard    func(uint64) (uintptr, error)
 	closeDNSGuard   func(uintptr) error
+	addRouteFn      func(netip.Prefix, netip.Addr, uint32) error
+	deleteRouteFn   func(netip.Prefix, netip.Addr) error
 }
 
 // loadWintun trusts the installation directory containing the running executable.
