@@ -659,18 +659,19 @@ func (e *Engine) processInboundMeshFrame(pkt []byte, pType protocol.PacketType, 
 	var err error
 	switch pType {
 	case protocol.PacketMeshCircuitData:
-		id, inner, err := protocol.DecodeMeshCircuitData(pkt)
-		if err != nil {
+		cd, decErr := protocol.DecodeMeshCircuitData(pkt)
+		if decErr != nil {
 			return queuedRelayFrame{}, false
 		}
 		var ok bool
-		circuit, ok = e.meshCircuits.receive(id, srcEp, srcConnID, time.Now())
-		if !ok || !meshCircuitCarriesData(inner, circuit.key.route.Source) {
+		circuit, ok = e.meshCircuits.receive(cd.ID, srcEp, srcConnID, time.Now())
+		if !ok || !meshCircuitCarriesData(cd.Inner, circuit.key.route.Source) ||
+			!e.verifyMeshCircuitDataFrame(circuit.key.peer, cd) {
 			return queuedRelayFrame{}, false
 		}
 		frame = protocol.MeshForward{
 			Previous: circuit.key.peer, Source: circuit.key.route.Source, Target: circuit.key.route.Target,
-			TTL: circuit.key.route.TTL, Inner: inner,
+			TTL: circuit.key.route.TTL, Inner: cd.Inner,
 		}
 	case protocol.PacketMeshBound:
 		boundPeer, ok := e.hub.BoundStreamRxPeer(srcEp, srcConnID)

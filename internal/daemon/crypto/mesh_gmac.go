@@ -73,6 +73,23 @@ func (m *Manager) EncodeMeshFast(dst []byte, next types.PublicKey, frame protoco
 	return protocol.EncodeMeshFastInto(dst, frame, next, pe.signMeshGMAC)
 }
 
+// EncodeMeshCircuitData authenticates a PacketMeshCircuitData frame with the
+// peer's directional AES-GMAC key and monotonic sequence number. Returns (nil, nil)
+// if GMAC is not bound yet so callers can fall back to per-hop MAC.
+func (m *Manager) EncodeMeshCircuitData(dst []byte, next types.PublicKey, id protocol.MeshCircuitID, sentAt int64, inner []byte) ([]byte, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	pe := m.peers[next]
+	if pe == nil || pe.txGMAC == nil {
+		return nil, nil
+	}
+	seq := pe.txGMACSeq.Add(1)
+	if seq == 0 || seq >= 1<<62 {
+		return nil, nil
+	}
+	return protocol.EncodeMeshCircuitDataGMACInto(dst, id, sentAt, seq, inner, next, pe.signMeshGMAC)
+}
+
 func (pe *peerEntry) signMeshGMAC(_ types.PublicKey, _ int64, seq uint64, fullFrame []byte) ([protocol.ControlAuthTagSize]byte, error) {
 	sc := pe.gmacScratch.Get().(*meshGMACScratch)
 	binary.BigEndian.PutUint64(sc.nonce[4:], seq)

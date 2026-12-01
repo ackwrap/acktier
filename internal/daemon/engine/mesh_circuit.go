@@ -315,8 +315,32 @@ func (e *Engine) encodeMeshCircuit(dst []byte, next types.PublicKey, ep types.En
 	if id == (protocol.MeshCircuitID{}) {
 		return nil, 0, nil
 	}
-	wire, err := protocol.EncodeMeshCircuitDataInto(dst, id, frame.Inner)
+	wire, err := e.encodeMeshCircuitDataFrame(dst, next, id, time.Now().Unix(), frame.Inner, e.getPeerRuntime(next))
 	return wire, connID, err
+}
+
+func (e *Engine) encodeMeshCircuitDataFrame(
+	dst []byte, next types.PublicKey, id protocol.MeshCircuitID, sentAt int64, inner []byte, pr *peerRuntime,
+) ([]byte, error) {
+	if pr != nil && pr.meshFastTxReady.Load() {
+		if wire, err := e.cryptoMgr.EncodeMeshCircuitData(dst, next, id, sentAt, inner); wire != nil || err != nil {
+			return wire, err
+		}
+	}
+	seq := e.meshSeq.Add(1)
+	return protocol.EncodeMeshCircuitDataInto(dst, id, sentAt, seq, inner, next, e.cryptoMgr.SignMeshHop)
+}
+
+func (e *Engine) verifyMeshCircuitDataFrame(sender types.PublicKey, cd protocol.MeshCircuitDataFrame) bool {
+	switch cd.Flags {
+	case protocol.MeshCircuitAuthGMAC:
+		return e.cryptoMgr.VerifyMeshGMAC(sender, cd.SentAt, cd.Sequence, cd.Signed, cd.Tag)
+	case protocol.MeshCircuitAuthHop:
+		return e.cryptoMgr.VerifyMeshHop(sender, cd.Signed, cd.Tag) &&
+			e.cryptoMgr.AcceptMeshHop(sender, cd.SentAt, cd.Sequence)
+	default:
+		return false
+	}
 }
 
 func (e *Engine) sendMeshCircuitSetup(key meshCircuitKey, setup protocol.MeshCircuitSetup) {

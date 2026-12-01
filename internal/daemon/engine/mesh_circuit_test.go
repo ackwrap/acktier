@@ -327,3 +327,109 @@ func countCircuitFrame(count *atomic.Uint64, pkt []byte) {
 		count.Add(1)
 	}
 }
+
+func TestMeshCircuitDataRejectsTamperedAndReplayedFramesAtRelay(t *testing.T) {
+	var nodes [3]*Engine
+	var members [3]types.PeerNode
+	for i, ip := range []string{"100.64.0.41", "100.64.0.42", "100.64.0.43"} {
+		st, err := state.LoadOrCreate("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		mode := types.RelayModeOff
+		if i == 1 {
+			mode = types.RelayModeOn
+		}
+		if err := st.Update(func(s *state.ConfigState) { s.RelayMode = mode }); err != nil {
+			t.Fatal(err)
+		}
+		e, err := New(Options{State: st, TUN: tun.NewMemoryDevice("mesh-replay-"+ip, 0)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = e.Close() })
+		nodes[i] = e
+		members[i] = types.PeerNode{NodeKey: e.cryptoMgr.LocalPublicKey(), IPv4: netip.MustParseAddr(ip)}
+	}
+	for i, e := range nodes {
+		var peers []types.PublicKey
+		e.mu.Lock()
+		e.netMap.Self = members[i]
+		for j, m := range members {
+			if j != i {
+				peers = append(peers, m.NodeKey)
+				e.peersByKey[m.NodeKey] = &peerRuntime{nodeKey: m.NodeKey, meta: m}
+			}
+		}
+		e.mu.Unlock()
+		e.cryptoMgr.SetAuthorizedPeers(peers)
+	}
+	a, b := nodes[0], nodes[1]
+	aKey, bKey, cKey := members[0].NodeKey, members[1].NodeKey, members[2].NodeKey
+
+	// Register a valid inbound circuit on relay B for A -> B -> C.
+	srcEp := types.Endpoint{Proto: types.ProtoUDP, Addr: "127.0.0.1:40001"}
+	nextEp := types.Endpoint{Proto: types.ProtoUDP, Addr: "127.0.0.1:40002"}
+	cid := protocol.MeshCircuitID{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	b.meshCircuits.mu.Lock()
+	b.meshCircuits.in = map[protocol.MeshCircuitID]meshCircuitIn{
+		cid: {
+			key: meshCircuitKey{
+				peer: aKey, ep: srcEp,
+				route: protocol.MeshCircuitRoute{Source: aKey, Target: cKey, TTL: protocol.DefaultHopTTL},
+			},
+			next:    cKey,
+			nextEP:  nextEp,
+			expires: time.Now().Add(time.Minute),
+		},
+	}
+	b.meshCircuits.mu.Unlock()
+
+	// Build an opaque inner data frame from A to C.
+	inner := make([]byte, protocol.DataHeaderSize+16)
+	protocol.WriteHeader(inner, protocol.PacketData, 0)
+	copy(inner[4:36], aKey[:])
+
+	// 1. Hop-MAC authenticated PacketMeshCircuitData: accepted once, exact duplicate & tampered rejected before relay queue.
+	wireHop, err := a.encodeMeshCircuitDataFrame(nil, bKey, cid, time.Now().Unix(), inner, a.getPeerRuntime(bKey))
+	if err != nil {
+		t.Fatalf("encodeMeshCircuitDataFrame (hop): %v", err)
+	}
+	if _, relayOK, _, _, _ := b.processInboundMeshFrameCached(wireHop, protocol.PacketMeshCircuitData, srcEp, sourceDirect, 0, nil, nil); !relayOK {
+		t.Fatal("valid hop-authenticated circuit frame was rejected by relay B")
+	}
+	if _, relayOK, _, _, _ := b.processInboundMeshFrameCached(wireHop, protocol.PacketMeshCircuitData, srcEp, sourceDirect, 0, nil, nil); relayOK {
+		t.Fatal("duplicate hop-authenticated circuit frame MUST NOT enter relay queue")
+	}
+	tamperedHop := bytes.Clone(wireHop)
+	tamperedHop[protocol.MeshCircuitHeaderSize] ^= 0xff
+	if _, relayOK, _, _, _ := b.processInboundMeshFrameCached(tamperedHop, protocol.PacketMeshCircuitData, srcEp, sourceDirect, 0, nil, nil); relayOK {
+		t.Fatal("tampered hop-authenticated circuit frame MUST NOT enter relay queue")
+	}
+
+	// 2. AES-GMAC authenticated PacketMeshCircuitData: bind GMAC, verify once, reject duplicate & tampered.
+	salt, ok := a.cryptoMgr.MeshTxSalt(bKey)
+	if !ok {
+		t.Fatal("expected MeshTxSalt for peer B")
+	}
+	if accepted, _ := b.cryptoMgr.AcceptMeshBind(aKey, time.Now().UnixNano(), salt); !accepted {
+		t.Fatal("AcceptMeshBind failed")
+	}
+	a.getPeerRuntime(bKey).meshFastTxReady.Store(true)
+
+	wireGMAC, err := a.encodeMeshCircuitDataFrame(nil, bKey, cid, time.Now().Unix(), inner, a.getPeerRuntime(bKey))
+	if err != nil {
+		t.Fatalf("encodeMeshCircuitDataFrame (gmac): %v", err)
+	}
+	if _, relayOK, _, _, _ := b.processInboundMeshFrameCached(wireGMAC, protocol.PacketMeshCircuitData, srcEp, sourceDirect, 0, nil, nil); !relayOK {
+		t.Fatal("valid GMAC-authenticated circuit frame was rejected by relay B")
+	}
+	if _, relayOK, _, _, _ := b.processInboundMeshFrameCached(wireGMAC, protocol.PacketMeshCircuitData, srcEp, sourceDirect, 0, nil, nil); relayOK {
+		t.Fatal("duplicate GMAC-authenticated circuit frame MUST NOT enter relay queue")
+	}
+	tamperedGMAC := bytes.Clone(wireGMAC)
+	tamperedGMAC[len(tamperedGMAC)-1] ^= 0x01
+	if _, relayOK, _, _, _ := b.processInboundMeshFrameCached(tamperedGMAC, protocol.PacketMeshCircuitData, srcEp, sourceDirect, 0, nil, nil); relayOK {
+		t.Fatal("tampered GMAC-authenticated circuit frame MUST NOT enter relay queue")
+	}
+}

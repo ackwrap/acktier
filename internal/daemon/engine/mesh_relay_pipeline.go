@@ -637,7 +637,7 @@ func (e *Engine) encodeMeshCircuitCached(
 	if id == (protocol.MeshCircuitID{}) || !now.Before(exp) {
 		return nil, 0, time.Time{}, nil
 	}
-	wire, err := protocol.EncodeMeshCircuitDataInto(dst, id, frame.Inner)
+	wire, err := e.encodeMeshCircuitDataFrame(dst, next, id, now.Unix(), frame.Inner, pr)
 	return wire, connID, exp, err
 }
 
@@ -698,22 +698,23 @@ func (e *Engine) processInboundMeshFrameCached(
 	var err error
 	switch pType {
 	case protocol.PacketMeshCircuitData:
-		id, inner, decErr := protocol.DecodeMeshCircuitData(pkt)
+		cd, decErr := protocol.DecodeMeshCircuitData(pkt)
 		if decErr != nil {
 			return
 		}
 		var ok bool
 		if cache != nil {
-			circuit, ok = cache.receiveCircuit(e, id, srcEp, srcConnID)
+			circuit, ok = cache.receiveCircuit(e, cd.ID, srcEp, srcConnID)
 		} else {
-			circuit, ok = e.meshCircuits.receive(id, srcEp, srcConnID, time.Now())
+			circuit, ok = e.meshCircuits.receive(cd.ID, srcEp, srcConnID, time.Now())
 		}
-		if !ok || !meshCircuitCarriesData(inner, circuit.key.route.Source) {
+		if !ok || !meshCircuitCarriesData(cd.Inner, circuit.key.route.Source) ||
+			!e.verifyMeshCircuitDataFrame(circuit.key.peer, cd) {
 			return
 		}
 		frame = protocol.MeshForward{
 			Previous: circuit.key.peer, Source: circuit.key.route.Source, Target: circuit.key.route.Target,
-			TTL: circuit.key.route.TTL, Inner: inner,
+			TTL: circuit.key.route.TTL, Inner: cd.Inner,
 		}
 	case protocol.PacketMeshBound:
 		boundPeer, ok := e.hub.BoundStreamRxPeer(srcEp, srcConnID)
