@@ -159,36 +159,47 @@ func runDaemon(args []string) {
 	defer stopSignals()
 	autoCtx, cancelAutoUp := context.WithCancel(sigCtx)
 	defer cancelAutoUp()
+	autoDone := make(chan struct{})
 
 	if opts.serverURL != "" || (st.WantRunning && st.ServerURL != "") {
-		go autoUpLoop(
-			autoCtx,
-			15*time.Second,
-			2*time.Second,
-			30*time.Second,
-			func() bool {
-				cur := node.Status()
-				if cur.State == "Running" || cur.State == "WaitingForControl" {
-					return true
-				}
-				return opts.serverURL == "" && !cur.WantRunning
-			},
-			func(ctx context.Context) (*types.NetMap, error) {
-				return node.Up(ctx, client.UpOptions{
-					ServerURL:         opts.serverURL,
-					AuthKey:           opts.authKey,
-					RelayMode:         types.RelayMode(opts.relayMode),
-					MaxRelayMbps:      opts.maxRelayMbps,
-					CanRelay:          opts.canRelay,
-					AllowInsecureHTTP: opts.allowInsecureHTTP,
-				})
-			},
-		)
+		go func() {
+			defer close(autoDone)
+			autoUpLoop(
+				autoCtx,
+				15*time.Second,
+				2*time.Second,
+				30*time.Second,
+				func() bool {
+					cur := node.Status()
+					return cur.State == "Running" || cur.State == "WaitingForControl"
+				},
+				func(ctx context.Context) (*types.NetMap, error) {
+					return node.Up(ctx, client.UpOptions{
+						ServerURL:         opts.serverURL,
+						AuthKey:           opts.authKey,
+						RelayMode:         types.RelayMode(opts.relayMode),
+						MaxRelayMbps:      opts.maxRelayMbps,
+						CanRelay:          opts.canRelay,
+						AllowInsecureHTTP: opts.allowInsecureHTTP,
+					})
+				},
+			)
+		}()
+	} else {
+		close(autoDone)
+	}
+
+	stopAutoUp := func(waitCtx context.Context) {
+		cancelAutoUp()
+		select {
+		case <-autoDone:
+		case <-waitCtx.Done():
+		}
 	}
 
 	apiSrv := &http.Server{
 		Addr:              opts.apiAddr,
-		Handler:           node.LocalAPIHandler(),
+		Handler:           wrapLocalAPIHandler(node.LocalAPIHandler(), node.LocalAPIToken(), stopAutoUp),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       20 * time.Second,
 		IdleTimeout:       60 * time.Second,
@@ -204,8 +215,21 @@ func runDaemon(args []string) {
 		}
 	}
 	cancelAutoUp()
+	<-autoDone
 	log.Println("shutting down acktierd...")
 	_ = apiSrv.Close()
+}
+
+func wrapLocalAPIHandler(next http.Handler, token string, onManualControl func(context.Context)) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost &&
+			(r.URL.Path == "/local/v1/down" || r.URL.Path == "/local/v1/up") &&
+			localapi.IsAuthorizedRequest(r, token) &&
+			onManualControl != nil {
+			onManualControl(r.Context())
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func autoUpLoop(

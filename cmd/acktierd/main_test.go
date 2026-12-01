@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"strings"
 	"sync/atomic"
@@ -118,4 +120,131 @@ func TestAutoUpLoopRetriesTransientErrorsAndHonorsCancel(t *testing.T) {
 	if cancelAttempts.Load() < 2 {
 		t.Fatalf("expected at least 2 attempts before cancel, got %d", cancelAttempts.Load())
 	}
+}
+
+func TestManualDownCancelsAutoUpRetryAndInFlightAttempt(t *testing.T) {
+	const token = "lapi_test_secret_token"
+
+	t.Run("cancels backoff retry only when authorized", func(t *testing.T) {
+		autoCtx, cancelAutoUp := context.WithCancel(context.Background())
+		defer cancelAutoUp()
+		autoDone := make(chan struct{})
+		firstFailed := make(chan struct{}, 1)
+		var attempts atomic.Int32
+
+		go func() {
+			defer close(autoDone)
+			autoUpLoop(
+				autoCtx,
+				time.Second,
+				40*time.Millisecond,
+				100*time.Millisecond,
+				nil,
+				func(ctx context.Context) (*types.NetMap, error) {
+					if attempts.Add(1) == 1 {
+						select {
+						case firstFailed <- struct{}{}:
+						default:
+						}
+					}
+					return nil, errors.New("HTTP 503")
+				},
+			)
+		}()
+
+		<-firstFailed
+
+		var downCalled atomic.Bool
+		handler := wrapLocalAPIHandler(
+			http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "Bearer "+token {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				downCalled.Store(true)
+				w.WriteHeader(http.StatusOK)
+			}),
+			token,
+			func(waitCtx context.Context) {
+				cancelAutoUp()
+				select {
+				case <-autoDone:
+				case <-waitCtx.Done():
+				}
+			},
+		)
+
+		// Unauthorized down must NOT cancel auto-up.
+		reqBad := httptest.NewRequest(http.MethodPost, "/local/v1/down", nil)
+		recBad := httptest.NewRecorder()
+		handler.ServeHTTP(recBad, reqBad)
+		if recBad.Code != http.StatusUnauthorized || autoCtx.Err() != nil {
+			t.Fatalf("unauthorized down should not cancel auto-up (status=%d, err=%v)", recBad.Code, autoCtx.Err())
+		}
+
+		// Authorized down must cancel auto-up and stop all subsequent retries.
+		reqOK := httptest.NewRequest(http.MethodPost, "/local/v1/down", nil)
+		reqOK.Header.Set("Authorization", "Bearer "+token)
+		recOK := httptest.NewRecorder()
+		handler.ServeHTTP(recOK, reqOK)
+		if recOK.Code != http.StatusOK || !downCalled.Load() {
+			t.Fatalf("expected authorized down to succeed, status=%d downCalled=%v", recOK.Code, downCalled.Load())
+		}
+		afterDown := attempts.Load()
+		time.Sleep(120 * time.Millisecond)
+		if got := attempts.Load(); got != afterDown {
+			t.Fatalf("auto-up continued retrying after manual down: before=%d after=%d", afterDown, got)
+		}
+	})
+
+	t.Run("aborts in-flight registration before down handler runs", func(t *testing.T) {
+		autoCtx, cancelAutoUp := context.WithCancel(context.Background())
+		defer cancelAutoUp()
+		autoDone := make(chan struct{})
+		inFlight := make(chan struct{})
+		var attemptExited atomic.Bool
+
+		go func() {
+			defer close(autoDone)
+			autoUpLoop(
+				autoCtx,
+				5*time.Second,
+				20*time.Millisecond,
+				100*time.Millisecond,
+				nil,
+				func(ctx context.Context) (*types.NetMap, error) {
+					close(inFlight)
+					<-ctx.Done()
+					attemptExited.Store(true)
+					return nil, ctx.Err()
+				},
+			)
+		}()
+
+		<-inFlight
+
+		var sawExitedBeforeDown atomic.Bool
+		handler := wrapLocalAPIHandler(
+			http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				sawExitedBeforeDown.Store(attemptExited.Load())
+				w.WriteHeader(http.StatusOK)
+			}),
+			token,
+			func(waitCtx context.Context) {
+				cancelAutoUp()
+				select {
+				case <-autoDone:
+				case <-waitCtx.Done():
+				}
+			},
+		)
+
+		req := httptest.NewRequest(http.MethodPost, "/local/v1/down", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || !sawExitedBeforeDown.Load() {
+			t.Fatalf("expected in-flight auto-up attempt to abort before down handler ran (status=%d exited=%v)", rec.Code, sawExitedBeforeDown.Load())
+		}
+	})
 }

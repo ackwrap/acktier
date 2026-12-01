@@ -117,6 +117,24 @@ func (s *Server) Handler() http.Handler {
 	return mux
 }
 
+// IsAuthorizedRequest reports whether r passes LocalAPI browser-isolation and bearer token checks.
+func IsAuthorizedRequest(r *http.Request, token string) bool {
+	if r.Header.Get("Origin") != "" {
+		return false
+	}
+	if sfs := r.Header.Get("Sec-Fetch-Site"); sfs != "" && !strings.EqualFold(sfs, "none") {
+		return false
+	}
+	provided := strings.TrimSpace(r.Header.Get("X-AckTier-Local-Token"))
+	if provided == "" {
+		hdr := r.Header.Get("Authorization")
+		if len(hdr) >= 7 && strings.EqualFold(hdr[:7], "Bearer ") {
+			provided = strings.TrimSpace(hdr[7:])
+		}
+	}
+	return provided != "" && len(provided) == len(token) && subtle.ConstantTimeCompare([]byte(provided), []byte(token)) == 1
+}
+
 func (s *Server) requireLocalAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// Block browser cross-origin / CSRF / DNS-rebinding requests unconditionally.
@@ -128,15 +146,7 @@ func (s *Server) requireLocalAuth(next http.HandlerFunc) http.HandlerFunc {
 			writeError(w, http.StatusForbidden, "browser fetch requests are forbidden on LocalAPI")
 			return
 		}
-
-		provided := strings.TrimSpace(r.Header.Get("X-AckTier-Local-Token"))
-		if provided == "" {
-			hdr := r.Header.Get("Authorization")
-			if len(hdr) >= 7 && strings.EqualFold(hdr[:7], "Bearer ") {
-				provided = strings.TrimSpace(hdr[7:])
-			}
-		}
-		if provided == "" || len(provided) != len(s.token) || subtle.ConstantTimeCompare([]byte(provided), []byte(s.token)) != 1 {
+		if !IsAuthorizedRequest(r, s.token) {
 			writeError(w, http.StatusUnauthorized, "missing or invalid LocalAPI bearer token")
 			return
 		}
