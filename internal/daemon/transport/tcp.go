@@ -17,8 +17,10 @@ import (
 
 const (
 	tcpFirstFrameTimeout = 5 * time.Second
+	tcpPreAuthTimeout    = 10 * time.Second
 	tcpIdleReadTimeout   = 90 * time.Second
 	maxTCPPeerConns      = 512
+	maxTCPPreAuthInbound = 64
 	tcpPreAuthBufferSize = 4 << 10
 	peerStreamBufferSize = 256 << 10
 	maxStreamRecvBatch   = 128
@@ -42,6 +44,7 @@ type tcpPeerConn struct {
 	nextWriteDeadline time.Time
 	sendBuffer        tcpWriteBuffer
 	authenticated     atomic.Bool
+	preAuthSlot       bool // protected by TCPDriver.mu
 	rxBoundPeer       atomic.Pointer[types.PublicKey]
 	txBoundPeer       atomic.Pointer[types.PublicKey]
 }
@@ -144,13 +147,34 @@ type TCPDriver struct {
 	batchHandler atomic.Pointer[BatchPacketHandler]
 	writeBuffers tcpWriteBufferBudget
 
-	mu        sync.RWMutex
-	resetGen  uint64
-	conns     map[string]*tcpPeerConn
-	dials     map[string]*peerStreamDial
-	reserved  map[string]*inboundReservation
-	closeOnce sync.Once
-	closed    chan struct{}
+	mu             sync.RWMutex
+	resetGen       uint64
+	conns          map[string]*tcpPeerConn
+	dials          map[string]*peerStreamDial
+	reserved       map[string]*inboundReservation
+	preAuthInbound int
+	preAuthLimit   int
+	preAuthTimeout time.Duration
+	closeOnce      sync.Once
+	closed         chan struct{}
+}
+
+func (d *TCPDriver) maxPreAuthLimit() int {
+	if d.preAuthLimit > 0 {
+		return d.preAuthLimit
+	}
+	return maxTCPPreAuthInbound
+}
+
+func (d *TCPDriver) authTimeout() time.Duration {
+	if d.preAuthTimeout > 0 {
+		return d.preAuthTimeout
+	}
+	return tcpPreAuthTimeout
+}
+
+func (d *TCPDriver) activePoolCountLocked() int {
+	return (len(d.conns) - d.preAuthInbound) + len(d.dials)
 }
 
 type writeConfirmContextBinder interface {
@@ -211,16 +235,34 @@ func (d *TCPDriver) StreamConnInfo(addr string) (uint64, [32]byte, bool) {
 
 // BindPeerRx binds the remote peer's identity for inbound PacketMeshBound frames on exact connID.
 // MarkAuthenticated marks the stream connection as peer-authenticated so
-// readConnLoop may safely upgrade from the 4 KiB pre-auth buffer to the 256 KiB batch buffer.
+// readConnLoop may safely upgrade from the 4 KiB pre-auth buffer to the 256 KiB
+// batch buffer and promote the connection out of the pre-auth inbound quota.
 func (d *TCPDriver) MarkAuthenticated(addr string, connID uint64) {
 	if connID == 0 {
 		return
 	}
-	d.mu.RLock()
+	var overflow *tcpPeerConn
+	d.mu.Lock()
 	tc := d.conns[addr]
-	d.mu.RUnlock()
 	if tc != nil && tc.id == connID {
-		tc.authenticated.Store(true)
+		if tc.preAuthSlot {
+			if d.activePoolCountLocked() >= maxTCPPeerConns {
+				delete(d.conns, addr)
+				d.preAuthInbound--
+				tc.preAuthSlot = false
+				overflow = tc
+			} else {
+				d.preAuthInbound--
+				tc.preAuthSlot = false
+				tc.authenticated.Store(true)
+			}
+		} else {
+			tc.authenticated.Store(true)
+		}
+	}
+	d.mu.Unlock()
+	if overflow != nil {
+		overflow.close()
 	}
 }
 
@@ -354,6 +396,10 @@ func (d *TCPDriver) DisconnectPeer(peer types.PublicKey) {
 		tx := tc.txBoundPeer.Load()
 		if (rx != nil && *rx == peer) || (tx != nil && *tx == peer) {
 			delete(d.conns, addr)
+			if tc.preAuthSlot {
+				d.preAuthInbound--
+				tc.preAuthSlot = false
+			}
 			toClose = append(toClose, tc)
 		}
 	}
@@ -479,7 +525,7 @@ func (d *TCPDriver) dialPeer(ctx context.Context, addr string) (*tcpPeerConn, er
 				return nil, ctx.Err()
 			}
 		}
-		if len(d.conns)+len(d.dials)+len(d.reserved) >= maxTCPPeerConns {
+		if d.activePoolCountLocked() >= maxTCPPeerConns {
 			d.mu.Unlock()
 			return nil, errors.New("peer connection pool at capacity")
 		}
@@ -553,22 +599,27 @@ func (d *TCPDriver) acceptConn(addr string, conn net.Conn) bool {
 		d.mu.Unlock()
 		return false
 	}
-	if _, ok := d.reserved[addr]; ok || len(d.conns)+len(d.dials)+len(d.reserved) >= maxTCPPeerConns {
+	if _, ok := d.reserved[addr]; ok || d.dials[addr] != nil ||
+		d.preAuthInbound+len(d.reserved) >= d.maxPreAuthLimit() ||
+		d.activePoolCountLocked() >= maxTCPPeerConns {
 		d.mu.Unlock()
 		return false
 	}
 	tc := d.newPeerConn(addr, conn, true)
+	tc.preAuthSlot = true
+	d.preAuthInbound++
 	d.conns[addr] = tc
 	d.mu.Unlock()
 	go d.readConnLoop(tc)
 	return true
 }
 
-// reserveInbound claims an inbound pool slot for addr before the transport
+// reserveInbound claims an inbound pre-auth pool slot for addr before the transport
 // writes its protocol-level acceptance response, avoiding holding d.mu across
-// network I/O. It shares address occupancy with active connections and
-// in-flight outbound dials. Every ok return carries a unique token invalidated
-// by ResetConnections and must be paired with commitInbound or releaseInbound.
+// network I/O. It uses an isolated pre-auth quota so unauthenticated floods cannot
+// starve outbound dials or authenticated peer slots. Every ok return carries a
+// unique token invalidated by ResetConnections and must be paired with commitInbound
+// or releaseInbound.
 func (d *TCPDriver) reserveInbound(addr string) (uint64, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -583,7 +634,9 @@ func (d *TCPDriver) reserveInbound(addr string) (uint64, bool) {
 	if d.conns[addr] != nil || d.dials[addr] != nil {
 		return 0, false
 	}
-	if _, ok := d.reserved[addr]; ok || len(d.conns)+len(d.dials)+len(d.reserved) >= maxTCPPeerConns {
+	if _, ok := d.reserved[addr]; ok ||
+		d.preAuthInbound+len(d.reserved) >= d.maxPreAuthLimit() ||
+		d.activePoolCountLocked() >= maxTCPPeerConns {
 		return 0, false
 	}
 	token := nextStreamConnID.Add(1)
@@ -622,6 +675,8 @@ func (d *TCPDriver) commitInbound(addr string, token uint64, conn net.Conn) bool
 		return false
 	}
 	tc := d.newPeerConn(addr, conn, true)
+	tc.preAuthSlot = true
+	d.preAuthInbound++
 	d.conns[addr] = tc
 	close(cur.done)
 	d.mu.Unlock()
@@ -635,8 +690,11 @@ func (d *TCPDriver) readConnLoop(tc *tcpPeerConn) {
 	// Start inbound connections with a 4 KiB buffer and never upgrade or borrow
 	// a 256 KiB batch slab until peer authentication succeeds.
 	initBufSize := peerStreamBufferSize
+	var authDeadline time.Time
 	if tc.inbound {
 		initBufSize = tcpPreAuthBufferSize
+		authDeadline = time.Now().Add(d.authTimeout())
+		_ = tc.conn.SetReadDeadline(authDeadline)
 	} else {
 		tc.authenticated.Store(true)
 	}
@@ -648,16 +706,22 @@ func (d *TCPDriver) readConnLoop(tc *tcpPeerConn) {
 	ep := types.Endpoint{Proto: d.proto, Addr: tc.addr}
 	var batch [maxStreamRecvBatch][]byte
 	for {
-		if tc.inbound && first {
-			// Strict initial-frame deadline blocks slowloris / empty-connection exhaustion attacks!
-			_ = tc.conn.SetReadDeadline(time.Now().Add(tcpFirstFrameTimeout))
-		} else if reader.Buffered() == 0 {
-			if now := time.Now(); now.After(nextReadDeadline) {
-				_ = tc.conn.SetReadDeadline(now.Add(tcpIdleReadTimeout))
-				nextReadDeadline = now.Add(15 * time.Second)
+		authed := tc.authenticated.Load()
+		if !authed {
+			now := time.Now()
+			if !now.Before(authDeadline) {
+				return
 			}
-		}
-		if !upgraded && tc.authenticated.Load() {
+			// Enforce a non-renewable deadline until peer authentication succeeds.
+			// First-frame timeout stays stricter if shorter than the remaining auth window.
+			deadline := authDeadline
+			if first {
+				if firstLimit := now.Add(tcpFirstFrameTimeout); firstLimit.Before(deadline) {
+					deadline = firstLimit
+				}
+			}
+			_ = tc.conn.SetReadDeadline(deadline)
+		} else if !upgraded {
 			if reader.Buffered() > 0 {
 				rem := make([]byte, reader.Buffered())
 				_, _ = io.ReadFull(reader, rem)
@@ -667,7 +731,15 @@ func (d *TCPDriver) readConnLoop(tc *tcpPeerConn) {
 				reader = bufio.NewReaderSize(tc.conn, peerStreamBufferSize)
 			}
 			upgraded = true
-		} else if authPrefix != nil && authPrefix.Len() == 0 && reader.Buffered() == 0 {
+			nextReadDeadline = time.Time{}
+		}
+		if authed && reader.Buffered() == 0 {
+			if now := time.Now(); now.After(nextReadDeadline) {
+				_ = tc.conn.SetReadDeadline(now.Add(tcpIdleReadTimeout))
+				nextReadDeadline = now.Add(15 * time.Second)
+			}
+		}
+		if authPrefix != nil && authPrefix.Len() == 0 && reader.Buffered() == 0 {
 			reader.Reset(tc.conn)
 			authPrefix = nil
 		}
@@ -711,6 +783,10 @@ func (d *TCPDriver) removeConn(addr string, tc *tcpPeerConn) {
 	d.mu.Lock()
 	if cur, ok := d.conns[addr]; ok && cur == tc {
 		delete(d.conns, addr)
+		if tc.preAuthSlot {
+			d.preAuthInbound--
+			tc.preAuthSlot = false
+		}
 	}
 	d.mu.Unlock()
 	tc.close()
@@ -726,6 +802,10 @@ func (d *TCPDriver) ResetConnections() {
 	d.conns = make(map[string]*tcpPeerConn)
 	d.dials = make(map[string]*peerStreamDial)
 	d.reserved = make(map[string]*inboundReservation)
+	d.preAuthInbound = 0
+	for _, tc := range conns {
+		tc.preAuthSlot = false
+	}
 	for _, res := range reserved {
 		res.err = net.ErrClosed
 		close(res.done)
