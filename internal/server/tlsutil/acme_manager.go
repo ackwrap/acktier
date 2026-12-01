@@ -486,54 +486,23 @@ func (m *ACMEManager) loadOrCreateAccountKey() (*ecdsa.PrivateKey, *accountMeta,
 }
 
 func (m *ACMEManager) loadCachedCert() error {
-	var certPEM, keyPEM []byte
 	bundlePath := filepath.Join(m.cfg.CacheDir, certBundleFile)
-	if raw, err := os.ReadFile(bundlePath); err == nil {
-		var bundle certBundle
-		if err := json.Unmarshal(raw, &bundle); err != nil {
-			return fmt.Errorf("parse %s: %w", certBundleFile, err)
-		}
-		if bundle.DirectoryURL != m.cfg.DirectoryURL {
-			return fmt.Errorf("cached certificate directory %q does not match configured directory %q", bundle.DirectoryURL, m.cfg.DirectoryURL)
-		}
-		certPEM = []byte(bundle.CertPEM)
-		keyPEM = []byte(bundle.KeyPEM)
-	} else if !os.IsNotExist(err) {
+	raw, err := os.ReadFile(bundlePath)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
 		return err
-	} else {
-		// Backward-compatible fallback for legacy cert.pem/key.pem caches:
-		// only accept them when account.json exists and matches the configured directory.
-		certPath := filepath.Join(m.cfg.CacheDir, "cert.pem")
-		keyPath := filepath.Join(m.cfg.CacheDir, "key.pem")
-		var err error
-		certPEM, err = os.ReadFile(certPath)
-		if os.IsNotExist(err) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		keyPEM, err = os.ReadFile(keyPath)
-		if os.IsNotExist(err) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		var meta accountMeta
-		metaRaw, err := os.ReadFile(filepath.Join(m.cfg.CacheDir, "account.json"))
-		if err != nil {
-			return fmt.Errorf("legacy certificate cache missing account.json directory binding: %w", err)
-		}
-		if err := json.Unmarshal(metaRaw, &meta); err != nil {
-			return fmt.Errorf("parse legacy account.json: %w", err)
-		}
-		if meta.DirectoryURL != m.cfg.DirectoryURL {
-			return fmt.Errorf("legacy cached certificate directory %q does not match configured directory %q", meta.DirectoryURL, m.cfg.DirectoryURL)
-		}
+	}
+	var bundle certBundle
+	if err := json.Unmarshal(raw, &bundle); err != nil {
+		return fmt.Errorf("parse %s: %w", certBundleFile, err)
+	}
+	if bundle.DirectoryURL != m.cfg.DirectoryURL {
+		return fmt.Errorf("cached certificate directory %q does not match configured directory %q", bundle.DirectoryURL, m.cfg.DirectoryURL)
 	}
 
-	cert, err := parseAndVerifyCert(certPEM, keyPEM, m.ids)
+	cert, err := parseAndVerifyCert([]byte(bundle.CertPEM), []byte(bundle.KeyPEM), m.ids)
 	if err != nil {
 		return err
 	}

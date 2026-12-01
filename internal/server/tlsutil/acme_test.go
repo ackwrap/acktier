@@ -737,3 +737,57 @@ func TestACMEPreferHTTP01WhenBothEnabled(t *testing.T) {
 		t.Fatalf("challenge used = %q, want http-01", seenChallenge)
 	}
 }
+
+func TestACMEIgnoresLegacySplitCertFilesAfterAccountUpdate(t *testing.T) {
+	cacheDir := filepath.Join(t.TempDir(), "acme-legacy")
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate an old staging cert.pem/key.pem left on disk alongside an account.json
+	// that was already updated to the production directory before issuance failed.
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl := &x509.Certificate{
+		SerialNumber: big.NewInt(777),
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(5 * 24 * time.Hour),
+		IPAddresses:  []net.IP{net.ParseIP("203.0.113.40")},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kder, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "cert.pem"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "key.pem"), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kder}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	metaBytes, _ := json.Marshal(accountMeta{
+		DirectoryURL: LetsEncryptProduction,
+		AccountURL:   "https://acme-v02.api.letsencrypt.org/acme/acct/1",
+	})
+	if err := os.WriteFile(filepath.Join(cacheDir, "account.json"), metaBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr, err := NewACMEManager(ACMEConfig{
+		Hosts:        []string{"203.0.113.40"},
+		DirectoryURL: LetsEncryptProduction,
+		CacheDir:     cacheDir,
+		EnableHTTP01: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mgr.CurrentCertificate() != nil || !mgr.NeedsRenewal() {
+		t.Fatal("expected legacy cert.pem/key.pem without cert-bundle.json to be ignored so fresh issuance occurs")
+	}
+}
