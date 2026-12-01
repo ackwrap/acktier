@@ -198,6 +198,7 @@ func (s *Server) publishOwner(env types.OwnerAuthorization, audit ...store.Audit
 	for _, key := range removed {
 		s.relay.Disconnect(key)
 	}
+	s.relay.RefreshAuthorizations(s.store.OwnerRelayExpiry)
 	s.broadcastTopologyChange()
 	return version, nil
 }

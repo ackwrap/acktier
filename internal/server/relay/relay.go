@@ -54,13 +54,43 @@ func (f *queuedFrame) release() {
 // AuthFunc validates whether a nodeKey and nodeToken may bind to the relay.
 type AuthFunc func(nodeKey types.PublicKey, nodeToken string) bool
 
+// AuthExpiryFunc validates a relay bind and returns the authorization's expiry
+// timestamp (zero means no authorization expiry, e.g. legacy non-owner mode).
+type AuthExpiryFunc func(nodeKey types.PublicKey, nodeToken string, now time.Time) (expiresAt time.Time, allowed bool)
+
+// SessionPolicyFunc re-evaluates whether an already-bound node remains
+// authorized to use the relay and returns its updated authorization expiry.
+type SessionPolicyFunc func(nodeKey types.PublicKey, now time.Time) (expiresAt time.Time, allowed bool)
+
 type clientSession struct {
-	nodeKey     types.PublicKey
-	conn        net.Conn
-	sendCh      chan queuedFrame
-	queuedBytes atomic.Int64
-	done        chan struct{}
-	closeOnce   sync.Once
+	nodeKey           types.PublicKey
+	conn              net.Conn
+	sendCh            chan queuedFrame
+	queuedBytes       atomic.Int64
+	authExpiresAtUnix atomic.Int64 // UnixNano; 0 means no authorization expiry
+	done              chan struct{}
+	closeOnce         sync.Once
+}
+
+func (cs *clientSession) setExpiresAt(t time.Time) {
+	if t.IsZero() {
+		cs.authExpiresAtUnix.Store(0)
+		return
+	}
+	cs.authExpiresAtUnix.Store(t.UnixNano())
+}
+
+func (cs *clientSession) expiresAt() time.Time {
+	ns := cs.authExpiresAtUnix.Load()
+	if ns <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
+}
+
+func (cs *clientSession) isExpired(now time.Time) bool {
+	ns := cs.authExpiresAtUnix.Load()
+	return ns > 0 && !now.Before(time.Unix(0, ns))
 }
 
 func (cs *clientSession) close() {
@@ -116,7 +146,9 @@ func (cs *clientSession) enqueue(frame queuedFrame) bool {
 // Server provides encrypted frame relaying (DERP-like fallback) and UDP STUN endpoint reflection.
 type Server struct {
 	auth             AuthFunc
+	authExpiry       AuthExpiryFunc
 	disableRelayData bool
+	nowFn            func() time.Time
 
 	mu              sync.RWMutex
 	sessions        map[types.PublicKey]*clientSession
@@ -130,7 +162,53 @@ func NewServer(auth AuthFunc, disableRelayData bool) *Server {
 	return &Server{
 		auth:             auth,
 		disableRelayData: disableRelayData,
+		nowFn:            time.Now,
 		sessions:         make(map[types.PublicKey]*clientSession),
+	}
+}
+
+func (s *Server) now() time.Time {
+	if s.nowFn != nil {
+		return s.nowFn()
+	}
+	return time.Now()
+}
+
+// SetAuthExpiry configures an expiry-aware relay authenticator that binds each
+// session's lifetime to the current Owner authorization snapshot.
+func (s *Server) SetAuthExpiry(fn AuthExpiryFunc) {
+	s.mu.Lock()
+	s.authExpiry = fn
+	s.mu.Unlock()
+}
+
+// RefreshAuthorizations re-evaluates all active relay sessions against policy,
+// extending valid sessions' deadlines and immediately closing revoked or expired ones.
+func (s *Server) RefreshAuthorizations(policy SessionPolicyFunc) {
+	if policy == nil {
+		return
+	}
+	now := s.now()
+	var toClose []*clientSession
+	s.mu.Lock()
+	for key, sess := range s.sessions {
+		exp, ok := policy(key, now)
+		if !ok || (!exp.IsZero() && !now.Before(exp)) {
+			delete(s.sessions, key)
+			s.sessionGen.Add(1)
+			toClose = append(toClose, sess)
+			continue
+		}
+		sess.setExpiresAt(exp)
+		deadline := now.Add(relayIdleReadTimeout)
+		if !exp.IsZero() && exp.Before(deadline) {
+			deadline = exp
+		}
+		_ = sess.conn.SetReadDeadline(deadline)
+	}
+	s.mu.Unlock()
+	for _, sess := range toClose {
+		sess.close()
 	}
 }
 
@@ -175,7 +253,14 @@ func (s *Server) ServeConn(conn net.Conn) {
 	s.mu.Lock()
 	// A bind and Disconnect must agree on ordering. Revocation updates the
 	// store before disconnecting, so no already-revoked bind can attach later.
-	if s.auth != nil && !s.auth(nodeKey, token) {
+	var authExp time.Time
+	authorized := true
+	if s.authExpiry != nil {
+		authExp, authorized = s.authExpiry(nodeKey, token, s.now())
+	} else if s.auth != nil {
+		authorized = s.auth(nodeKey, token)
+	}
+	if !authorized {
 		s.mu.Unlock()
 		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		_ = protocol.WriteFrame(conn, protocol.EncodeRelayBindAck(false, "unauthorized"))
@@ -188,6 +273,7 @@ func (s *Server) ServeConn(conn net.Conn) {
 		sendCh:  make(chan queuedFrame, relaySendQueueCap),
 		done:    make(chan struct{}),
 	}
+	sess.setExpiresAt(authExp)
 	old := s.sessions[nodeKey]
 	s.sessions[nodeKey] = sess
 	s.sessionGen.Add(1)
@@ -284,29 +370,50 @@ func (s *Server) ServeConn(conn net.Conn) {
 	var lastGen uint64
 	rxSampleBytes := 0
 	burstFrames := 0
+	setBoundedReadDeadline := func(now time.Time) bool {
+		if sess.isExpired(now) {
+			return false
+		}
+		deadline := now.Add(relayIdleReadTimeout)
+		if exp := sess.expiresAt(); !exp.IsZero() && exp.Before(deadline) {
+			deadline = exp
+		}
+		_ = conn.SetReadDeadline(deadline)
+		return true
+	}
 	for {
 		if br.Buffered() == 0 {
 			// Clear burst cache before blocking on the next socket read so session
 			// replacements or disconnects are observed immediately.
 			lastTarget = nil
-			now := time.Now()
+			now := s.now()
+			if sess.isExpired(now) {
+				return
+			}
 			if rxSampleBytes > 0 {
 				tcpBuf.sampleRx(now, rxSampleBytes)
 				rxSampleBytes = 0
 			}
 			if now.After(nextReadDeadline) {
-				_ = conn.SetReadDeadline(now.Add(relayIdleReadTimeout))
+				if !setBoundedReadDeadline(now) {
+					return
+				}
 				nextReadDeadline = now.Add(15 * time.Second)
 			}
 			burstFrames = 0
 		} else if burstFrames >= 64 {
-			now := time.Now()
+			now := s.now()
+			if sess.isExpired(now) {
+				return
+			}
 			if rxSampleBytes > 0 {
 				tcpBuf.sampleRx(now, rxSampleBytes)
 				rxSampleBytes = 0
 			}
 			if now.After(nextReadDeadline) {
-				_ = conn.SetReadDeadline(now.Add(relayIdleReadTimeout))
+				if !setBoundedReadDeadline(now) {
+					return
+				}
 				nextReadDeadline = now.Add(15 * time.Second)
 			}
 			burstFrames = 0
@@ -332,6 +439,10 @@ func (s *Server) ServeConn(conn net.Conn) {
 		} else {
 			relayFrameBufPool.Put(pb)
 			qf = queuedFrame{data: frame}
+		}
+		if sess.isExpired(s.now()) {
+			qf.release()
+			return
 		}
 		pType, _, _, err := protocol.ParseHeader(qf.data)
 		if err != nil {
@@ -375,6 +486,12 @@ func (s *Server) ServeConn(conn net.Conn) {
 			}
 			if target == nil {
 				qf.release()
+				continue
+			}
+			if target.isExpired(s.now()) {
+				qf.release()
+				lastTarget = nil
+				s.Disconnect(dst)
 				continue
 			}
 			// Owned frame slice; forwarding reuses it in place after decrementing TTL.

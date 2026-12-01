@@ -125,11 +125,25 @@ func (s *FileStore) OwnerTopology() (*types.OwnerAuthorization, *owner.Verified,
 	return s.owner.envelope, s.owner.verified, s.listNodesLocked()
 }
 
-func (s *FileStore) OwnerAllowsRelay(key types.PublicKey, now time.Time) bool {
+// OwnerRelayExpiry returns the active owner authorization expiry if key may use
+// the center relay at now. A zero expiry with allowed=true means legacy non-owner
+// mode (no owner snapshot expiry).
+func (s *FileStore) OwnerRelayExpiry(key types.PublicKey, now time.Time) (time.Time, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	if s.data.Owner == nil {
+		return time.Time{}, true
+	}
 	v := s.owner.verified
-	return s.data.Owner == nil || (v != nil && now.Before(v.Snapshot.ExpiresAt) && v.Contains(key))
+	if v == nil || !now.Before(v.Snapshot.ExpiresAt) || !v.Contains(key) {
+		return time.Time{}, false
+	}
+	return v.Snapshot.ExpiresAt, true
+}
+
+func (s *FileStore) OwnerAllowsRelay(key types.PublicKey, now time.Time) bool {
+	_, ok := s.OwnerRelayExpiry(key, now)
+	return ok
 }
 
 // PublishOwner validates and persists before the control server may distribute

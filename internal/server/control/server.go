@@ -16,7 +16,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ackwrap/acktier/internal/owner"
 	"github.com/ackwrap/acktier/internal/server/acl"
 	"github.com/ackwrap/acktier/internal/server/ipam"
 	"github.com/ackwrap/acktier/internal/server/relay"
@@ -69,10 +68,12 @@ type Server struct {
 	controller *controllerAuth
 	revision   atomic.Uint64
 
-	broadcastMu sync.Mutex
-	subMu       sync.RWMutex
-	subscribers map[uint64]*subscriber
-	nextSubID   uint64
+	broadcastMu     sync.Mutex
+	subMu           sync.RWMutex
+	subscribers     map[uint64]*subscriber
+	nodeSubscribers map[types.NodeID]uint64
+	nextSubID       uint64
+	maxMapStreams   int
 }
 
 func NewServer(cfg Config, st *store.FileStore) *Server {
@@ -82,16 +83,23 @@ func NewServer(cfg Config, st *store.FileStore) *Server {
 	}
 
 	s := &Server{
-		cfg:         cfg,
-		store:       st,
-		ipam:        alloc,
-		controller:  newControllerAuth(),
-		subscribers: make(map[uint64]*subscriber),
+		cfg:             cfg,
+		store:           st,
+		ipam:            alloc,
+		controller:      newControllerAuth(),
+		subscribers:     make(map[uint64]*subscriber),
+		nodeSubscribers: make(map[types.NodeID]uint64),
 	}
 	s.revision.Store(1)
 	s.relay = relay.NewServer(func(key types.PublicKey, token string) bool {
 		return !s.ownerSetupPending() && s.authenticateNodeToken(key, token) && s.store.OwnerAllowsRelay(key, time.Now())
 	}, cfg.DisableRelayData)
+	s.relay.SetAuthExpiry(func(key types.PublicKey, token string, now time.Time) (time.Time, bool) {
+		if s.ownerSetupPending() || !s.authenticateNodeToken(key, token) {
+			return time.Time{}, false
+		}
+		return s.store.OwnerRelayExpiry(key, now)
+	})
 	return s
 }
 
@@ -250,103 +258,14 @@ func (s *Server) disconnectNodeSessions(nodeKey types.PublicKey) {
 		if sub.nodeKey == nodeKey {
 			targets = append(targets, sub)
 			delete(s.subscribers, id)
+			if s.nodeSubscribers[sub.nodeID] == id {
+				delete(s.nodeSubscribers, sub.nodeID)
+			}
 		}
 	}
 	s.subMu.Unlock()
 	for _, sub := range targets {
 		sub.close()
-	}
-}
-
-func (s *Server) buildNetMapFor(selfID types.NodeID) (types.NetMap, bool) {
-	revision := s.revision.Load()
-	if trust, locked := s.store.OwnerTrust(); locked {
-		return s.buildOwnerNetMap(selfID, trust.NetworkID(), revision)
-	}
-	all, dnsCfg, staticRules, pol := s.store.TopologySnapshot()
-	var self types.PeerNode
-	found := false
-	peers := make([]types.PeerNode, 0, len(all))
-	allPeerNodes := make([]types.PeerNode, 0, len(all))
-	for _, sn := range all {
-		n := sn.Node
-		if n.KeyRevoked {
-			continue
-		}
-		n.AllowedIPs = buildAllowedIPs(n)
-		allPeerNodes = append(allPeerNodes, n)
-		if n.ID == selfID {
-			self = n
-			found = true
-		} else {
-			// Never expose another node's MachineKey to peers!
-			n.MachineKey = types.PublicKey{}
-			peers = append(peers, n)
-		}
-	}
-	if !found {
-		return types.NetMap{}, false
-	}
-
-	compiledRules, err := acl.Compile(pol, allPeerNodes)
-	if err != nil {
-		log.Printf("[control] ACL compilation failed: %v", err)
-		staticRules = []types.FilterRule{owner.DenyAll()}
-	} else if len(compiledRules) > 0 {
-		staticRules = compiledRules
-	}
-	var relays []types.RelayNode
-	if s.cfg.RelayAddr != "" {
-		relays = append(relays, types.RelayNode{
-			ID:          "default",
-			Region:      "primary",
-			Host:        s.cfg.PublicHost,
-			RelayAddr:   s.cfg.RelayAddr,
-			STUNAddr:    s.cfg.STUNAddr,
-			STUNAltAddr: s.cfg.STUNAltAddr,
-			UseTLS:      s.cfg.UseTLS,
-		})
-	}
-
-	return types.NetMap{
-		Revision:     revision,
-		Self:         self,
-		Peers:        peers,
-		Relays:       relays,
-		PacketFilter: staticRules,
-		DNS:          dnsCfg,
-		UpdatedAt:    time.Now().UTC(),
-	}, true
-}
-
-func (s *Server) broadcastTopologyChange() {
-	s.broadcastMu.Lock()
-	defer s.broadcastMu.Unlock()
-	s.revision.Add(1)
-	s.subMu.RLock()
-	subs := make([]*subscriber, 0, len(s.subscribers))
-	for _, sub := range s.subscribers {
-		subs = append(subs, sub)
-	}
-	s.subMu.RUnlock()
-
-	for _, sub := range subs {
-		nm, ok := s.buildNetMapFor(sub.nodeID)
-		if !ok {
-			continue
-		}
-		select {
-		case sub.ch <- nm:
-		default:
-			select {
-			case <-sub.ch:
-			default:
-			}
-			select {
-			case sub.ch <- nm:
-			default:
-			}
-		}
 	}
 }
 
@@ -510,169 +429,6 @@ func linksMeaningfullyChanged(oldLinks, newLinks []types.PeerLink) bool {
 		}
 	}
 	return true
-}
-
-func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
-	bearer := extractBearer(r)
-	if bearer == "" {
-		writeError(w, http.StatusUnauthorized, "unauthorized node")
-		return
-	}
-	nodeKeyStr := r.URL.Query().Get("nodeKey")
-	nodeKey, err := types.ParsePublicKey(nodeKeyStr)
-	if err != nil || nodeKey.IsZero() {
-		writeError(w, http.StatusBadRequest, "invalid nodeKey query parameter")
-		return
-	}
-	if !s.checkOwnerNetwork(w, r.URL.Query().Get("ownerNetworkId")) {
-		return
-	}
-	if r.ContentLength != 0 {
-		writeError(w, http.StatusBadRequest, "map stream does not accept a request body")
-		return
-	}
-	_, ok := w.(http.Flusher)
-	if !ok {
-		writeError(w, http.StatusInternalServerError, "streaming unsupported")
-		return
-	}
-	// Only the response is streamed. Keep the server's request-body
-	// timeout for other handlers without using it as a stream deadline.
-	rc := http.NewResponseController(w)
-	if err := rc.SetReadDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		writeError(w, http.StatusInternalServerError, "could not clear stream read deadline")
-		return
-	}
-
-	// Serialize admission with disconnectNodeSessions. Revalidate against the
-	// store while holding subMu so obsolete keys cannot attach after a kick.
-	s.subMu.Lock()
-	sn, ok := s.store.AuthenticateNode(nodeKey, bearer)
-	if !ok {
-		s.subMu.Unlock()
-		writeError(w, http.StatusUnauthorized, "unauthorized node")
-		return
-	}
-	var cameOnline bool
-	err = s.store.UpdateAuthenticatedNode(nodeKey, bearer, func(node *types.PeerNode) bool {
-		cameOnline = !node.Online
-		if cameOnline {
-			node.Online = true
-			node.LastSeen = time.Now().UTC()
-		}
-		return cameOnline
-	})
-	if err != nil {
-		s.subMu.Unlock()
-		if errors.Is(err, store.ErrNodeAuth) {
-			writeError(w, http.StatusUnauthorized, "unauthorized node")
-		} else {
-			writeError(w, http.StatusInternalServerError, "could not persist node state")
-		}
-		return
-	}
-	sub := &subscriber{
-		nodeID:  sn.Node.ID,
-		nodeKey: sn.Node.NodeKey,
-		ch:      make(chan types.NetMap, 2),
-		done:    make(chan struct{}),
-	}
-	s.nextSubID++
-	subID := s.nextSubID
-	s.subscribers[subID] = sub
-	s.subMu.Unlock()
-	if cameOnline {
-		s.broadcastTopologyChange()
-	}
-
-	defer func() {
-		sub.close()
-		s.subMu.Lock()
-		delete(s.subscribers, subID)
-		stillConnected := false
-		for _, other := range s.subscribers {
-			if other.nodeID == sn.Node.ID {
-				stillConnected = true
-				break
-			}
-		}
-		var wentOffline bool
-		if !stillConnected {
-			err := s.store.UpdateAuthenticatedNode(nodeKey, bearer, func(node *types.PeerNode) bool {
-				wentOffline = node.Online
-				node.Online = false
-				node.LastSeen = time.Now().UTC()
-				return wentOffline
-			})
-			wentOffline = wentOffline && err == nil
-		}
-		s.subMu.Unlock()
-		if wentOffline {
-			s.broadcastTopologyChange()
-		}
-	}()
-
-	w.Header().Set("Content-Type", "application/x-ndjson")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.WriteHeader(http.StatusOK)
-
-	enc := json.NewEncoder(w)
-	writeEvent := func(ev types.MapStreamEvent) bool {
-		if !s.authenticateNodeToken(nodeKey, bearer) {
-			return false
-		}
-		_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
-		if err := enc.Encode(ev); err != nil {
-			return false
-		}
-		if err := rc.Flush(); err != nil {
-			return false
-		}
-		_ = rc.SetWriteDeadline(time.Time{})
-		return true
-	}
-	initMap, ok := s.buildNetMapFor(sn.Node.ID)
-	if !ok || !writeEvent(types.MapStreamEvent{
-		Type:   "netmap",
-		NetMap: &initMap,
-		SentAt: time.Now().UnixMilli(),
-	}) {
-		return
-	}
-	sentRevision := initMap.Revision
-
-	keepalive := time.NewTicker(20 * time.Second)
-	defer keepalive.Stop()
-
-	for {
-		select {
-		case <-r.Context().Done():
-			return
-		case <-sub.done:
-			return
-		case nm := <-sub.ch:
-			if nm.Revision <= sentRevision {
-				continue
-			}
-			if !writeEvent(types.MapStreamEvent{
-				Type:   "netmap",
-				NetMap: &nm,
-				SentAt: time.Now().UnixMilli(),
-			}) {
-				return
-			}
-			sentRevision = nm.Revision
-		case <-keepalive.C:
-			if !writeEvent(types.MapStreamEvent{
-				Type:     "keepalive",
-				Revision: s.revision.Load(),
-				SentAt:   time.Now().UnixMilli(),
-			}) {
-				return
-			}
-		}
-	}
 }
 
 func (s *Server) handleRelayUpgrade(w http.ResponseWriter, r *http.Request) {
