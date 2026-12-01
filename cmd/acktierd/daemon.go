@@ -155,24 +155,35 @@ func runDaemon(args []string) {
 	}
 	fmt.Println("============================================================")
 
+	sigCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stopSignals()
+	autoCtx, cancelAutoUp := context.WithCancel(sigCtx)
+	defer cancelAutoUp()
+
 	if opts.serverURL != "" || (st.WantRunning && st.ServerURL != "") {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
-			nm, err := node.Up(ctx, client.UpOptions{
-				ServerURL:         opts.serverURL,
-				AuthKey:           opts.authKey,
-				RelayMode:         types.RelayMode(opts.relayMode),
-				MaxRelayMbps:      opts.maxRelayMbps,
-				CanRelay:          opts.canRelay,
-				AllowInsecureHTTP: opts.allowInsecureHTTP,
-			})
-			if err != nil {
-				log.Printf("[acktierd] auto-up failed: %v", err)
-				return
-			}
-			log.Printf("[acktierd] connected! Virtual IPv4: %s", nm.Self.IPv4)
-		}()
+		go autoUpLoop(
+			autoCtx,
+			15*time.Second,
+			2*time.Second,
+			30*time.Second,
+			func() bool {
+				cur := node.Status()
+				if cur.State == "Running" || cur.State == "WaitingForControl" {
+					return true
+				}
+				return opts.serverURL == "" && !cur.WantRunning
+			},
+			func(ctx context.Context) (*types.NetMap, error) {
+				return node.Up(ctx, client.UpOptions{
+					ServerURL:         opts.serverURL,
+					AuthKey:           opts.authKey,
+					RelayMode:         types.RelayMode(opts.relayMode),
+					MaxRelayMbps:      opts.maxRelayMbps,
+					CanRelay:          opts.canRelay,
+					AllowInsecureHTTP: opts.allowInsecureHTTP,
+				})
+			},
+		)
 	}
 
 	apiSrv := &http.Server{
@@ -185,8 +196,6 @@ func runDaemon(args []string) {
 	}
 	apiDone := make(chan error, 1)
 	go func() { apiDone <- apiSrv.Serve(apiListener) }()
-	sigCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stopSignals()
 	select {
 	case <-sigCtx.Done():
 	case err := <-apiDone:
@@ -194,6 +203,62 @@ func runDaemon(args []string) {
 			log.Printf("[acktierd] LocalAPI server: %v", err)
 		}
 	}
+	cancelAutoUp()
 	log.Println("shutting down acktierd...")
 	_ = apiSrv.Close()
+}
+
+func autoUpLoop(
+	ctx context.Context,
+	attemptTimeout time.Duration,
+	initialDelay time.Duration,
+	maxDelay time.Duration,
+	shouldStop func() bool,
+	upFn func(context.Context) (*types.NetMap, error),
+) {
+	if attemptTimeout <= 0 {
+		attemptTimeout = 15 * time.Second
+	}
+	if initialDelay <= 0 {
+		initialDelay = 2 * time.Second
+	}
+	if maxDelay < initialDelay {
+		maxDelay = initialDelay
+	}
+	delay := initialDelay
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		if shouldStop != nil && shouldStop() {
+			return
+		}
+		attemptCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
+		nm, err := upFn(attemptCtx)
+		cancel()
+		if err == nil {
+			if nm != nil {
+				log.Printf("[acktierd] connected! Virtual IPv4: %s", nm.Self.IPv4)
+			}
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if shouldStop != nil && shouldStop() {
+			return
+		}
+		log.Printf("[acktierd] auto-up failed (retrying in %s): %v", delay, err)
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		delay *= 2
+		if delay > maxDelay {
+			delay = maxDelay
+		}
+	}
 }

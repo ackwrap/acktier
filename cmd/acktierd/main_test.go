@@ -2,8 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/ackwrap/acktier/pkg/types"
 )
 
 func TestClassifyCommand(t *testing.T) {
@@ -59,5 +66,56 @@ func TestDaemonFlagSetAndUsage(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Fatalf("usage missing %q:\n%s", want, out)
 		}
+	}
+}
+
+func TestAutoUpLoopRetriesTransientErrorsAndHonorsCancel(t *testing.T) {
+	var attempts atomic.Int32
+	autoUpLoop(
+		context.Background(),
+		time.Second,
+		5*time.Millisecond,
+		20*time.Millisecond,
+		nil,
+		func(ctx context.Context) (*types.NetMap, error) {
+			if attempts.Add(1) < 3 {
+				return nil, errors.New("server returned HTTP 503")
+			}
+			nm := &types.NetMap{}
+			nm.Self.IPv4 = netip.MustParseAddr("10.77.77.2")
+			return nm, nil
+		},
+	)
+	if got := attempts.Load(); got != 3 {
+		t.Fatalf("attempts = %d, want 3", got)
+	}
+
+	// Verify context cancellation terminates retry loop promptly.
+	ctx, cancel := context.WithCancel(context.Background())
+	var cancelAttempts atomic.Int32
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		autoUpLoop(
+			ctx,
+			time.Second,
+			5*time.Millisecond,
+			50*time.Millisecond,
+			nil,
+			func(ctx context.Context) (*types.NetMap, error) {
+				if cancelAttempts.Add(1) >= 2 {
+					cancel()
+				}
+				return nil, errors.New("server unavailable")
+			},
+		)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("autoUpLoop did not exit after context cancellation")
+	}
+	if cancelAttempts.Load() < 2 {
+		t.Fatalf("expected at least 2 attempts before cancel, got %d", cancelAttempts.Load())
 	}
 }
