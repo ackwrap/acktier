@@ -791,3 +791,75 @@ func TestACMEIgnoresLegacySplitCertFilesAfterAccountUpdate(t *testing.T) {
 		t.Fatal("expected legacy cert.pem/key.pem without cert-bundle.json to be ignored so fresh issuance occurs")
 	}
 }
+
+func TestFileReloaderRejectsFutureAndExpiredCertificates(t *testing.T) {
+	dir := t.TempDir()
+	certPath := filepath.Join(dir, "server.crt")
+	keyPath := filepath.Join(dir, "server.key")
+
+	baseNow := time.Now().UTC().Truncate(time.Second)
+	writeCert := func(serial int64, notBefore, notAfter time.Time, modTime time.Time) {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tpl := &x509.Certificate{
+			SerialNumber: big.NewInt(serial),
+			NotBefore:    notBefore,
+			NotAfter:     notAfter,
+			IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kder, err := x509.MarshalECPrivateKey(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kder}), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chtimes(certPath, modTime, modTime)
+		_ = os.Chtimes(keyPath, modTime, modTime)
+	}
+
+	// Start with a valid certificate (serial 100).
+	writeCert(100, baseNow.Add(-time.Hour), baseNow.Add(24*time.Hour), baseNow)
+	rel, err := NewFileReloader(certPath, keyPath)
+	if err != nil {
+		t.Fatalf("NewFileReloader: %v", err)
+	}
+	curNow := baseNow
+	rel.nowFn = func() time.Time { return curNow }
+
+	// Future certificate (NotBefore = +1h) must be rejected while keeping serial 100 live.
+	writeCert(200, baseNow.Add(time.Hour), baseNow.Add(48*time.Hour), baseNow.Add(2*time.Second))
+	if reloaded, err := rel.ReloadIfChanged(); err == nil || reloaded || !strings.Contains(err.Error(), "not valid before") {
+		t.Fatalf("expected NotBefore rejection, got reloaded=%v err=%v", reloaded, err)
+	}
+	if got, _ := rel.GetCertificate(nil); got.Leaf.SerialNumber.Int64() != 100 {
+		t.Fatalf("serial after future cert rejection = %v, want 100", got.Leaf.SerialNumber)
+	}
+
+	// Once the clock passes NotBefore, the previously rejected file must load cleanly on the next check.
+	curNow = baseNow.Add(65 * time.Minute)
+	if reloaded, err := rel.ReloadIfChanged(); err != nil || !reloaded {
+		t.Fatalf("expected future cert to load once valid, got reloaded=%v err=%v", reloaded, err)
+	}
+	if got, _ := rel.GetCertificate(nil); got.Leaf.SerialNumber.Int64() != 200 {
+		t.Fatalf("serial after NotBefore elapsed = %v, want 200", got.Leaf.SerialNumber)
+	}
+
+	// Expired certificate must be rejected while keeping serial 200 live.
+	writeCert(300, baseNow.Add(-48*time.Hour), baseNow.Add(-time.Hour), baseNow.Add(4*time.Second))
+	if reloaded, err := rel.ReloadIfChanged(); err == nil || reloaded || !strings.Contains(err.Error(), "expired") {
+		t.Fatalf("expected NotAfter rejection, got reloaded=%v err=%v", reloaded, err)
+	}
+	if got, _ := rel.GetCertificate(nil); got.Leaf.SerialNumber.Int64() != 200 {
+		t.Fatalf("serial after expired cert rejection = %v, want 200", got.Leaf.SerialNumber)
+	}
+}

@@ -26,6 +26,7 @@ type FileReloader struct {
 	keySize     int64
 
 	current atomic.Pointer[tls.Certificate]
+	nowFn   func() time.Time
 }
 
 // NewFileReloader loads the initial certificate pair from certPath and keyPath.
@@ -36,6 +37,7 @@ func NewFileReloader(certPath, keyPath string) (*FileReloader, error) {
 	r := &FileReloader{
 		certPath: certPath,
 		keyPath:  keyPath,
+		nowFn:    time.Now,
 	}
 	if err := r.Reload(); err != nil {
 		return nil, err
@@ -62,11 +64,24 @@ func (r *FileReloader) Reload() error {
 	if err != nil {
 		return fmt.Errorf("load TLS key pair: %w", err)
 	}
-	if len(cert.Certificate) > 0 {
-		if leaf, err := x509.ParseCertificate(cert.Certificate[0]); err == nil {
-			cert.Leaf = leaf
-		}
+	if len(cert.Certificate) == 0 {
+		return fmt.Errorf("load TLS key pair: empty certificate chain")
 	}
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		return fmt.Errorf("parse leaf TLS certificate: %w", err)
+	}
+	now := time.Now()
+	if r.nowFn != nil {
+		now = r.nowFn()
+	}
+	if now.Before(leaf.NotBefore) {
+		return fmt.Errorf("TLS certificate is not valid before %s", leaf.NotBefore.UTC().Format(time.RFC3339))
+	}
+	if !now.Before(leaf.NotAfter) {
+		return fmt.Errorf("TLS certificate expired at %s", leaf.NotAfter.UTC().Format(time.RFC3339))
+	}
+	cert.Leaf = leaf
 
 	r.current.Store(&cert)
 	r.certModTime = certInfo.ModTime()
