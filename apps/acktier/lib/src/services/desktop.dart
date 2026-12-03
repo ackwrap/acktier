@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'center.dart';
+import 'trusted_backend.dart';
 
 bool get supportsLocalDaemon =>
     Platform.isWindows || Platform.isMacOS || Platform.isLinux;
@@ -55,11 +56,13 @@ class DesktopDaemon {
   }
 }
 
-class TrustedNode {
+class TrustedNode implements TrustedNodeDriver {
   const TrustedNode(this.daemon, this.center, this.directory);
 
   final DesktopDaemon daemon;
+  @override
   final Uri center;
+  @override
   final String directory;
 
   Future<String> command(
@@ -76,13 +79,16 @@ class TrustedNode {
     ...flags,
   ], input: input);
 
+  @override
   Future<void> pair(String code) async {
     await command('pair', input: code);
   }
 
+  @override
   Future<List<Json>> list(String name) async =>
       rows(jsonDecode(await command(name)));
 
+  @override
   Future<Json> createKey(String label, int hours, bool reusable) async =>
       jsonDecode(
         await command(
@@ -95,10 +101,12 @@ class TrustedNode {
         ),
       ) as Json;
 
+  @override
   Future<void> revokeKey(String id) async {
     await command('key-revoke', flags: ['--id=$id']);
   }
 
+  @override
   Future<Json> prepareMember(Json draft, String nodeKey, String name) async =>
       jsonDecode(
         await command(
@@ -107,6 +115,7 @@ class TrustedNode {
         ),
       ) as Json;
 
+  @override
   Future<String> apply(String source, {int? expectedVersion}) => command(
     'apply',
     flags: [
@@ -116,4 +125,66 @@ class TrustedNode {
     ],
     input: source,
   );
+
+  @override
+  Future<String> renew() => command('renew');
+
+  @override
+  Future<TrustedSignerSnapshot?> inspect() async =>
+      inspectTrustedFilesOnDisk(directory);
+}
+
+TrustedSignerSnapshot? inspectTrustedFilesOnDisk(String rawDir) {
+  if (rawDir.trim().isEmpty) return null;
+  final dir = Directory(rawDir.trim()).absolute;
+  if (!dir.existsSync()) return null;
+  final sep = Platform.pathSeparator;
+  final trustFile = File('${dir.path}${sep}trust.json');
+  final signerFile = File('${dir.path}${sep}signer.json');
+  final policyFile = File('${dir.path}${sep}policy.json');
+  final authFile = File('${dir.path}${sep}authorization.json');
+  if (!trustFile.existsSync() || !signerFile.existsSync()) return null;
+  try {
+    final trustRaw = trustFile.readAsStringSync();
+    final trust = jsonDecode(trustRaw);
+    final signer = jsonDecode(signerFile.readAsStringSync());
+    if (trust is! Json || signer is! Json) return null;
+    final lastVersion = (signer['lastVersion'] as num?)?.toInt() ?? 0;
+    if (!authFile.existsSync() && lastVersion <= 0) return null;
+    DateTime? expiresAt;
+    if (authFile.existsSync()) {
+      final auth = jsonDecode(authFile.readAsStringSync());
+      if (auth is Json) {
+        final payload = auth['payload'];
+        if (payload is String && payload.isNotEmpty) {
+          try {
+            final snap = jsonDecode(
+              utf8.decode(base64Url.decode(base64Url.normalize(payload))),
+            );
+            if (snap is Json && snap['expiresAt'] is String) {
+              expiresAt = DateTime.tryParse(snap['expiresAt'] as String)
+                  ?.toLocal();
+            }
+          } on Object {
+            expiresAt = null;
+          }
+        }
+      }
+    }
+    Json? policy;
+    if (policyFile.existsSync()) {
+      final decodedPol = jsonDecode(policyFile.readAsStringSync());
+      if (decodedPol is Json) policy = decodedPol;
+    }
+    return TrustedSignerSnapshot(
+      version: (trust['minimumVersion'] as num?)?.toInt() ?? lastVersion,
+      networkId: trust['networkId'] as String? ?? trust['networkID'] as String?,
+      publicKey: trust['publicKey'] as String?,
+      expiresAt: expiresAt,
+      trustJson: trustRaw.trim(),
+      policy: policy,
+    );
+  } on Object {
+    return null;
+  }
 }

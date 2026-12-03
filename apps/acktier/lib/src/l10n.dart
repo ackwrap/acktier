@@ -689,4 +689,50 @@ const _zh = {
   'System service started': '系统服务已启动',
   'System service stopped': '系统服务已停止',
   'System service uninstalled': '系统服务已卸载',
+  'Paste': '粘贴',
+  'Paste invite': '粘贴邀请码',
+  'Paste trust.json': '粘贴信任文件',
+  'Clipboard is empty.': '剪贴板为空。',
+  'Copy trust.json': '复制 trust.json',
+  'Save trust.json': '导出 trust.json',
+  'Copied trust.json': '已复制 trust.json',
+  'Could not save trust.json': '无法保存 trust.json',
+  'One-paste client invite': '客户端一键接入邀请包',
+  'Bundles server URL, enrollment code, and public trust so desktop or mobile clients can paste once to join.':
+      '整合服务器地址、入网码与公开信任公钥，桌面端或手机端点击一次“粘贴邀请码”即可自动填好全部接入项。',
+  'Copy client invite': '复制客户端邀请包',
+  'Copied client invite': '已复制客户端邀请包',
+  'Invite applied (URL, code & trust)': '已自动填入控制地址、入网码并导入信任配置',
+  'Pasted enrollment details': '已粘贴接入信息',
+  'Bundled network trust detected in this code — no separate trust.json needed.':
+      '检测到入网码已内置网络信任公钥，无需再单独选择 trust.json。',
+  'I verified that this public key matches the requesting device':
+      '我已在该设备上当面或带外核对公钥一致',
+  'Public key from the device (optional if verified above)':
+      '粘贴设备端公钥比对（若已勾选上方核对可留空）',
+  'Verify the public key above or paste the key from the device.':
+      '请先勾选上方已核对确认，或粘贴设备端显示的公钥。',
+  'Approve & publish now': '批准并立即签发',
+  'Signed network authorization has expired. Renew authorization to restore mesh connectivity.':
+      '网络签名授权已过期，请立即点击“续期授权”以恢复组网通信。',
+  'Signed network authorization expires within 48 hours. Renew authorization to keep peers connected.':
+      '网络签名授权将在 48 小时内到期，建议及时续期以保持全网不断连。',
+  'Pair on this device': '在此设备配对',
+  'Auto-checking approval': '自动检测审批中',
+  'Check approval now': '立即检查审批状态',
+  '1. Submit join': '1. 提交入网',
+  '2. Owner approval': '2. 等待批准',
+  'Start daemon': '启动节点服务',
+  'This device public key': '本机节点公钥',
+  'Copy public key': '复制公钥',
+  'Show device public key': '查看本机节点公钥',
+  'Share the public key above with the network administrator. Once approved, this node unlocks automatically.':
+      '请将上方本机公钥发给管理员核对审批；获批后客户端将自动解锁入网状态。',
+  'Start local daemon automatically once approved': '获准入网后自动启动本机节点服务',
+  'Copy virtual IP': '复制本机虚拟 IP',
+  'Connect the VPN to view online mesh peers, paths, and latency.':
+      '连接 VPN 后即可查看在线对端节点、直连/中继路径与实时延迟。',
+  'Connect the VPN before running live probes or peer pings.':
+      '请先连接 VPN，再执行实时网络探测或对端 Ping 测试。',
+  'subnets': '个子网',
 };

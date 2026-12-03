@@ -1,0 +1,205 @@
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
+
+import 'center.dart';
+import 'local_node.dart';
+
+class TrustedSignerSnapshot {
+  const TrustedSignerSnapshot({
+    required this.version,
+    this.networkId,
+    this.publicKey,
+    this.centerUrl,
+    this.expiresAt,
+    this.trustJson,
+    this.policy,
+  });
+
+  factory TrustedSignerSnapshot.fromJson(Json map) => TrustedSignerSnapshot(
+    version: (map['version'] as num?)?.toInt() ?? 0,
+    networkId: map['networkId'] as String?,
+    publicKey: map['publicKey'] as String?,
+    centerUrl: map['centerUrl'] as String?,
+    expiresAt: map['expiresAt'] is String
+        ? DateTime.tryParse(map['expiresAt'] as String)?.toLocal()
+        : null,
+    trustJson: map['trustJson'] as String?,
+    policy: map['policy'] is Json ? map['policy'] as Json : null,
+  );
+
+  final int version;
+  final String? networkId;
+  final String? publicKey;
+  final String? centerUrl;
+  final DateTime? expiresAt;
+  final String? trustJson;
+  final Json? policy;
+}
+
+abstract interface class TrustedNodeDriver {
+  Uri get center;
+  String get directory;
+
+  Future<void> pair(String code);
+  Future<List<Json>> list(String name);
+  Future<Json> createKey(String label, int hours, bool reusable);
+  Future<void> revokeKey(String id);
+  Future<Json> prepareMember(Json draft, String nodeKey, String name);
+  Future<String> apply(String source, {int? expectedVersion});
+  Future<String> renew();
+  Future<TrustedSignerSnapshot?> inspect();
+}
+
+/// Bridge over `com.ackwrap.acktier/vpn` supporting both ordinary mobile VPN
+/// operations and full mobile Trusted Node signing operations.
+class MobileVpnBridge {
+  const MobileVpnBridge([
+    this.channel = const MethodChannel('com.ackwrap.acktier/vpn'),
+  ]);
+
+  final MethodChannel channel;
+
+  Future<Json?> invokeStatus(String method, [Object? arguments]) async {
+    try {
+      final raw = await channel.invokeMethod<String>(method, arguments);
+      return raw == null ? null : jsonDecode(raw) as Json;
+    } on PlatformException catch (error) {
+      throw AppFailure(error.code, error.message);
+    }
+  }
+
+  Future<({Json? status, Object? data})> rpc(
+    String action, [
+    Map<String, dynamic> payload = const {},
+  ]) async {
+    try {
+      final raw = await channel.invokeMethod<String>('rpc', {
+        'action': action,
+        ...payload,
+      });
+      if (raw == null) return (status: null, data: null);
+      final reply = jsonDecode(raw) as Json;
+      final status = reply['status'] is Json ? reply['status'] as Json : null;
+      return (status: status, data: reply['data']);
+    } on PlatformException catch (error) {
+      throw AppFailure(error.code, error.message);
+    }
+  }
+}
+
+class MobileTrustedNode implements TrustedNodeDriver {
+  const MobileTrustedNode({
+    required this.bridge,
+    required this.center,
+    this.directory = 'mobile-trusted-node',
+  });
+
+  final MobileVpnBridge bridge;
+  @override
+  final Uri center;
+  @override
+  final String directory;
+
+  Map<String, dynamic> _base([Map<String, dynamic> extra = const {}]) => {
+    'trusted': {'serverUrl': center.toString(), ...extra},
+  };
+
+  @override
+  Future<void> pair(String code) async {
+    await bridge.rpc('trustedPair', _base({'code': code}));
+  }
+
+  Future<TrustedNodeIdentity> connectPaired() async {
+    final res = await bridge.rpc('trustedConnect', _base());
+    final data = res.data;
+    if (data is! Json) throw const AppFailure('trusted_identity_unavailable');
+    return trustedIdentityFromMobileJson(data, fallbackCenter: center);
+  }
+
+  @override
+  Future<List<Json>> list(String name) async {
+    final action = switch (name) {
+      'requests' => 'trustedRequests',
+      'nodes' => 'trustedNodes',
+      'key-list' => 'trustedKeyList',
+      _ => throw ArgumentError.value(name, 'name'),
+    };
+    final res = await bridge.rpc(action, _base());
+    return rows(res.data);
+  }
+
+  @override
+  Future<Json> createKey(String label, int hours, bool reusable) async {
+    final res = await bridge.rpc(
+      'trustedKeyCreate',
+      _base({'label': label, 'hours': hours, 'reusable': reusable}),
+    );
+    if (res.data is! Json) throw const AppFailure('invalid_response');
+    return res.data as Json;
+  }
+
+  @override
+  Future<void> revokeKey(String id) async {
+    await bridge.rpc('trustedKeyRevoke', _base({'keyId': id}));
+  }
+
+  @override
+  Future<Json> prepareMember(Json draft, String nodeKey, String name) async {
+    final res = await bridge.rpc(
+      'trustedPrepareMember',
+      _base({
+        'memberInput': jsonEncode({
+          'draft': draft,
+          'nodeKey': nodeKey,
+          'name': name,
+        }),
+      }),
+    );
+    if (res.data is! Json) throw const AppFailure('invalid_response');
+    return res.data as Json;
+  }
+
+  @override
+  Future<String> apply(String source, {int? expectedVersion}) async {
+    final res = await bridge.rpc(
+      'trustedApply',
+      _base({
+        'policy': source,
+        if (expectedVersion != null && expectedVersion > 0)
+          'expectedVersion': expectedVersion,
+      }),
+    );
+    final data = res.data;
+    return data is Json ? '${data['message'] ?? ''}' : '';
+  }
+
+  @override
+  Future<String> renew() async {
+    final res = await bridge.rpc('trustedRenew', _base());
+    final data = res.data;
+    return data is Json ? '${data['message'] ?? ''}' : '';
+  }
+
+  @override
+  Future<TrustedSignerSnapshot?> inspect() async {
+    final status = await bridge.invokeStatus('status');
+    final trusted = status?['trusted'];
+    if (trusted is! Json) return null;
+    return TrustedSignerSnapshot.fromJson(trusted);
+  }
+}
+
+TrustedNodeIdentity trustedIdentityFromMobileJson(
+  Json map, {
+  Uri? fallbackCenter,
+}) {
+  final rawCenter = map['centerUrl'] as String? ?? fallbackCenter?.toString();
+  return TrustedNodeIdentity(
+    directory: '${map['directory'] ?? 'mobile-trusted-node'}',
+    version: (map['version'] as num?)?.toInt() ?? 1,
+    networkId: map['networkId'] as String?,
+    publicKey: map['publicKey'] as String?,
+    centerUrl: rawCenter != null && rawCenter.isNotEmpty ? rawCenter : null,
+  );
+}

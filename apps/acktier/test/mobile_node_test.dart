@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:acktier_app/main.dart';
+import 'package:acktier_app/src/services/invite_bundle.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -25,6 +26,7 @@ void main() {
             joins.add(call.arguments as Map);
             status = {
               'serverUrl': center,
+              'nodeKey': 'nodekey:${'a' * 64}',
               'pending': joins.length == 1,
               'ready': joins.length > 1,
             };
@@ -57,12 +59,15 @@ void main() {
       final inputs = find.byType(EditableText);
       await tester.enterText(inputs.at(0), center);
       await tester.enterText(inputs.at(1), 'ackkey-test');
+      await tester.ensureVisible(find.text('Join network'));
       await tester.tap(find.text('Join network'));
       await tester.pumpAndSettle();
       expect(find.textContaining('Waiting for approval'), findsOneWidget);
+      expect(find.text('This device public key'), findsOneWidget);
       expect(find.text('Connect VPN'), findsNothing);
       expect(connectCalls, 0);
 
+      await tester.ensureVisible(find.text('Retry enrollment'));
       await tester.tap(find.text('Retry enrollment'));
       await tester.pumpAndSettle();
       expect(joins.last['authKey'], isEmpty);
@@ -89,5 +94,160 @@ void main() {
 
       await tester.pumpWidget(const SizedBox.shrink());
     });
+
+    testWidgets(
+      '${platform.name} supports multi-tab peers ping, smart invite paste, and trusted node studio',
+      (tester) async {
+        const channel = MethodChannel('com.ackwrap.acktier/vpn');
+        const center = 'https://mesh.example.com:8443';
+        String? importedTrust;
+        var pingTargets = <String>[];
+        var publishedPolicies = <String>[];
+        Map<String, Object?> status = {
+          'ready': true,
+          'pending': false,
+          'serverUrl': center,
+          'running': true,
+          'connected': true,
+          'authorized': true,
+          'interface': {
+            'ipv4': '10.77.0.8/32',
+            'routes': ['192.168.10.0/24'],
+          },
+          'nodeStatus': {
+            'state': 'Running',
+            'networkAuthorized': true,
+            'selfName': 'mobile-owner',
+            'ipv4': '10.77.0.8',
+            'centerRelayRttMs': 19.2,
+            'relayConnected': true,
+            'peerRelayedBytes': 1024,
+            'peers': [
+              {
+                'nodeKey': 'nodekey:peer1',
+                'name': 'tokyo-gw',
+                'ipv4': '10.77.0.2',
+                'online': true,
+                'activePath': 'direct-hy2',
+                'rttMillis': 22.5,
+                'rxBytes': 4096,
+                'txBytes': 2048,
+              },
+            ],
+          },
+          'trusted': {
+            'paired': true,
+            'directory': '/private/trusted-node',
+            'version': 4,
+            'networkId': 'net-mobile',
+            'publicKey': 'f' * 64,
+            'centerUrl': center,
+            'expiresAt': '2027-06-01T00:00:00Z',
+            'trustJson': '{"publicKey":"${'f' * 64}","minimumVersion":4}',
+            'policy': {
+              'members': [
+                {
+                  'nodeKey': 'nodekey:peer1',
+                  'name': 'tokyo-gw',
+                  'ipv4': '10.77.0.2',
+                },
+              ],
+              'acl': {'acls': <Object?>[]},
+              'dns': {'enableMagicDNS': true, 'magicDNSSuffix': 'ack.internal'},
+            },
+          },
+        };
+
+        final messenger = tester.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          switch (call.method) {
+            case 'status':
+              return jsonEncode(status);
+            case 'importTrust':
+              importedTrust = call.arguments as String;
+              status = {...status, 'trustImported': true};
+              return jsonEncode(status);
+            case 'rpc':
+              final args = call.arguments as Map;
+              final action = args['action'] as String;
+              switch (action) {
+                case 'ping':
+                  pingTargets.add(args['target'] as String);
+                  return jsonEncode({
+                    'status': status,
+                    'data': {'rttMillis': 18.6, 'via': 'direct-hy2'},
+                  });
+                case 'trustedRequests':
+                  return jsonEncode({'status': status, 'data': <Object?>[]});
+                case 'trustedNodes':
+                  return jsonEncode({'status': status, 'data': <Object?>[]});
+                case 'trustedKeyList':
+                  return jsonEncode({'status': status, 'data': <Object?>[]});
+                case 'trustedApply':
+                  final trusted = args['trusted'] as Map;
+                  publishedPolicies.add(trusted['policy'] as String);
+                  return jsonEncode({
+                    'status': status,
+                    'data': {'message': 'Published signed policy v5.'},
+                  });
+                case 'savePreferences':
+                  return jsonEncode({'status': status});
+                default:
+                  return jsonEncode({'status': status});
+              }
+            default:
+              throw MissingPluginException(call.method);
+          }
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+        debugDefaultTargetPlatformOverride = platform;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        await tester.binding.setSurfaceSize(const Size(440, 960));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        await tester.pumpWidget(const AckTierApp());
+        await tester.pumpAndSettle();
+
+        // Overview shows connected IP, subnets pill, and unlocked Policy tab in NavigationBar
+        expect(find.text('IPv4: 10.77.0.8'), findsOneWidget);
+        expect(find.text('1 subnets'), findsOneWidget);
+        expect(find.text('Policy'), findsOneWidget);
+
+        // Switch to Nodes tab and ping peer
+        await tester.tap(find.text('Nodes'));
+        await tester.pumpAndSettle();
+        expect(find.text('tokyo-gw'), findsOneWidget);
+        expect(find.text('Hysteria 2'), findsOneWidget);
+        await tester.tap(find.text('Ping'));
+        await tester.pumpAndSettle();
+        expect(pingTargets, ['10.77.0.2']);
+        expect(find.textContaining('direct-hy2 · 18.6 ms'), findsOneWidget);
+
+        // Switch to Policy tab on mobile (Trusted Node unlocked!) and publish policy
+        await tester.tap(find.text('Policy'));
+        await tester.pumpAndSettle();
+        expect(find.text('v4'), findsWidgets);
+        expect(find.text('Copy trust.json'), findsOneWidget);
+        await tester.tap(find.text('Publish network policy').first);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Continue'));
+        await tester.pumpAndSettle();
+        expect(publishedPolicies, hasLength(1));
+
+        // Verify invite helper round-trip
+        final invite = formatClientInvite(
+          serverUrl: center,
+          authKey: 'ackkey-invite-123',
+          trustJson: '{"publicKey":"${'f' * 64}","minimumVersion":4}',
+        );
+        final parsed = parseSmartJoinInput(invite);
+        expect(parsed.serverUrl, center);
+        expect(parsed.authKey, 'ackkey-invite-123');
+        expect(parsed.trustJson, isNotNull);
+        expect(importedTrust, isNull);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
   }
 }

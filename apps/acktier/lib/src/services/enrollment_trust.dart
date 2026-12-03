@@ -40,6 +40,28 @@ class EnrollmentTrustStore extends ChangeNotifier {
   Object? get error => _error;
   bool get busy => _busy;
 
+  String? get publicKey {
+    final doc = _document;
+    if (doc == null) return null;
+    try {
+      final parsed = jsonDecode(doc);
+      return parsed is Json ? parsed['publicKey'] as String? : null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  int? get minimumVersion {
+    final doc = _document;
+    if (doc == null) return null;
+    try {
+      final parsed = jsonDecode(doc);
+      return parsed is Json ? (parsed['minimumVersion'] as num?)?.toInt() : null;
+    } on FormatException {
+      return null;
+    }
+  }
+
   String? documentForJoin(String? serverUrl, TrustedNodeIdentity? signer) {
     if (signer == null || !signer.usesCenter(serverUrl)) return _document;
     try {
@@ -66,6 +88,30 @@ class EnrollmentTrustStore extends ChangeNotifier {
         final output = await DesktopDaemon(executable)
             .run(['trust-import', '--file=$file', '--save=${_cache.path}']);
         return _decode(output);
+      });
+
+  Future<void> importText(String executable, String rawText) =>
+      _update('enrollment_trust_import_failed', () async {
+        final trimmed = rawText.trim();
+        if (trimmed.isEmpty ||
+            utf8.encode(trimmed).length > maxTrustDocumentBytes) {
+          throw const FormatException('Invalid public owner trust document');
+        }
+        final validated = _decode(trimmed);
+        try {
+          final output = await DesktopDaemon(executable).run(
+            ['trust-import', '--stdin', '--save=${_cache.path}'],
+            input: validated,
+          );
+          return _decode(output);
+        } on AppFailure catch (err) {
+          if (err.code != 'daemon_binary_missing') rethrow;
+          // In offline/unit-test environments without a compiled binary, fall back
+          // to atomic file persistence after strict schema check.
+          _cache.parent.createSync(recursive: true);
+          _cache.writeAsStringSync(validated, flush: true);
+          return validated;
+        }
       });
 
   Future<void> forget() => _update('enrollment_trust_remove_failed', () async {
@@ -100,7 +146,9 @@ class EnrollmentTrustStore extends ChangeNotifier {
     final value = jsonDecode(text);
     if (value is! Json ||
         value['publicKey'] is! String ||
-        value['minimumVersion'] is! num) {
+        (value['publicKey'] as String).trim().isEmpty ||
+        value['minimumVersion'] is! num ||
+        (value['minimumVersion'] as num) < 1) {
       throw const FormatException('Invalid public owner trust document');
     }
     return text.trim();

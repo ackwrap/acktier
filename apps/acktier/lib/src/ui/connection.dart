@@ -6,6 +6,7 @@ import '../l10n.dart';
 import '../services/center.dart';
 import '../services/desktop.dart';
 import '../services/local_node.dart';
+import '../services/trusted_backend.dart';
 import 'brand.dart';
 import 'center_pages.dart';
 import 'cockpit_controls.dart';
@@ -21,12 +22,14 @@ class CenterConnection extends StatefulWidget {
     this.initialClient,
     this.initialSession,
     this.daemonExecutable,
+    this.mobileBridge,
     this.onTrustedNodeReady,
   });
 
   final CenterClient? initialClient;
   final CenterSession? initialSession;
   final String? daemonExecutable;
+  final MobileVpnBridge? mobileBridge;
   final ValueChanged<TrustedNodeIdentity>? onTrustedNodeReady;
 
   @override
@@ -81,6 +84,7 @@ class _CenterConnectionState extends State<CenterConnection> {
         password: _password,
         notice: _notice,
         daemonExecutable: widget.daemonExecutable,
+        mobileBridge: widget.mobileBridge,
         onTrustedNodeReady: widget.onTrustedNodeReady,
         onSignedIn: (newClient, newSession) => setState(() {
           _client?.close();
@@ -97,6 +101,7 @@ class _CenterConnectionState extends State<CenterConnection> {
         onSession: (next) => setState(() => _session = next),
         signOut: _signOut,
         daemonExecutable: widget.daemonExecutable,
+        mobileBridge: widget.mobileBridge,
         onTrustedNodeReady: widget.onTrustedNodeReady,
       );
     }
@@ -111,6 +116,7 @@ class _SignInPage extends StatefulWidget {
     required this.notice,
     required this.onSignedIn,
     this.daemonExecutable,
+    this.mobileBridge,
     this.onTrustedNodeReady,
   });
 
@@ -119,6 +125,7 @@ class _SignInPage extends StatefulWidget {
   final Object? notice;
   final void Function(CenterClient, CenterSession) onSignedIn;
   final String? daemonExecutable;
+  final MobileVpnBridge? mobileBridge;
   final ValueChanged<TrustedNodeIdentity>? onTrustedNodeReady;
 
   @override
@@ -251,7 +258,7 @@ class _SignInPageState extends State<_SignInPage> {
               ),
               child: Text(tr(context, _busy ? 'Signing in…' : 'Sign in')),
             ),
-            if (supportsLocalDaemon) ...[
+            if (supportsLocalDaemon || widget.onTrustedNodeReady != null) ...[
               const SizedBox(height: 4),
               Divider(height: 1, color: p.border),
               Text(
@@ -260,18 +267,19 @@ class _SignInPageState extends State<_SignInPage> {
               ),
               ButtonRow(
                 children: [
-                  OutlinedButton.icon(
-                    onPressed: _busy
-                        ? null
-                        : () => Navigator.of(context).push<void>(
-                            MaterialPageRoute(
-                              builder: (_) =>
-                                  const DesktopConnection(trusted: false),
+                  if (supportsLocalDaemon)
+                    OutlinedButton.icon(
+                      onPressed: _busy
+                          ? null
+                          : () => Navigator.of(context).push<void>(
+                              MaterialPageRoute(
+                                builder: (_) =>
+                                    const DesktopConnection(trusted: false),
+                              ),
                             ),
-                          ),
-                    icon: const Icon(Icons.terminal_rounded, size: 16),
-                    label: Text(tr(context, 'Local daemon')),
-                  ),
+                      icon: const Icon(Icons.terminal_rounded, size: 16),
+                      label: Text(tr(context, 'Local daemon')),
+                    ),
                   if (widget.onTrustedNodeReady case final onReady?)
                     OutlinedButton.icon(
                       onPressed: _busy
@@ -284,6 +292,7 @@ class _SignInPageState extends State<_SignInPage> {
                                         trusted: true,
                                         daemonExecutable:
                                             widget.daemonExecutable,
+                                        mobileBridge: widget.mobileBridge,
                                       ),
                                     ),
                                   );
@@ -311,6 +320,7 @@ class _SetupPage extends StatefulWidget {
     required this.onSession,
     required this.signOut,
     this.daemonExecutable,
+    this.mobileBridge,
     this.onTrustedNodeReady,
   });
 
@@ -319,6 +329,7 @@ class _SetupPage extends StatefulWidget {
   final ValueChanged<CenterSession> onSession;
   final VoidCallback signOut;
   final String? daemonExecutable;
+  final MobileVpnBridge? mobileBridge;
   final ValueChanged<TrustedNodeIdentity>? onTrustedNodeReady;
 
   @override
@@ -383,7 +394,7 @@ class _SetupPageState extends State<_SetupPage> {
     }
   }
 
-  Future<void> _pairOnDesktop() => _run(() async {
+  Future<void> _pairOnThisDevice() => _run(() async {
     final identity = await Navigator.of(context).push<TrustedNodeIdentity>(
       MaterialPageRoute(
         builder: (_) => DesktopConnection(
@@ -391,6 +402,7 @@ class _SetupPageState extends State<_SetupPage> {
           nodeControlUrl: widget.session.nodeControlUrl,
           pairingCode: _pairing?['code'] as String?,
           daemonExecutable: widget.daemonExecutable,
+          mobileBridge: widget.mobileBridge,
         ),
       ),
     );
@@ -574,13 +586,26 @@ class _SetupPageState extends State<_SetupPage> {
                             icon: const Icon(Icons.copy_rounded, size: 16),
                             label: Text(tr(context, 'Copy')),
                           ),
-                        if (supportsLocalDaemon &&
+                        if ((supportsLocalDaemon ||
+                                widget.mobileBridge != null) &&
                             _waiting &&
                             widget.onTrustedNodeReady != null)
                           OutlinedButton.icon(
-                            onPressed: _busy ? null : _pairOnDesktop,
-                            icon: const Icon(Icons.computer_rounded, size: 16),
-                            label: Text(tr(context, 'Pair on this desktop')),
+                            onPressed: _busy ? null : _pairOnThisDevice,
+                            icon: Icon(
+                              widget.mobileBridge != null
+                                  ? Icons.smartphone_rounded
+                                  : Icons.computer_rounded,
+                              size: 16,
+                            ),
+                            label: Text(
+                              tr(
+                                context,
+                                widget.mobileBridge != null
+                                    ? 'Pair on this device'
+                                    : 'Pair on this desktop',
+                              ),
+                            ),
                           ),
                         if (_waiting)
                           OutlinedButton.icon(

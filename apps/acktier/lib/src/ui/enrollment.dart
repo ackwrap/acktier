@@ -1,7 +1,9 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../l10n.dart';
 import '../services/center.dart';
+import '../services/invite_bundle.dart';
 import 'cockpit_controls.dart';
 import 'cockpit_widgets.dart';
 import 'shared.dart';
@@ -14,12 +16,16 @@ class EnrollmentPage extends StatefulWidget {
     required this.create,
     required this.revoke,
     this.joinServerHint,
+    this.trustJson,
+    this.onExportTrust,
   });
 
   final Future<List<Json>> Function() list;
   final Future<Json> Function(String, int, bool) create;
   final Future<void> Function(String) revoke;
   final String? joinServerHint;
+  final String? trustJson;
+  final VoidCallback? onExportTrust;
 
   @override
   State<EnrollmentPage> createState() => _EnrollmentPageState();
@@ -53,6 +59,9 @@ class _EnrollmentPageState extends State<EnrollmentPage> {
             return hay.contains(q);
           })
           .toList(growable: false);
+
+      final hasTrust =
+          widget.trustJson != null && widget.trustJson!.trim().isNotEmpty;
 
       return [
         CockpitResponsiveGrid(
@@ -95,38 +104,80 @@ class _EnrollmentPageState extends State<EnrollmentPage> {
                   spacing: 12,
                   runSpacing: 10,
                   children: [
-                    CockpitActionButton(
-                      label: tr(context, 'Create enrollment code'),
-                      icon: Icons.add_rounded,
-                      onPressed: busy
-                          ? null
-                          : () => run(() async {
-                              final fields =
-                                  await showDialog<
-                                    ({String label, int hours, bool reusable})
-                                  >(
-                                    context: context,
-                                    builder: (_) => const _EnrollmentForm(),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        CockpitActionButton(
+                          label: tr(context, 'Create enrollment code'),
+                          icon: Icons.add_rounded,
+                          onPressed: busy
+                              ? null
+                              : () => run(() async {
+                                  final fields =
+                                      await showDialog<
+                                        ({
+                                          String label,
+                                          int hours,
+                                          bool reusable,
+                                        })
+                                      >(
+                                        context: context,
+                                        builder: (_) => const _EnrollmentForm(),
+                                      );
+                                  if (fields == null || !context.mounted) {
+                                    return;
+                                  }
+                                  final result = await widget.create(
+                                    fields.label,
+                                    fields.hours,
+                                    fields.reusable,
                                   );
-                              if (fields == null || !context.mounted) return;
-                              final result = await widget.create(
-                                fields.label,
-                                fields.hours,
-                                fields.reusable,
+                                  if (!context.mounted) return;
+                                  final keyValue = result['key'] as String;
+                                  final serverArg =
+                                      widget.joinServerHint ??
+                                      '<CENTER_NODE_URL>';
+                                  final invite = widget.joinServerHint == null
+                                      ? null
+                                      : formatClientInvite(
+                                          serverUrl: widget.joinServerHint!,
+                                          authKey: keyValue,
+                                          trustJson: widget.trustJson,
+                                        );
+                                  await showCreatedEnrollmentDialog(
+                                    context,
+                                    code: keyValue,
+                                    commandHint: hasTrust
+                                        ? 'acktierd up --server "$serverArg" --auth-key "$keyValue" --owner-trust trust.json'
+                                        : 'acktierd up --server "$serverArg" --auth-key "$keyValue"',
+                                    clientInvite: invite,
+                                  );
+                                }),
+                        ),
+                        if (hasTrust)
+                          OutlinedButton.icon(
+                            onPressed: () async {
+                              await Clipboard.setData(
+                                ClipboardData(text: widget.trustJson!),
                               );
-                              if (!context.mounted) return;
-                              final keyValue = result['key'] as String;
-                              final serverArg =
-                                  widget.joinServerHint ??
-                                  '<CENTER_NODE_URL>';
-                              await showValue(
-                                context,
-                                'Enrollment code',
-                                keyValue,
-                                commandHint:
-                                    'acktierd up --server "$serverArg" --auth-key "$keyValue"',
-                              );
-                            }),
+                              if (context.mounted) {
+                                showNotice(context, 'Copied trust.json');
+                              }
+                            },
+                            style: compactCockpitButtonStyle(context),
+                            icon: const Icon(Icons.copy_rounded, size: 15),
+                            label: Text(tr(context, 'Copy trust.json')),
+                          ),
+                        if (hasTrust && widget.onExportTrust != null)
+                          OutlinedButton.icon(
+                            onPressed: widget.onExportTrust,
+                            style: compactCockpitButtonStyle(context),
+                            icon: const Icon(Icons.download_rounded, size: 15),
+                            label: Text(tr(context, 'Save trust.json')),
+                          ),
+                      ],
                     ),
                     Wrap(
                       spacing: 10,
@@ -194,6 +245,141 @@ class _EnrollmentPageState extends State<EnrollmentPage> {
       key['state'] == 'expired' ||
       key['state'] == 'used';
 }
+
+Future<void> showCreatedEnrollmentDialog(
+  BuildContext context, {
+  required String code,
+  String? commandHint,
+  String? clientInvite,
+}) => showDialog<void>(
+  context: context,
+  builder: (context) {
+    final p = CockpitPalette.of(context);
+    return AlertDialog(
+      title: Text(tr(context, 'Enrollment code')),
+      content: SizedBox(
+        width: 520,
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            spacing: 12,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: p.cardSubtle,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: p.borderStrong),
+                ),
+                child: SelectableText(
+                  code,
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
+                ),
+              ),
+              if (clientInvite != null)
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: p.okSoft,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: p.ok.withValues(alpha: .3)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: 8,
+                    children: [
+                      Row(
+                        spacing: 8,
+                        children: [
+                          Icon(Icons.bolt_rounded, size: 18, color: p.ok),
+                          Expanded(
+                            child: Text(
+                              tr(context, 'One-paste client invite'),
+                              style: Theme.of(context).textTheme.titleSmall
+                                  ?.copyWith(color: p.ok),
+                            ),
+                          ),
+                        ],
+                      ),
+                      Text(
+                        tr(
+                          context,
+                          'Bundles server URL, enrollment code, and public trust so desktop or mobile clients can paste once to join.',
+                        ),
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: FilledButton.icon(
+                          onPressed: () async {
+                            await Clipboard.setData(
+                              ClipboardData(text: clientInvite),
+                            );
+                            if (context.mounted) {
+                              showNotice(context, 'Copied client invite');
+                            }
+                          },
+                          icon: const Icon(Icons.copy_all_rounded, size: 16),
+                          label: Text(tr(context, 'Copy client invite')),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              if (commandHint != null) ...[
+                Text(
+                  tr(context, 'One-line join command'),
+                  style: Theme.of(context).textTheme.labelMedium,
+                ),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: p.cardSubtle,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: p.border),
+                  ),
+                  child: SelectableText(
+                    commandHint,
+                    style: const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        if (commandHint != null)
+          OutlinedButton.icon(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: commandHint));
+              if (!context.mounted) return;
+              showNotice(context, 'Copied');
+            },
+            icon: const Icon(Icons.terminal_rounded, size: 16),
+            label: Text(tr(context, 'Copy join command')),
+          ),
+        TextButton.icon(
+          onPressed: () async {
+            await Clipboard.setData(ClipboardData(text: code));
+            if (!context.mounted) return;
+            showNotice(context, 'Copied');
+          },
+          icon: const Icon(Icons.copy_rounded, size: 16),
+          label: Text(tr(context, 'Copy')),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(tr(context, 'Close')),
+        ),
+      ],
+    );
+  },
+);
 
 class _EnrollmentRow extends StatelessWidget {
   const _EnrollmentRow({

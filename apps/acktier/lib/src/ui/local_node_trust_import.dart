@@ -1,11 +1,14 @@
 import 'dart:async';
 
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nativeapi_flutter/nativeapi_flutter.dart' as native;
 
 import '../l10n.dart';
 import '../services/enrollment_trust.dart';
+import '../services/invite_bundle.dart';
+import 'cockpit_widgets.dart';
 import 'shared.dart';
 import 'theme.dart';
 
@@ -86,6 +89,23 @@ class _LocalNodeTrustFileOptionState extends State<LocalNodeTrustFileOption> {
     }
   }
 
+  Future<void> _pasteTrust() async {
+    if (_busy) return;
+    setState(() => _inputError = null);
+    final clip = await Clipboard.getData(Clipboard.kTextPlain);
+    final raw = clip?.text?.trim() ?? '';
+    if (!mounted) return;
+    if (raw.isEmpty) {
+      setState(() => _inputError = 'Clipboard is empty.');
+      return;
+    }
+    final parsed = parseSmartJoinInput(raw);
+    await widget.store.importText(
+      widget.executable,
+      parsed.trustJson ?? raw,
+    );
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: widget.store,
@@ -94,6 +114,8 @@ class _LocalNodeTrustFileOptionState extends State<LocalNodeTrustFileOption> {
       final theme = Theme.of(context);
       final palette = CockpitPalette.of(context);
       final imported = store.document != null;
+      final keyFp = shortKeyFingerprint(store.publicKey);
+      final minVer = store.minimumVersion;
       final content = Container(
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
@@ -105,15 +127,30 @@ class _LocalNodeTrustFileOptionState extends State<LocalNodeTrustFileOption> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: 8,
           children: [
-            Tooltip(
-              message: tr(
-                context,
-                'Get trust.json from the trusted signing node, or download it from the managed center’s Security page for an older code.',
-              ),
-              child: Text(
-                tr(context, 'Trust file (trusted node or older code)'),
-                style: theme.textTheme.titleSmall,
-              ),
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                Tooltip(
+                  message: tr(
+                    context,
+                    'Get trust.json from the trusted signing node, or download it from the managed center’s Security page for an older code.',
+                  ),
+                  child: Text(
+                    tr(context, 'Trust file (trusted node or older code)'),
+                    style: theme.textTheme.titleSmall,
+                  ),
+                ),
+                if (imported)
+                  CockpitStatusPill(
+                    label: minVer != null ? '$keyFp · v$minVer' : keyFp,
+                    tone: PillTone.ok,
+                    dot: true,
+                    compact: true,
+                  ),
+              ],
             ),
             Text(
               tr(context, switch ((imported, _canDrop)) {
@@ -130,8 +167,13 @@ class _LocalNodeTrustFileOptionState extends State<LocalNodeTrustFileOption> {
               children: [
                 OutlinedButton.icon(
                   onPressed: _busy ? null : _choose,
-                  icon: const Icon(Icons.file_open_outlined),
+                  icon: const Icon(Icons.file_open_outlined, size: 16),
                   label: Text(tr(context, 'Choose trust.json')),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _busy ? null : _pasteTrust,
+                  icon: const Icon(Icons.content_paste_rounded, size: 16),
+                  label: Text(tr(context, 'Paste trust.json')),
                 ),
                 if (imported)
                   TextButton(

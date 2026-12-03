@@ -1,10 +1,12 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../l10n.dart';
 import '../services/center.dart';
-import '../services/desktop.dart';
+import '../services/invite_bundle.dart';
+import '../services/trusted_backend.dart';
 import 'cockpit_widgets.dart';
 import 'shared.dart';
 import 'theme.dart';
@@ -17,13 +19,15 @@ class TrustedDeviceRecords extends StatefulWidget {
     required this.active,
     required this.stagedKeys,
     required this.onApprove,
+    this.onPendingCountChanged,
   });
 
-  final TrustedNode node;
+  final TrustedNodeDriver node;
   final int version;
   final bool active;
   final Set<Object?> stagedKeys;
   final ValueChanged<Json>? onApprove;
+  final ValueChanged<int>? onPendingCountChanged;
 
   @override
   State<TrustedDeviceRecords> createState() => _TrustedDeviceRecordsState();
@@ -76,6 +80,10 @@ class _TrustedDeviceRecordsState extends State<TrustedDeviceRecords> {
         node.list('nodes'),
       ]);
       if (!mounted) return;
+      final unapprovedCount = lists[0]
+          .where((r) => !widget.stagedKeys.contains(r['nodeKey']))
+          .length;
+      widget.onPendingCountChanged?.call(unapprovedCount);
       setState(() {
         _records = (requests: lists[0], devices: lists[1]);
         _error = null;
@@ -116,7 +124,9 @@ class _TrustedDeviceRecordsState extends State<TrustedDeviceRecords> {
                 for (final request in data.requests)
                   RecordTile(
                     title: '${request['hostname'] ?? request['nodeKey']}',
-                    subtitle: '${request['nodeKey']}',
+                    subtitle: shortKeyFingerprint(
+                      request['nodeKey'] as String?,
+                    ),
                     icon: Icons.devices_outlined,
                     trailingBadge:
                         widget.stagedKeys.contains(request['nodeKey'])
@@ -125,7 +135,7 @@ class _TrustedDeviceRecordsState extends State<TrustedDeviceRecords> {
                             tone: PillTone.info,
                             compact: true,
                           )
-                        : OutlinedButton.icon(
+                        : FilledButton.tonalIcon(
                             onPressed:
                                 _error != null || widget.onApprove == null
                                 ? null
@@ -175,27 +185,94 @@ class _TrustedDeviceRecordsState extends State<TrustedDeviceRecords> {
   }
 }
 
-Future<({String key, String name})?> confirmTrustedDevice(
+typedef TrustedDeviceApproval = ({String key, String name, bool publishNow});
+
+Future<TrustedDeviceApproval?> confirmTrustedDevice(
   BuildContext context,
-  Json request,
-) {
+  Json request, {
+  bool canPublishNow = true,
+}) {
   final key = request['nodeKey'];
   if (key is! String || key.isEmpty) return Future.value(null);
-  final form = GlobalKey<FormState>();
-  final label = RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?$');
-  final hostname = '${request['hostname'] ?? ''}'.trim().toLowerCase();
-  var name = label.hasMatch(hostname) && hostname != 'localhost'
-      ? hostname
-      : '';
-  return showDialog<({String key, String name})>(
+  return showDialog<TrustedDeviceApproval>(
     context: context,
-    builder: (context) => AlertDialog(
+    builder: (context) => _ApproveTrustedDeviceDialog(
+      request: request,
+      nodeKey: key,
+      canPublishNow: canPublishNow,
+    ),
+  );
+}
+
+class _ApproveTrustedDeviceDialog extends StatefulWidget {
+  const _ApproveTrustedDeviceDialog({
+    required this.request,
+    required this.nodeKey,
+    required this.canPublishNow,
+  });
+
+  final Json request;
+  final String nodeKey;
+  final bool canPublishNow;
+
+  @override
+  State<_ApproveTrustedDeviceDialog> createState() =>
+      _ApproveTrustedDeviceDialogState();
+}
+
+class _ApproveTrustedDeviceDialogState
+    extends State<_ApproveTrustedDeviceDialog> {
+  static final _labelPattern = RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?$');
+  final _form = GlobalKey<FormState>();
+  final _keyInput = TextEditingController();
+  late final TextEditingController _nameInput;
+  bool _verifiedVisual = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final hostname = '${widget.request['hostname'] ?? ''}'.trim().toLowerCase();
+    final initial =
+        _labelPattern.hasMatch(hostname) && hostname != 'localhost'
+        ? hostname
+        : '';
+    _nameInput = TextEditingController(text: initial);
+  }
+
+  @override
+  void dispose() {
+    _keyInput.dispose();
+    _nameInput.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pasteDeviceKey() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final raw = data?.text?.trim() ?? '';
+    if (raw.isEmpty || !mounted) return;
+    _keyInput.text = raw;
+  }
+
+  void _submit({required bool publishNow}) {
+    if (!_form.currentState!.validate()) return;
+    Navigator.pop(context, (
+      key: widget.nodeKey,
+      name: _nameInput.text.trim().toLowerCase(),
+      publishNow: publishNow,
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = CockpitPalette.of(context);
+    final hostHint = '${widget.request['hostname'] ?? ''}'.trim();
+    return AlertDialog(
       title: Text(tr(context, 'Approve device')),
       scrollable: true,
       content: SizedBox(
-        width: 480,
+        width: 500,
         child: Form(
-          key: form,
+          key: _form,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -207,27 +284,96 @@ Future<({String key, String name})?> confirmTrustedDevice(
                   'Check the public key directly on the device before approving it.',
                 ),
               ),
-              SelectableText(key),
-              TextFormField(
-                decoration: InputDecoration(
-                  labelText: tr(context, 'Public key from the device'),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: p.cardSubtle,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: p.borderStrong),
                 ),
-                validator: (value) => value?.trim() == key
-                    ? null
-                    : tr(context, 'The public keys do not match.'),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: 6,
+                  children: [
+                    if (hostHint.isNotEmpty)
+                      Text(
+                        '${tr(context, 'Hostname')}: $hostHint',
+                        style: Theme.of(context).textTheme.labelLarge,
+                      ),
+                    SelectableText(
+                      groupedKeyBlocks(widget.nodeKey),
+                      style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: p.teal,
+                      ),
+                    ),
+                    SelectableText(
+                      widget.nodeKey,
+                      style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 11.5,
+                        color: p.muted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                dense: true,
+                value: _verifiedVisual,
+                onChanged: (v) => setState(() => _verifiedVisual = v == true),
+                title: Text(
+                  tr(
+                    context,
+                    'I verified that this public key matches the requesting device',
+                  ),
+                ),
               ),
               TextFormField(
-                initialValue: name,
+                controller: _keyInput,
+                decoration: InputDecoration(
+                  labelText: tr(
+                    context,
+                    'Public key from the device (optional if verified above)',
+                  ),
+                  suffixIcon: IconButton(
+                    tooltip: tr(context, 'Paste'),
+                    onPressed: _pasteDeviceKey,
+                    icon: const Icon(Icons.content_paste_rounded, size: 18),
+                  ),
+                ),
+                validator: (value) {
+                  final trimmed = value?.trim() ?? '';
+                  if (trimmed.isNotEmpty) {
+                    return trimmed == widget.nodeKey
+                        ? null
+                        : tr(context, 'The public keys do not match.');
+                  }
+                  return _verifiedVisual
+                      ? null
+                      : tr(
+                          context,
+                          'Verify the public key above or paste the key from the device.',
+                        );
+                },
+              ),
+              TextFormField(
+                controller: _nameInput,
                 decoration: InputDecoration(
                   labelText: tr(context, 'Name'),
                   hintText: 'device',
                 ),
-                onChanged: (value) => name = value.trim().toLowerCase(),
-                validator: (_) =>
-                    (name.isEmpty ||
-                        label.hasMatch(name) && name != 'localhost')
-                    ? null
-                    : tr(context, 'Use a valid device hostname.'),
+                validator: (raw) {
+                  final name = (raw ?? '').trim().toLowerCase();
+                  return (name.isEmpty ||
+                          (_labelPattern.hasMatch(name) && name != 'localhost'))
+                      ? null
+                      : tr(context, 'Use a valid device hostname.');
+                },
               ),
             ],
           ),
@@ -238,15 +384,17 @@ Future<({String key, String name})?> confirmTrustedDevice(
           onPressed: () => Navigator.pop(context),
           child: Text(tr(context, 'Cancel')),
         ),
-        FilledButton(
-          onPressed: () {
-            if (form.currentState!.validate()) {
-              Navigator.pop(context, (key: key, name: name));
-            }
-          },
+        OutlinedButton(
+          onPressed: () => _submit(publishNow: false),
           child: Text(tr(context, 'Add to policy draft')),
         ),
+        if (widget.canPublishNow)
+          FilledButton.icon(
+            onPressed: () => _submit(publishNow: true),
+            icon: const Icon(Icons.verified_user_outlined, size: 16),
+            label: Text(tr(context, 'Approve & publish now')),
+          ),
       ],
-    ),
-  );
+    );
+  }
 }

@@ -1,0 +1,216 @@
+import 'dart:io';
+
+import 'package:acktier_app/main.dart';
+import 'package:acktier_app/src/services/center.dart';
+import 'package:acktier_app/src/services/desktop_settings.dart';
+import 'package:acktier_app/src/services/invite_bundle.dart';
+import 'package:acktier_app/src/services/local_node.dart';
+import 'package:acktier_app/src/services/trusted_backend.dart';
+import 'package:acktier_app/src/ui/local_node_console.dart';
+import 'package:acktier_app/src/ui/trusted_acl_studio.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+class _FakeTrustedDriver implements TrustedNodeDriver {
+  _FakeTrustedDriver({required this.expiresAt});
+
+  @override
+  final Uri center = Uri.parse('https://mesh.example.com:8443');
+
+  @override
+  final String directory = '/fake/trusted';
+
+  final DateTime expiresAt;
+  final List<Json> pending = [
+    {'nodeKey': 'nodekey:${'d' * 64}', 'hostname': 'office-laptop'},
+  ];
+  final List<String> published = [];
+  int renewed = 0;
+
+  @override
+  Future<void> pair(String code) async {}
+
+  @override
+  Future<List<Json>> list(String name) async => switch (name) {
+    'requests' => List<Json>.of(pending),
+    'nodes' => const [],
+    'key-list' => const [],
+    _ => const [],
+  };
+
+  @override
+  Future<Json> createKey(String label, int hours, bool reusable) async => {
+    'key': 'ackkey-created-test',
+    'row': {'id': 'k1', 'label': label, 'reusable': reusable},
+  };
+
+  @override
+  Future<void> revokeKey(String id) async {}
+
+  @override
+  Future<Json> prepareMember(Json draft, String nodeKey, String name) async => {
+    'id': 2,
+    'nodeKey': nodeKey,
+    'name': name.isEmpty ? 'office-laptop' : name,
+    'ipv4': '10.77.0.2',
+  };
+
+  @override
+  Future<String> apply(String source, {int? expectedVersion}) async {
+    published.add(source);
+    pending.clear();
+    return 'Published signed policy v3.';
+  }
+
+  @override
+  Future<String> renew() async {
+    renewed++;
+    return 'Published signed policy v3.';
+  }
+
+  @override
+  Future<TrustedSignerSnapshot?> inspect() async => TrustedSignerSnapshot(
+    version: 2 + published.length + renewed,
+    networkId: 'net-test',
+    publicKey: 'c' * 64,
+    centerUrl: center.toString(),
+    expiresAt: expiresAt,
+    trustJson: '{"publicKey":"${'c' * 64}","minimumVersion":2}',
+    policy: {
+      'members': <Json>[],
+      'acl': {'acls': <Json>[]},
+      'dns': {'enableMagicDNS': true, 'magicDNSSuffix': 'ack.internal'},
+    },
+  );
+}
+
+class _OfflineClient extends LocalNodeClient {
+  _OfflineClient() : super(baseUrl: 'http://127.0.0.1:1');
+
+  @override
+  Future<Json> status() async => throw const AppFailure('daemon_unreachable');
+}
+
+void main() {
+  test('parseSmartJoinInput parses invite bundle, CLI command, and .trust1.', () {
+    final invite = formatClientInvite(
+      serverUrl: 'https://mesh.example.com:8443',
+      authKey: 'ackkey-secret',
+      trustJson: '{"publicKey":"${'a' * 64}","minimumVersion":3}',
+    );
+    final parsedInvite = parseSmartJoinInput(invite);
+    expect(parsedInvite.serverUrl, 'https://mesh.example.com:8443');
+    expect(parsedInvite.authKey, 'ackkey-secret');
+    expect(parsedInvite.trustJson, contains('"minimumVersion":3'));
+    expect(parsedInvite.hasBundledTrust, isTrue);
+
+    final parsedCli = parseSmartJoinInput(
+      'acktierd up --server "https://node.example:9443" --auth-key "ackkey-cli.trust1.xyz"',
+    );
+    expect(parsedCli.serverUrl, 'https://node.example:9443');
+    expect(parsedCli.authKey, 'ackkey-cli.trust1.xyz');
+    expect(parsedCli.hasBundledTrust, isTrue);
+
+    final parsedTrust = parseSmartJoinInput(
+      '{"publicKey":"${'b' * 64}","minimumVersion":1}',
+    );
+    expect(parsedTrust.serverUrl, isNull);
+    expect(parsedTrust.authKey, isNull);
+    expect(parsedTrust.trustJson, isNotNull);
+  });
+
+  testWidgets('desktop persists selected theme mode across restarts', (
+    tester,
+  ) async {
+    final dir = Directory.systemTemp.createTempSync('acktier-theme-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final settingsFile = File.fromUri(dir.uri.resolve('desktop-settings.json'));
+    final offline = _OfflineClient();
+    addTearDown(offline.close);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(1280, 860));
+
+    Future<void> pumpInstance() async {
+      await tester.pumpWidget(
+        AckTierApp(
+          desktopSettings: DesktopSettings(file: settingsFile),
+          home: LocalNodeConsole(
+            client: offline,
+            autoPoll: false,
+            detectTrustedOnDisk: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await pumpInstance();
+    expect(find.text('1. Submit join'), findsOneWidget);
+    expect(find.text('Dark'), findsOneWidget);
+    await tester.tap(find.text('Dark'));
+    await tester.pumpAndSettle();
+    expect(DesktopSettings(file: settingsFile).themeMode, 'dark');
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpInstance();
+    expect(find.text('Light'), findsOneWidget);
+  });
+
+  testWidgets(
+    'TrustedAclStudio shows expiring lease warning and supports one-step Approve & publish now',
+    (tester) async {
+      final driver = _FakeTrustedDriver(
+        expiresAt: DateTime.now().add(const Duration(hours: 12)),
+      );
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.binding.setSurfaceSize(const Size(1280, 900));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: TrustedAclStudio(
+              identity: const TrustedNodeIdentity(
+                directory: '/fake/trusted',
+                version: 2,
+                centerUrl: 'https://mesh.example.com:8443',
+              ),
+              centerUrl: 'https://mesh.example.com:8443',
+              driver: driver,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Expiring within 48h banner and pending request banner appear
+      expect(
+        find.textContaining('expires within 48 hours'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Pending device enrollment requests'),
+        findsOneWidget,
+      );
+
+      // Tap pending banner to jump directly to Members & routes tab
+      await tester.tap(
+        find.textContaining('Pending device enrollment requests'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('office-laptop'), findsOneWidget);
+
+      // Approve & publish now in a single step using visual verification checkbox
+      await tester.tap(find.text('Approve device'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(Checkbox));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Approve & publish now'));
+      await tester.pumpAndSettle();
+
+      expect(driver.published, hasLength(1));
+      expect(driver.published.single, contains('office-laptop'));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+}

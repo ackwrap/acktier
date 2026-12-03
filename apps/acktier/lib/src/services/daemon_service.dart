@@ -8,7 +8,13 @@ import 'local_node.dart';
 
 enum DaemonAction { start, stop, restart }
 
-typedef SavedEnrollment = ({bool ready, bool pending, String serverUrl});
+typedef SavedEnrollment = ({
+  bool ready,
+  bool pending,
+  String serverUrl,
+  String nodeKey,
+  String hostname,
+});
 
 /// Snapshot of the host OS service (`Windows SCM`, `systemd`, or `launchd`) reported by `acktierd service status --json`.
 class DaemonServiceStatus {
@@ -79,6 +85,8 @@ Future<SavedEnrollment?> querySavedEnrollment(
       ready: status['ready'] == true,
       pending: status['pending'] == true,
       serverUrl: status['serverUrl'] as String? ?? '',
+      nodeKey: status['nodeKey'] as String? ?? '',
+      hostname: status['hostname'] as String? ?? '',
     );
   } on Object {
     return null;

@@ -1,3 +1,8 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:file_selector/file_selector.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../l10n.dart';
@@ -5,6 +10,7 @@ import '../services/center.dart';
 import '../services/desktop.dart';
 import '../services/local_node.dart';
 import '../services/managed.dart';
+import '../services/trusted_backend.dart';
 import 'cockpit_widgets.dart';
 import 'enrollment.dart';
 import 'managed_policy.dart';
@@ -21,24 +27,28 @@ class TrustedAclStudio extends StatefulWidget {
   const TrustedAclStudio({
     super.key,
     required this.identity,
-    required this.executable,
-    required this.centerUrl,
+    this.executable = '',
+    this.centerUrl,
+    this.driver,
     this.status,
     this.initialPolicy,
     this.onPublishOverride,
     this.onRenewOverride,
     this.onConnectCenter,
+    this.onPolicyPublished,
     this.visible = true,
   });
 
   final TrustedNodeIdentity identity;
   final String executable;
   final String? centerUrl;
+  final TrustedNodeDriver? driver;
   final Json? status;
   final Json? initialPolicy;
   final Future<String> Function(String source)? onPublishOverride;
   final Future<String> Function()? onRenewOverride;
   final VoidCallback? onConnectCenter;
+  final VoidCallback? onPolicyPublished;
   final bool visible;
 
   @override
@@ -59,6 +69,11 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
   final _stunPrimary = TextEditingController();
   final _stunSecondary = TextEditingController();
 
+  DateTime? _expiresAt;
+  String? _trustJson;
+  int _pendingRequests = 0;
+  Timer? _pendingPoll;
+
   String _aclQuery = '';
   bool _busy = false;
   bool _dirty = false;
@@ -76,20 +91,37 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
     _working = deepCloneJson(loaded);
     _rawJson = TextEditingController(text: prettyJson(_working));
     _syncControllers();
+    if (widget.visible) {
+      unawaited(
+        _refreshSignerMetadata(loadPolicyIfClean: widget.initialPolicy == null),
+      );
+    }
+    _syncPendingPolling();
   }
 
   @override
   void didUpdateWidget(covariant TrustedAclStudio oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.identity.directory != widget.identity.directory) {
-      _reloadFromDisk();
+      _reloadFromSource();
     } else if (oldWidget.identity.version != widget.identity.version) {
-      if (!_dirty) _reloadFromDisk();
+      if (!_dirty) _reloadFromSource();
+    }
+    if (!oldWidget.visible && widget.visible) {
+      unawaited(
+        _refreshSignerMetadata(loadPolicyIfClean: widget.initialPolicy == null),
+      );
+    }
+    if (oldWidget.visible != widget.visible ||
+        oldWidget.centerUrl != widget.centerUrl ||
+        oldWidget.driver != widget.driver) {
+      _syncPendingPolling();
     }
   }
 
   @override
   void dispose() {
+    _pendingPoll?.cancel();
     _tabs.dispose();
     _rawJson.dispose();
     _dnsDomain.dispose();
@@ -97,6 +129,68 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
     _stunPrimary.dispose();
     _stunSecondary.dispose();
     super.dispose();
+  }
+
+  TrustedNodeDriver? get _node {
+    if (widget.driver != null) return widget.driver;
+    final server = widget.centerUrl;
+    if (server == null || widget.executable.trim().isEmpty) return null;
+    try {
+      return TrustedNode(
+        DesktopDaemon(widget.executable),
+        centerOrigin(server),
+        widget.identity.directory,
+      );
+    } on AppFailure {
+      return null;
+    }
+  }
+
+  void _syncPendingPolling() {
+    _pendingPoll?.cancel();
+    if (!widget.visible || _node == null) return;
+    unawaited(_pollPendingCount());
+    _pendingPoll = Timer.periodic(const Duration(seconds: 8), (_) {
+      if (mounted && widget.visible && !_busy) unawaited(_pollPendingCount());
+    });
+  }
+
+  Future<void> _pollPendingCount() async {
+    final node = _node;
+    if (node == null) return;
+    try {
+      final list = await node.list('requests');
+      if (!mounted) return;
+      final staged = {
+        for (final m in readPolicyMembers(_working)) m['nodeKey'],
+      };
+      final count = list.where((r) => !staged.contains(r['nodeKey'])).length;
+      if (_pendingRequests != count) {
+        setState(() => _pendingRequests = count);
+      }
+    } on Object {
+      // Quietly ignore transient background request polling failures.
+    }
+  }
+
+  Future<void> _refreshSignerMetadata({bool loadPolicyIfClean = false}) async {
+    TrustedSignerSnapshot? snap;
+    if (_node case final driver?) {
+      snap = await driver.inspect();
+    } else if (supportsLocalDaemon) {
+      snap = inspectTrustedFilesOnDisk(widget.identity.directory);
+    }
+    if (!mounted || snap == null) return;
+    setState(() {
+      if (snap!.version > 0) _version = snap.version;
+      _expiresAt = snap.expiresAt;
+      _trustJson = snap.trustJson;
+      if (loadPolicyIfClean && !_dirty && snap.policy != null) {
+        _working = deepCloneJson(snap.policy!);
+        _rawJson.text = prettyJson(_working);
+        _syncControllers();
+      }
+    });
   }
 
   static Json _emptyPolicy() => <String, dynamic>{
@@ -121,24 +215,38 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
     _stunSecondary.text = '${_working['stunAltAddr'] ?? ''}';
   }
 
-  void _reloadFromDisk() {
-    final loaded =
-        widget.initialPolicy ??
-        readTrustedPolicyFile(widget.identity.directory) ??
-        _emptyPolicy();
-    setState(() {
-      _version = _readVersion();
-      _working = deepCloneJson(loaded);
-      _rawJson.text = prettyJson(_working);
-      _syncControllers();
-      _dirty = false;
-      _error = null;
-    });
+  Future<void> _reloadFromSource() async {
+    if (widget.initialPolicy != null) {
+      setState(() {
+        _working = deepCloneJson(widget.initialPolicy!);
+        _rawJson.text = prettyJson(_working);
+        _syncControllers();
+        _dirty = false;
+        _error = null;
+      });
+      return;
+    }
+    if (supportsLocalDaemon) {
+      final loaded = readTrustedPolicyFile(widget.identity.directory);
+      if (loaded != null) {
+        setState(() {
+          _version = _readDesktopVersion();
+          _working = deepCloneJson(loaded);
+          _rawJson.text = prettyJson(_working);
+          _syncControllers();
+          _dirty = false;
+          _error = null;
+        });
+      }
+    }
+    setState(() => _dirty = false);
+    await _refreshSignerMetadata(loadPolicyIfClean: true);
   }
 
-  int _readVersion() =>
-      inspectTrustedNodeDir(widget.identity.directory)?.version ??
-      widget.identity.version;
+  int _readDesktopVersion() => supportsLocalDaemon
+      ? (inspectTrustedNodeDir(widget.identity.directory)?.version ??
+            widget.identity.version)
+      : _version;
 
   void _mutatePolicy(void Function(Json policy) fn) {
     setState(() {
@@ -168,14 +276,27 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
     return out;
   }
 
-  TrustedNode? get _node {
-    final server = widget.centerUrl;
-    if (server == null) return null;
-    return TrustedNode(
-      DesktopDaemon(widget.executable),
-      centerOrigin(server),
-      widget.identity.directory,
-    );
+  Future<void> _exportTrustFile() async {
+    final trust = _trustJson;
+    if (trust == null || trust.trim().isEmpty) return;
+    if (!supportsLocalDaemon) {
+      await Clipboard.setData(ClipboardData(text: trust));
+      if (mounted) showNotice(context, 'Copied trust.json');
+      return;
+    }
+    try {
+      final location = await getSaveLocation(
+        suggestedName: 'trust.json',
+        acceptedTypeGroups: const [
+          XTypeGroup(label: 'JSON', extensions: ['json']),
+        ],
+      );
+      if (location == null || !mounted) return;
+      await File(location.path).writeAsString('$trust\n', flush: true);
+      if (mounted) showNotice(context, 'Saved');
+    } on Object {
+      if (mounted) showNotice(context, 'Could not save trust.json');
+    }
   }
 
   Future<void> _addRuleDialog() async {
@@ -206,7 +327,7 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
     });
   }
 
-  Future<void> _publish() async {
+  Future<void> _publish({bool skipConfirm = false}) async {
     final node = _node;
     final publish = widget.onPublishOverride;
     if (_busy || (node == null && publish == null)) return;
@@ -219,11 +340,12 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
       );
       return;
     }
-    if (!await confirm(
-      context,
-      'Publish network policy',
-      detail: 'Replace active policy with this complete policy?',
-    )) {
+    if (!skipConfirm &&
+        !await confirm(
+          context,
+          'Publish network policy',
+          detail: 'Replace active policy with this complete policy?',
+        )) {
       return;
     }
     if (!mounted || _busy) return;
@@ -240,9 +362,12 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
       setState(() {
         _lastOutput = out.trim();
         _dirty = _rawJson.text != source;
-        _version = _readVersion();
+        _version = _readDesktopVersion();
       });
-      showNotice(context, 'Published');
+      await _refreshSignerMetadata();
+      unawaited(_pollPendingCount());
+      widget.onPolicyPublished?.call();
+      if (mounted) showNotice(context, 'Published');
     } catch (error) {
       if (mounted) setState(() => _error = error);
     } finally {
@@ -250,9 +375,15 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
     }
   }
 
-  Future<void> _approveDevice(TrustedNode node, Json request) async {
+  Future<void> _approveDevice(TrustedNodeDriver node, Json request) async {
     if (_busy) return;
-    final approval = await confirmTrustedDevice(context, request);
+    final canPublish =
+        widget.onPublishOverride != null || _node != null;
+    final approval = await confirmTrustedDevice(
+      context,
+      request,
+      canPublishNow: canPublish,
+    );
     if (!mounted || _busy || approval == null) return;
     final source = _rawJson.text;
     final draft = parsePolicy(source);
@@ -264,6 +395,7 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
       _busy = true;
       _error = null;
     });
+    var stagedOk = false;
     try {
       final member = await node.prepareMember(
         draft,
@@ -275,11 +407,17 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
       _mutatePolicy((policy) {
         policy['members'] = readPolicyMembers(policy)..add(member);
       });
-      showNotice(context, 'Device added to draft. Publish to approve access.');
+      stagedOk = true;
+      if (!approval.publishNow && mounted) {
+        showNotice(context, 'Device added to draft. Publish to approve access.');
+      }
     } catch (error) {
       if (mounted) setState(() => _error = error);
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+    if (stagedOk && approval.publishNow && mounted) {
+      await _publish(skipConfirm: true);
     }
   }
 
@@ -295,13 +433,15 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
     try {
       final out = widget.onRenewOverride != null
           ? await widget.onRenewOverride!()
-          : await node!.command('renew');
+          : await node!.renew();
       if (!mounted) return;
       setState(() {
         _lastOutput = out.trim();
-        _version = _readVersion();
+        _version = _readDesktopVersion();
       });
-      showNotice(context, 'Authorization renewed');
+      await _refreshSignerMetadata();
+      widget.onPolicyPublished?.call();
+      if (mounted) showNotice(context, 'Authorization renewed');
     } catch (error) {
       if (mounted) setState(() => _error = error);
     } finally {
@@ -331,6 +471,20 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
         ? null
         : droppedIn + droppedOut;
 
+    final now = DateTime.now();
+    final expiresAt = _expiresAt;
+    final leaseRemaining = expiresAt?.difference(now);
+    final leaseExpired = leaseRemaining != null && leaseRemaining.isNegative;
+    final leaseExpiringSoon =
+        leaseRemaining != null &&
+        !leaseExpired &&
+        leaseRemaining < const Duration(hours: 48);
+
+    final hasTrust = _trustJson != null && _trustJson!.trim().isNotEmpty;
+    final membersTabLabel = _pendingRequests > 0
+        ? '${tr(context, 'Members & routes')} (${members.length} · $_pendingRequests ${tr(context, 'Pending')})'
+        : '${tr(context, 'Members & routes')} (${members.length})';
+
     final centerStage = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -347,10 +501,7 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                   tabAlignment: TabAlignment.start,
                   tabs: [
                     Tab(text: '${tr(context, 'ACL rules')} (${rules.length})'),
-                    Tab(
-                      text:
-                          '${tr(context, 'Members & routes')} (${members.length})',
-                    ),
+                    Tab(text: membersTabLabel),
                     Tab(text: tr(context, 'DNS & STUN')),
                     Tab(text: tr(context, 'Enrollment')),
                     Tab(text: tr(context, 'Policy source')),
@@ -364,6 +515,7 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                   children: [
                     Wrap(
                       spacing: 8,
+                      runSpacing: 6,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         CockpitStatusPill(
@@ -379,6 +531,18 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                           style: Theme.of(context).textTheme.bodySmall
                               ?.copyWith(color: p.muted),
                         ),
+                        if (expiresAt != null)
+                          CockpitStatusPill(
+                            label: leaseExpired
+                                ? tr(context, 'Authorization expired')
+                                : '${tr(context, 'Expires')}: ${localTimestamp(context, expiresAt.toIso8601String()) ?? ''}',
+                            tone: leaseExpired
+                                ? PillTone.danger
+                                : (leaseExpiringSoon
+                                      ? PillTone.warn
+                                      : PillTone.info),
+                            compact: true,
+                          ),
                         if (_dirty)
                           CockpitStatusPill(
                             label: tr(context, 'Unsaved changes'),
@@ -391,8 +555,29 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                       spacing: 8,
                       runSpacing: 6,
                       children: [
+                        if (hasTrust)
+                          OutlinedButton.icon(
+                            onPressed: () async {
+                              await Clipboard.setData(
+                                ClipboardData(text: _trustJson!),
+                              );
+                              if (context.mounted) {
+                                showNotice(context, 'Copied trust.json');
+                              }
+                            },
+                            style: compactCockpitButtonStyle(context),
+                            icon: const Icon(Icons.copy_rounded, size: 15),
+                            label: Text(tr(context, 'Copy trust.json')),
+                          ),
+                        if (hasTrust && supportsLocalDaemon)
+                          OutlinedButton.icon(
+                            onPressed: _exportTrustFile,
+                            style: compactCockpitButtonStyle(context),
+                            icon: const Icon(Icons.download_rounded, size: 15),
+                            label: Text(tr(context, 'Save trust.json')),
+                          ),
                         OutlinedButton.icon(
-                          onPressed: _busy ? null : _reloadFromDisk,
+                          onPressed: _busy ? null : _reloadFromSource,
                           style: compactCockpitButtonStyle(context),
                           icon: const Icon(Icons.refresh_rounded, size: 15),
                           label: Text(tr(context, 'Reload')),
@@ -449,6 +634,11 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                         stagedKeys: {
                           for (final member in members) member['nodeKey'],
                         },
+                        onPendingCountChanged: (count) {
+                          if (mounted && _pendingRequests != count) {
+                            setState(() => _pendingRequests = count);
+                          }
+                        },
                         onApprove: _busy
                             ? null
                             : (request) => _approveDevice(node, request),
@@ -478,6 +668,8 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                   create: node.createKey,
                   revoke: node.revokeKey,
                   joinServerHint: node.center.toString(),
+                  trustJson: _trustJson,
+                  onExportTrust: supportsLocalDaemon ? _exportTrustFile : null,
                 ),
               AppPage(
                 children: [
@@ -532,6 +724,26 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                 spacing: 10,
                 children: [
                   if (_error case final error?) FailureText(error),
+                  if (leaseExpired || leaseExpiringSoon)
+                    StudioBannerNote(
+                      tone: leaseExpired ? PillTone.danger : PillTone.warn,
+                      text: tr(
+                        context,
+                        leaseExpired
+                            ? 'Signed network authorization has expired. Renew authorization to restore mesh connectivity.'
+                            : 'Signed network authorization expires within 48 hours. Renew authorization to keep peers connected.',
+                      ),
+                    ),
+                  if (_pendingRequests > 0 && _tabs.index != 1)
+                    InkWell(
+                      borderRadius: BorderRadius.circular(10),
+                      onTap: () => _tabs.animateTo(1),
+                      child: StudioBannerNote(
+                        tone: PillTone.info,
+                        text:
+                            '$_pendingRequests · ${tr(context, 'Pending device enrollment requests')} — ${tr(context, 'Approve device')}',
+                      ),
+                    ),
                   if (node == null && widget.onConnectCenter != null)
                     ButtonRow(
                       children: [
@@ -550,21 +762,23 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                     ),
                   if (_lastOutput case final out? when out.isNotEmpty)
                     StudioBannerNote(tone: PillTone.ok, text: out),
-                  PolicyTopKpisBar(
-                    statusLabel: _version > 0
-                        ? 'v$_version'
-                        : tr(context, 'Paired'),
-                    statusSubtitle: tr(context, 'Network owner'),
-                    statusTone: PillTone.ok,
-                    ruleCount: rules.length,
-                    allowCount: allowCount,
-                    denyCount: denyCount,
-                    groupCount: groups.length,
-                    hostCount: hosts.length,
-                    memberCount: members.length,
-                    totalHits: totalHits,
-                    dropHits: dropHits,
-                  ),
+                  if (MediaQuery.sizeOf(context).width >= 720 &&
+                      MediaQuery.sizeOf(context).height >= 620)
+                    PolicyTopKpisBar(
+                      statusLabel: _version > 0
+                          ? 'v$_version'
+                          : tr(context, 'Paired'),
+                      statusSubtitle: tr(context, 'Network owner'),
+                      statusTone: leaseExpired ? PillTone.danger : PillTone.ok,
+                      ruleCount: rules.length,
+                      allowCount: allowCount,
+                      denyCount: denyCount,
+                      groupCount: groups.length,
+                      hostCount: hosts.length,
+                      memberCount: members.length,
+                      totalHits: totalHits,
+                      dropHits: dropHits,
+                    ),
                 ],
               ),
             ),
@@ -577,7 +791,9 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
               (icon: Icons.shield_outlined, label: tr(context, 'ACL rules')),
               (
                 icon: Icons.groups_outlined,
-                label: tr(context, 'Members & routes'),
+                label: _pendingRequests > 0
+                    ? '${tr(context, 'Members & routes')} ($_pendingRequests)'
+                    : tr(context, 'Members & routes'),
               ),
               (icon: Icons.language_rounded, label: tr(context, 'DNS & STUN')),
               (icon: Icons.vpn_key_outlined, label: tr(context, 'Enrollment')),
