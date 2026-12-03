@@ -14,7 +14,7 @@ apps/openwrt/
 │   │   ├── NetCheckLab.vue             # NAT / STUN / UPnP diagnostics + MagicDNS lookup
 │   │   ├── ConfigStudio.vue            # UCI + procd + 4-transport + nftables forwarding studio
 │   │   ├── LogConsole.vue              # Color-coded live logread console
-│   │   └── SparklineChart.vue          # Live animated telemetry sparklines
+│   │   └── OverviewKpiRow.vue          # Overview telemetry and sparklines
 │   └── src/api/bridge.js               # Dual-mode bridge (OpenWrt ubus / local live simulation)
 └── luci-app-acktier/                   # OpenWrt LuCI package root
     ├── Makefile                        # OpenWrt SDK/feed package definition

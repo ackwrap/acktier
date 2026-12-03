@@ -10,6 +10,12 @@
     <style>
       :root {
         color-scheme: light dark;
+        scrollbar-gutter: stable;
+      }
+      @supports not (scrollbar-gutter: stable) {
+        html {
+          overflow-y: scroll;
+        }
       }
       html,
       body {

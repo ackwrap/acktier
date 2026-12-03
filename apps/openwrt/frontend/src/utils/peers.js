@@ -3,11 +3,10 @@ export const peerPathFilters = [
   { id: 'direct', label: 'filterDirect' },
   { id: 'mesh', label: 'filterMesh' },
   { id: 'relay', label: 'filterRelay' },
-  { id: 'idle', label: 'filterIdle' },
   { id: 'offline', label: 'filterOffline' },
 ];
 
-const pathTones = { direct: 'ok', mesh: 'mesh', relay: 'warn' };
+const pathTones = { direct: 'ok', mesh: 'mesh', relay: 'warn', idle: 'warn' };
 
 export function pathKind(peer) {
   if (!peer?.online) return 'offline';
@@ -17,8 +16,19 @@ export function pathKind(peer) {
   return 'idle';
 }
 
+export function topologyPathKind(peer) {
+  const kind = pathKind(peer);
+  // Keep online peers without an active path in the existing topology relay group.
+  return kind === 'idle' ? 'relay' : kind;
+}
+
 export function pathTone(kind) {
   return pathTones[kind] || 'off';
+}
+
+export function formatPeerRtt(peer, digits = 0) {
+  if (!peer?.online || !Number.isFinite(peer.rttMillis)) return '-';
+  return `${peer.rttMillis.toFixed(digits)} ms`;
 }
 
 export function peerBytes(peer) {

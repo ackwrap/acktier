@@ -1,0 +1,923 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:acktier_app/main.dart';
+import 'package:acktier_app/src/services/center.dart';
+import 'package:acktier_app/src/services/desktop_settings.dart';
+import 'package:acktier_app/src/services/local_node.dart';
+import 'package:acktier_app/src/services/managed.dart';
+import 'package:acktier_app/src/ui/center_pages.dart';
+import 'package:acktier_app/src/ui/cockpit_controls.dart';
+import 'package:acktier_app/src/ui/local_node_console.dart';
+import 'package:acktier_app/src/ui/policy_acl_helpers.dart';
+import 'package:acktier_app/src/ui/policy_studio.dart';
+import 'package:acktier_app/src/ui/theme.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+class _StudioFakeClient extends CenterClient {
+  _StudioFakeClient() : super(Uri.parse('http://127.0.0.1:1'), language: 'en');
+
+  int previewCalls = 0;
+
+  @override
+  Future<Object?> call(
+    String method,
+    String path, {
+    Json? body,
+    Map<String, String>? query,
+  }) async {
+    if (path == '/overview') {
+      return {
+        'counts': {
+          'members': 4,
+          'membersOnline': 3,
+          'requests': 1,
+          'keysActive': 2,
+        },
+        'authorization': {
+          'version': 7,
+          'expired': false,
+          'expiresAt': '2027-01-01T00:00:00Z',
+        },
+        'relay': {'bytes': 2097152, 'clients': 2, 'frames': 512},
+        'revision': 14,
+        'topology': {
+          'nodes': [
+            {'key': 'a', 'name': 'edge-hk', 'online': true, 'ip': '10.77.0.2'},
+            {'key': 'b', 'name': 'exit-jp', 'online': true, 'ip': '10.77.0.5'},
+          ],
+          'links': [
+            {'a': 'a', 'b': 'b', 'proto': 'hy2', 'rttMs': 31.5},
+          ],
+        },
+        'recentAudit': [
+          {
+            'at': '2026-12-01T10:00:00Z',
+            'action': 'authorization.managed_publish',
+            'result': 'success',
+          },
+        ],
+      };
+    }
+    if (path == '/drafts/d1/preview-access' && method == 'POST') {
+      previewCalls++;
+      return {'allowed': true, 'activeAllowed': false, 'matchedRule': '#1'};
+    }
+    return {'items': <Json>[], 'total': 0};
+  }
+}
+
+class _Harness extends StatefulWidget {
+  const _Harness({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_Harness> createState() => _HarnessState();
+}
+
+class _HarnessState extends State<_Harness> {
+  ThemeMode _themeMode = ThemeMode.light;
+  Locale? _locale = const Locale('en');
+
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+    theme: ackTierTheme(Brightness.light, platform: TargetPlatform.windows),
+    darkTheme: ackTierTheme(Brightness.dark, platform: TargetPlatform.windows),
+    themeMode: _themeMode,
+    locale: _locale,
+    localizationsDelegates: GlobalMaterialLocalizations.delegates,
+    supportedLocales: const [Locale('en'), Locale('zh')],
+    builder: (_, child) => AppAppearance(
+      setTheme: (mode) => setState(() => _themeMode = mode),
+      setLocale: (loc) => setState(() => _locale = loc),
+      child: child!,
+    ),
+    home: widget.child,
+  );
+}
+
+void main() {
+  test('ACL helpers format IPv6 brackets and ICMP wildcard ports', () {
+    expect(formatDstToken('2001:db8::1', '443', 'tcp'), '[2001:db8::1]:443');
+    expect(formatDstToken('10.77.0.5', '80,443', 'icmp'), '10.77.0.5:*');
+    expect(formatDstToken('10.77.0.5', '22', 'icmpv6'), '10.77.0.5:*');
+    expect(parseDstToken('[2001:db8::1]:443'), (
+      host: '2001:db8::1',
+      ports: '443',
+    ));
+    expect(parseDstToken('tag:gateway:22,443'), (
+      host: 'tag:gateway',
+      ports: '22,443',
+    ));
+  });
+
+  testWidgets(
+    'single target-state theme toggle and settings language switch work',
+    (tester) async {
+      final client = _StudioFakeClient();
+      addTearDown(client.close);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.binding.setSurfaceSize(const Size(1024, 800));
+      await tester.pumpWidget(
+        _Harness(
+          child: CenterConsole(
+            client: client,
+            session: const CenterSession(true, SigningMode.managed),
+            signOut: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Light mode displays target state "Dark"
+      expect(find.text('Dark'), findsOneWidget);
+      expect(find.text('Light'), findsNothing);
+      await tester.tap(find.text('Dark'));
+      await tester.pumpAndSettle();
+
+      // Dark mode displays target state "Light"
+      expect(find.text('Light'), findsOneWidget);
+      expect(find.text('Dark'), findsNothing);
+
+      // Open Settings & security dialog and switch to Simplified Chinese
+      await tester.tap(find.byIcon(Icons.tune_rounded));
+      await tester.pumpAndSettle();
+      expect(find.text('Settings & security'), findsOneWidget);
+      await tester.tap(find.text('简体中文'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('设置与安全'), findsOneWidget);
+      await tester.tap(find.text('关闭'));
+      await tester.pumpAndSettle();
+      expect(find.text('概览'), findsOneWidget);
+      expect(find.text('浅色'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('desktop restores the selected language in a new app instance', (
+    tester,
+  ) async {
+    final directory = Directory.systemTemp.createTempSync('acktier-language-');
+    addTearDown(() => directory.deleteSync(recursive: true));
+    final file = File.fromUri(directory.uri.resolve('desktop-settings.json'));
+    final local = _OfflineLocalNodeClient();
+    addTearDown(local.close);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final platform = tester.binding.platformDispatcher;
+    platform.localeTestValue = const Locale('en');
+    addTearDown(platform.clearLocaleTestValue);
+    await tester.binding.setSurfaceSize(const Size(1280, 900));
+
+    Future<void> openApp() async {
+      await tester.pumpWidget(
+        AckTierApp(
+          desktopSettings: DesktopSettings(file: file),
+          home: LocalNodeConsole(
+            client: local,
+            autoPoll: false,
+            detectTrustedOnDisk: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await openApp();
+    await tester.tap(find.text('Config'));
+    await tester.pumpAndSettle();
+    final chinese = find.text('简体中文');
+    await tester.ensureVisible(chinese);
+    await tester.pumpAndSettle();
+    await tester.tap(chinese.hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.text('概览'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await openApp();
+    expect(find.text('概览'), findsOneWidget);
+    expect(DesktopSettings(file: file).language, 'zh');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'overview renders without overflow at medium (1024) and wide (1440) widths',
+    (tester) async {
+      final client = _StudioFakeClient();
+      addTearDown(client.close);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.binding.setSurfaceSize(const Size(1024, 820));
+      await tester.pumpWidget(
+        _Harness(
+          child: CenterConsole(
+            client: client,
+            session: const CenterSession(true, SigningMode.managed),
+            signOut: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('v7'), findsOneWidget);
+      expect(find.text('3 / 4'), findsOneWidget);
+      expect(find.text('Center-managed signing'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      await tester.binding.setSurfaceSize(const Size(1440, 900));
+      await tester.pumpAndSettle();
+      expect(find.text('v7'), findsOneWidget);
+      expect(find.text('Active signed policy'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'PolicyDraftStudio supports quick rule wizard, reorder lock, and access preview',
+    (tester) async {
+      final client = _StudioFakeClient();
+      addTearDown(client.close);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.binding.setSurfaceSize(const Size(1280, 860));
+
+      final draft = PolicyDraft({
+        'draft': {
+          'id': 'd1',
+          'name': 'cockpit-acl-test',
+          'updatedAt': '2026-12-01T12:00:00Z',
+          'policy': {
+            'members': [
+              {
+                'nodeKey': 'nk-1',
+                'name': 'edge-hk',
+                'ipv4': '10.77.0.2',
+                'tags': ['tag:gateway'],
+                'routes': ['192.168.1.0/24'],
+              },
+              {
+                'nodeKey': 'nk-2',
+                'name': 'exit-jp',
+                'ipv4': '10.77.0.5',
+                'tags': ['tag:exit'],
+                'routes': ['0.0.0.0/0'],
+              },
+            ],
+            'acl': {
+              'groups': {
+                'group:ops': ['edge-hk'],
+              },
+              'hosts': {'home-lan': '192.168.1.0/24'},
+              'acls': [
+                {
+                  'action': 'accept',
+                  'proto': 'tcp',
+                  'src': ['group:ops'],
+                  'dst': ['tag:gateway:22,443'],
+                },
+              ],
+            },
+            'dns': {
+              'magicDNS': true,
+              'baseDomain': 'acktier.internal',
+              'nameservers': ['1.1.1.1'],
+            },
+          },
+        },
+        'analysis': {'valid': true, 'baseStale': false, 'errors': <String>[]},
+      });
+
+      await tester.pumpWidget(
+        _Harness(
+          child: PolicyDraftStudio(api: ManagedNetwork(client), draft: draft),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('ACL rules (1)'), findsOneWidget);
+      expect(find.text('tag:gateway:22,443'), findsOneWidget);
+
+      // Run Quick rule wizard -> Allow internet via exit
+      await tester.tap(find.text('Quick rule wizard').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Allow internet via exit'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add rules'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('ACL rules (2)'), findsOneWidget);
+      expect(find.text('autogroup:internet:*'), findsOneWidget);
+      expect(find.text('Unsaved changes'), findsOneWidget);
+
+      // Switch to Access preview tab via left rail and invoke mocked server preview
+      await tester.tap(find.text('Access preview').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Test connectivity'));
+      await tester.pumpAndSettle();
+      expect(client.previewCalls, 1);
+      expect(find.text('Draft: Allow'), findsOneWidget);
+      expect(find.text('Published: Deny'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'desktop LocalNodeConsole opens passwordlessly with exit node, peers ping, and netcheck',
+    (tester) async {
+      final local = _FakeLocalNodeClient();
+      addTearDown(local.close);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.binding.setSurfaceSize(const Size(1024, 820));
+
+      await tester.pumpWidget(
+        AckTierApp(
+          home: LocalNodeConsole(
+            client: local,
+            autoPoll: false,
+            detectTrustedOnDisk: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // No administrator password prompt on desktop node startup
+      expect(find.text('Administrator password'), findsNothing);
+      expect(find.text('Policy and ACL'), findsNothing);
+      expect(find.text('10.77.0.10'), findsOneWidget);
+      expect(find.text('Global exit node'), findsWidgets);
+
+      // Apply exit node settings
+      await tester.tap(find.text('Apply'));
+      await tester.pumpAndSettle();
+      expect(local.exitCalls, 1);
+
+      // Navigate to Nodes tab and ping a peer
+      await tester.tap(find.text('Nodes'));
+      await tester.pumpAndSettle();
+      expect(find.text('tokyo-exit'), findsOneWidget);
+      await tester.tap(find.text('Ping').first);
+      await tester.pumpAndSettle();
+      expect(local.pingCalls, 1);
+      expect(find.textContaining('direct-hy2 · 28.4 ms'), findsOneWidget);
+
+      // Navigate to Diagnostics tab and run NetCheck
+      await tester.tap(find.text('Diagnostics'));
+      await tester.pumpAndSettle();
+      expect(find.text('2 / 4'), findsOneWidget);
+      expect(find.text('4 / 4'), findsNothing);
+      await tester.tap(find.text('Run NetCheck'));
+      await tester.pumpAndSettle();
+      expect(local.netcheckCalls, 1);
+
+      await tester.tap(find.text('Config'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<OutlinedButton>(_restartButton()).onPressed,
+        isNotNull,
+      );
+
+      // Navigate to Logs tab
+      await tester.tap(find.text('Logs'));
+      await tester.pumpAndSettle();
+      expect(find.text('INFO / MESH'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'desktop topology shows the center separately even with no peers',
+    (tester) async {
+      final local = _FakeLocalNodeClient()..includePeer = false;
+      addTearDown(local.close);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.binding.setSurfaceSize(const Size(1280, 860));
+      await tester.pumpWidget(
+        _Harness(
+          child: LocalNodeConsole(
+            client: local,
+            autoPoll: false,
+            detectTrustedOnDisk: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Center'), findsOneWidget);
+      expect(find.text('mesh.example.com:8443'), findsOneWidget);
+      expect(find.text('Center connection'), findsOneWidget);
+      expect(find.text('Relay connected · 24.5 ms'), findsOneWidget);
+      expect(find.text('All nodes (1)'), findsOneWidget);
+      expect(find.text('Links: 0'), findsOneWidget);
+
+      local.signalingOnly = true;
+      await tester.tap(find.byTooltip('Refresh'));
+      await tester.pumpAndSettle();
+      expect(find.text('Signaling only · 24.5 ms'), findsOneWidget);
+
+      local.relayConnected = false;
+      local.signalingOnly = false;
+      await tester.tap(find.byTooltip('Refresh'));
+      await tester.pumpAndSettle();
+      expect(find.text('Relay disconnected'), findsOneWidget);
+      expect(find.text('Center connection'), findsNothing);
+      expect(find.text('mesh.example.com:8443'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'desktop updates the signed member count from the live status stream',
+    (tester) async {
+      final stream = StreamController<Json>();
+      final local = _FakeLocalNodeClient(baseUrl: 'http://192.0.2.1:41920')
+        ..includePeer = false
+        ..watchEvents = stream.stream;
+      addTearDown(local.close);
+      addTearDown(stream.close);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.binding.setSurfaceSize(const Size(1280, 860));
+      await tester.pumpWidget(
+        _Harness(
+          child: LocalNodeConsole(
+            client: local,
+            detectTrustedOnDisk: false,
+            initialTrustedNode: const TrustedNodeIdentity(
+              directory: 'trusted-node',
+              version: 3,
+              centerUrl: 'https://mesh.example.com:8443',
+            ),
+          ),
+        ),
+      );
+
+      Future<void> pushSnapshot() async {
+        stream.add({
+          'type': 'snapshot',
+          'status': await local.status(),
+          'mesh': await local.mesh(),
+        });
+        await tester.pumpAndSettle();
+      }
+
+      await pushSnapshot();
+      expect(find.text('Online mesh nodes'), findsOneWidget);
+      expect(find.text('1 / 1'), findsOneWidget);
+      await tester.tap(find.text('Nodes'));
+      await tester.pumpAndSettle();
+      expect(find.text('1 / 1'), findsOneWidget);
+      expect(find.text('Local network owner'), findsOneWidget);
+      expect(find.text('desktop-node · 10.77.0.10'), findsOneWidget);
+      expect(
+        find.text('mesh.example.com:8443 · Relay connected'),
+        findsOneWidget,
+      );
+      expect(find.text('Manage network'), findsOneWidget);
+      expect(find.text('No other devices in this network'), findsOneWidget);
+
+      local.includePeer = true;
+      await pushSnapshot();
+      expect(find.text('2 / 2'), findsOneWidget);
+      expect(find.text('tokyo-exit'), findsOneWidget);
+
+      local.peerOnline = false;
+      await pushSnapshot();
+      expect(find.text('1 / 2'), findsOneWidget);
+
+      local.includePeer = false;
+      await pushSnapshot();
+      expect(find.text('1 / 1'), findsOneWidget);
+      expect(find.text('tokyo-exit'), findsNothing);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 5));
+    },
+  );
+
+  testWidgets(
+    'paired trusted desktop node unlocks Policy and ACL visual studio tab',
+    (tester) async {
+      final local = _FakeLocalNodeClient();
+      addTearDown(local.close);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.binding.setSurfaceSize(const Size(1280, 860));
+
+      await tester.pumpWidget(
+        _Harness(
+          child: LocalNodeConsole(
+            client: local,
+            autoPoll: false,
+            detectTrustedOnDisk: false,
+            initialTrustedNode: const TrustedNodeIdentity(
+              directory: r'C:\acktier\trusted-node',
+              version: 5,
+              networkId: 'net-1',
+            ),
+            initialTrustedPolicy: {
+              'members': [
+                {
+                  'nodeKey': 'nk-exit',
+                  'name': 'tokyo-exit',
+                  'ipv4': '10.77.0.5',
+                  'tags': ['tag:exit'],
+                  'routes': ['0.0.0.0/0'],
+                },
+              ],
+              'acl': {
+                'groups': {
+                  'group:ops': ['desktop-node'],
+                },
+                'hosts': {'home-lan': '192.168.1.0/24'},
+                'acls': [
+                  {
+                    'action': 'accept',
+                    'proto': 'tcp',
+                    'src': ['group:ops'],
+                    'dst': ['tag:exit:443'],
+                  },
+                ],
+              },
+              'dns': {
+                'enableMagicDNS': true,
+                'magicDNSSuffix': 'acktier.internal',
+              },
+              'stunAddr': '203.0.113.10:3478',
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Paired trusted node unlocks Policy and ACL tab in topbar
+      expect(find.text('Policy and ACL'), findsOneWidget);
+      await tester.tap(find.text('Policy and ACL'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('v5'), findsWidgets);
+      expect(find.text('ACL rules (1)'), findsOneWidget);
+      expect(find.text('tag:exit:443'), findsOneWidget);
+      expect(find.text('Rule protocol breakdown'), findsOneWidget);
+      expect(find.text('Policy summary'), findsOneWidget);
+      expect(find.text('Publish network policy'), findsWidgets);
+      await tester.tap(find.widgetWithText(Tab, 'DNS & STUN'));
+      await tester.pumpAndSettle();
+      final dns = find.widgetWithText(TextField, 'Base domain suffix');
+      final stun = find.widgetWithText(TextField, 'Primary STUN');
+      expect(
+        tester.widget<TextField>(dns).controller?.text,
+        'acktier.internal',
+      );
+      expect(
+        tester.widget<TextField>(stun).controller?.text,
+        '203.0.113.10:3478',
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'offline desktop offers enrollment before enabling daemon startup',
+    (tester) async {
+      final offline = _OfflineLocalNodeClient();
+      addTearDown(offline.close);
+      final directory = Directory.systemTemp.createTempSync('acktier-pairing-');
+      addTearDown(() => directory.deleteSync(recursive: true));
+      final settingsFile = File.fromUri(
+        directory.uri.resolve('desktop-settings.json'),
+      );
+      final settings = DesktopSettings(file: settingsFile);
+      final completed = <TrustedNodeIdentity>[];
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.binding.setSurfaceSize(const Size(1280, 860));
+
+      await tester.pumpWidget(
+        _Harness(
+          child: LocalNodeConsole(
+            client: offline,
+            autoPoll: false,
+            detectTrustedOnDisk: false,
+            settings: settings,
+            completeTrustedSetup: (_, _, identity) async {
+              completed.add(identity);
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('0 B'), findsNothing);
+      expect(find.text('0 / 0'), findsNothing);
+      expect(find.text('Not joined to a center'), findsOneWidget);
+      expect(find.text('Join network'), findsOneWidget);
+      expect(find.text('Start local daemon'), findsNothing);
+      expect(find.text('Mesh live traffic'), findsNothing);
+      expect(find.textContaining('demo'), findsNothing);
+      expect(find.textContaining('Preview'), findsNothing);
+      expect(
+        find.text(
+          'Connection or operation failed. Check the address and service.',
+        ),
+        findsNothing,
+      );
+      await tester.tap(find.text('Join network'));
+      await tester.pumpAndSettle();
+      expect(find.text('Enrollment code'), findsOneWidget);
+      expect(find.text('Owner trust document (trust.json)'), findsNothing);
+      expect(
+        find.text('Trust file (trusted node or older code)'),
+        findsOneWidget,
+      );
+      expect(find.text('Choose trust.json'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Diagnostics'));
+      await tester.pumpAndSettle();
+      expect(find.text('Unknown'), findsWidgets);
+      expect(find.text('4 / 4'), findsNothing);
+      _expectAlignedButtons(tester, 'Roam refresh', 'Run NetCheck');
+
+      await tester.tap(find.text('Config'));
+      await tester.pumpAndSettle();
+      expect(find.text('Choose trust.json'), findsOneWidget);
+      expect(tester.widget<OutlinedButton>(_restartButton()).onPressed, isNull);
+      _expectAlignedButtons(tester, 'Join network', 'Disconnect');
+
+      const nodeUrl = 'https://mesh.example.com:15662';
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Node control URL'),
+        nodeUrl,
+      );
+      await tester.pumpAndSettle();
+      final pairButton = find.widgetWithText(OutlinedButton, 'Pair this node');
+      await tester.ensureVisible(pairButton);
+      await tester.pumpAndSettle();
+      await tester.tap(pairButton.hitTestable());
+      await tester.pumpAndSettle();
+      expect(find.text('Pairing code'), findsOneWidget);
+      expect(
+        tester
+            .widget<TextField>(
+              find.widgetWithText(TextField, 'Node control URL'),
+            )
+            .controller
+            ?.text,
+        nodeUrl,
+      );
+      expect(
+        find.text('Trusted signing directory (absolute path)'),
+        findsNothing,
+      );
+      await tester.tap(find.text('Advanced options'));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<TextField>(
+              find.widgetWithText(
+                TextField,
+                'Trusted signing directory (absolute path)',
+              ),
+            )
+            .controller
+            ?.text,
+        desktopTrustedSigningDirectory(),
+      );
+      expect(
+        tester
+            .widget<TextField>(
+              find.widgetWithText(TextField, 'acktierd executable'),
+            )
+            .controller
+            ?.text,
+        defaultDaemonExecutable(),
+      );
+
+      final signer = Directory.fromUri(directory.uri.resolve('custom-signing/'))
+        ..createSync();
+      final publicKey = 'b' * 64;
+      File.fromUri(signer.uri.resolve('signer.json'))
+          .writeAsStringSync('{"lastVersion":1}');
+      File.fromUri(signer.uri.resolve('trust.json'))
+          .writeAsStringSync('{"publicKey":"$publicKey","minimumVersion":1}');
+      File.fromUri(signer.uri.resolve('policy.json')).writeAsStringSync('{}');
+      final resolved = inspectTrustedNodeDir(signer.path)!;
+      final result = resolved.withConnection(
+        centerOrigin(nodeUrl),
+        executable: 'custom-acktierd',
+      );
+      Navigator.of(tester.element(find.text('Pairing code'))).pop(result);
+      await tester.pumpAndSettle();
+      for (final tab in [
+        'Overview',
+        'Nodes',
+        'Policy and ACL',
+        'Diagnostics',
+        'Config',
+        'Logs',
+      ]) {
+        expect(find.text(tab), findsOneWidget);
+      }
+      expect(find.text('Network owner paired'), findsOneWidget);
+      expect(find.text('Signing center: $nodeUrl'), findsOneWidget);
+      expect(completed.single.centerUrl, nodeUrl);
+      expect(find.text('Start local daemon'), findsNothing);
+      expect(find.text('Mesh live traffic'), findsNothing);
+
+      final reopened = DesktopSettings(file: settingsFile).detectTrustedNode();
+      expect(reopened?.directory, signer.path);
+      expect(reopened?.centerUrl, nodeUrl);
+      expect(reopened?.daemonExecutable, 'custom-acktierd');
+
+      await tester.tap(find.text('Finish local setup'));
+      await tester.pumpAndSettle();
+      expect(completed.length, 2);
+      expect(find.text('Node control URL'), findsNothing);
+      expect(find.text('Choose trust.json'), findsNothing);
+      expect(find.text('Enrollment code'), findsNothing);
+
+      settings.saveLanguage('zh');
+      expect(settings.detectTrustedNode()?.centerUrl, nodeUrl);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'desktop hides network data without confirmed center authorization',
+    (tester) async {
+      final local = _FakeLocalNodeClient()..authorized = false;
+      addTearDown(local.close);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.binding.setSurfaceSize(const Size(1280, 860));
+      await tester.pumpWidget(
+        _Harness(
+          child: LocalNodeConsole(
+            client: local,
+            autoPoll: false,
+            detectTrustedOnDisk: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Not joined to a center'), findsOneWidget);
+      expect(find.textContaining('10.77.0.10'), findsNothing);
+      expect(find.text('Network topology'), findsNothing);
+      expect(find.text('mesh.example.com:8443'), findsNothing);
+      await tester.tap(find.text('Nodes'));
+      await tester.pumpAndSettle();
+      expect(find.text('tokyo-exit'), findsNothing);
+      expect(find.text('Not joined to a center'), findsOneWidget);
+
+      local.authorized = true;
+      await tester.tap(find.byTooltip('Refresh'));
+      await tester.pumpAndSettle();
+      expect(find.text('tokyo-exit'), findsOneWidget);
+      expect(find.text('Joined center · 10.77.0.10'), findsOneWidget);
+    },
+  );
+
+  test(
+    'inspectTrustedNodeDir requires paired authorization or version > 0',
+    () {
+      final tmp = Directory.systemTemp.createTempSync(
+        'acktier-trusted-detect-',
+      );
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final sep = Platform.pathSeparator;
+      File('${tmp.path}${sep}signer.json')
+          .writeAsStringSync('{"lastVersion":0}');
+      File('${tmp.path}${sep}trust.json')
+          .writeAsStringSync('{"networkId":"n1"}');
+      File('${tmp.path}${sep}policy.json')
+          .writeAsStringSync('{"members":[],"acl":{},"dns":{}}');
+
+      // Unpaired directory (version 0, no authorization.json) is ignored
+      expect(inspectTrustedNodeDir(tmp.path), isNull);
+
+      // Paired directory (lastVersion > 0) is detected
+      File('${tmp.path}${sep}signer.json')
+          .writeAsStringSync('{"lastVersion":3}');
+      final detected = inspectTrustedNodeDir(tmp.path);
+      expect(detected, isNotNull);
+      expect(detected!.version, 3);
+      expect(detected.networkId, 'n1');
+    },
+  );
+}
+
+void _expectAlignedButtons(WidgetTester tester, String left, String right) {
+  final first = find.text(left);
+  final second = find.text(right);
+  final buttons = find.byWidgetPredicate(
+    (widget) => widget is ButtonStyleButton,
+  );
+  final firstRect = tester.getRect(find.ancestor(of: first, matching: buttons));
+  final secondRect = tester.getRect(
+    find.ancestor(of: second, matching: buttons),
+  );
+  expect(secondRect.top, closeTo(firstRect.top, .1));
+  expect(secondRect.bottom, closeTo(firstRect.bottom, .1));
+  expect(tester.getCenter(second).dy, closeTo(tester.getCenter(first).dy, .1));
+}
+
+Finder _restartButton() => find.ancestor(
+  of: find.text('Restart acktierd'),
+  matching: find.byWidgetPredicate((widget) => widget is OutlinedButton),
+);
+
+class _FakeLocalNodeClient extends LocalNodeClient {
+  _FakeLocalNodeClient({super.baseUrl = 'http://127.0.0.1:41920'});
+
+  int exitCalls = 0;
+  int pingCalls = 0;
+  int netcheckCalls = 0;
+  bool authorized = true;
+  bool includePeer = true;
+  bool peerOnline = true;
+  bool relayConnected = true;
+  bool signalingOnly = false;
+  Stream<Json>? watchEvents;
+
+  @override
+  Stream<Json> watch() => watchEvents ?? super.watch();
+
+  @override
+  Future<Json> status() async => {
+    'state': 'Running',
+    'networkAuthorized': authorized,
+    'tunName': 'acktier0',
+    'selfName': 'desktop-node',
+    'selfNodeKey': 'nk-self',
+    'ipv4': '10.77.0.10',
+    'serverUrl': 'https://mesh.example.com:8443',
+    'exitNode': 'tokyo-exit',
+    'allowLanAccess': true,
+    'relayConnected': relayConnected,
+    if (signalingOnly) 'centerRelaySignalingOnly': true,
+    'centerRelayRttMs': 24.5,
+    'natType': 'Endpoint-Independent (Cone)',
+    'gatewayProxiedPkts': 1240,
+    'aclActiveRules': 6,
+    'aclDroppedIn': 2,
+    'aclDroppedOut': 0,
+    'activeProtocols': {'udp': ':41641', 'hy2': ':41643'},
+    'magicDNSSuffix': 'acktier.internal',
+    'revision': 12,
+    'peers': [
+      if (includePeer)
+        {
+          'nodeKey': 'nk-exit',
+          'name': 'tokyo-exit',
+          'ipv4': '10.77.0.5',
+          'os': 'linux',
+          'online': peerOnline,
+          'activePath': 'direct-hy2',
+          'rttMillis': 28.4,
+          'rxBytes': 1048576,
+          'txBytes': 524288,
+          'approvedRoutes': ['0.0.0.0/0'],
+        },
+    ],
+  };
+
+  @override
+  Future<Json> mesh() async => {'canRelay': false, 'routes': <Json>[]};
+
+  @override
+  Future<void> setExitNode(String exitNode, {bool? allowLanAccess}) async {
+    exitCalls++;
+  }
+
+  @override
+  Future<Json> ping(String target, {int timeoutMs = 3000}) async {
+    pingCalls++;
+    return {
+      'targetName': 'tokyo-exit',
+      'targetIP': '10.77.0.5',
+      'rttMillis': 28.4,
+      'via': 'direct-hy2',
+    };
+  }
+
+  @override
+  Future<Json> netCheck() async {
+    netcheckCalls++;
+    return {
+      'relayConnected': true,
+      'centerRelayRttMs': 24.5,
+      'nat': {'natType': 'cone', 'publicUdpAddr': '198.51.100.4:41641'},
+      'localTransports': {'udp': ':41641', 'hy2': ':41643'},
+      'candidateCount': 1,
+      'candidates': [
+        {'addr': '198.51.100.4:41641', 'proto': 'udp'},
+      ],
+    };
+  }
+}
+
+class _OfflineLocalNodeClient extends LocalNodeClient {
+  _OfflineLocalNodeClient() : super(baseUrl: 'http://127.0.0.1:41920');
+
+  @override
+  Future<Json> status() async =>
+      throw const AppFailure('daemon_unreachable', 'offline');
+}

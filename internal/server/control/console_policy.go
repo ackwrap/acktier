@@ -56,12 +56,13 @@ type policyDiff struct {
 }
 
 type policyAnalysis struct {
-	Valid      bool           `json:"valid"`
-	Issues     []issue        `json:"issues"`
-	Rules      []ruleView     `json:"rules"`
-	ACLEntries []aclEntryView `json:"aclEntries"`
-	Diff       policyDiff     `json:"diff"`
-	BaseStale  bool           `json:"baseStale"`
+	Valid         bool           `json:"valid"`
+	Issues        []issue        `json:"issues"`
+	Rules         []ruleView     `json:"rules"`
+	ACLEntries    []aclEntryView `json:"aclEntries"`
+	Diff          policyDiff     `json:"diff"`
+	BaseStale     bool           `json:"baseStale"`
+	ActiveVersion uint64         `json:"activeVersion,string,omitempty"`
 }
 
 func protoName(p uint8) string {
@@ -216,7 +217,7 @@ func friendlyPolicyError(err error) string {
 
 // analyzePolicy validates a draft exactly as the owner's CLI would and adds
 // review hints. It never signs or changes the active publication.
-func analyzePolicy(p owner.Policy, baseVersion uint64, active *owner.Verified, records []store.StoredNode) policyAnalysis {
+func analyzePolicy(p owner.Policy, baseVersion uint64, active *owner.Verified, records []store.StoredNode, policyVersion uint64) policyAnalysis {
 	a := policyAnalysis{Issues: []issue{}, Rules: []ruleView{}, ACLEntries: []aclEntryView{}}
 	errorf := func(format string, args ...any) {
 		a.Issues = append(a.Issues, issue{"error", fmt.Sprintf(format, args...)})
@@ -237,7 +238,8 @@ func analyzePolicy(p owner.Policy, baseVersion uint64, active *owner.Verified, r
 	}
 
 	if active != nil {
-		a.BaseStale = baseVersion != active.Checkpoint.Version
+		a.ActiveVersion = active.Checkpoint.Version
+		a.BaseStale = store.DraftBaseStale(baseVersion, policyVersion, active.Checkpoint.Version)
 		if a.BaseStale {
 			warnf("草稿基于 v%d，当前生效的是 v%d。导出前请确认没有覆盖他人的变更。", baseVersion, active.Checkpoint.Version)
 		}

@@ -1,0 +1,180 @@
+package control_test
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ackwrap/acktier/internal/owner"
+	"github.com/ackwrap/acktier/internal/server/control"
+	"github.com/ackwrap/acktier/pkg/client"
+	"github.com/ackwrap/acktier/pkg/types"
+)
+
+func TestTrustedNodePairingAndSignedPolicy(t *testing.T) {
+	st, srv, web, _, signerPath := newTestManagedEnv(t, nil)
+	const origin = "https://center.test"
+	nodeHandler := srv.Handler()
+	hc := &http.Client{Transport: &handlerTransport{h: nodeHandler, https: true}}
+	var pairing struct{ Code string }
+	web.doJSON(http.MethodPost, "/admin/api/setup/trusted-node", nil, http.StatusOK, &pairing)
+	var previous = pairing
+	web.doJSON(http.MethodPost, "/admin/api/setup/trusted-node", nil, http.StatusOK, &pairing)
+	if pairing.Code == previous.Code || len(pairing.Code) != 32 {
+		t.Fatal("pairing code was not replaced")
+	}
+	var session struct {
+		SetupPending bool
+		OwnerMode    string
+	}
+	web.doJSON(http.MethodGet, "/admin/api/session", nil, http.StatusOK, &session)
+	if !session.SetupPending || session.OwnerMode != "trusted-node-waiting" {
+		t.Fatalf("expected waiting mode: %+v", session)
+	}
+	web.doJSON(http.MethodPost, "/admin/api/setup/managed", map[string]bool{"confirm": true}, http.StatusConflict, nil)
+	w := httptest.NewRecorder()
+	nodeHandler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, origin+"/api/v1/node/register", nil))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("node registration opened before trusted pairing: %d", w.Code)
+	}
+
+	newSigner := func() (owner.Trust, ed25519.PrivateKey, *client.ControllerClient) {
+		t.Helper()
+		pub, priv, err := ed25519.GenerateKey(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		trust := owner.NewTrust(pub, 1)
+		return trust, priv, client.NewTrustedNodeClient(origin, trust.NetworkID(), priv, hc)
+	}
+	sign := func(key ed25519.PrivateKey, v uint64) types.OwnerAuthorization {
+		t.Helper()
+		now := time.Now()
+		env, err := owner.Sign(owner.Snapshot{
+			Version: v, ExpiresAt: now.Add(time.Hour), PacketFilter: []types.FilterRule{owner.DenyAll()},
+		}, key, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return env
+	}
+	trust, priv, trusted := newSigner()
+	_, otherKey, other := newSigner()
+	env := sign(priv, 1)
+	body, err := json.Marshal(map[string]any{"trust": trust, "authorization": env})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unsigned := httptest.NewRequest(http.MethodPost, origin+owner.TrustedNodePairPath, bytes.NewReader(body))
+	unsigned.Header.Set(owner.TrustedNodePairCodeHeader, pairing.Code)
+	w = httptest.NewRecorder()
+	nodeHandler.ServeHTTP(w, unsigned)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("a copied snapshot and pairing code bypassed live proof: %d", w.Code)
+	}
+	if _, err := trusted.PairTrustedNode(t.Context(), previous.Code, trust, env); err == nil {
+		t.Fatal("old pairing code worked after rotation")
+	}
+	if v, err := trusted.PairTrustedNode(t.Context(), pairing.Code, trust, env); err != nil || v != 1 {
+		t.Fatalf("pairing: v%d (%v)", v, err)
+	}
+	otherTrust := owner.NewTrust(otherKey.Public().(ed25519.PublicKey), 1)
+	if _, err := other.PairTrustedNode(t.Context(), pairing.Code, otherTrust, sign(otherKey, 1)); err == nil {
+		t.Fatal("the second node replaced the trusted node")
+	}
+	if _, err := os.Stat(signerPath); !os.IsNotExist(err) {
+		t.Fatalf("center created a private signing key: %v", err)
+	}
+	if pinned, ok := st.OwnerTrust(); !ok || pinned != trust || srv.OwnerMode() != "trusted-node" {
+		t.Fatal("trusted mode did not pin the first node")
+	}
+	web.doJSON(http.MethodGet, "/admin/api/policy/active", nil, http.StatusOK, nil)
+	web.doJSON(http.MethodGet, "/admin/api/trust", nil, http.StatusForbidden, nil)
+	web.doJSON(http.MethodPost, "/admin/api/setup/trusted-node", nil, http.StatusConflict, nil)
+	web.doJSON(http.MethodPost, "/admin/api/setup/trusted-node/cancel", nil, http.StatusConflict, nil)
+	for _, ep := range []struct{ method, path string }{
+		{"POST", "/admin/api/keys"},
+		{"POST", "/admin/api/drafts"},
+		{"POST", "/admin/api/authorization"},
+		{"POST", "/admin/api/authorization/renew"},
+		{"POST", "/admin/api/drafts/test/publish"},
+		{"PUT", "/admin/api/nodes/test/inventory"},
+		{"PUT", "/admin/api/delegation"},
+		{"DELETE", "/admin/api/delegation"},
+	} {
+		web.doJSON(ep.method, ep.path, env, http.StatusForbidden, nil)
+	}
+	wrongAuthority := client.NewTrustedNodeClient(origin, trust.NetworkID(), otherKey, hc)
+	if _, err := wrongAuthority.CreateKey(t.Context(), "not-trusted", false, 1); err == nil || !strings.Contains(err.Error(), "HTTP 401") {
+		t.Fatalf("an unrelated management key was not rejected by the authority check: %v", err)
+	}
+	if _, err := trusted.CreateKey(t.Context(), "trusted", false, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := trusted.PublishOwnerAuthorization(t.Context(), sign(otherKey, 2)); err == nil || !strings.Contains(err.Error(), "HTTP 400") {
+		t.Fatalf("the request signature bypassed snapshot verification: %v", err)
+	}
+	if v, err := trusted.PublishOwnerAuthorization(t.Context(), sign(priv, 2)); err != nil || v != 2 {
+		t.Fatalf("trusted update: v%d (%v)", v, err)
+	}
+	if _, active, _ := st.OwnerTopology(); active == nil || active.Checkpoint.Version != 2 {
+		t.Fatal("trusted update failed to replace the active snapshot")
+	}
+}
+
+func TestCancelTrustedNodePairingReturnsToSetup(t *testing.T) {
+	_, srv, web, _, _ := newTestManagedEnv(t, func(cfg *control.Config) {
+		cfg.UseTLS = true
+		cfg.RelayAddr = "[2001:db8::1]:15662"
+	})
+	const setup = "/admin/api/setup/trusted-node"
+	var pairing struct{ Code string }
+	web.doJSON(http.MethodPost, setup, nil, http.StatusOK, &pairing)
+	nodeHandler := srv.Handler()
+	challengeStatus := func() int {
+		req := httptest.NewRequest(http.MethodGet, "https://center.test"+owner.TrustedNodePairPath+"/challenge", nil)
+		req.Header.Set(owner.TrustedNodePairCodeHeader, pairing.Code)
+		rec := httptest.NewRecorder()
+		nodeHandler.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if status := challengeStatus(); status != http.StatusOK {
+		t.Fatalf("current code was not accepted: %d", status)
+	}
+	rec := httptest.NewRecorder()
+	web.h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "https://center.test"+setup+"/cancel", nil))
+	if rec.Code != http.StatusUnauthorized || srv.OwnerMode() != "trusted-node-waiting" {
+		t.Fatal("an unauthenticated request affected the pending pairing")
+	}
+
+	var session struct {
+		Authenticated  bool   `json:"authenticated"`
+		SetupPending   bool   `json:"setupPending"`
+		OwnerMode      string `json:"ownerMode"`
+		NodeControlURL string `json:"nodeControlUrl"`
+	}
+	web.doJSON(http.MethodPost, setup+"/cancel", nil, http.StatusOK, &session)
+	if !session.Authenticated || !session.SetupPending || session.OwnerMode != "unbound" ||
+		session.NodeControlURL != "https://[2001:db8::1]:15662" {
+		t.Fatalf("expected a fresh mode selection with the node URL: %+v", session)
+	}
+	if status := challengeStatus(); status != http.StatusForbidden {
+		t.Fatalf("canceled pairing code was still accepted: %d", status)
+	}
+	rec = httptest.NewRecorder()
+	nodeHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "https://center.test/api/v1/node/register", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("canceling opened node registration before setup: %d", rec.Code)
+	}
+	web.doJSON(http.MethodPost, "/admin/api/setup/managed", map[string]bool{"confirm": true}, http.StatusOK, nil)
+	web.doJSON(http.MethodPost, setup+"/cancel", nil, http.StatusConflict, nil)
+	if srv.OwnerMode() != "managed" {
+		t.Fatalf("expected the managed binding to be retained, got %s", srv.OwnerMode())
+	}
+}

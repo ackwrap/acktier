@@ -1,5 +1,7 @@
 <script setup>
 import { computed, ref, useId } from 'vue';
+import { logLines, parseLogLine } from '../utils/logs.js';
+import { formatPeerRtt } from '../utils/peers.js';
 
 const props = defineProps({
   t: { type: Object, required: true },
@@ -87,18 +89,11 @@ const timeTicks = computed(() => {
 });
 
 const recentEvents = computed(() => {
-  const lines = (props.logsText || '')
-    .split(/\r?\n/)
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .slice(-5)
-    .reverse();
+  const lines = logLines(props.logsText).slice(-5).reverse();
 
   return lines.map((line, idx) => {
-    const m = line.match(/^\[([A-Z]+)\]\s+(\d{2}:\d{2}:\d{2})\s+(.*)$/);
-    const level = m ? m[1] : 'INFO';
-    const time = m ? m[2] : '--:--:--';
-    const body = m ? m[3] : line;
+    const { tag, time, message: body } = parseLogLine(line.trim());
+    const level = tag || 'INFO';
 
     let badge = props.t.evtSystem;
     let tone = 'ok';
@@ -116,7 +111,7 @@ const recentEvents = computed(() => {
       tone = 'ok';
     }
 
-    return { id: idx, badge, tone, body, time };
+    return { id: idx, badge, tone, body, time: time || '--:--:--' };
   });
 });
 </script>
@@ -124,7 +119,7 @@ const recentEvents = computed(() => {
 <template>
   <section class="analytics-grid num">
     <!-- Card 1: Mesh Live Traffic -->
-    <article class="ana-card">
+    <article class="panel-surface ana-card">
       <div class="ana-head">
         <div class="ana-title-wrap">
           <span class="ana-ico ico-ok" aria-hidden="true">
@@ -197,7 +192,7 @@ const recentEvents = computed(() => {
     </article>
 
     <!-- Card 2: Selected Peer Link Quality -->
-    <article class="ana-card">
+    <article class="panel-surface ana-card">
       <div class="ana-head">
         <div class="ana-title-wrap">
           <span class="ana-ico ico-teal" aria-hidden="true">
@@ -213,7 +208,7 @@ const recentEvents = computed(() => {
       <div class="qual-pills">
         <div class="q-chip">
           <span class="q-lbl">{{ t.lblLatency }}</span>
-          <strong class="q-val">{{ selectedPeer?.online ? `${selectedPeer.rttMillis.toFixed(0)} ms` : '-' }}</strong>
+          <strong class="q-val">{{ formatPeerRtt(selectedPeer) }}</strong>
         </div>
         <div class="q-chip">
           <span class="q-lbl">{{ t.chartJitter }}</span>
@@ -255,7 +250,7 @@ const recentEvents = computed(() => {
     </article>
 
     <!-- Card 3: Live Recent Events -->
-    <article class="ana-card">
+    <article class="panel-surface ana-card">
       <div class="ana-head">
         <div class="ana-title-wrap">
           <span class="ana-ico ico-blue" aria-hidden="true">
@@ -292,11 +287,7 @@ const recentEvents = computed(() => {
   }
 }
 .ana-card {
-  background: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
-  border-radius: 14px;
-  padding: 14px 16px;
-  box-shadow: var(--card-shadow);
+  padding: 14px var(--panel-inset);
   display: flex;
   flex-direction: column;
   gap: 10px;

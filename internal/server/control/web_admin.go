@@ -3,12 +3,12 @@ package control
 import (
 	"bytes"
 	"embed"
-	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -57,8 +57,12 @@ func (s *Server) AdminHandler() http.Handler {
 	mux.HandleFunc("POST /admin/api/login", a.login)
 	mux.HandleFunc("POST /admin/api/logout", a.auth(a.logout))
 	mux.HandleFunc("POST /admin/api/password", a.auth(a.changePassword))
-	mux.HandleFunc("POST /admin/api/setup/preview", a.auth(a.setupPreview))
-	mux.HandleFunc("POST /admin/api/setup", a.auth(a.setup))
+	mux.HandleFunc("POST /admin/api/setup/trusted-node", a.auth(a.beginTrustedNodePairing))
+	mux.HandleFunc("POST /admin/api/setup/trusted-node/cancel", a.auth(a.cancelTrustedNodePairing))
+	mux.HandleFunc("POST /admin/api/setup/managed", a.auth(a.setupManaged))
+	mux.HandleFunc("GET /admin/api/trust", a.pinned(a.downloadTrust))
+	mux.HandleFunc("POST /admin/api/drafts/{id}/publish", a.pinned(a.managedPublishDraft))
+	mux.HandleFunc("POST /admin/api/authorization/renew", a.pinned(a.managedRenewAuthorization))
 
 	a.mountConsoleAPI(mux)
 	a.mountPolicyAPI(mux)
@@ -164,6 +168,10 @@ func (a *webAdmin) pinned(next adminHandler) http.HandlerFunc {
 			apiError(w, http.StatusConflict, "setup_required", "请先绑定所有者。")
 			return
 		}
+		if a.server.OwnerMode() == "trusted-node" && r.Method != http.MethodGet && r.Method != http.MethodHead {
+			apiError(w, http.StatusForbidden, "trusted_node_required", "The center is read-only in trusted node mode. Make changes on the trusted node.")
+			return
+		}
 		next(w, r, s)
 	})
 }
@@ -181,17 +189,30 @@ func (s *Server) audit(actor, action, target, result, detail string) {
 type sessionInfo struct {
 	Authenticated      bool   `json:"authenticated"`
 	SetupPending       bool   `json:"setupPending"`
+	OwnerMode          string `json:"ownerMode"`
 	PasswordConfigured bool   `json:"passwordConfigured"`
+	NodeControlURL     string `json:"nodeControlUrl,omitempty"`
 	CSRF               string `json:"csrf,omitempty"`
 	ExpiresAt          string `json:"expiresAt,omitempty"`
 }
 
 func (a *webAdmin) info(session *webSession) sessionInfo {
-	_, pinned := a.server.store.OwnerTrust()
-	out := sessionInfo{SetupPending: !pinned, PasswordConfigured: a.server.store.HasAdminPassword()}
+	mode := a.server.OwnerMode()
+	out := sessionInfo{
+		SetupPending:       mode == "unbound" || mode == "trusted-node-waiting",
+		OwnerMode:          mode,
+		PasswordConfigured: a.server.store.HasAdminPassword(),
+	}
 	if session != nil {
 		out.Authenticated, out.CSRF = true, session.csrf
 		out.ExpiresAt = session.expires.UTC().Format(time.RFC3339)
+		if addr := a.server.cfg.RelayAddr; out.SetupPending && addr != "" {
+			scheme := "http"
+			if a.server.cfg.UseTLS {
+				scheme = "https"
+			}
+			out.NodeControlURL = (&url.URL{Scheme: scheme, Host: addr}).String()
+		}
 	}
 	return out
 }
@@ -302,69 +323,6 @@ func (a *webAdmin) changePassword(w http.ResponseWriter, r *http.Request, s webS
 	}
 	session := a.startSession(w, r, nextAt)
 	writeJSON(w, http.StatusOK, a.info(&session))
-}
-
-type trustPreview struct {
-	NetworkID      string `json:"networkId"`
-	PublicKey      string `json:"publicKey"`
-	MinimumVersion uint64 `json:"minimumVersion"`
-}
-
-func decodeTrust(raw []byte) (owner.Trust, error) {
-	var trust owner.Trust
-	if len(raw) > owner.MaxTrust {
-		return trust, errAdminBody
-	}
-	if err := owner.DecodeJSON(bytes.NewReader(raw), &trust); err != nil {
-		return trust, err
-	}
-	return trust, trust.Validate()
-}
-
-const trustOnlyMessage = "只接受所有者导出的公钥文件 trust.json。不要上传 signer.json。"
-
-func (a *webAdmin) setupPreview(w http.ResponseWriter, r *http.Request, s webSession) {
-	raw, err := readBody(w, r, owner.MaxTrust+1)
-	trust, err2 := decodeTrust(raw)
-	if err != nil || err2 != nil {
-		apiError(w, http.StatusBadRequest, "invalid_trust", trustOnlyMessage)
-		return
-	}
-	writeJSON(w, http.StatusOK, trustPreview{trust.NetworkID(), trust.PublicKey, trust.MinimumVersion})
-}
-
-func (a *webAdmin) setup(w http.ResponseWriter, r *http.Request, s webSession) {
-	var req struct {
-		Trust   json.RawMessage `json:"trust"`
-		Confirm bool            `json:"confirm"`
-	}
-	if err := readStrict(w, r, 16<<10, &req); err != nil {
-		apiError(w, http.StatusBadRequest, "invalid_trust", trustOnlyMessage)
-		return
-	}
-	trust, err := decodeTrust(req.Trust)
-	if err != nil {
-		apiError(w, http.StatusBadRequest, "invalid_trust", trustOnlyMessage)
-		return
-	}
-	if !req.Confirm {
-		apiError(w, http.StatusBadRequest, "unconfirmed", "请先确认公钥文件来自你选定的所有者客户端。")
-		return
-	}
-	switch err := a.server.store.InitializeOwner(trust, store.AuditEntry{
-		Actor: actor(s), Action: "owner.bind", Target: trust.NetworkID(), Result: "success",
-	}); {
-	case errors.Is(err, store.ErrOwnerAlreadySet):
-		a.server.audit(actor(s), "owner.bind", trust.NetworkID(), "failure", "已绑定")
-		apiError(w, http.StatusConflict, "already_bound", "中心已经绑定所有者，不能通过 Web 更换。")
-		return
-	case err != nil:
-		log.Printf("[web-admin] persist initial owner: %v", err)
-		a.server.audit(actor(s), "owner.bind", trust.NetworkID(), "failure", "写入失败")
-		apiError(w, http.StatusInternalServerError, "storage", "保存所有者配置失败，请检查中心的存储。中心仍处于待初始化状态。")
-		return
-	}
-	writeJSON(w, http.StatusOK, trustPreview{trust.NetworkID(), trust.PublicKey, trust.MinimumVersion})
 }
 
 func shortKey(k string) string {

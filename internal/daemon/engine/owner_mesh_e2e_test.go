@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -25,7 +28,7 @@ import (
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
-func TestOwnerLockedEnrollmentAndRevocation(t *testing.T) {
+func TestTrustedNodeEnrollmentAndSignedRevocation(t *testing.T) {
 	temp := t.TempDir()
 	pub, key, err := ed25519.GenerateKey(nil)
 	if err != nil {
@@ -41,20 +44,35 @@ func TestOwnerLockedEnrollmentAndRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.ConfigureOwner(trust); err != nil {
+	pairingCode := strings.Repeat("a", 32)
+	if err := st.BeginTrustedNodePairing(fmt.Sprintf("%x", sha256.Sum256([]byte(pairingCode))),
+		time.Now().Add(time.Minute), store.AuditEntry{Action: "test.pair"}); err != nil {
 		t.Fatal(err)
 	}
 	const serverURL = "http://127.0.0.1:8080"
-	ctrl := control.NewServer(control.Config{AdminToken: "test-admin"}, st)
+	ctrl := control.NewServer(control.Config{RequireOwner: true, AdminToken: "test-admin"}, st)
+	wire := httptest.NewServer(ctrl.Handler())
+	defer wire.Close()
 	httpCli := &http.Client{Transport: &memRoundTripper{handler: ctrl.Handler()}}
 	admin := client.NewAdminClient(serverURL, "test-admin", httpCli)
 	switchUDP := newMemUDPSwitch()
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
+	authority := client.NewTrustedNodeClient(wire.URL, trust.NetworkID(), key, wire.Client())
+	now := time.Now()
+	initial, err := owner.Sign(owner.Snapshot{
+		Version: 1, ExpiresAt: now.Add(time.Hour), PacketFilter: []types.FilterRule{owner.DenyAll()},
+	}, key, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if version, err := authority.PairTrustedNode(ctx, pairingCode, trust, initial); err != nil || version != 1 {
+		t.Fatalf("pair trusted node: v%d (%v)", version, err)
+	}
 
 	newNode := func(name, endpoint string) (*engine.Engine, *tun.MemoryDevice, types.PublicKey) {
 		t.Helper()
-		pak, err := st.CreatePreAuthKey(name, false, false, nil, time.Hour)
+		pak, err := authority.CreateKey(ctx, name, false, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -83,7 +101,7 @@ func TestOwnerLockedEnrollmentAndRevocation(t *testing.T) {
 	a, tunA, pubA := newNode("request-a", "127.0.0.1:51920")
 	b, tunB, pubB := newNode("request-b", "127.0.0.1:51921")
 
-	pending, err := admin.OwnerJoinRequests(ctx)
+	pending, err := authority.OwnerJoinRequests(ctx)
 	if err != nil || len(pending) != 2 || pending[0].NodeKey != pubA || pending[1].NodeKey != pubB {
 		t.Fatalf("unexpected pending requests: %+v (%v)", pending, err)
 	}
@@ -96,7 +114,7 @@ func TestOwnerLockedEnrollmentAndRevocation(t *testing.T) {
 
 	ipA, ipB := netip.MustParseAddr("100.64.0.31"), netip.MustParseAddr("100.64.0.32")
 	snapshot := owner.Snapshot{
-		Version: 1, ExpiresAt: time.Now().Add(time.Hour),
+		Version: 2, ExpiresAt: time.Now().Add(time.Hour),
 		Members: []owner.Member{
 			{ID: 101, Name: "signed-a", NodeKey: pubA, IPv4: ipA},
 			{ID: 102, Name: "signed-b", NodeKey: pubB, IPv4: ipB},
@@ -114,7 +132,7 @@ func TestOwnerLockedEnrollmentAndRevocation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if v, err := admin.PublishOwnerAuthorization(ctx, env); err != nil || v != s.Version {
+		if v, err := authority.PublishOwnerAuthorization(ctx, env); err != nil || v != s.Version {
 			t.Fatalf("publish v%d: got v%d, err %v", s.Version, v, err)
 		}
 		return env
@@ -153,7 +171,7 @@ func TestOwnerLockedEnrollmentAndRevocation(t *testing.T) {
 			t.Fatal("signed revocation did not clear old member on both nodes")
 		}
 	}
-	if _, err := admin.PublishOwnerAuthorization(ctx, first); err == nil {
+	if _, err := authority.PublishOwnerAuthorization(ctx, first); err == nil {
 		t.Fatal("server allowed publication rollback")
 	}
 	reopened, err := state.LoadOrCreate(filepath.Join(temp, "request-b.json"))
@@ -168,7 +186,7 @@ func TestOwnerLockedEnrollmentAndRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := reopened.RecordOwnerAuthorization(v.Checkpoint, v.Snapshot.Overlay); !errors.Is(err, owner.ErrRollback) {
+	if err := reopened.RecordOwnerAuthorization(v.Checkpoint, v.Snapshot.Overlay, false); !errors.Is(err, owner.ErrRollback) {
 		t.Fatalf("persisted node accepted old authorization after restart: %v", err)
 	}
 }

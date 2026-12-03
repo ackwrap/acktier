@@ -108,7 +108,7 @@ func (s *FileStore) ControllerDelegation() ControllerDelegation {
 func (s *FileStore) EnableControllerDelegation(ct owner.ControllerTrust) (ControllerDelegation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.data.Owner == nil {
+	if s.data.Owner == nil || s.data.Owner.Mode == OwnerManagedPending || s.data.Owner.Mode == OwnerTrustedWaiting || s.data.Owner.Mode == OwnerTrustedNode {
 		return ControllerDelegation{}, ErrOwnerNotConfigured
 	}
 	if _, err := ct.Verify(s.data.Owner.Trust); err != nil {
@@ -173,7 +173,7 @@ func (s *FileStore) DraftSummaries() []DraftSummary {
 	for _, d := range s.data.Drafts {
 		out = append(out, DraftSummary{
 			ID: d.ID, Name: d.Name, Note: d.Note, BaseVersion: d.BaseVersion,
-			BaseStale: active != nil && d.BaseVersion != active.Checkpoint.Version,
+			BaseStale: active != nil && DraftBaseStale(d.BaseVersion, s.policyVersionLocked(), active.Checkpoint.Version),
 			Valid:     d.valid, Members: len(d.Policy.Members), ACLRules: len(d.Policy.ACL.ACLs),
 			CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt,
 		})
@@ -305,7 +305,7 @@ func (s *FileStore) PreviewOwner(env types.OwnerAuthorization, now time.Time) (*
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	pinned := s.data.Owner
-	if pinned == nil {
+	if pinned == nil || pinned.Mode == OwnerManagedPending || pinned.Mode == OwnerTrustedWaiting {
 		return nil, false, ErrOwnerNotConfigured
 	}
 	next, err := owner.Verify(pinned.Trust, env)

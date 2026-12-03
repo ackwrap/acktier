@@ -50,3 +50,18 @@ func createPrivateTemp(dir string) (*os.File, error) {
 	}
 	return nil, fmt.Errorf("secfile: cannot allocate a unique temporary file in %s", dir)
 }
+
+func installNewPrivate(tmp, path string) error {
+	from, err := windows.UTF16PtrFromString(tmp)
+	if err != nil {
+		return err
+	}
+	to, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	if err := windows.MoveFileEx(from, to, windows.MOVEFILE_WRITE_THROUGH); err != nil {
+		return &os.LinkError{Op: "install private file", Old: tmp, New: path, Err: err}
+	}
+	return nil
+}

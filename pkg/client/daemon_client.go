@@ -1,11 +1,13 @@
 package client
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -16,37 +18,126 @@ import (
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
-// DefaultLocalAPIURL is the default loopback IPC endpoint of a running acktierd service.
+// DefaultLocalAPIURL is the fallback loopback HTTP endpoint of a running acktierd instance.
 const DefaultLocalAPIURL = "http://" + localapi.DefaultAddr
 
-// DaemonClient is a typed Go SDK client for controlling an out-of-process `acktierd` daemon
-// authenticated via an OS-permission-protected LocalAPI token.
-type DaemonClient struct {
-	baseURL    string
-	token      string
-	httpClient *http.Client
+// DefaultIPCURL returns the default OS-kernel IPC endpoint ("pipe://..." on Windows, "unix://..." on Unix).
+func DefaultIPCURL() string {
+	return localapi.DefaultIPCAddr()
 }
 
-// NewDaemonClient creates a client targeting an acktierd LocalAPI endpoint (defaults to http://127.0.0.1:41920),
-// automatically loading the owner-only LocalAPI token from ACKTIER_LOCAL_TOKEN or the OS-protected token file.
-func NewDaemonClient(apiURL string, httpCli *http.Client) *DaemonClient {
-	if strings.TrimSpace(apiURL) == "" {
-		apiURL = DefaultLocalAPIURL
+// DaemonLogEntry represents a single structured log record returned by Logs or streamed by Watch.
+type DaemonLogEntry struct {
+	Time    time.Time `json:"time"`
+	Level   string    `json:"level"`
+	Source  string    `json:"source"`
+	Message string    `json:"message"`
+}
+
+// DaemonWatchEvent represents an NDJSON push event streamed from GET /local/v1/watch.
+type DaemonWatchEvent struct {
+	Type   string            `json:"type"`
+	Time   time.Time         `json:"time"`
+	Status *StatusResponse   `json:"status,omitempty"`
+	Mesh   *MeshStatusReport `json:"mesh,omitempty"`
+	Logs   []DaemonLogEntry  `json:"logs,omitempty"`
+	Log    *DaemonLogEntry   `json:"log,omitempty"`
+}
+
+// DaemonClient is a typed Go SDK client for controlling an out-of-process `acktierd` service or daemon
+// over OS-kernel IPC (Windows Named Pipe / Unix Domain Socket) or loopback HTTP.
+type DaemonClient struct {
+	baseURL      string
+	ipcEndpoint  string
+	autoFallback bool
+	token        string
+	httpClient   *http.Client
+	streamClient *http.Client
+}
+
+func buildIPCTransport(endpoint string) *http.Transport {
+	return &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return localapi.DialIPC(ctx, endpoint)
+		},
+		DisableCompression:  true,
+		MaxIdleConns:        4,
+		IdleConnTimeout:     30 * time.Second,
+		TLSHandshakeTimeout: 5 * time.Second,
 	}
+}
+
+// NewDaemonClient creates a client targeting an acktierd LocalAPI endpoint.
+// When apiURL is empty or "auto" (and httpCli is nil), it automatically prefers the host OS kernel IPC
+// socket (Windows Named Pipe or Unix Domain Socket) and falls back to http://127.0.0.1:41920.
+func NewDaemonClient(apiURL string, httpCli *http.Client) *DaemonClient {
+	raw := strings.TrimSpace(apiURL)
+	autoMode := (raw == "" || strings.EqualFold(raw, "auto")) && httpCli == nil
+
+	if autoMode {
+		tcpCli := securehttp.NoRedirects(&http.Client{Timeout: 15 * time.Second})
+		streamTCPCli := securehttp.NoRedirects(&http.Client{})
+		return &DaemonClient{
+			baseURL:      DefaultLocalAPIURL,
+			autoFallback: true,
+			token:        localapi.ReadTokenFile(DefaultLocalAPIURL),
+			httpClient:   tcpCli,
+			streamClient: streamTCPCli,
+		}
+	}
+
+	if raw == "" {
+		raw = DefaultLocalAPIURL
+	}
+	kind, target := localapi.ParseEndpoint(raw)
+	if (kind == "pipe" || kind == "unix") && httpCli == nil {
+		ipcURI := localapi.FormatIPCEndpoint(kind, target)
+		tr := buildIPCTransport(ipcURI)
+		return &DaemonClient{
+			baseURL:      "http://acktier-ipc",
+			ipcEndpoint:  ipcURI,
+			httpClient:   securehttp.NoRedirects(&http.Client{Transport: tr, Timeout: 15 * time.Second}),
+			streamClient: securehttp.NoRedirects(&http.Client{Transport: buildIPCTransport(ipcURI)}),
+		}
+	}
+
 	if httpCli == nil {
 		httpCli = &http.Client{Timeout: 15 * time.Second}
 	}
-	cleanURL := strings.TrimRight(apiURL, "/")
+	if !strings.Contains(raw, "://") {
+		raw = "http://" + raw
+	}
+	cleanURL := strings.TrimRight(raw, "/")
+	streamCli := *httpCli
+	streamCli.Timeout = 0
 	return &DaemonClient{
-		baseURL:    cleanURL,
-		token:      localapi.ReadTokenFile(cleanURL),
-		httpClient: securehttp.NoRedirects(httpCli),
+		baseURL:      cleanURL,
+		token:        localapi.ReadTokenFile(cleanURL),
+		httpClient:   securehttp.NoRedirects(httpCli),
+		streamClient: securehttp.NoRedirects(&streamCli),
 	}
 }
 
 // SetToken explicitly configures the LocalAPI bearer token (useful for in-process Node.LocalAPIHandler() SDK usage).
 func (c *DaemonClient) SetToken(token string) {
 	c.token = strings.TrimSpace(token)
+}
+
+func (c *DaemonClient) resolveAutoIPC(ctx context.Context) (*http.Client, string, bool) {
+	if !c.autoFallback {
+		return nil, "", false
+	}
+	for _, cand := range localapi.DefaultIPCDialCandidates() {
+		probeCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+		conn, err := localapi.DialIPC(probeCtx, cand)
+		cancel()
+		if err == nil {
+			_ = conn.Close()
+			tr := buildIPCTransport(cand)
+			return securehttp.NoRedirects(&http.Client{Transport: tr, Timeout: 15 * time.Second}), cand, true
+		}
+	}
+	return nil, "", false
 }
 
 func (c *DaemonClient) Up(ctx context.Context, opts UpOptions) (*types.NetMap, error) {
@@ -83,6 +174,76 @@ func (c *DaemonClient) NetCheck(ctx context.Context) (*NetCheckReport, error) {
 		return nil, err
 	}
 	return &out, nil
+}
+
+func (c *DaemonClient) Logs(ctx context.Context) ([]DaemonLogEntry, error) {
+	var out struct {
+		Logs []DaemonLogEntry `json:"logs"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/local/v1/logs", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Logs, nil
+}
+
+// Watch subscribes to GET /local/v1/watch over IPC or loopback HTTP and invokes onEvent for each NDJSON frame.
+func (c *DaemonClient) Watch(ctx context.Context, onEvent func(DaemonWatchEvent) error) error {
+	baseURL := c.baseURL
+	cli := c.streamClient
+	useBearer := c.ipcEndpoint == ""
+
+	if _, ipcCand, ok := c.resolveAutoIPC(ctx); ok {
+		baseURL = "http://acktier-ipc"
+		cli = securehttp.NoRedirects(&http.Client{Transport: buildIPCTransport(ipcCand)})
+		useBearer = false
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/local/v1/watch", nil)
+	if err != nil {
+		return err
+	}
+	if useBearer {
+		tok := c.token
+		if tok == "" {
+			tok = localapi.ReadTokenFile(baseURL)
+		}
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+	}
+
+	resp, err := cli.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+		return fmt.Errorf("localapi GET /local/v1/watch failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var ev DaemonWatchEvent
+		if err := json.Unmarshal(line, &ev); err != nil {
+			return err
+		}
+		if onEvent != nil {
+			if err := onEvent(ev); err != nil {
+				return err
+			}
+		}
+	}
+	if err := scanner.Err(); err != nil && ctx.Err() == nil {
+		return err
+	}
+	return ctx.Err()
 }
 
 func (c *DaemonClient) Ping(ctx context.Context, target string, timeout time.Duration) (*PingResult, error) {
@@ -132,29 +293,47 @@ func (c *DaemonClient) NotifyNetworkChange(ctx context.Context) error {
 }
 
 func (c *DaemonClient) doJSON(ctx context.Context, method, path string, reqBody any, respOut any) error {
-	var bodyReader io.Reader
+	var rawBody []byte
 	if reqBody != nil {
-		raw, err := json.Marshal(reqBody)
+		var err error
+		rawBody, err = json.Marshal(reqBody)
 		if err != nil {
 			return err
 		}
-		bodyReader = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bodyReader)
+
+	baseURL := c.baseURL
+	cli := c.httpClient
+	useBearer := c.ipcEndpoint == ""
+
+	if ipcCli, _, ok := c.resolveAutoIPC(ctx); ok {
+		baseURL = "http://acktier-ipc"
+		cli = ipcCli
+		useBearer = false
+	}
+
+	var bodyReader io.Reader
+	if rawBody != nil {
+		bodyReader = bytes.NewReader(rawBody)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, baseURL+path, bodyReader)
 	if err != nil {
 		return err
 	}
-	if reqBody != nil {
+	if rawBody != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	tok := c.token
-	if tok == "" {
-		tok = localapi.ReadTokenFile(c.baseURL)
+	if useBearer {
+		tok := c.token
+		if tok == "" {
+			tok = localapi.ReadTokenFile(baseURL)
+		}
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
 	}
-	if tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
-	}
-	resp, err := c.httpClient.Do(req)
+
+	resp, err := cli.Do(req)
 	if err != nil {
 		return err
 	}

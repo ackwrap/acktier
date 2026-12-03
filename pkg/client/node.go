@@ -5,6 +5,7 @@ package client
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -91,9 +92,10 @@ type NodeConfig struct {
 	BlackholeProbeAfter time.Duration
 	BlackholeTimeout    time.Duration
 	NetMonitorInterval  time.Duration
-	ControlLeaseTTL     time.Duration // Stale NetMap grace period (0 uses DefaultControlLeaseTTL; minimum 1m).
-	OwnerTrustFile      string        // Out-of-band public trust configuration; pin is retained in StatePath.
-	RequireOwner        bool          // Refuse to start without a pinned owner.
+	ControlLeaseTTL        time.Duration // Stale NetMap grace period (0 uses DefaultControlLeaseTTL; minimum 1m).
+	OwnerTrustFile         string        // Out-of-band public trust configuration; pin is retained in StatePath.
+	RequireOwner           bool          // Refuse to connect without a pinned owner.
+	DeferOwnerCheckUntilUp bool          // Allow standby startup before owner trust is provisioned; enforce on Up.
 	ExitForwarding      string        // Gateway forwarding mode: "auto", "userspace", or "kernel".
 	KernelForwarding    bool          // Force native forwarding for this Linux gateway.
 
@@ -127,6 +129,7 @@ func DefaultNodeConfig(statePath string) NodeConfig {
 // Node is an embeddable AckTier overlay client instance that can run inside any Go application or custom GUI.
 type Node struct {
 	eng      *engine.Engine
+	apiSrv   *localapi.Server
 	stateMgr *state.Manager
 	tunDev   tun.Device
 	hub      *transport.Hub
@@ -216,9 +219,10 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 		BlackholeProbeAfter: cfg.BlackholeProbeAfter,
 		BlackholeTimeout:    cfg.BlackholeTimeout,
 		NetMonitorInterval:  cfg.NetMonitorInterval,
-		ControlLeaseTTL:     cfg.ControlLeaseTTL,
-		OwnerTrustFile:      cfg.OwnerTrustFile,
-		RequireOwner:        cfg.RequireOwner,
+		ControlLeaseTTL:        cfg.ControlLeaseTTL,
+		OwnerTrustFile:         cfg.OwnerTrustFile,
+		RequireOwner:           cfg.RequireOwner,
+		DeferOwnerCheckUntilUp: cfg.DeferOwnerCheckUntilUp,
 		Underlay:            physical,
 		UnmanagedUnderlay:   cfg.CustomUDPConn != nil,
 		ExitForwarding:      kernelforward.Mode(cfg.ExitForwarding),
@@ -262,6 +266,7 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 
 	return &Node{
 		eng:         eng,
+		apiSrv:      localapi.NewServer(eng, eng.LocalAPIToken()),
 		stateMgr:    stMgr,
 		tunDev:      tunDev,
 		hub:         hub,
@@ -372,7 +377,18 @@ func (n *Node) LocalAPIToken() string {
 
 // LocalAPIHandler returns an authenticated http.Handler exposing the `/local/v1/*` IPC endpoints.
 func (n *Node) LocalAPIHandler() http.Handler {
-	return localapi.NewServer(n.eng, n.eng.LocalAPIToken()).Handler()
+	if n.apiSrv == nil {
+		n.apiSrv = localapi.NewServer(n.eng, n.eng.LocalAPIToken())
+	}
+	return n.apiSrv.Handler()
+}
+
+// LogWriter returns an io.Writer that tees daemon log lines into LocalAPI's live log buffer and /local/v1/watch stream.
+func (n *Node) LogWriter() io.Writer {
+	if n.apiSrv == nil {
+		n.apiSrv = localapi.NewServer(n.eng, n.eng.LocalAPIToken())
+	}
+	return n.apiSrv.LogBuffer()
 }
 
 // Subscribe registers an event listener for node state transitions and returns an unsubscribe function.
@@ -391,6 +407,9 @@ func (n *Node) Subscribe(fn func(Event)) func() {
 }
 
 func (n *Node) emit(evType EventType) {
+	if n.apiSrv != nil {
+		n.apiSrv.NotifyWatchers()
+	}
 	st := n.eng.Status()
 	n.subMu.RLock()
 	subs := make([]func(Event), 0, len(n.subscribers))

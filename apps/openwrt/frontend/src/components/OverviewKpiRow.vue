@@ -1,5 +1,6 @@
 <script setup>
 import { computed, useId } from 'vue';
+import DashboardMetric from '../../../../../web/shared/DashboardMetric.vue';
 import { formatBytes } from '../utils/formatBytes.js';
 
 const props = defineProps({
@@ -53,21 +54,17 @@ const ringOffset = computed(() => ringCirc * (1 - healthScore.value / 100));
 </script>
 
 <template>
-  <section class="kpi-deck num">
+  <section class="metric-deck">
     <!-- 1. Total Traffic (Live) -->
-    <article class="kpi-card">
-      <div class="kpi-left">
-        <div class="kpi-head">
-          <span class="kpi-ico ico-mint" aria-hidden="true">
+    <DashboardMetric :label="t.kpiTraffic">
+      <template #icon>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M7 20V4m0 0-3 3m3-3 3 3M17 4v16m0 0-3-3m3 3 3-3" />
             </svg>
-          </span>
-          <span class="kpi-title">{{ t.kpiTraffic }}</span>
-        </div>
-        <div class="kpi-val">{{ formatBytes(peerMetrics.totalBytes) }}</div>
-        <div class="kpi-sub ok">↑ {{ rxSeries[rxSeries.length - 1] || 0 }} Mbps</div>
-      </div>
+      </template>
+      <div class="kpi-val">{{ formatBytes(peerMetrics.totalBytes) }}</div>
+      <div class="kpi-sub ok">↑ {{ rxSeries[rxSeries.length - 1] || 0 }} Mbps</div>
+      <template #visual>
       <svg class="kpi-spark" viewBox="0 0 96 36" preserveAspectRatio="none" aria-hidden="true">
         <defs>
           <linearGradient :id="`rx-${uid}`" x1="0" y1="0" x2="0" y2="1">
@@ -78,48 +75,42 @@ const ringOffset = computed(() => ringCirc * (1 - healthScore.value / 100));
         <path :d="rxGeom.area" :fill="`url(#rx-${uid})`" />
         <path :d="rxGeom.line" fill="none" stroke="var(--status-ok)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
       </svg>
-    </article>
+      </template>
+    </DashboardMetric>
 
     <!-- 2. Online Peers -->
-    <article class="kpi-card">
-      <div class="kpi-left">
-        <div class="kpi-head">
-          <span class="kpi-ico ico-teal" aria-hidden="true">
+    <DashboardMetric :label="t.kpiDirect" tone="var(--accent)">
+      <template #icon>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
               <path d="m12 3 9 4.5-9 4.5-9-4.5L12 3Z" />
               <path d="m3 12 9 4.5 9-4.5M3 16.5 12 21l9-4.5" />
             </svg>
-          </span>
-          <span class="kpi-title">{{ t.kpiDirect }}</span>
-        </div>
+      </template>
         <div class="kpi-val-row">
           <span class="kpi-val">{{ peerMetrics.online }} / {{ peerMetrics.total }}</span>
           <span class="kpi-pill pill-ok">{{ t.badgeNormal }}</span>
         </div>
-        <div class="kpi-sub">{{ peerMetrics.direct }} {{ t.radarLegendDirect }} · {{ peerMetrics.mesh }} {{ t.filterMesh }} · {{ peerMetrics.relay }} {{ t.filterRelay }}</div>
-      </div>
+        <div class="kpi-sub">{{ peerMetrics.direct }} {{ t.radarLegendDirect }} · {{ peerMetrics.mesh }} {{ t.filterMesh }} · {{ peerMetrics.relay + peerMetrics.idle }} {{ t.filterRelay }}</div>
+      <template #visual>
       <div class="kpi-bars bars-teal" aria-hidden="true">
         <span v-for="(h, i) in onlineBars" :key="i" class="kpi-bar" :style="{ height: `${h}%` }"></span>
       </div>
-    </article>
+      </template>
+    </DashboardMetric>
 
     <!-- 3. NAT / Relay RTT -->
-    <article class="kpi-card">
-      <div class="kpi-left">
-        <div class="kpi-head">
-          <span class="kpi-ico ico-blue" aria-hidden="true">
+    <DashboardMetric :label="t.kpiRelay" tone="#3b82f6">
+      <template #icon>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M13 2 3 14h8l-1 8 10-12h-8l1-8Z" />
             </svg>
-          </span>
-          <span class="kpi-title">{{ t.kpiRelay }}</span>
-        </div>
+      </template>
         <div class="kpi-val-row">
           <span class="kpi-val">{{ status?.centerRelayRttMs ? `${status.centerRelayRttMs} ms` : '-' }}</span>
           <span class="kpi-pill pill-mint">{{ t.badgeLowRtt }}</span>
         </div>
         <div class="kpi-sub">{{ status?.natType || 'Probing NAT' }}</div>
-      </div>
+      <template #visual>
       <svg class="kpi-spark" viewBox="0 0 96 34" preserveAspectRatio="none" aria-hidden="true">
         <defs>
           <linearGradient :id="`rtt-${uid}`" x1="0" y1="0" x2="0" y2="1">
@@ -130,47 +121,41 @@ const ringOffset = computed(() => ringCirc * (1 - healthScore.value / 100));
         <path :d="rttGeom.area" :fill="`url(#rtt-${uid})`" />
         <path :d="rttGeom.line" fill="none" stroke="#3b82f6" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
       </svg>
-    </article>
+      </template>
+    </DashboardMetric>
 
     <!-- 4. Gateway Forwarding -->
-    <article class="kpi-card">
-      <div class="kpi-left">
-        <div class="kpi-head">
-          <span class="kpi-ico ico-violet" aria-hidden="true">
+    <DashboardMetric :label="t.kpiGateway" tone="var(--status-mesh)">
+      <template #icon>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M4 8h15m0 0-3-3m3 3-3 3M20 16H5m0 0 3-3m-3 3 3 3" />
             </svg>
-          </span>
-          <span class="kpi-title">{{ t.kpiGateway }}</span>
-        </div>
+      </template>
         <div class="kpi-val-row">
           <span class="kpi-val">{{ (status?.gatewayProxiedPkts || 0).toLocaleString() }}</span>
           <span class="kpi-delta">+2.6%</span>
         </div>
         <div class="kpi-sub">ACL {{ status?.aclActiveRules || 0 }} · Drop {{ (status?.aclDroppedIn || 0) + (status?.aclDroppedOut || 0) }}</div>
-      </div>
+      <template #visual>
       <div class="kpi-bars bars-violet" aria-hidden="true">
         <span v-for="(h, i) in fwdBars" :key="i" class="kpi-bar" :style="{ height: `${h}%` }"></span>
       </div>
-    </article>
+      </template>
+    </DashboardMetric>
 
     <!-- 5. Network Health Ring -->
-    <article class="kpi-card kpi-health">
-      <div class="kpi-left">
-        <div class="kpi-head">
-          <span class="kpi-ico ico-mint" aria-hidden="true">
+    <DashboardMetric :label="t.kpiHealth" class="kpi-health">
+      <template #icon>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
               <path d="m9 12 2 2 4-4" />
             </svg>
-          </span>
-          <span class="kpi-title">{{ t.kpiHealth }}</span>
-        </div>
+      </template>
         <div class="kpi-val-row">
           <span class="kpi-val">{{ healthScore }}<small class="kpi-unit"> {{ t.scoreUnit }} / 100</small></span>
           <span class="kpi-pill pill-ok">{{ t.badgeExcellent }}</span>
         </div>
-      </div>
+      <template #visual>
       <div class="health-ring" aria-hidden="true">
         <svg width="46" height="46" viewBox="0 0 46 46">
           <circle cx="23" cy="23" r="19" fill="none" stroke="var(--border-hairline)" stroke-width="4" />
@@ -189,70 +174,14 @@ const ringOffset = computed(() => ringCirc * (1 - healthScore.value / 100));
         </svg>
         <span class="health-num">{{ healthScore }}</span>
       </div>
-    </article>
+      </template>
+    </DashboardMetric>
+
+    <slot />
   </section>
 </template>
 
 <style scoped>
-.kpi-deck {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-@container (min-width: 900px) {
-  .kpi-deck {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-@container (min-width: 1120px) {
-  .kpi-deck {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-  }
-}
-.kpi-card {
-  background: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
-  border-radius: 14px;
-  padding: 12px 14px;
-  box-shadow: var(--card-shadow);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-}
-.kpi-left {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-  flex: 1;
-}
-.kpi-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.kpi-ico {
-  width: 22px;
-  height: 22px;
-  border-radius: 7px;
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-}
-.ico-mint { background: color-mix(in srgb, var(--status-ok) 14%, transparent); color: var(--status-ok); }
-.ico-teal { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
-.ico-blue { background: color-mix(in srgb, #3b82f6 14%, transparent); color: #3b82f6; }
-.ico-violet { background: color-mix(in srgb, var(--status-mesh) 14%, transparent); color: var(--status-mesh); }
-.kpi-title {
-  font-size: 0.74rem;
-  font-weight: 500;
-  color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 .kpi-val-row {
   display: flex;
   align-items: baseline;
@@ -330,7 +259,6 @@ const ringOffset = computed(() => ringCirc * (1 - healthScore.value / 100));
   color: var(--status-ok);
 }
 @container (width < 680px) {
-  .kpi-card { padding: 10px 12px; }
   .kpi-spark, .kpi-bars { display: none; }
   .kpi-health { grid-column: span 2; }
 }

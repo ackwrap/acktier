@@ -65,6 +65,49 @@ func TestOwnerPublicationAndPinSurviveRestart(t *testing.T) {
 	}
 }
 
+func TestManagedOwnerInitialPublicationFailureKeepsSetupPending(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "private", "center.sqlite")
+	st := openTestSQLite(t, path)
+	pub, signer, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trust := owner.NewTrust(pub, 1)
+	policy := owner.Policy{}
+	now := time.Now()
+	snapshot, err := policy.Snapshot(1, now.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := owner.Sign(snapshot, signer, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PrepareManagedOwner(trust); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.sqlite.conn.ExecContext(t.Context(), `CREATE TEMP TRIGGER fail_initial_publication BEFORE INSERT ON publications BEGIN SELECT RAISE(ABORT,'test storage failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	draft := Draft{Name: "initial", Policy: policy}
+	if _, err := st.CompleteManagedOwner(trust, env, draft, now); err == nil {
+		t.Fatal("simulated publication failure succeeded")
+	}
+	if _, pinned := st.OwnerTrust(); pinned || len(st.ListDrafts()) != 0 {
+		t.Fatal("failed publication left an in-memory pin or draft")
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st = openTestSQLite(t, path)
+	if pending, mode := st.OwnerSetup(); mode != OwnerManagedPending || pending != trust || len(st.ListDrafts()) != 0 {
+		t.Fatal("failed publication left a partial database commit")
+	}
+	if v, err := st.CompleteManagedOwner(trust, env, draft, now); err != nil || v != 1 {
+		t.Fatalf("finish pending initialization: v%d, %v", v, err)
+	}
+}
+
 func TestOwnerRestoresWithdrawalsFromLegacyPublicationHistory(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "private", "center.sqlite")
 	st := openTestSQLite(t, path)

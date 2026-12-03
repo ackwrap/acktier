@@ -1,0 +1,115 @@
+package store
+
+import (
+	"errors"
+	"time"
+
+	"github.com/ackwrap/acktier/internal/owner"
+	"github.com/ackwrap/acktier/pkg/types"
+)
+
+// PrepareManagedOwner records the expected public key before writing the local
+// signer. The trust is not exposed or used to admit nodes until completion.
+func (s *FileStore) PrepareManagedOwner(trust owner.Trust) error {
+	if err := trust.Validate(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev := s.data.Owner
+	if prev != nil && prev.Mode != OwnerManagedPending {
+		return ErrOwnerAlreadySet
+	}
+	s.data.Owner = &storedOwner{Trust: trust, Mode: OwnerManagedPending}
+	if err := s.commitLocked(stateChange{owner: true}); err != nil {
+		s.data.Owner = prev
+		return err
+	}
+	return nil
+}
+
+// AdoptLegacyManagedOwner records the mode of a pre-marker installation after
+// the caller has verified its local signer against the pinned trust.
+func (s *FileStore) AdoptLegacyManagedOwner(trust owner.Trust) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev := s.data.Owner
+	if prev == nil || prev.Mode != OwnerLegacy || prev.Trust != trust {
+		return ErrOwnerAlreadySet
+	}
+	next := *prev
+	next.Mode = OwnerManaged
+	if s.owner.verified == nil {
+		if trust.MinimumVersion != 1 || len(s.data.Publications) != 0 {
+			return errors.New("legacy managed owner has no active authorization to adopt")
+		}
+		next.Mode = OwnerManagedPending
+	}
+	s.data.Owner = &next
+	if err := s.commitLocked(stateChange{owner: true}); err != nil {
+		s.data.Owner = prev
+		return err
+	}
+	return nil
+}
+
+// CompleteManagedOwner pins the trust and commits the first authorization and
+// draft in one transaction. A failed commit leaves the setup resumable.
+func (s *FileStore) CompleteManagedOwner(trust owner.Trust, env types.OwnerAuthorization, draft Draft, now time.Time, audit ...AuditEntry) (uint64, error) {
+	draft = cloneDraft(draft)
+	if err := draft.Policy.Check(); err != nil {
+		return 0, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pending := s.data.Owner
+	if pending == nil || pending.Mode != OwnerManagedPending || pending.Trust != trust {
+		return 0, ErrOwnerAlreadySet
+	}
+	if len(s.data.Drafts) >= MaxDrafts {
+		return 0, ErrTooManyDrafts
+	}
+	if s.data.Drafts == nil {
+		s.data.Drafts = make(map[string]Draft)
+	}
+	for draft.ID == "" || s.data.Drafts[draft.ID].ID != "" {
+		draft.ID = "draft_" + randomHex(6)
+	}
+	draft.CreatedAt, draft.valid = now.UTC(), true
+	pinned := &storedOwner{Trust: trust, Mode: OwnerManaged}
+	next, _, err := s.publishOwnerLocked(pinned, env, now, &draft, audit...)
+	if err != nil {
+		return 0, err
+	}
+	return next.Checkpoint.Version, nil
+}
+
+func (s *FileStore) PublishManagedDraft(env types.OwnerAuthorization, id string, revision, now time.Time, audit ...AuditEntry) (*owner.Verified, []types.PublicKey, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pinned := s.data.Owner
+	if pinned == nil || pinned.Mode != OwnerManaged || s.owner.verified == nil {
+		return nil, nil, ErrOwnerNotConfigured
+	}
+	draft, ok := s.data.Drafts[id]
+	if !ok || !revision.Equal(draft.UpdatedAt) {
+		return nil, nil, ErrDraftChanged
+	}
+	if DraftBaseStale(draft.BaseVersion, pinned.PolicyVersion, s.owner.verified.Checkpoint.Version) {
+		return nil, nil, ErrDraftBaseChanged
+	}
+	return s.publishOwnerLocked(pinned, env, now, &draft, audit...)
+}
+
+func (s *FileStore) PublishManagedRenewal(env types.OwnerAuthorization, base owner.Checkpoint, now time.Time, audit ...AuditEntry) (*owner.Verified, []types.PublicKey, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pinned := s.data.Owner
+	if pinned == nil || pinned.Mode != OwnerManaged {
+		return nil, nil, ErrOwnerNotConfigured
+	}
+	if s.owner.verified == nil || s.owner.verified.Checkpoint != base {
+		return nil, nil, ErrOwnerChanged
+	}
+	return s.publishOwnerLocked(pinned, env, now, nil, audit...)
+}

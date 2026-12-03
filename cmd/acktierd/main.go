@@ -35,7 +35,7 @@ func classifyCommand(args []string) (dispatchKind, string, []string) {
 		return dispatchHelp, "", args[1:]
 	case "daemon", "run":
 		return dispatchDaemon, "", args[1:]
-	case "up", "down", "status", "mesh", "netcheck", "dns", "exit-node", "ping", "key", "route", "acl", "owner":
+	case "join", "trust-import", "up", "down", "status", "mesh", "netcheck", "dns", "exit-node", "ping", "service", "key", "route", "acl", "node-key", "trusted-node":
 		return dispatchSubcommand, first, args[1:]
 	}
 	if strings.HasPrefix(first, "-") {
@@ -45,10 +45,7 @@ func classifyCommand(args []string) (dispatchKind, string, []string) {
 }
 
 func main() {
-	apiBase := os.Getenv("ACKTIER_API")
-	if apiBase == "" {
-		apiBase = client.DefaultLocalAPIURL
-	}
+	apiBase := strings.TrimSpace(os.Getenv("ACKTIER_API"))
 
 	kind, cmd, args := classifyCommand(os.Args[1:])
 	switch kind {
@@ -65,6 +62,10 @@ func main() {
 	}
 
 	switch cmd {
+	case "join":
+		runJoin(args)
+	case "trust-import":
+		runTrustImport(args)
 	case "up":
 		runUp(apiBase, args)
 	case "down":
@@ -81,14 +82,18 @@ func main() {
 		runExitNode(apiBase, args)
 	case "ping":
 		runPing(apiBase, args)
+	case "service":
+		runServiceCmd(args)
 	case "key":
 		runAdminKey(args)
 	case "route":
 		runAdminRoute(args)
 	case "acl":
 		runAdminACL(args)
-	case "owner":
-		runOwner(args)
+	case "node-key":
+		runNodeKey(args)
+	case "trusted-node":
+		runTrustedNode(args)
 	}
 }
 
@@ -100,6 +105,8 @@ Usage:
     acktierd [daemon] [daemon flags]
 
   Control & diagnostics commands:
+    acktierd join --state <path> [--status] (otherwise reads a JSON registration request on stdin)
+    acktierd trust-import --file <trust.json> --save <path>
     acktierd up --server <https-url> [--auth-key <key>] [--hostname <name>] [--relay-mode auto|on|off] [--advertise-routes <cidr,...>] [--advertise-exit-node] [--exit-node <peer>] [--allow-lan-access]
     acktierd down [--api <url>]
     acktierd status [--json]
@@ -108,9 +115,11 @@ Usage:
     acktierd dns <hostname>
     acktierd exit-node [--allow-lan-access[=true|false]] <peer-name-or-none>
     acktierd ping <peer-name-or-ip> [-c <count>]
+    acktierd service install|uninstall|start|stop|restart|status [flags]
 
-  Owner & center administration commands:
-    acktierd owner init|controller-init|node-key|requests|sign|publish [flags]
+  Trusted node & center administration commands:
+    acktierd node-key [--state <path>]
+    acktierd trusted-node pair|join-local|requests|nodes|prepare-member|apply|renew|key-create|key-list|key-revoke [flags]
     acktierd key create --server <https-url> --admin-token <token> [--tls-ca <ca.pem>] [--reusable] [--label <name>]
     acktierd route approve --server <https-url> --admin-token <token> [--tls-ca <ca.pem>] --node <id> --routes <cidr,...>
     acktierd acl set --server <https-url> --admin-token <token> [--tls-ca <ca.pem>] --file <policy.json>
@@ -135,6 +144,7 @@ func runUp(apiBase string, args []string) {
 	maxRelayMbps := fs.Float64("relay-max-mbps", 0, "Optional transit relay bandwidth limit in Mbps")
 	canRelay := fs.Bool("can-relay", false, "Force enable peer relay (alias for --relay-mode=on)")
 	insecureHTTP := fs.Bool("insecure-http", false, "Allow plaintext HTTP/Relay to non-loopback server (lab testing only)")
+	ownerTrust := fs.String("owner-trust", "", "Optional owner trust.json file to pin before connecting")
 	_ = fs.Parse(args)
 
 	var routes []netip.Prefix
@@ -163,6 +173,7 @@ func runUp(apiBase string, args []string) {
 		MaxRelayMbps:      *maxRelayMbps,
 		CanRelay:          *canRelay,
 		AllowInsecureHTTP: *insecureHTTP,
+		OwnerTrustFile:    *ownerTrust,
 	})
 	if err != nil {
 		fatalf("%v", err)

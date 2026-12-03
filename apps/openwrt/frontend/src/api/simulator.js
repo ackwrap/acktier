@@ -320,6 +320,7 @@ export function createSimulatorBridge() {
       hostname: 'debian-lab-node',
       os: 'linux',
       nodeKey: 'nodekey:6d31f8c4a092e1b744019a2f77e3c518b2d0a4ef',
+      advertisedRoutes: ['192.168.50.0/24', '0.0.0.0/0'],
       createdAt: '2026-12-01T23:41:10Z',
     },
     {

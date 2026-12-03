@@ -1,16 +1,17 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue';
+import { downloadText } from '../utils/download.js';
 
 const props = defineProps({
   config: { type: Object, default: null },
   status: { type: Object, default: null },
-  logsText: { type: String, default: '' },
   t: { type: Object, required: true },
+  locale: { type: String, default: 'zh' },
   saving: { type: Boolean, default: false },
   isTrustedNode: { type: Boolean, default: false },
 });
 
-const emit = defineEmits(['save', 'restart', 'notify', 'open-trust', 'open-pair', 'open-logs']);
+const emit = defineEmits(['save', 'restart', 'notify', 'open-trust', 'open-pair', 'set-locale']);
 
 const importInputRef = ref(null);
 
@@ -39,24 +40,14 @@ const form = reactive({
   insecure_http: false,
 });
 
-watch(
-  () => props.config,
-  (val) => {
-    if (!val) return;
-    for (const k of Object.keys(form)) {
-      if (val[k] !== undefined) form[k] = val[k];
-    }
-  },
-  { immediate: true },
-);
+function updateForm(values) {
+  if (!values) return;
+  for (const key of Object.keys(form)) {
+    if (values[key] !== undefined) form[key] = values[key];
+  }
+}
 
-const recentLines = computed(() =>
-  (props.logsText || '')
-    .split(/\r?\n/)
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .slice(-5),
-);
+watch(() => props.config, updateForm, { immediate: true });
 
 const overviewItems = computed(() => [
   { label: props.t.lblEnabled, val: form.enabled ? props.t.cfgEnabledOn : props.t.cfgEnabledOff, ok: form.enabled },
@@ -72,13 +63,11 @@ function submit() {
 }
 
 function exportConfigJson() {
-  const blob = new Blob([JSON.stringify({ ...form }, null, 2)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `acktier-openwrt-uci-${new Date().toISOString().slice(0, 10)}.json`;
-  a.click();
-  URL.revokeObjectURL(url);
+  downloadText(
+    JSON.stringify({ ...form }, null, 2),
+    `acktier-openwrt-uci-${new Date().toISOString().slice(0, 10)}.json`,
+    'application/json',
+  );
 }
 
 function triggerImport() {
@@ -92,9 +81,8 @@ function onImportFile(ev) {
   reader.onload = () => {
     try {
       const parsed = JSON.parse(String(reader.result || '{}'));
-      for (const k of Object.keys(form)) {
-        if (parsed[k] !== undefined) form[k] = parsed[k];
-      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new TypeError('Expected a configuration object');
+      updateForm(parsed);
       emit('notify', { text: props.t.cfgRestoreOk, err: false });
     } catch {
       emit('notify', { text: props.t.cfgRestoreErr, err: true });
@@ -107,7 +95,7 @@ function onImportFile(ev) {
 
 <template>
   <form class="cfg-studio" @submit.prevent="submit">
-    <!-- Left Main Column: Header + Live Status Strip + Compact UCI Form + Live Daemon Logs -->
+    <!-- Left Main Column: Header + Live Status Strip + Compact UCI Form -->
     <div class="cfg-main">
       <!-- Header Card -->
       <section class="sheet">
@@ -138,8 +126,8 @@ function onImportFile(ev) {
       </section>
 
       <!-- Live Service & System Summary Row -->
-      <div class="svc-row num">
-        <section class="sheet svc-card">
+      <div class="sheet svc-row num">
+        <section class="pane-block svc-card">
           <div class="svc-left">
             <span class="svc-check" aria-hidden="true">✓</span>
             <div>
@@ -154,7 +142,7 @@ function onImportFile(ev) {
           </svg>
         </section>
 
-        <section class="sheet sys-card">
+        <section class="pane-block sys-card">
           <span class="svc-kicker">{{ t.cfgSysInfo }}</span>
           <div class="sys-chips">
             <span class="sys-chip"><strong>UCI</strong> OpenWrt</span>
@@ -307,17 +295,6 @@ function onImportFile(ev) {
           </div>
         </div>
       </section>
-
-      <!-- Live Daemon Log Preview Strip -->
-      <section class="sheet">
-        <div class="mini-log-head">
-          <span class="mini-log-title"><span class="dot ok"></span>{{ t.cfgLiveLogs }}</span>
-          <button type="button" class="btn-link" @click="emit('open-logs')">{{ t.chartAllEvents }} ›</button>
-        </div>
-        <div class="mini-log-body mono">
-          <div v-for="(line, idx) in recentLines" :key="idx" class="mini-log-line">{{ line }}</div>
-        </div>
-      </section>
     </div>
 
     <!-- Right Rail: Live Config Overview + Real Working Actions -->
@@ -330,6 +307,28 @@ function onImportFile(ev) {
             <strong class="ov-v" :class="{ ok: item.ok }">{{ item.val }}</strong>
           </li>
         </ul>
+      </section>
+
+      <section class="sheet rail-card">
+        <h3 class="group-heading">{{ t.cfgLanguage }}</h3>
+        <div class="seg-control lang-seg" role="group" :aria-label="t.cfgLanguage">
+          <button
+            type="button"
+            class="seg-option"
+            :class="{ active: locale === 'zh' }"
+            @click="emit('set-locale', 'zh')"
+          >
+            简体中文
+          </button>
+          <button
+            type="button"
+            class="seg-option"
+            :class="{ active: locale === 'en' }"
+            @click="emit('set-locale', 'en')"
+          >
+            English
+          </button>
+        </div>
       </section>
 
       <section class="sheet rail-card">
@@ -349,16 +348,18 @@ function onImportFile(ev) {
 <style scoped>
 .cfg-studio {
   display: grid;
-  grid-template-columns: 1fr;
-  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--panel-gap);
   align-items: start;
 }
-@container (min-width: 1080px) {
-  .cfg-studio { grid-template-columns: minmax(0, 1fr) 268px; }
+@container (min-width: 1120px) {
+  .cfg-studio { grid-template-columns: minmax(0, 1fr) var(--insights-width); }
 }
-.cfg-main { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-.cfg-rail { display: flex; flex-direction: column; gap: 12px; }
-.rail-card { padding: 15px 16px; }
+.cfg-main { display: grid; gap: var(--panel-gap); min-inline-size: 0; container: cfg-main / inline-size; }
+.cfg-rail { display: flex; flex-direction: column; gap: var(--panel-gap); }
+.rail-card { padding: 14px var(--panel-inset); }
+.lang-seg { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.lang-seg .seg-option { justify-content: center; text-align: center; }
 
 .cfg-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; }
 .cfg-title-lockup { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
@@ -373,12 +374,21 @@ function onImportFile(ev) {
 .run-pill.off { background: var(--bg-subtle); color: var(--text-muted); }
 .cfg-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 
-.svc-row { display: grid; grid-template-columns: 1fr; gap: 10px; }
-@container (min-width: 720px) {
-  .svc-row { grid-template-columns: 1fr 1.15fr; }
+.svc-row,
+.cfg-columns { display: grid; grid-template-columns: minmax(0, 1fr); }
+.svc-row > .pane-block { border-block-end: 0; }
+.svc-row > .pane-block + .pane-block,
+.cfg-col + .cfg-col { border-block-start: 1px solid var(--border-hairline); }
+@container cfg-main (min-width: 740px) {
+  .svc-row,
+  .cfg-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .svc-row > .pane-block + .pane-block,
+  .cfg-col + .cfg-col {
+    border-block-start: 0;
+    border-inline-start: 1px solid var(--border-hairline);
+  }
 }
 .svc-card {
-  padding: 13px 16px;
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
 }
 .svc-left { display: flex; align-items: center; gap: 11px; }
@@ -391,7 +401,7 @@ function onImportFile(ev) {
 .svc-title { display: block; font-size: 0.92rem; color: var(--text-main); font-weight: 800; }
 .svc-sub { font-size: 0.72rem; color: var(--text-muted); }
 .svc-wave { width: 86px; height: 32px; flex-shrink: 0; }
-.sys-card { padding: 13px 16px; display: flex; flex-direction: column; justify-content: center; gap: 8px; }
+.sys-card { display: flex; flex-direction: column; justify-content: center; gap: 8px; }
 .sys-chips { display: flex; flex-wrap: wrap; gap: 7px; }
 .sys-chip {
   padding: 4px 10px; border-radius: 8px;
@@ -401,29 +411,33 @@ function onImportFile(ev) {
 }
 .sys-chip strong { color: var(--text-main); margin-right: 4px; }
 
-.cfg-columns { display: grid; grid-template-columns: 1fr; }
-@container (min-width: 820px) {
-  .cfg-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .cfg-col:first-child { border-right: 1px solid var(--border-hairline); }
-}
+.cfg-col { container: cfg-column / inline-size; }
 .group-heading { margin: 0 0 10px; font-size: 0.88rem; font-weight: 700; color: var(--text-main); }
 .check-top { margin-bottom: 10px; }
 .check-group { margin-top: 6px; }
-.pair-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px; margin-bottom: 9px; }
-.pair-grid .field-group, .tri-grid .field-group, .quad-grid .field-group { margin-bottom: 0; }
-.tri-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 10px; }
-.quad-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px; }
-@container (min-width: 960px) { .quad-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
-@container (width < 560px) { .pair-grid, .tri-grid { grid-template-columns: 1fr; } }
-
-.mini-log-head {
-  padding: 9px 16px;
-  border-bottom: 1px solid var(--border-hairline);
-  display: flex; justify-content: space-between; align-items: center;
+.pair-grid,
+.tri-grid,
+.quad-grid {
+  display: grid;
+  gap: 8px 10px;
+  align-items: end;
 }
-.mini-log-title { display: inline-flex; align-items: center; gap: 7px; font-size: 0.8rem; font-weight: 700; color: var(--text-main); }
-.mini-log-body { padding: 8px 14px; background: var(--log-bg); color: var(--log-text); font-size: 0.72rem; line-height: 1.5; }
-.mini-log-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pair-grid, .quad-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.pair-grid { margin-block-end: 9px; }
+.tri-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+:is(.pair-grid, .tri-grid, .quad-grid) > .field-group { margin-block-end: 0; }
+@supports (grid-template-rows: subgrid) {
+  :is(.pair-grid, .tri-grid, .quad-grid) > .field-group {
+    display: grid;
+    grid-row: span 2;
+    grid-template-rows: subgrid;
+    row-gap: 3px;
+    align-self: stretch;
+  }
+}
+@container cfg-column (width >= 480px) { .quad-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@container cfg-column (width < 440px) { .tri-grid { grid-template-columns: minmax(0, 1fr); } }
+@container cfg-column (width < 380px) { .pair-grid { grid-template-columns: minmax(0, 1fr); } }
 
 .ov-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .ov-row { display: flex; justify-content: space-between; align-items: center; font-size: 0.78rem; padding: 4px 0; border-bottom: 1px solid var(--border-faint); }

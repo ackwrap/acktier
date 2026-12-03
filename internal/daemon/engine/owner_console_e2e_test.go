@@ -3,11 +3,11 @@ package engine_test
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,24 +28,11 @@ import (
 
 // TestConsoleDraftSignPublishAndLiveACL exercises the complete production separation:
 // Web admin session on AdminHandler -> Setup -> PreAuthKey -> 2 memory-TUN nodes submit applications ->
-// Web draft adds members & ACL -> Export policy.json -> Offline owner signs -> Web preview & publish ->
+// Web draft adds members & ACL -> center-managed signing and publication ->
 // Nodes verify signature, enforce TCP/UDP port ACLs, and immediately drop sessions upon signed revocation.
 func TestConsoleDraftSignPublishAndLiveACL(t *testing.T) {
 	temp := t.TempDir()
-	ownerPub, ownerPriv, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	trust := owner.NewTrust(ownerPub, 1)
-	trust.Overlay, err = owner.NewOverlay(types.DefaultPrivateIPv4Pool, types.DefaultPrivateIPv4LastSubnet)
-	if err != nil {
-		t.Fatal(err)
-	}
 	trustPath := filepath.Join(temp, "trust.json")
-	trustBytes, _ := json.Marshal(trust)
-	if err := os.WriteFile(trustPath, trustBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
 
 	st, err := store.NewFileStore(filepath.Join(temp, "center", "state.sqlite"))
 	if err != nil {
@@ -96,13 +83,21 @@ func TestConsoleDraftSignPublishAndLiveACL(t *testing.T) {
 		return w.Body.Bytes()
 	}
 
-	// 1. Web login & bind owner trust.json
+	// 1. Web login and initialize the default center-managed signing mode.
 	var loginResp struct {
 		CSRF string `json:"csrf"`
 	}
 	webCall(http.MethodPost, "/admin/api/login", map[string]string{"password": adminPw}, http.StatusOK, &loginResp)
 	csrf = loginResp.CSRF
-	webCall(http.MethodPost, "/admin/api/setup", map[string]any{"trust": trust, "confirm": true}, http.StatusOK, nil)
+	webCall(http.MethodPost, "/admin/api/setup/managed", map[string]bool{"confirm": true}, http.StatusOK, nil)
+	trustBytes := webCall(http.MethodGet, "/admin/api/trust", nil, http.StatusOK, nil)
+	if err := os.WriteFile(trustPath, trustBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	trust, err := owner.LoadTrust(trustPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	// 2. Create 2 single-use enrollment keys via Web console
 	issueKey := func(label string) string {
@@ -171,7 +166,7 @@ func TestConsoleDraftSignPublishAndLiveACL(t *testing.T) {
 		t.Fatal("unsigned draft allowed node A onto data plane")
 	}
 
-	// 4. Export policy.json from Web console, sign offline on owner side (no owner daemon stays running!), and publish via Web!
+	// 4. Verify the draft's address allocation and sign it in the console.
 	exportedRaw := webCall(http.MethodGet, "/admin/api/drafts/"+draftID+"/export", nil, http.StatusOK, nil)
 	var exported owner.Policy
 	if err := owner.DecodeJSON(bytes.NewReader(exportedRaw), &exported); err != nil {
@@ -183,15 +178,13 @@ func TestConsoleDraftSignPublishAndLiveACL(t *testing.T) {
 		exported.Members[1].IPv4 != ipB || exported.Members[1].IPv6 != ip6B {
 		t.Fatalf("unexpected exported members or address pools: %+v", exported)
 	}
-	snapV1, err := exported.Snapshot(1, time.Now().UTC().Add(time.Hour))
-	if err != nil {
-		t.Fatal(err)
+	publish := func() {
+		t.Helper()
+		webCall(http.MethodGet, "/admin/api/drafts/"+draftID, nil, http.StatusOK, &draftWrap)
+		revision := url.QueryEscape(draftWrap.Draft.UpdatedAt.Format(time.RFC3339Nano))
+		webCall(http.MethodPost, "/admin/api/drafts/"+draftID+"/publish?revision="+revision, nil, http.StatusOK, nil)
 	}
-	envV1, err := owner.Sign(snapV1, ownerPriv, time.Now().UTC())
-	if err != nil {
-		t.Fatal(err)
-	}
-	webCall(http.MethodPost, "/admin/api/authorization", envV1, http.StatusOK, nil)
+	publish()
 
 	// 5. Bring both nodes up and verify UDP:9000 passes while UDP:9001 is dropped by ACL!
 	if _, err := engA.Up(ctx, engine.UpRequest{}); err != nil {
@@ -256,17 +249,9 @@ func TestConsoleDraftSignPublishAndLiveACL(t *testing.T) {
 		}
 	}
 
-	// 6. Publish v2 removing server-b -> immediate live revocation!
-	exported.Members = exported.Members[:1]
-	snapV2, err := exported.Snapshot(2, time.Now().UTC().Add(time.Hour))
-	if err != nil {
-		t.Fatal(err)
-	}
-	envV2, err := owner.Sign(snapV2, ownerPriv, time.Now().UTC())
-	if err != nil {
-		t.Fatal(err)
-	}
-	webCall(http.MethodPost, "/admin/api/authorization", envV2, http.StatusOK, nil)
+	// 6. Remove server-b and sign a new policy: immediate live revocation.
+	webCall(http.MethodDelete, "/admin/api/drafts/"+draftID+"/members/"+keyB.String(), nil, http.StatusOK, nil)
+	publish()
 
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {

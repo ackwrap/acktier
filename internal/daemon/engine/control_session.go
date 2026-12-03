@@ -41,6 +41,10 @@ func (e *Engine) acceptControlEvent(ctx context.Context, ev types.MapStreamEvent
 	}
 	switch ev.Type {
 	case "netmap":
+		if e.requireOwner && e.ownerTrust == nil {
+			e.suspendAuthorizationLocked()
+			return false
+		}
 		if e.ownerTrust != nil {
 			return e.acceptOwnerMapLocked(ev.NetMap)
 		}
@@ -121,7 +125,7 @@ func (e *Engine) suspendAuthorizationLocked() {
 // closes the data plane until an authenticated, current snapshot is installed.
 func (e *Engine) clearAuthorizationLocked() {
 	e.controlUntil.Store(nil)
-	e.ownerInstalled = owner.Checkpoint{}
+	e.ownerInstalled = nil
 	e.mu.Lock()
 	e.ownerExpiresAt = time.Time{}
 	e.peersByKey = make(map[types.PublicKey]*peerRuntime)

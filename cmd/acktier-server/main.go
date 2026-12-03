@@ -60,6 +60,13 @@ func defaultCredentialsPath(dataPath string) string {
 	return "./data/server-credentials.json"
 }
 
+func defaultManagedSignerPath(dataPath string) string {
+	if strings.TrimSpace(dataPath) == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(dataPath), "managed-signer.json")
+}
+
 func readPasswordSource(passwordFile string) (string, error) {
 	if strings.TrimSpace(passwordFile) != "" {
 		raw, err := os.ReadFile(passwordFile)
@@ -187,7 +194,8 @@ func main() {
 		insecureHTTP       = flag.Bool("insecure-http", false, "Allow plaintext HTTP on non-loopback node listener (NEVER enables remote plaintext Web admin)")
 		credsFile          = flag.String("credentials-file", "", "Owner-only file path to write generated initial credentials")
 		printCreds         = flag.Bool("print-credentials", false, "Print generated bootstrap AuthKey to stdout (local debugging only; passwords are never printed)")
-		ownerTrust         = flag.String("owner-trust", "", "Preconfigure the selected owner's public trust JSON instead of using Web setup")
+		managedOwner       = flag.Bool("managed-owner", false, "Initialize center-managed signing without using Web setup")
+		managedSigner      = flag.String("managed-signer", "", "Optional owner-only path for the center-managed signing key (default: managed-signer.json next to -data)")
 	)
 	flag.Parse()
 
@@ -228,8 +236,20 @@ func main() {
 	if targetCreds == "" {
 		targetCreds = defaultCredentialsPath(*dataPath)
 	}
+	targetManagedSigner := strings.TrimSpace(*managedSigner)
+	if targetManagedSigner == "" {
+		targetManagedSigner = defaultManagedSignerPath(*dataPath)
+	}
 	if err := distinctStatePaths(*dataPath, targetCreds, *passwordFile); err != nil {
 		log.Fatal(err)
+	}
+	if targetManagedSigner != "" {
+		if err := distinctStatePaths(*dataPath, targetManagedSigner, *passwordFile); err != nil {
+			log.Fatal(err)
+		}
+		if err := distinctStatePaths("", targetManagedSigner, targetCreds); err != nil {
+			log.Fatal(err)
+		}
 	}
 
 	st, err := store.NewFileStore(*dataPath)
@@ -237,47 +257,11 @@ func main() {
 		log.Fatalf("failed to open store: %v", err)
 	}
 	defer st.Close()
-	if *adminListenAddr == "" {
-		if _, pinned := st.OwnerTrust(); !pinned && *ownerTrust == "" {
-			log.Fatal("an unbound center with Web management disabled needs -owner-trust")
-		}
-	}
-	if err := configureOwner(st, *ownerTrust); err != nil {
-		log.Fatal(err)
-	}
-	if *delegateController != "" {
-		if err := configureDelegation(st, *delegateController); err != nil {
-			log.Fatal(err)
-		}
-	}
-
 	generatedAdminPw, _, err := provisionAdminPassword(st, *passwordFile, *resetPassword, func(password string) error {
 		return saveInitialCredentials(targetCreds, password, "")
 	})
 	if err != nil {
 		log.Fatalf("failed to configure Web admin password: %v", err)
-	}
-
-	var bootstrapKey string
-	if len(st.ListPreAuthKeys()) == 0 {
-		pak, err := st.CreatePreAuthKey("bootstrap-default", false, false, nil, 24*time.Hour)
-		if err == nil {
-			bootstrapKey = pak.Key
-		}
-	}
-
-	var savedCredsPath string
-	if generatedAdminPw != "" || bootstrapKey != "" {
-		if generatedAdminPw != "" {
-			savedCredsPath = targetCreds
-		}
-		if bootstrapKey != "" {
-			if err := saveInitialCredentials(targetCreds, generatedAdminPw, bootstrapKey); err == nil {
-				savedCredsPath = targetCreds
-			} else {
-				log.Printf("[security] failed to write bootstrap credentials file %s: %v", targetCreds, err)
-			}
-		}
 	}
 
 	_, httpPort, _ := net.SplitHostPort(*listenAddr)
@@ -309,14 +293,55 @@ func main() {
 	}
 
 	ctrl := control.NewServer(control.Config{
-		PublicHost:       *publicHost,
-		RelayAddr:        advRelayAddr,
-		STUNAddr:         advSTUNAddr,
-		STUNAltAddr:      advSTUNAltAddr,
-		UseTLS:           useTLS,
-		RequireOwner:     true,
-		DisableRelayData: *disableRelayData,
+		PublicHost:        *publicHost,
+		RelayAddr:         advRelayAddr,
+		STUNAddr:          advSTUNAddr,
+		STUNAltAddr:       advSTUNAltAddr,
+		UseTLS:            useTLS,
+		RequireOwner:      true,
+		DisableRelayData:  *disableRelayData,
+		ManagedSignerPath: targetManagedSigner,
 	}, st)
+	if err := ctrl.LoadManagedSigner(); err != nil {
+		log.Fatalf("failed to load managed signer: %v", err)
+	}
+	if ctrl.OwnerMode() == "external" {
+		log.Fatal("this database uses the removed offline Owner mode; select a new -data path")
+	}
+	if *managedOwner || (*adminListenAddr == "" && ctrl.OwnerMode() == "unbound") {
+		switch ctrl.OwnerMode() {
+		case "unbound":
+			if _, _, err := ctrl.InitializeManagedOwner(netip.Prefix{}, netip.Addr{}, "local-host"); err != nil {
+				log.Fatalf("failed to initialize managed owner mode: %v", err)
+			}
+		case "trusted-node", "trusted-node-waiting":
+			log.Fatal("the center is configured for trusted node mode; cannot enable -managed-owner")
+		}
+	}
+	if *delegateController != "" {
+		if ctrl.OwnerMode() == "trusted-node" || ctrl.OwnerMode() == "trusted-node-waiting" {
+			log.Fatal("controller delegation is unavailable in trusted node mode")
+		}
+		if err := configureDelegation(st, *delegateController); err != nil {
+			log.Fatal(err)
+		}
+	}
+
+	var savedCredsPath, bootstrapKey string
+	if generatedAdminPw != "" {
+		savedCredsPath = targetCreds
+	}
+	if ctrl.ManagedOwnerEnabled() && len(st.ListPreAuthKeys()) == 0 {
+		pak, err := ctrl.CreateEnrollmentKey("bootstrap-default", false, false, nil, 24*time.Hour)
+		if err == nil {
+			bootstrapKey = pak.Key
+			if err := saveInitialCredentials(targetCreds, generatedAdminPw, bootstrapKey); err == nil {
+				savedCredsPath = targetCreds
+			} else {
+				log.Printf("[security] failed to write bootstrap credentials file %s: %v", targetCreds, err)
+			}
+		}
+	}
 
 	newHTTPServer := func(addr string, handler http.Handler) *http.Server {
 		return &http.Server{
@@ -358,7 +383,10 @@ func main() {
 		fmt.Println(" Admin Console     : disabled (-admin-listen=)")
 	}
 	if trust, pinned := st.OwnerTrust(); pinned {
-		fmt.Printf(" Owner Network     : %s\n", trust.NetworkID())
+		fmt.Printf(" Owner Network     : %s (mode=%s)\n", trust.NetworkID(), ctrl.OwnerMode())
+		if ctrl.ManagedOwnerEnabled() && targetManagedSigner != "" {
+			fmt.Printf(" Managed Signer    : %s (owner-only permissions)\n", targetManagedSigner)
+		}
 	} else {
 		fmt.Println(" Owner Network     : awaiting Web setup (node admission is paused)")
 	}
@@ -396,6 +424,7 @@ func main() {
 		go serve("admin server", adminSrv)
 	}
 	tlsSetup.startBackground(rootCtx)
+	ctrl.StartManagedRenewalLoop(rootCtx)
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
@@ -412,20 +441,6 @@ func main() {
 		_ = adminSrv.Close()
 	}
 	_ = nodeSrv.Close()
-}
-
-func configureOwner(st *store.FileStore, trustPath string) error {
-	if trustPath == "" {
-		return nil // The Web console handles first-run setup.
-	}
-	trust, err := owner.LoadTrust(trustPath)
-	if err != nil {
-		return fmt.Errorf("read owner trust: %w", err)
-	}
-	if err := st.ConfigureOwner(trust); err != nil {
-		return fmt.Errorf("pin owner trust: %w", err)
-	}
-	return nil
 }
 
 func configureDelegation(st *store.FileStore, path string) error {

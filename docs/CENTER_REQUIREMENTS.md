@@ -1,46 +1,45 @@
 # AckTier center requirements and acceptance criteria
 
-This document defines the center's development requirements and acceptance criteria. See [deployment and storage](OWNER_CONTROL.md#center-storage-and-backups) for database paths, backups, and offline password resets. The management listener defaults to loopback. Signing belongs to the owner.
+This document defines the center's development requirements and acceptance criteria. See [deployment and storage](OWNER_CONTROL.md#center-storage-and-backups) for database paths, backups, and local password resets. The management listener defaults to loopback.
 
 ## 1. Responsibilities and permissions
 
-`acktier-server` coordinates nodes, manages requests, distributes signed authorizations, provides STUN and relaying, and hosts the admin console. During setup, the administrator explicitly selects a trusted owner client. Its signing key stays local, and the computer can be offline while its authorizations remain valid.
+`acktier-server` coordinates nodes, distributes signed authorizations, provides STUN and relaying, and hosts the console. Initialization selects either default center-managed signing or exactly one trusted node.
 
 | Role | Responsibilities | Limits |
 | --- | --- | --- |
-| Center Web administrator | Sign in with the admin password, bind the owner once, view nodes and requests, manage enrollment keys and drafts, and upload signed authorizations | Signing and policy approval belong to the owner. The Web console can bind the owner once. |
-| Controller (selected owner client) | Verify and sign authorization locally. When delegated, use its own device credential to call the management API. | Keep the signing key on the owner computer. Only local owner actions can initiate signing. |
+| Center Web administrator | Choose signing mode during setup; manage and sign policy in center-managed mode | Trusted-node mode allows only viewing network status and policy. Server-side authorization rejects network writes. |
+| Trusted node | Pair online, then administer enrollment and sign policy locally | Exactly one pinned Ed25519 key. All privileged requests prove possession; the key stays on the node. |
 | Node, including an approved member | Submit requests with an enrollment key, register and report with its node credential, receive NetMaps, and verify signed policy locally | Node credentials authorize node operations only. |
-| Center service | Verify and persist public trust and signed snapshots. Maintain untrusted connection hints. | The center handles public trust only. Changes to membership, keys, ACL, routes, and validity require a new owner signature. |
+| Center service | Verify, persist and distribute signed snapshots; maintain connection hints | The center holds a signer only in center-managed mode. Membership, keys, ACL, routes, and validity always require a valid policy signature. |
 
 The Web password, controller API credential, enrollment key, and node token have distinct purposes. Node registration, IP addresses, and signed member keys confer no management privileges.
 
 ## 2. Startup, network separation, and sign-in
 
-- **Separate listener.** By default, serve `/admin/` only on loopback at `127.0.0.1:8081`. Use a different listener and routes for node control and relaying. The node listener returns `404` for the console and management API by default. Configure any management exposure explicitly.
+- **Separate listener.** By default, serve `/admin/` only on loopback at `127.0.0.1:8081`. The node listener does not serve the console or `/api/v1/admin/*`. The distinct `/api/v1/trusted-node/*` routes require trusted-node proof and HTTPS outside loopback.
 - **Remote access.** Operators can reach the loopback console with an SSH tunnel. Direct remote management requires an explicit listen address and HTTPS. Bind to a restricted management network where possible. Allowing plaintext node traffic for lab testing leaves HTTPS mandatory for remote administration.
 - **Dedicated administrator password.** Use a password set locally during deployment or generated into a private credentials file. Each center stores a salted Argon2id hash. A local reset requires the service to stop and invalidates prior sessions on restart. A Web password change invalidates other sessions immediately. Keep passwords out of URLs, logs, and node configuration.
 - **Session security.** Enforce permissions on the server. Use random session IDs with sign-out and expiry. Use `HttpOnly`, a suitable `SameSite` policy, and `Secure` over HTTPS. State changes require CSRF and same-origin checks. Limit sign-in attempts and request sizes, deny embedding, disable caching for sensitive responses, and omit submitted credentials from errors.
 - **Setup before binding.** Authenticated administrators can use the setup wizard and health checks can report setup pending. Registration, heartbeats, NetMaps, and relaying require a bound owner.
 
-## 3. Owner binding and controller API
+## 3. Signing mode and trusted-node pairing
 
-1. Run `acktierd owner init` on the selected computer. Transfer its public `trust.json` over a trusted channel. Keep `signer.json` on that computer. The signing key and a node's `NodeKey` are separate.
-2. Sign in, upload `trust.json`, verify the network fingerprint and public key, and confirm its provenance. Persist its minimum acceptable authorization version with the public key. The UI need not show the number. Only open node registration after a successful commit. Concurrent setup attempts can succeed once, and a failed write leaves setup pending. Keep `-owner-trust` available for automated setup. A bound root remains pinned across restarts.
-3. Nodes must obtain the owner key independently through a trusted channel. If the controller joins the data plane, the owner must sign its `NodeKey` into the member list too.
-4. The management API is private by default. Explicit delegation can authorize a selected controller on the separate management listener. Bind its management public key or client certificate and verify possession of the corresponding private key. Keep Web and node credentials separate from controller API authentication.
-5. A delegated controller can read requests, members, capabilities, and active authorization, manage enrollment keys and drafts, and upload signed files. If using mTLS, pin the client public key. If signing requests, bind a short-lived, single-use challenge to the network or service, HTTP method, target, and body digest. Prevent concurrent replay. Use separate keys or domain separation for API proof and policy signing. Revoking delegation immediately invalidates the credential while published authorizations stay active. Root replacement and signing require local owner operations.
+1. Default to center-managed signing. For trusted-node mode, generate an expiring one-time pairing code and persist a waiting state without admitting ordinary nodes.
+2. The selected node submits an initial signed policy and signs a fresh challenge over the exact request. Commit the first valid public key and policy together, consuming the pairing code. Never let the center console replace the key.
+3. Provision each member with the trusted node public key through an independent trusted channel. Its transport `NodeKey` is distinct from the policy-signing key.
+4. Trusted-node administration requires a short-lived, single-use challenge bound to the network, HTTP method, request target and body digest. Disable Web and delegated administration writes in this mode. Policy signatures and API proofs use separate signature domains.
 
 ## 4. Console pages and workflows
 
 | Page | Required behavior |
 | --- | --- |
-| Sign-in and setup | Authenticate with the dedicated password, show the setup wizard before binding, accept public `trust.json`, preview the fingerprint, and distinguish unconfigured, bound, and persistence failure states. |
+| Sign-in and setup | Authenticate with the dedicated password. Show the default managed option and the trusted-node option. Distinguish waiting for a trusted node, paired read-only mode, and failures. |
 | Overview | Show the network fingerprint, active authorization version and expiry, draft and request counts, signed membership, reporting times, and relay status. Distinguish root binding, signature state, and online presence. |
 | Join requests | Search and paginate. Show name, OS, node public key, latest report, transports, and advertised subnets. Provide an action to add a verified request to a draft. |
 | Node details | Compare **signed identity** (name, addresses, tags, approved subnets and exits) with **node reports** (listeners, candidates, advertised routes, and latest report). Identify missing, offline, revoked, and expired states and allow importing an inventory for review. |
 | ACL and policy | Use a rule table and forms to add, edit, reorder, and delete rules. Show source, destination, protocol, ports, and action. Support importing and editing ACL or complete policy JSON, comparing with active policy, and exporting for signing. |
-| Publish authorization | Upload `authorization.json`, show signature verification, version, expiry, and change summary, and report specific rejection reasons. Show history and audit without offering rollback. |
+| Publish authorization | Sign a reviewed draft in managed mode, show version, expiry, change summary, history, and specific rejections. Trusted-node mode displays committed policy without offering publication or rollback controls. |
 | Credentials and audit | Create expiration-limited enrollment keys, with single use by default. Show the plaintext once, then display only the note, expiry, and use status. Support revocation and show controller delegation and audit events. |
 
 Use real lists, details, upload checks, empty states, and errors. Forms must work from the keyboard and tables must fit small screens. A server-rendered fallback for basic administration is optional. Audit at least the timestamp, actor, action, target, result, and relevant version or digest. Keep passwords, private keys, cookies, and plaintext enrollment keys out of audit records.
@@ -61,9 +60,9 @@ Validate the supported protocols, ports `1–65535`, literal IPs, IPv6 format, a
 
 1. Edit the selected draft through forms, import standalone ACL JSON, or upload a complete `policy.json` with `members`, `acl`, DNS, routes, and optional STUN settings. Rules use first match. Require an explicit save, preserve the signed base version, and keep members, DNS, and routes when editing ACL only. Saving a draft leaves active policy unchanged.
 2. Validate the schema, actions, selectors, protocol, ports, groups, host aliases, routes, and member conflicts. Trust selectors require authorized identities. Preview broad grants, unknown nodes, removals, and default denial. Match application ports with TCP or UDP. HY2 and AnyTLS are peer transports.
-3. Export the complete `policy.json`. The owner verifies device public keys and policy changes through the device or another trusted channel, then runs `acktierd owner sign` locally. The center and console have no signing endpoint.
-4. Upload `authorization.json` in the console or through a delegated API. Verify the pinned signature, network ID, expiry, version, and digest. Reject earlier versions, conflicting content at the same version, bad signatures, expiry, and malformed snapshots. Identical valid snapshots can be accepted idempotently. Verify the original signed bytes.
-5. Distribute only committed snapshots. Nodes verify and persist the version locally before using the membership, ACL, DNS, routes, and revocations. Removing a member takes a signed policy. Revoking an enrollment key prevents future requests with that key. While the owner is offline, administrators can prepare drafts and distribute existing signed artifacts.
+3. Managed mode signs and publishes the reviewed draft. Trusted-node mode edits policy on the node and uses `acktierd trusted-node apply` to sign and submit it in one operation.
+4. Verify the original signed bytes, pinned signature, network ID, expiry, version, and digest. Reject earlier versions, conflicting content at the same version, bad signatures, expiry, and malformed snapshots.
+5. Distribute only committed snapshots. Nodes verify and persist the version locally before applying membership, ACL, DNS, routes, or revocations. If the trusted node is offline, the center cannot issue changes.
 
 ## 5. SQLite persistence
 

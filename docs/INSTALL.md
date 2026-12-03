@@ -54,7 +54,7 @@ Each version has its own directory. Keep credentials and run state in a protecte
 
 ## Install the center
 
-### Start the center and bind the owner
+### Start the center and select a signing mode
 
 Start with loopback listeners on the center host. A regular deployment account can run the center. On first start, it creates the database and writes the initial `adminPassword` to the specified credentials file. Keep those credentials out of chats, tickets, and logs.
 
@@ -81,20 +81,10 @@ center_data="$HOME/.local/state/acktier-center/private"
   -listen 127.0.0.1:8080 -admin-listen 127.0.0.1:8081 -stun= -stun-alt=
 ```
 
-Extract the center bundle on the trusted computer that will sign authorizations. Set `$Bin` or `$bin` to the extracted path on that computer and initialize the owner.
+1. Open `http://127.0.0.1:8081/admin/` and sign in with the initial password. Initialize the default **Center-managed signing** mode.
+2. Download `trust.json` and create an enrollment key in the console. Deliver both to the intended device through a trusted channel.
 
-```powershell
-$OwnerDir = Join-Path $env:LOCALAPPDATA 'AckTier\owner\private'
-& (Join-Path $Bin 'acktierd.exe') owner init --dir $OwnerDir
-```
-
-```sh
-owner_dir="$HOME/.local/state/acktier-owner/private"
-"$bin/acktierd" owner init --dir "$owner_dir"
-```
-
-1. Open `http://127.0.0.1:8081/admin/` on the center host and sign in with the initial password. Upload the generated `trust.json` on the setup screen. Verify its source and the public key fingerprint before binding.
-2. Create an enrollment key in the console. Deliver the key and the owner's `trust.json` to the intended device through a trusted channel. Keep `signer.json` on the owner computer and back it up securely.
+Choose [Trusted node](OWNER_CONTROL.md#trusted-node-mode) instead if the center should only distribute policy. The console waits for one node to pair and then becomes read-only; use the paired node for enrollment and policy changes.
 
 ### Enable remote enrollment
 

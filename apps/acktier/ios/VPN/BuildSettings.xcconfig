@@ -1,0 +1,2 @@
+ACKTIER_IOS_BUNDLE_ID = com.ackwrap.acktierApp
+ACKTIER_VPN_APP_GROUP = group.$(ACKTIER_IOS_BUNDLE_ID)

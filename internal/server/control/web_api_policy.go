@@ -64,6 +64,7 @@ func (a *webAdmin) activePolicy(w http.ResponseWriter, r *http.Request, _ string
 	if verified == nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"hasActive":     false,
+			"ownerMode":     a.server.OwnerMode(),
 			"authorization": nil,
 			"snapshot":      nil,
 			"rules":         []ruleView{},
@@ -73,6 +74,7 @@ func (a *webAdmin) activePolicy(w http.ResponseWriter, r *http.Request, _ string
 	snap := verified.Snapshot
 	writeJSON(w, http.StatusOK, map[string]any{
 		"hasActive":     true,
+		"ownerMode":     a.server.OwnerMode(),
 		"authorization": authMeta(verified, now),
 		"snapshot":      snap,
 		"rules":         renderRules(snap.PacketFilter, snap.Members),
@@ -88,11 +90,11 @@ func (a *webAdmin) validatePolicyStateless(w http.ResponseWriter, r *http.Reques
 		apiError(w, http.StatusBadRequest, "invalid_json", "策略 JSON 格式无效或包含未知字段："+err.Error())
 		return
 	}
-	_, verified, records := a.server.store.OwnerTopology()
+	verified, records, policyVersion := a.server.store.OwnerPolicyTopology()
 	if req.BaseVersion == 0 && verified != nil {
 		req.BaseVersion = verified.Checkpoint.Version
 	}
-	writeJSON(w, http.StatusOK, analyzePolicy(req.Policy, req.BaseVersion, verified, records))
+	writeJSON(w, http.StatusOK, analyzePolicy(req.Policy, req.BaseVersion, verified, records, policyVersion))
 }
 
 func (a *webAdmin) listDrafts(w http.ResponseWriter, r *http.Request, _ string) {
@@ -173,7 +175,7 @@ func (a *webAdmin) createDraft(w http.ResponseWriter, r *http.Request, actorID s
 		apiError(w, http.StatusBadRequest, "bad_meta", err.Error())
 		return
 	}
-	_, verified, records := a.server.store.OwnerTopology()
+	verified, records, policyVersion := a.server.store.OwnerPolicyTopology()
 	var baseVer uint64
 	if verified != nil {
 		baseVer = verified.Checkpoint.Version
@@ -217,7 +219,7 @@ func (a *webAdmin) createDraft(w http.ResponseWriter, r *http.Request, actorID s
 	a.server.audit(actorID, "draft.create", saved.ID, "success", fmt.Sprintf("base=v%d", saved.BaseVersion))
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"draft":    saved,
-		"analysis": analyzePolicy(saved.Policy, saved.BaseVersion, verified, records),
+		"analysis": analyzePolicy(saved.Policy, saved.BaseVersion, verified, records, policyVersion),
 	})
 }
 
@@ -230,10 +232,10 @@ func (a *webAdmin) getDraft(w http.ResponseWriter, r *http.Request, _ string) {
 		apiError(w, http.StatusInternalServerError, "storage", "读取草稿失败。")
 		return
 	}
-	_, verified, records := a.server.store.OwnerTopology()
+	verified, records, policyVersion := a.server.store.OwnerPolicyTopology()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"draft":    d,
-		"analysis": analyzePolicy(d.Policy, d.BaseVersion, verified, records),
+		"analysis": analyzePolicy(d.Policy, d.BaseVersion, verified, records, policyVersion),
 	})
 }
 
@@ -283,11 +285,12 @@ func (a *webAdmin) updateDraft(w http.ResponseWriter, r *http.Request, actorID s
 		return
 	}
 	var req struct {
-		Name        string        `json:"name"`
-		Note        string        `json:"note"`
-		Rebase      bool          `json:"rebase"`
-		RequireSafe bool          `json:"requireValid"`
-		Policy      *owner.Policy `json:"policy"`
+		Name            string        `json:"name"`
+		Note            string        `json:"note"`
+		Rebase          bool          `json:"rebase"`
+		ReviewedVersion uint64        `json:"reviewedVersion,string,omitempty"`
+		RequireSafe     bool          `json:"requireValid"`
+		Policy          *owner.Policy `json:"policy"`
 	}
 	if err := readStrict(w, r, adminPolicyLimit, &req); err != nil {
 		apiError(w, http.StatusBadRequest, "invalid_json", "策略 JSON 格式无效或包含未知字段："+err.Error())
@@ -310,11 +313,22 @@ func (a *webAdmin) updateDraft(w http.ResponseWriter, r *http.Request, actorID s
 		existing.Policy = *req.Policy
 		normalizePolicySlices(&existing.Policy)
 	}
-	_, verified, records := a.server.store.OwnerTopology()
+	verified, records, policyVersion := a.server.store.OwnerPolicyTopology()
 	if req.Rebase && verified != nil {
-		existing.BaseVersion = verified.Checkpoint.Version
+		if req.ReviewedVersion == 0 && a.server.OwnerMode() != "managed" {
+			// Preserve legacy offline console clients.
+			req.ReviewedVersion = verified.Checkpoint.Version
+		}
+		if store.DraftBaseStale(req.ReviewedVersion, policyVersion, verified.Checkpoint.Version) {
+			status, code, reason := explainPublishError(store.ErrDraftBaseChanged)
+			apiError(w, status, code, reason)
+			return
+		}
+		// Keep the version actually reviewed. If the policy changes again
+		// before saving, the resulting draft must still be considered stale.
+		existing.BaseVersion = req.ReviewedVersion
 	}
-	analysis := analyzePolicy(existing.Policy, existing.BaseVersion, verified, records)
+	analysis := analyzePolicy(existing.Policy, existing.BaseVersion, verified, records, policyVersion)
 	if req.RequireSafe && !analysis.Valid {
 		msg := "策略校验未通过"
 		for _, is := range analysis.Issues {
@@ -374,8 +388,8 @@ func (a *webAdmin) applyDraftACL(w http.ResponseWriter, r *http.Request, actorID
 		writePolicyDraftError(w, "update", err)
 		return
 	}
-	_, verified, records := a.server.store.OwnerTopology()
-	analysis := analyzePolicy(saved.Policy, saved.BaseVersion, verified, records)
+	verified, records, policyVersion := a.server.store.OwnerPolicyTopology()
+	analysis := analyzePolicy(saved.Policy, saved.BaseVersion, verified, records, policyVersion)
 	a.server.audit(actorID, "draft.acl", saved.ID, "success", fmt.Sprintf("rules=%d", len(pol.ACLs)))
 	writeJSON(w, http.StatusOK, map[string]any{"draft": saved, "analysis": analysis})
 }
@@ -450,7 +464,7 @@ func (a *webAdmin) addDraftMember(w http.ResponseWriter, r *http.Request, actorI
 		cand.Routes = append(cand.Routes, p)
 	}
 
-	_, verified, records := a.server.store.OwnerTopology()
+	verified, records, policyVersion := a.server.store.OwnerPolicyTopology()
 	var recNode *types.PeerNode
 	for i := range records {
 		if records[i].Node.NodeKey == nk && !records[i].Node.KeyRevoked {
@@ -479,7 +493,7 @@ func (a *webAdmin) addDraftMember(w http.ResponseWriter, r *http.Request, actorI
 	writeJSON(w, http.StatusOK, map[string]any{
 		"draft":    saved,
 		"member":   member,
-		"analysis": analyzePolicy(saved.Policy, saved.BaseVersion, verified, records),
+		"analysis": analyzePolicy(saved.Policy, saved.BaseVersion, verified, records, policyVersion),
 	})
 }
 
@@ -510,11 +524,11 @@ func (a *webAdmin) removeDraftMember(w http.ResponseWriter, r *http.Request, act
 		writePolicyDraftError(w, "remove member", err)
 		return
 	}
-	_, verified, records := a.server.store.OwnerTopology()
+	verified, records, policyVersion := a.server.store.OwnerPolicyTopology()
 	a.server.audit(actorID, "draft.remove_member", saved.ID, "success", shortKey(nk.String()))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"draft":    saved,
-		"analysis": analyzePolicy(saved.Policy, saved.BaseVersion, verified, records),
+		"analysis": analyzePolicy(saved.Policy, saved.BaseVersion, verified, records, policyVersion),
 	})
 }
 
@@ -523,8 +537,8 @@ func (a *webAdmin) exportDraft(w http.ResponseWriter, r *http.Request, actorID s
 	if !ok {
 		return
 	}
-	_, verified, records := a.server.store.OwnerTopology()
-	analysis := analyzePolicy(d.Policy, d.BaseVersion, verified, records)
+	verified, records, policyVersion := a.server.store.OwnerPolicyTopology()
+	analysis := analyzePolicy(d.Policy, d.BaseVersion, verified, records, policyVersion)
 	if !analysis.Valid {
 		apiError(w, http.StatusConflict, "invalid_draft", "草稿存在校验错误，请先修复后再导出待签 policy.json。")
 		return
@@ -543,6 +557,10 @@ func (a *webAdmin) exportDraft(w http.ResponseWriter, r *http.Request, actorID s
 
 func explainPublishError(err error) (int, string, string) {
 	switch {
+	case errors.Is(err, store.ErrDraftChanged):
+		return http.StatusConflict, "draft_changed", "草稿已经更新，请刷新并核对最新内容后重试。"
+	case errors.Is(err, store.ErrDraftBaseChanged), errors.Is(err, store.ErrOwnerChanged):
+		return http.StatusConflict, "policy_changed", "The active policy has changed. Refresh and review the differences before trying again."
 	case errors.Is(err, store.ErrOwnerNotConfigured):
 		return http.StatusConflict, "setup_required", "中心尚未绑定所有者公钥。"
 	case errors.Is(err, owner.ErrRollback):

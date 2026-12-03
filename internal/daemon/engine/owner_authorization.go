@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/ackwrap/acktier/internal/daemon/state"
@@ -12,7 +13,55 @@ import (
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
-var errAwaitingOwner = errors.New("waiting for owner approval; retry 'acktierd up' after the owner publishes authorization")
+// ErrAwaitingOwner indicates that the center has not provided active signed membership.
+var ErrAwaitingOwner = errors.New("waiting for owner approval; retry 'acktierd up' after the owner publishes authorization")
+
+// configureEnrollmentLocked uses trust supplied by the administrator. A newly
+// imported document stays provisional until registration in its network.
+func (e *Engine) configureEnrollmentLocked(req UpRequest) (string, string, *owner.Trust, error) {
+	secret, trust, err := owner.SplitEnrollmentCode(req.AuthKey)
+	if err != nil {
+		return "", "", nil, err
+	}
+	if path := strings.TrimSpace(req.OwnerTrustFile); path != "" {
+		fileTrust, err := owner.LoadTrust(path)
+		if err != nil {
+			return "", "", nil, fmt.Errorf("load owner trust: %w", err)
+		}
+		if trust != nil {
+			if fileTrust.PublicKey != trust.PublicKey {
+				return "", "", nil, errors.New("managed enrollment code and owner trust file belong to different networks")
+			}
+			fileTrust.MinimumVersion = max(fileTrust.MinimumVersion, trust.MinimumVersion)
+		}
+		trust = &fileTrust
+	} else if trust == nil && e.ownerTrust == nil && req.EnrollmentTrust != "" {
+		imported, err := owner.DecodeTrust([]byte(req.EnrollmentTrust))
+		if err != nil {
+			return "", "", nil, fmt.Errorf("invalid imported owner trust: %w", err)
+		}
+		return secret, imported.NetworkID(), &imported, nil
+	}
+	if trust != nil {
+		if err := e.pinEnrollmentTrustLocked(trust); err != nil {
+			return "", "", nil, err
+		}
+	}
+	if e.requireOwner && e.ownerTrust == nil {
+		return "", "", nil, errors.New("no owner configured: use a managed enrollment code or provision the selected owner's trust.json")
+	}
+	return secret, e.ownerNetworkID, nil, nil
+}
+
+func (e *Engine) pinEnrollmentTrustLocked(trust *owner.Trust) error {
+	pinned, err := e.stateMgr.ConfigureOwnerTrust(trust)
+	if err != nil {
+		return err
+	}
+	e.ownerTrust = pinned
+	e.ownerNetworkID = pinned.NetworkID()
+	return nil
+}
 
 // ownerRelayForControl routes relay credentials only to the configured origin,
 // never to a host or TLS name taken from unsigned hints.
@@ -32,35 +81,59 @@ func ownerRelayForControl(u *url.URL) types.RelayNode {
 
 // verifyOwnerMapLocked accepts only permissions covered by the pinned owner's
 // signature. Record the checkpoint before interpreting a signed revocation.
-// A non-nil verified result with errAwaitingOwner means a signed withdrawal or expiry.
-func (e *Engine) verifyOwnerMapLocked(hints types.NetMap, relay types.RelayNode) (types.NetMap, *owner.Verified, error) {
-	if hints.OwnerNetworkID != e.ownerNetworkID {
+// A non-nil verified result with ErrAwaitingOwner means a signed withdrawal or expiry.
+func (e *Engine) verifyOwnerMapLocked(hints types.NetMap, relay types.RelayNode, importedTrust *owner.Trust) (types.NetMap, *owner.Verified, error) {
+	trust, networkID := e.ownerTrust, e.ownerNetworkID
+	if importedTrust != nil {
+		trust, networkID = importedTrust, importedTrust.NetworkID()
+	}
+	if hints.OwnerNetworkID != networkID {
 		return types.NetMap{}, nil, errors.New("control response does not match the pinned owner network")
 	}
-	if hints.OwnerAuthorization == nil {
-		return types.NetMap{}, nil, errAwaitingOwner
+	var v *owner.Verified
+	if hints.OwnerAuthorization != nil {
+		var err error
+		v, err = owner.Verify(*trust, *hints.OwnerAuthorization)
+		if err != nil {
+			return types.NetMap{}, nil, err
+		}
 	}
-	v, err := owner.Verify(*e.ownerTrust, *hints.OwnerAuthorization)
-	if err != nil {
-		return types.NetMap{}, nil, err
+	if importedTrust != nil {
+		if v != nil && v.Checkpoint.Version < importedTrust.MinimumVersion {
+			return types.NetMap{}, nil, owner.ErrRollback
+		}
+		// The center may withhold the map from pending nodes. Persist only
+		// the trust supplied out of band so the saved token can be retried.
+		if err := e.pinEnrollmentTrustLocked(importedTrust); err != nil {
+			return types.NetMap{}, nil, err
+		}
 	}
-	if err := e.stateMgr.RecordOwnerAuthorization(v.Checkpoint, v.Snapshot.Overlay); err != nil {
-		return types.NetMap{}, nil, err
+	if v == nil {
+		return types.NetMap{}, nil, ErrAwaitingOwner
 	}
 	local := e.cryptoMgr.LocalPublicKey()
-	if !time.Now().Before(v.Snapshot.ExpiresAt) || !v.Contains(local) {
-		return types.NetMap{}, v, errAwaitingOwner
+	excluded := !v.Contains(local)
+	if err := e.stateMgr.RecordOwnerAuthorization(v.Checkpoint, v.Snapshot.Overlay, excluded); err != nil {
+		return types.NetMap{}, nil, err
+	}
+	if excluded || !time.Now().Before(v.Snapshot.ExpiresAt) {
+		return types.NetMap{}, v, ErrAwaitingOwner
 	}
 	return v.Project(hints, local, relay), v, nil
 }
 
 func (e *Engine) installOwnerMapLocked(nm types.NetMap, v *owner.Verified) {
-	if e.ownerInstalled != v.Checkpoint || !e.isRunning() {
-		// Don't combine credentials, conntrack or routes from different
-		// authorization versions, even if some members remain unchanged.
+	previous := e.ownerInstalled
+	live := e.isRunning()
+	sameVersion := previous != nil && previous.Checkpoint == v.Checkpoint
+	pureRenewal := live && previous != nil && !sameVersion &&
+		v.Checkpoint.Version-previous.Checkpoint.Version == 1 &&
+		v.Snapshot.ExpiresAt.After(previous.Snapshot.ExpiresAt) && v.Snapshot.SamePolicy(previous.Snapshot)
+	if !live || (!sameVersion && !pureRenewal) {
+		// Never carry sessions across an expired lease or a policy change.
 		e.clearAuthorizationLocked()
 	}
-	e.ownerInstalled = v.Checkpoint
+	e.ownerInstalled = v
 	e.mu.Lock()
 	e.ownerExpiresAt = v.Snapshot.ExpiresAt
 	e.mu.Unlock()
@@ -71,9 +144,9 @@ func (e *Engine) acceptOwnerMapLocked(hints *types.NetMap) bool {
 	if hints == nil {
 		return false
 	}
-	nm, v, err := e.verifyOwnerMapLocked(*hints, e.ownerRelay)
+	nm, v, err := e.verifyOwnerMapLocked(*hints, e.ownerRelay, nil)
 	if err != nil {
-		if v != nil && errors.Is(err, errAwaitingOwner) {
+		if v != nil && errors.Is(err, ErrAwaitingOwner) {
 			if e.controlUntil.Load() != nil {
 				e.suspendAuthorizationLocked()
 			}

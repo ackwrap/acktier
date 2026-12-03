@@ -9,6 +9,16 @@ import (
 // WritePrivate replaces a secret file using a temporary file that is private
 // from creation. The parent directory must be controlled by the caller.
 func WritePrivate(path string, data []byte) error {
+	return writePrivate(path, data, os.Rename)
+}
+
+// WriteNewPrivate installs a complete private file without replacing another
+// writer's file at path.
+func WriteNewPrivate(path string, data []byte) error {
+	return writePrivate(path, data, installNewPrivate)
+}
+
+func writePrivate(path string, data []byte, install func(string, string) error) error {
 	if path == "" {
 		return fmt.Errorf("secfile: empty path")
 	}
@@ -21,12 +31,8 @@ func WritePrivate(path string, data []byte) error {
 		return err
 	}
 	tmp := f.Name()
-	defer func() {
-		_ = f.Close()
-		if tmp != "" {
-			_ = os.Remove(tmp)
-		}
-	}()
+	defer os.Remove(tmp)
+	defer f.Close()
 	if _, err := f.Write(data); err != nil {
 		return err
 	}
@@ -36,9 +42,5 @@ func WritePrivate(path string, data []byte) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		return err
-	}
-	tmp = ""
-	return nil
+	return install(tmp, path)
 }

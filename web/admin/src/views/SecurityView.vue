@@ -1,0 +1,224 @@
+<script setup>
+import { onMounted, reactive, ref } from 'vue';
+import CopyPill from '../components/CopyPill.vue';
+import EnrollmentKeysPanel from '../components/EnrollmentKeysPanel.vue';
+import { api, confirmAction, downloadFile, fmtTime, setSessionCSRF, toast } from '../lib/api.js';
+import { readPublicArtifact } from '../lib/artifacts.js';
+import { languageRef, setLanguage, t } from '../lib/i18n.js';
+
+const props = defineProps({
+  session: { type: Object, required: true },
+  refreshGlobal: { type: Function, required: true },
+});
+
+const emit = defineEmits(['logout']);
+
+// Controller API delegation
+const delegation = ref(null);
+const delegBusy = ref(false);
+
+async function loadDelegation() {
+  try {
+    delegation.value = await api('delegation');
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function onDelegationFile(ev) {
+  const f = ev.target.files?.[0];
+  if (!f) return;
+  delegBusy.value = true;
+  try {
+    const ct = await readPublicArtifact(f, 'controller');
+    await api('delegation', { method: 'PUT', body: ct });
+    toast(t('Controller API delegation enabled'));
+    await loadDelegation();
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    delegBusy.value = false;
+    ev.target.value = '';
+  }
+}
+
+async function handleRevokeDelegation() {
+  const ok = await confirmAction({
+    title: t('Revoke controller delegation'),
+    message: t('Revoke controller API delegation now?'),
+    detail: t('The current controller credential expires immediately. Published policies and node connections stay active.'),
+    confirmText: t('Confirm delegation revocation'),
+  });
+  if (!ok) return;
+  try {
+    await api('delegation', { method: 'DELETE' });
+    toast(t('Delegation revoked. The previous API credential is invalid.'));
+    await loadDelegation();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+// Administrator Password Rotation
+const pw = reactive({ current: '', next: '', busy: false, okMsg: '', errMsg: '' });
+
+async function submitPassword() {
+  if (pw.busy) return;
+  pw.busy = true;
+  pw.okMsg = '';
+  pw.errMsg = '';
+  try {
+    const res = await api('password', { method: 'POST', body: { current: pw.current, next: pw.next } });
+    if (res?.csrf) setSessionCSRF(res.csrf);
+    pw.current = '';
+    pw.next = '';
+    pw.okMsg = t('Administrator password updated and stored as an Argon2id hash. Other sessions were revoked.');
+  } catch (err) {
+    pw.errMsg = err.message;
+  } finally {
+    pw.busy = false;
+  }
+}
+
+async function handleDownloadTrust() {
+  try {
+    await downloadFile('trust', 'trust.json');
+    toast(t('Downloaded trust.json for node provisioning'));
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+onMounted(loadDelegation);
+</script>
+
+<template>
+  <div class="sec-studio">
+    <!-- Left Main Column -->
+    <div class="sec-main">
+      <EnrollmentKeysPanel @changed="refreshGlobal" />
+
+      <!-- Controller API Delegation -->
+      <section class="sheet pane-block sec-card">
+        <div class="sec-head-row">
+          <div class="title-row">
+            <h3 class="sub-heading">{{ t('Controller API delegation') }}</h3>
+            <span v-if="delegation" class="state-pill" :class="delegation.enabled ? 'ok' : 'off'">
+              {{ delegation.enabled ? t('Delegated') : t('Disabled') }}
+            </span>
+          </div>
+          <button v-if="delegation?.enabled" type="button" class="btn btn-danger btn-sm" @click="handleRevokeDelegation">
+            {{ t('Revoke delegation') }}
+          </button>
+        </div>
+
+        <p class="sec-desc">
+          {{ t('The management listener requires an Ed25519 challenge signature for each request. Export controller-trust.json with acktierd owner controller-init.') }}
+        </p>
+
+        <dl v-if="delegation?.enabled" class="kv-list num">
+          <div class="kv-row">
+            <dt class="kv-key">{{ t('Pinned controller management public key') }}</dt>
+            <dd class="kv-val"><CopyPill :text="delegation.publicKey" truncate /></dd>
+          </div>
+          <div class="kv-row"><dt class="kv-key">{{ t('Delegation note') }}</dt><dd class="kv-val">{{ delegation.label || '—' }}</dd></div>
+          <div class="kv-row"><dt class="kv-key">{{ t('Updated') }}</dt><dd class="kv-val">{{ fmtTime(delegation.updatedAt) }}</dd></div>
+        </dl>
+
+        <div class="field-group">
+          <label class="field-label" for="ctrl-trust-file">
+            {{ delegation?.enabled ? t('Rotate the controller key with controller-trust.json') : t('Upload controller-trust.json to enable delegation') }}
+          </label>
+          <input id="ctrl-trust-file" type="file" accept=".json,application/json" class="field-input" :disabled="delegBusy" @change="onDelegationFile" />
+        </div>
+      </section>
+
+      <!-- Administrator Password Rotation -->
+      <section class="sheet pane-block sec-card">
+        <h3 class="sub-heading">{{ t('Administrator password') }}</h3>
+        <form class="pw-form" @submit.prevent="submitPassword">
+          <div class="two-col">
+            <div class="field-group">
+              <label class="field-label" for="pw-cur">{{ t('Current password') }}</label>
+              <input id="pw-cur" v-model="pw.current" type="password" autocomplete="current-password" class="field-input" required :placeholder="t('Enter current password')" />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="pw-next">{{ t('New password') }}</label>
+              <input id="pw-next" v-model="pw.next" type="password" autocomplete="new-password" minlength="12" maxlength="256" class="field-input" required :placeholder="t('At least 12 characters')" />
+            </div>
+          </div>
+
+          <div v-if="pw.okMsg" class="callout-banner ok" role="status">{{ pw.okMsg }}</div>
+          <div v-if="pw.errMsg" class="callout-banner err" role="alert">{{ pw.errMsg }}</div>
+
+          <div class="form-foot">
+            <button type="submit" class="btn btn-primary btn-sm" :disabled="pw.busy">
+              {{ t('Update password and revoke other sessions') }}
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>
+
+    <!-- Right Rail (OpenWrt ConfigStudio Style) -->
+    <aside class="sec-rail">
+      <section class="sheet rail-card num">
+        <h3 class="sub-heading">{{ t('Center overview') }}</h3>
+        <dl class="kv-list">
+          <div class="kv-row">
+            <dt class="kv-key">{{ t('Signing mode') }}</dt>
+            <dd class="kv-val">
+              <span class="state-pill ok">
+                {{ session.ownerMode === 'managed' ? t('Managed signing') : t('Trusted node · Read-only') }}
+              </span>
+            </dd>
+          </div>
+          <div class="kv-row">
+            <dt class="kv-key">{{ t('Controller API delegation') }}</dt>
+            <dd class="kv-val">{{ delegation?.enabled ? t('Delegated') : t('Disabled') }}</dd>
+          </div>
+          <div class="kv-row">
+            <dt class="kv-key">Argon2id</dt>
+            <dd class="kv-val"><span class="state-pill ok">{{ t('Active') }}</span></dd>
+          </div>
+        </dl>
+      </section>
+
+      <section class="sheet rail-card">
+        <h3 class="sub-heading">{{ t('Language') }}</h3>
+        <div class="seg-control lang-seg" role="group" :aria-label="t('Language')">
+          <button type="button" class="seg-option" :class="{ active: languageRef === 'zh-CN' }" @click="setLanguage('zh-CN')">简体中文</button>
+          <button type="button" class="seg-option" :class="{ active: languageRef === 'en' }" @click="setLanguage('en')">English</button>
+        </div>
+      </section>
+
+      <section class="sheet rail-card">
+        <h3 class="sub-heading">{{ t('Quick actions') }}</h3>
+        <div class="ops-stack">
+          <button type="button" class="btn btn-sm" @click="handleDownloadTrust">{{ t('Download trust.json') }}</button>
+          <button type="button" class="btn btn-danger btn-sm" @click="emit('logout')">{{ t('Sign out') }}</button>
+        </div>
+      </section>
+    </aside>
+  </div>
+</template>
+
+<style scoped>
+.sec-studio { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--panel-gap); align-items: start; }
+@container (min-width: 1120px) {
+  .sec-studio { grid-template-columns: minmax(0, 1fr) var(--insights-width); }
+}
+.sec-main { display: flex; flex-direction: column; gap: var(--panel-gap); min-width: 0; }
+.sec-rail { display: flex; flex-direction: column; gap: var(--panel-gap); }
+.rail-card { padding: 14px var(--panel-inset); display: flex; flex-direction: column; gap: 10px; }
+.sec-card { display: flex; flex-direction: column; gap: 12px; }
+.sec-head-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; }
+.title-row { display: flex; align-items: center; gap: 8px; }
+.sub-heading { margin: 0; font-size: var(--text-body); font-weight: 700; }
+.pw-form { display: flex; flex-direction: column; gap: 12px; }
+.two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+.form-foot { display: flex; justify-content: flex-end; }
+.lang-seg { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.lang-seg .seg-option { justify-content: center; text-align: center; }
+.ops-stack { display: flex; flex-direction: column; gap: 8px; }
+</style>

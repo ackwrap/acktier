@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ackwrap/acktier/internal/daemon/engine"
@@ -79,10 +80,24 @@ func ReadTokenFile(targetAddrOrURL string) string {
 	return strings.TrimSpace(string(raw))
 }
 
-// Server exposes authenticated local daemon management endpoints to the `acktier` CLI and desktop GUI.
+// WatchEvent is a single NDJSON push frame streamed from GET /local/v1/watch.
+type WatchEvent struct {
+	Type   string                   `json:"type"`
+	Time   time.Time                `json:"time"`
+	Status *engine.StatusResponse   `json:"status,omitempty"`
+	Mesh   *engine.MeshStatusReport `json:"mesh,omitempty"`
+	Logs   []LogEntry               `json:"logs,omitempty"`
+	Log    *LogEntry                `json:"log,omitempty"`
+}
+
+// Server exposes authenticated local daemon management endpoints to the `acktierd` CLI and desktop GUI.
 type Server struct {
-	eng   *engine.Engine
-	token string
+	eng        *engine.Engine
+	token      string
+	logs       *LogBuffer
+	watchMu    sync.Mutex
+	nextWatch  uint64
+	watchChans map[uint64]chan struct{}
 }
 
 func NewServer(eng *engine.Engine, authToken string) *Server {
@@ -94,13 +109,56 @@ func NewServer(eng *engine.Engine, authToken string) *Server {
 		tok = generateFallbackToken()
 	}
 	return &Server{
-		eng:   eng,
-		token: tok,
+		eng:        eng,
+		token:      tok,
+		logs:       NewLogBuffer(defaultLogCapacity),
+		watchChans: make(map[uint64]chan struct{}),
 	}
 }
 
 func (s *Server) Token() string {
 	return s.token
+}
+
+// LogBuffer returns the ring-buffer log hub streamed by /local/v1/logs and /local/v1/watch.
+func (s *Server) LogBuffer() *LogBuffer {
+	return s.logs
+}
+
+// NotifyWatchers wakes all connected /local/v1/watch streams so state transitions push immediately.
+func (s *Server) NotifyWatchers() {
+	s.watchMu.Lock()
+	chans := make([]chan struct{}, 0, len(s.watchChans))
+	for _, ch := range s.watchChans {
+		chans = append(chans, ch)
+	}
+	s.watchMu.Unlock()
+
+	for _, ch := range chans {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (s *Server) subscribeStateWake() (<-chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	s.watchMu.Lock()
+	s.nextWatch++
+	id := s.nextWatch
+	s.watchChans[id] = ch
+	s.watchMu.Unlock()
+
+	var once sync.Once
+	unsub := func() {
+		once.Do(func() {
+			s.watchMu.Lock()
+			delete(s.watchChans, id)
+			s.watchMu.Unlock()
+		})
+	}
+	return ch, unsub
 }
 
 func (s *Server) Handler() http.Handler {
@@ -109,6 +167,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /local/v1/mesh", s.requireLocalAuth(s.handleMesh))
 	mux.HandleFunc("GET /local/v1/netcheck", s.requireLocalAuth(s.handleNetCheck))
 	mux.HandleFunc("GET /local/v1/dns", s.requireLocalAuth(s.handleDNSLookup))
+	mux.HandleFunc("GET /local/v1/logs", s.requireLocalAuth(s.handleLogs))
+	mux.HandleFunc("GET /local/v1/watch", s.requireLocalAuth(s.handleWatch))
 	mux.HandleFunc("POST /local/v1/exit-node", s.requireLocalAuth(s.handleSetExitNode))
 	mux.HandleFunc("POST /local/v1/network-change", s.requireLocalAuth(s.handleNetworkChange))
 	mux.HandleFunc("POST /local/v1/up", s.requireLocalAuth(s.handleUp))
@@ -117,13 +177,17 @@ func (s *Server) Handler() http.Handler {
 	return mux
 }
 
-// IsAuthorizedRequest reports whether r passes LocalAPI browser-isolation and bearer token checks.
+// IsAuthorizedRequest reports whether r passes LocalAPI browser-isolation and either
+// OS-kernel IPC authentication or loopback bearer token verification.
 func IsAuthorizedRequest(r *http.Request, token string) bool {
 	if r.Header.Get("Origin") != "" {
 		return false
 	}
 	if sfs := r.Header.Get("Sec-Fetch-Site"); sfs != "" && !strings.EqualFold(sfs, "none") {
 		return false
+	}
+	if IsIPCTrustedRequest(r) {
+		return true
 	}
 	provided := strings.TrimSpace(r.Header.Get("X-AckTier-Local-Token"))
 	if provided == "" {
@@ -167,6 +231,127 @@ func (s *Server) handleMesh(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.eng.MeshStatus())
 }
 
+func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"logs": s.logs.Snapshot(),
+	})
+}
+
+func snapshotFingerprint(st engine.StatusResponse, mesh engine.MeshStatusReport) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s|%t|%s|%s|%s|%d|",
+		st.State, st.NetworkAuthorized, st.IPv4, st.IPv6, st.SelfName, st.Revision)
+	fmt.Fprintf(&b, "%s|%t|%t|%.1f|",
+		st.ServerURL, st.RelayConnected, st.CenterRelaySignalingOnly, st.CenterRelayRTTMs)
+	fmt.Fprintf(&b, "%s|%s|%s|%d|%d|",
+		st.NATType, st.ExitNode, st.ExitNodeState, len(st.Peers), len(mesh.Routes))
+	for _, p := range st.Peers {
+		fmt.Fprintf(&b, "%d:%t:%s:%.1f:%d:%d;",
+			p.ID, p.Online, p.ActivePath, p.RTTMillis, p.RxBytes, p.TxBytes)
+	}
+	fmt.Fprintf(&b, "|%d:%d", mesh.PeerRelayedFrames, mesh.PeerRelayedBytes)
+	return b.String()
+}
+
+func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming unsupported by response writer")
+		return
+	}
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Time{})
+	_ = rc.SetWriteDeadline(time.Time{})
+
+	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+
+	enc := json.NewEncoder(w)
+	sendEvent := func(ev WatchEvent) error {
+		_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		if err := enc.Encode(ev); err != nil {
+			return err
+		}
+		flusher.Flush()
+		return nil
+	}
+
+	logCh, unsubLogs := s.logs.Subscribe()
+	defer unsubLogs()
+	wakeCh, unsubWake := s.subscribeStateWake()
+	defer unsubWake()
+
+	st := s.eng.Status()
+	mesh := s.eng.MeshStatus()
+	lastFP := snapshotFingerprint(st, mesh)
+	if err := sendEvent(WatchEvent{
+		Type:   "snapshot",
+		Time:   time.Now().UTC(),
+		Status: &st,
+		Mesh:   &mesh,
+		Logs:   s.logs.Snapshot(),
+	}); err != nil {
+		return
+	}
+
+	deltaTicker := time.NewTicker(1500 * time.Millisecond)
+	defer deltaTicker.Stop()
+	keepaliveTicker := time.NewTicker(10 * time.Second)
+	defer keepaliveTicker.Stop()
+
+	pushSnapshot := func(force bool) error {
+		curSt := s.eng.Status()
+		curMesh := s.eng.MeshStatus()
+		fp := snapshotFingerprint(curSt, curMesh)
+		if !force && fp == lastFP {
+			return nil
+		}
+		lastFP = fp
+		return sendEvent(WatchEvent{
+			Type:   "snapshot",
+			Time:   time.Now().UTC(),
+			Status: &curSt,
+			Mesh:   &curMesh,
+		})
+	}
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case entry, open := <-logCh:
+			if !open {
+				return
+			}
+			evEntry := entry
+			if err := sendEvent(WatchEvent{
+				Type: "log",
+				Time: evEntry.Time,
+				Log:  &evEntry,
+			}); err != nil {
+				return
+			}
+		case <-wakeCh:
+			if err := pushSnapshot(true); err != nil {
+				return
+			}
+		case <-deltaTicker.C:
+			if err := pushSnapshot(false); err != nil {
+				return
+			}
+		case now := <-keepaliveTicker.C:
+			if err := sendEvent(WatchEvent{
+				Type: "keepalive",
+				Time: now.UTC(),
+			}); err != nil {
+				return
+			}
+		}
+	}
+}
+
 func (s *Server) handleDNSLookup(w http.ResponseWriter, r *http.Request) {
 	name := r.URL.Query().Get("name")
 	v4, v6, fqdn, ok := s.eng.LookupDNS(name)
@@ -194,11 +379,15 @@ func (s *Server) handleSetExitNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.logs.Add("INFO", "exit-node", fmt.Sprintf("exit node updated to %q", req.ExitNode))
+	s.NotifyWatchers()
 	writeJSON(w, http.StatusOK, map[string]string{"exitNode": req.ExitNode})
 }
 
 func (s *Server) handleNetworkChange(w http.ResponseWriter, r *http.Request) {
 	s.eng.NotifyNetworkChange()
+	s.logs.Add("INFO", "underlay", "manual network change roaming probe triggered")
+	s.NotifyWatchers()
 	writeJSON(w, http.StatusOK, map[string]bool{"roamingTriggered": true})
 }
 
@@ -218,17 +407,24 @@ func (s *Server) handleUp(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	nm, err := s.eng.Up(ctx, req)
 	if err != nil {
+		s.logs.Add("ERROR", "control", fmt.Sprintf("up failed: %v", err))
+		s.NotifyWatchers()
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	s.logs.Add("INFO", "control", fmt.Sprintf("connected to mesh as %s (%s)", nm.Self.Name, nm.Self.IPv4))
+	s.NotifyWatchers()
 	writeJSON(w, http.StatusOK, nm)
 }
 
 func (s *Server) handleDown(w http.ResponseWriter, r *http.Request) {
 	if err := s.eng.Down(); err != nil {
+		s.logs.Add("ERROR", "control", fmt.Sprintf("down failed: %v", err))
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.logs.Add("INFO", "control", "disconnected overlay session")
+	s.NotifyWatchers()
 	writeJSON(w, http.StatusOK, map[string]any{"state": "Stopped"})
 }
 

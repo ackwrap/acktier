@@ -1,20 +1,20 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import AclSmartEditor from './AclSmartEditor.vue';
-import PolicyInsightsRail from './PolicyInsightsRail.vue';
-import PolicyLeftRail from './PolicyLeftRail.vue';
+import PolicyMemberModals from './PolicyMemberModals.vue';
 import PolicyTopKpis from './PolicyTopKpis.vue';
-import { attachDialogLightDismiss, closeDialogSmooth } from '../utils/dialog';
+import { computePolicyDiff } from '../utils/aclPolicy.js';
+import { downloadText } from '../utils/download.js';
+import { useDialogClose } from '../utils/useDialog.js';
 
 const props = defineProps({
   bridge: { type: Object, required: true },
   t: { type: Object, required: true },
   status: { type: Object, default: null },
-  logsText: { type: String, default: '' },
   serverUrl: { type: String, default: '' },
 });
 
-const emit = defineEmits(['notify', 'copy', 'published', 'open-logs']);
+const emit = defineEmits(['notify', 'copy', 'published']);
 
 const loading = ref(false);
 const paired = ref(false);
@@ -42,13 +42,16 @@ const policy = reactive({
 
 const rawJsonText = ref('');
 const jsonError = ref('');
+const publishedBaseline = ref(null);
+const memberModalsRef = ref(null);
 
-// Modal & editor refs for Group, Host, Key, ACL, Import
-const aclEditorRef = ref(null);
 const importFileRef = ref(null);
 const groupDialogRef = ref(null);
 const hostDialogRef = ref(null);
 const keyDialogRef = ref(null);
+const closeGroupModal = useDialogClose(groupDialogRef);
+const closeHostModal = useDialogClose(hostDialogRef);
+const closeKeyModal = useDialogClose(keyDialogRef);
 
 const groupForm = reactive({ name: '', selectedNodes: [], extraSelectors: '' });
 const hostForm = reactive({ name: '', cidr: '' });
@@ -122,7 +125,7 @@ function syncRawFromPolicy() {
   jsonError.value = '';
 }
 
-function hydratePolicy(src) {
+function hydratePolicy(src, { saveBaseline = false } = {}) {
   if (!src) return;
   policy.overlay = src.overlay ? { ...src.overlay } : policy.overlay;
   policy.members = (src.members || []).map((m) => ({
@@ -153,6 +156,9 @@ function hydratePolicy(src) {
   policy.stunAltAddr = src.stunAltAddr || '';
   dirty.value = false;
   syncRawFromPolicy();
+  if (saveBaseline) {
+    publishedBaseline.value = JSON.parse(JSON.stringify(buildCleanPolicy()));
+  }
 }
 
 async function loadTrustedState() {
@@ -164,7 +170,7 @@ async function loadTrustedState() {
     expiresAt.value = st?.expiresAt || '';
     trustObj.value = st?.trust || null;
     pairServer.value = st?.serverUrl || props.serverUrl || '';
-    if (st?.policy) hydratePolicy(st.policy);
+    if (st?.policy) hydratePolicy(st.policy, { saveBaseline: true });
     if (paired.value) await Promise.all([loadRequests(), loadKeys()]);
   } catch (err) {
     emit('notify', { text: String(err?.message || err), err: true });
@@ -223,10 +229,6 @@ function openGroupModal(existingName = '') {
   groupDialogRef.value?.showModal();
 }
 
-async function closeGroupModal() {
-  await closeDialogSmooth(groupDialogRef.value);
-}
-
 async function saveGroupModal() {
   const raw = groupForm.name.trim();
   if (!raw) return;
@@ -249,10 +251,6 @@ function openHostModal(existingName = '') {
   hostDialogRef.value?.showModal();
 }
 
-async function closeHostModal() {
-  await closeDialogSmooth(hostDialogRef.value);
-}
-
 async function saveHostModal() {
   const name = hostForm.name.trim();
   const cidr = hostForm.cidr.trim();
@@ -273,10 +271,6 @@ function openKeyModal() {
   keyForm.reusable = false;
   keyForm.ttlHours = 24;
   keyDialogRef.value?.showModal();
-}
-
-async function closeKeyModal() {
-  await closeDialogSmooth(keyDialogRef.value);
 }
 
 async function submitKeyModal() {
@@ -316,18 +310,32 @@ function allocateNextMemberIP() {
   return `${prefix}.100`;
 }
 
-function approveRequest(req) {
+function openApproveModal(req) {
+  memberModalsRef.value?.openApprove(req, allocateNextMemberIP());
+}
+
+function applyApprovedMember({ req, name, ipv4, ipv6, tags, routes }) {
   const maxId = policy.members.reduce((acc, m) => Math.max(acc, Number(m.id || 0)), 0);
   policy.members.push({
     id: maxId + 1,
-    name: req.hostname || `node-${maxId + 1}`,
+    name: name || req.hostname || `node-${maxId + 1}`,
     nodeKey: req.nodeKey,
-    ipv4: allocateNextMemberIP(),
-    ipv6: '',
-    tags: [],
-    routes: [],
+    ipv4: ipv4 || allocateNextMemberIP(),
+    ipv6: ipv6 || '',
+    tags: tags || [],
+    routes: routes || [],
   });
   requests.value = requests.value.filter((r) => r.nodeKey !== req.nodeKey);
+  dirty.value = true;
+}
+
+function openEditMemberModal(member, idx) {
+  memberModalsRef.value?.openEditMember(member, idx);
+}
+
+function applyEditedMember({ idx, name, ipv4, ipv6, tags, routes }) {
+  if (idx < 0 || idx >= policy.members.length) return;
+  policy.members[idx] = { ...policy.members[idx], name, ipv4, ipv6, tags, routes };
   dirty.value = true;
 }
 
@@ -336,26 +344,39 @@ function removeMember(idx) {
   dirty.value = true;
 }
 
-function updateMemberList(idx, field, val) {
-  policy.members[idx][field] = parseCsv(val);
-  dirty.value = true;
+function discardChanges() {
+  if (!publishedBaseline.value) return;
+  hydratePolicy(publishedBaseline.value);
+  emit('notify', { text: props.t.polDiscarded });
 }
 
-async function handlePublish() {
-  let payloadStr;
+const joinCommandSnippet = computed(() => {
+  if (!newlyCreatedKey.value) return '';
+  const srv = pairServer.value || props.serverUrl || 'https://ctrl.acktier.net:443';
+  return `acktierd up --server ${srv} --auth-key ${newlyCreatedKey.value}`;
+});
+
+function handlePublish() {
+  let nextPolicy;
   if (subTab.value === 'json') {
     try {
       const parsed = JSON.parse(rawJsonText.value);
       hydratePolicy(parsed);
-      payloadStr = JSON.stringify(parsed, null, 2);
+      dirty.value = true;
+      nextPolicy = buildCleanPolicy();
     } catch (e) {
       jsonError.value = String(e.message || e);
       return;
     }
   } else {
-    payloadStr = JSON.stringify(buildCleanPolicy(), null, 2);
+    nextPolicy = buildCleanPolicy();
   }
+  const diff = computePolicyDiff(publishedBaseline.value, nextPolicy);
+  memberModalsRef.value?.openPublishDiff(diff, version.value, validFor.value);
+}
 
+async function executePublish() {
+  const payloadStr = JSON.stringify(buildCleanPolicy(), null, 2);
   publishing.value = true;
   try {
     const res = await props.bridge.trustedApply(payloadStr, validFor.value, pairServer.value || props.serverUrl);
@@ -393,20 +414,11 @@ function copyTrustJson() {
 }
 
 function exportPolicyJsonFile() {
-  const json = JSON.stringify(buildCleanPolicy(), null, 2);
-  const blob = new Blob([json], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `acktier-policy-v${version.value || 1}.json`;
-  a.click();
-  URL.revokeObjectURL(url);
-}
-
-async function openQuickAddRule() {
-  subTab.value = 'acl';
-  await nextTick();
-  aclEditorRef.value?.openCreateRule();
+  downloadText(
+    JSON.stringify(buildCleanPolicy(), null, 2),
+    `acktier-policy-v${version.value || 1}.json`,
+    'application/json',
+  );
 }
 
 function triggerImportPolicy() {
@@ -439,31 +451,7 @@ watch(subTab, (next) => {
   if (next === 'json') syncRawFromPolicy();
 });
 
-let detachGroup = null;
-let detachHost = null;
-let detachKey = null;
-
-onMounted(() => {
-  loadTrustedState();
-  if (groupDialogRef.value) {
-    detachGroup = attachDialogLightDismiss(groupDialogRef.value, closeGroupModal);
-    groupDialogRef.value.addEventListener('close', () => { groupDialogRef.value.returnValue = ''; });
-  }
-  if (hostDialogRef.value) {
-    detachHost = attachDialogLightDismiss(hostDialogRef.value, closeHostModal);
-    hostDialogRef.value.addEventListener('close', () => { hostDialogRef.value.returnValue = ''; });
-  }
-  if (keyDialogRef.value) {
-    detachKey = attachDialogLightDismiss(keyDialogRef.value, closeKeyModal);
-    keyDialogRef.value.addEventListener('close', () => { keyDialogRef.value.returnValue = ''; });
-  }
-});
-
-onBeforeUnmount(() => {
-  if (detachGroup) detachGroup();
-  if (detachHost) detachHost();
-  if (detachKey) detachKey();
-});
+onMounted(loadTrustedState);
 </script>
 
 <template>
@@ -490,8 +478,6 @@ onBeforeUnmount(() => {
 
     <!-- PAIRED TRUSTED NODE STUDIO -->
     <template v-else>
-      <input ref="importFileRef" type="file" accept=".json,application/json" hidden @change="handleImportPolicyFile" />
-
       <!-- Top 5 Floating Policy KPI Cards -->
       <PolicyTopKpis
         :t="t"
@@ -507,23 +493,10 @@ onBeforeUnmount(() => {
         :drop-hits="dropPolicyHits"
       />
 
-      <!-- 3-Column Policy Studio: Left Nav & Quick Ops | Center Rules + Aliases | Right Analytics -->
       <div class="pol-studio">
-        <PolicyLeftRail
-          :t="t"
-          :sub-tab="subTab"
-          :publishing="publishing"
-          @select="(id) => (subTab = id)"
-          @add-rule="openQuickAddRule"
-          @import-policy="triggerImportPolicy"
-          @export-policy="exportPolicyJsonFile"
-          @sync-all="handlePublish"
-        />
-
-        <div class="pol-center">
           <div class="sheet pol-main">
             <div class="pane-block sub-bar">
-              <div class="seg-control" role="tablist">
+              <div class="seg-control" role="tablist" :aria-label="t.navPolicy">
                 <button
                   v-for="item in [
                     { id: 'acl', label: `${t.tnSubAcl} (${policy.acl.acls.length})` },
@@ -561,6 +534,7 @@ onBeforeUnmount(() => {
                 </select>
                 <button type="button" class="btn-link" @click="copyTrustJson">{{ t.tnExportTrust }}</button>
                 <button type="button" class="btn-link" :disabled="renewing" @click="handleRenew">{{ t.tnRenew }}</button>
+                <button v-if="dirty && publishedBaseline" type="button" class="btn-link danger" @click="discardChanges">{{ t.polDiscardBtn }}</button>
                 <button type="button" class="btn btn-primary btn-sm" :disabled="publishing" @click="handlePublish">
                   {{ publishing ? t.tnPublishing : t.tnPublish }}
                 </button>
@@ -570,12 +544,14 @@ onBeforeUnmount(() => {
             <!-- SUB-TAB 1: CLEAN ACL TABLE -->
             <template v-if="subTab === 'acl'">
               <AclSmartEditor
-                ref="aclEditorRef"
                 :policy="policy"
+                :base-policy="publishedBaseline"
+                :dirty="dirty"
                 :t="t"
                 :total-hits="totalPolicyHits"
                 :drop-hits="dropPolicyHits"
                 @dirty="dirty = true"
+                @notify="(m) => emit('notify', m)"
               />
             </template>
 
@@ -587,7 +563,7 @@ onBeforeUnmount(() => {
               <h3 class="sub-heading">{{ t.tnPendingTitle }}</h3>
               <p class="sec-desc">{{ t.tnPendingHint }}</p>
             </div>
-            <button type="button" class="btn" :disabled="loadingReq" @click="loadRequests">{{ t.tnRefreshReq }}</button>
+            <button type="button" class="btn btn-sm" :disabled="loadingReq" @click="loadRequests">{{ t.tnRefreshReq }}</button>
           </div>
 
           <div v-if="requests.length" class="req-list">
@@ -596,8 +572,11 @@ onBeforeUnmount(() => {
                 <strong>{{ req.hostname || req.id }}</strong>
                 <span class="sub-muted"> · {{ req.os || 'linux' }}</span>
                 <div class="mono key-line">{{ req.nodeKey }}</div>
+                <div v-if="req.advertisedRoutes?.length" class="chip-row">
+                  <code v-for="rt in req.advertisedRoutes" :key="rt" class="mini-chip">{{ rt }}</code>
+                </div>
               </div>
-              <button type="button" class="btn" @click="approveRequest(req)">{{ t.tnApproveMember }}</button>
+              <button type="button" class="btn btn-primary btn-sm" @click="openApproveModal(req)">{{ t.memReviewBtn }}</button>
             </div>
           </div>
           <p v-else class="sec-desc" style="margin-top: 10px;">{{ t.tnPendingEmpty }}</p>
@@ -622,15 +601,27 @@ onBeforeUnmount(() => {
                     <div>{{ m.name }} (#{{ m.id }})</div>
                     <div class="sub-muted mono">{{ String(m.nodeKey || '').slice(0, 22) }}…</div>
                   </th>
-                  <td>{{ m.ipv4 }}</td>
                   <td>
-                    <input :value="(m.tags || []).join(', ')" type="text" class="cell-input" placeholder="tag:router, tag:exit" @input="updateMemberList(idx, 'tags', $event.target.value)" />
+                    <div>{{ m.ipv4 }}</div>
+                    <div v-if="m.ipv6" class="sub-muted">{{ m.ipv6 }}</div>
                   </td>
                   <td>
-                    <input :value="(m.routes || []).join(', ')" type="text" class="cell-input" placeholder="0.0.0.0/0, 192.168.1.0/24" @input="updateMemberList(idx, 'routes', $event.target.value)" />
+                    <div v-if="m.tags?.length" class="chip-row">
+                      <code v-for="tg in m.tags" :key="tg" class="mini-chip">{{ tg }}</code>
+                    </div>
+                    <span v-else class="sub-muted">—</span>
                   </td>
                   <td>
-                    <button type="button" class="btn-link danger" @click="removeMember(idx)">{{ t.tnRevoke }}</button>
+                    <div v-if="m.routes?.length" class="chip-row">
+                      <code v-for="rt in m.routes" :key="rt" class="mini-chip">{{ rt }}</code>
+                    </div>
+                    <span v-else class="sub-muted">—</span>
+                  </td>
+                  <td>
+                    <div class="mem-ops">
+                      <button type="button" class="btn-link accent" @click="openEditMemberModal(m, idx)">{{ t.tnEdit }}</button>
+                      <button type="button" class="btn-link danger" @click="removeMember(idx)">{{ t.tnRevoke }}</button>
+                    </div>
                   </td>
                 </tr>
               </tbody>
@@ -644,7 +635,7 @@ onBeforeUnmount(() => {
         <section class="pane-block">
           <div class="section-bar">
             <h3 class="sub-heading">{{ t.tnKeyCreateTitle }}</h3>
-            <button type="button" class="btn btn-primary" @click="openKeyModal">{{ t.tnKeyIssue }}</button>
+            <button type="button" class="btn btn-primary btn-sm" @click="openKeyModal">{{ t.tnKeyIssue }}</button>
           </div>
 
           <div v-if="newlyCreatedKey" class="secret-banner">
@@ -652,6 +643,13 @@ onBeforeUnmount(() => {
             <div class="secret-row">
               <code class="mono">{{ newlyCreatedKey }}</code>
               <button type="button" class="btn-link accent" @click="emit('copy', newlyCreatedKey)">{{ t.logsCopy }}</button>
+            </div>
+            <div class="join-cmd-box">
+              <span class="sub-muted">{{ t.keyJoinCmdLabel }}</span>
+              <div class="secret-row">
+                <code class="mono">{{ joinCommandSnippet }}</code>
+                <button type="button" class="btn-link accent" @click="emit('copy', joinCommandSnippet)">{{ t.keyJoinCmdCopy }}</button>
+              </div>
             </div>
           </div>
 
@@ -701,7 +699,14 @@ onBeforeUnmount(() => {
       <!-- SUB-TAB 5: RAW POLICY.JSON -->
       <template v-else-if="subTab === 'json'">
         <section class="pane-block">
-          <p class="sec-desc" style="margin: 0 0 12px;">{{ t.tnJsonHint }}</p>
+          <div class="section-bar" style="margin-bottom: 12px;">
+            <p class="sec-desc">{{ t.tnJsonHint }}</p>
+            <div class="policy-file-ops">
+              <button type="button" class="btn btn-sm" @click="triggerImportPolicy">{{ t.polImportPolicy }}</button>
+              <button type="button" class="btn btn-sm" @click="exportPolicyJsonFile">{{ t.polExportJson }}</button>
+              <input ref="importFileRef" type="file" accept=".json,application/json" hidden @change="handleImportPolicyFile" />
+            </div>
+          </div>
           <textarea v-model="rawJsonText" rows="18" class="field-textarea mono" @input="dirty = true"></textarea>
           <p v-if="jsonError" style="color: var(--status-err); margin: 8px 0 0; font-size: var(--text-sm);">{{ jsonError }}</p>
         </section>
@@ -755,16 +760,6 @@ onBeforeUnmount(() => {
               </dl>
             </section>
           </div>
-        </div>
-
-        <PolicyInsightsRail
-          :t="t"
-          :acls="policy.acl.acls"
-          :logs-text="logsText"
-          :total-hits="totalPolicyHits"
-          :drop-hits="dropPolicyHits"
-          @open-logs="emit('open-logs')"
-        />
       </div>
     </template>
 
@@ -837,16 +832,23 @@ onBeforeUnmount(() => {
         </div>
       </form>
     </dialog>
+    <PolicyMemberModals
+      ref="memberModalsRef"
+      :t="t"
+      :publishing="publishing"
+      @approve="applyApprovedMember"
+      @save-member="applyEditedMember"
+      @confirm-publish="executePublish"
+      @copy="(v) => emit('copy', v)"
+    />
   </div>
 </template>
 
 <style scoped>
 .pair-pane { max-width: 580px; }
 .pair-form { margin-top: 16px; }
-.policy-page { display: flex; flex-direction: column; gap: 10px; }
-.pol-studio { display: grid; grid-template-columns: 1fr; gap: 10px; align-items: start; }
-@container (min-width: 1120px) { .pol-studio { grid-template-columns: 184px minmax(0, 1fr) 266px; } }
-.pol-center { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.policy-page, .pol-studio { display: flex; flex-direction: column; gap: var(--panel-gap); }
+.pol-studio { min-width: 0; }
 .pol-main { min-width: 0; }
 
 .sign-strip {
@@ -855,14 +857,15 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   align-items: center;
   gap: 8px 12px;
-  padding: 8px 16px;
+  padding: 8px var(--panel-inset);
   border-bottom: 1px solid var(--border-hairline);
   background: var(--bg-panel-alt);
   font-size: 0.75rem;
   color: var(--text-muted);
 }
 .sign-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
-.sign-ops { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.sign-ops,
+.policy-file-ops { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .btn-sm { padding: 5px 11px; font-size: 0.76rem; }
 .ttl-select {
   width: auto !important;
@@ -902,15 +905,17 @@ onBeforeUnmount(() => {
 }
 .alias-split {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
 }
-.alias-col { padding: 14px 16px; }
+.alias-col { border-block-end: 0; }
+.alias-col + .alias-col { border-block-start: 1px solid var(--border-hairline); }
 @container (min-width: 780px) {
   .alias-split {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .alias-split > section:first-child {
-    border-right: 1px solid var(--border-hairline);
+  .alias-col + .alias-col {
+    border-block-start: 0;
+    border-inline-start: 1px solid var(--border-hairline);
   }
 }
 .alias-k { white-space: nowrap; flex-shrink: 0; }
@@ -967,6 +972,16 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border-hairline);
   border-radius: 7px;
   padding: 0 12px;
+}
+.chip-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.mini-chip {
+  display: inline-block; padding: 1px 7px; border-radius: 5px; font-size: 0.72rem;
+  background: var(--bg-subtle); border: 1px solid var(--border-hairline); color: var(--text-main);
+}
+.mem-ops { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.join-cmd-box {
+  margin-top: 10px; padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
 }
 dd { margin: 0; }
 </style>

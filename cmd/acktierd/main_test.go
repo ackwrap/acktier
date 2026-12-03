@@ -32,7 +32,9 @@ func TestClassifyCommand(t *testing.T) {
 		{name: "help subcommand", args: []string{"help"}, wantKind: dispatchHelp},
 		{name: "up subcommand", args: []string{"up", "--server", "https://example.com:15662"}, wantKind: dispatchSubcommand, wantCmd: "up", wantRest: []string{"--server", "https://example.com:15662"}},
 		{name: "status subcommand", args: []string{"status", "--json"}, wantKind: dispatchSubcommand, wantCmd: "status", wantRest: []string{"--json"}},
-		{name: "owner subcommand", args: []string{"owner", "init", "--dir", "./owner"}, wantKind: dispatchSubcommand, wantCmd: "owner", wantRest: []string{"init", "--dir", "./owner"}},
+		{name: "service subcommand", args: []string{"service", "status", "--json"}, wantKind: dispatchSubcommand, wantCmd: "service", wantRest: []string{"status", "--json"}},
+		{name: "trusted-node subcommand", args: []string{"trusted-node", "pair", "--dir", "./trusted"}, wantKind: dispatchSubcommand, wantCmd: "trusted-node", wantRest: []string{"pair", "--dir", "./trusted"}},
+		{name: "removed offline Owner subcommand", args: []string{"owner", "init"}, wantKind: dispatchUnknown, wantCmd: "owner", wantRest: []string{"init"}},
 		{name: "unknown subcommand", args: []string{"bogus"}, wantKind: dispatchUnknown, wantCmd: "bogus"},
 	}
 
@@ -64,7 +66,7 @@ func TestDaemonFlagSetAndUsage(t *testing.T) {
 	var buf bytes.Buffer
 	printUsage(&buf)
 	out := buf.String()
-	for _, want := range []string{"acktierd [daemon]", "acktierd up", "acktierd owner", "-owner-trust", "-tun"} {
+	for _, want := range []string{"acktierd [daemon]", "acktierd up", "acktierd trusted-node", "-owner-trust", "-tun"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("usage missing %q:\n%s", want, out)
 		}

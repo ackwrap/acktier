@@ -1,7 +1,7 @@
 <script setup>
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { messages } from './i18n';
-import { summarizePeers } from './utils/peers.js';
+import { formatPeerRtt, summarizePeers } from './utils/peers.js';
 import { useDialogClose } from './utils/useDialog.js';
 import AckTierLogo from './components/AckTierLogo.vue';
 import OverviewKpiRow from './components/OverviewKpiRow.vue';
@@ -311,7 +311,10 @@ async function handleTriggerRoam() {
   const res = await bridge.networkChange();
   if (res?.error) notify(res.error, true);
   else notify(t.value.toastRoamTriggered);
-  await refreshOverviewAfterAction();
+  await Promise.all([
+    refreshOverviewAfterAction(),
+    activeTab.value === 'lab' ? handleNetCheck() : Promise.resolve(),
+  ]);
 }
 
 async function handleSaveConfig(nextCfg) {
@@ -393,9 +396,9 @@ async function submitPairModal() {
   }
 }
 
-function setTheme(next) {
+function toggleTheme() {
   userOverrodeTheme.value = true;
-  theme.value = next;
+  theme.value = theme.value === 'dark' ? 'light' : 'dark';
 }
 
 let pollTimer = null;
@@ -466,50 +469,24 @@ onBeforeUnmount(() => {
         </nav>
 
         <div class="topbar-right">
-          <div class="seg-control" aria-label="Theme">
-            <button
-              type="button"
-              class="seg-option"
-              :class="{ active: theme === 'light' }"
-              @click="setTheme('light')"
-            >
-              {{ t.themeLight }}
-            </button>
-            <button
-              type="button"
-              class="seg-option"
-              :class="{ active: theme === 'dark' }"
-              @click="setTheme('dark')"
-            >
-              {{ t.themeDark }}
-            </button>
-          </div>
-
-          <button type="button" class="btn-link" @click="locale = locale === 'zh' ? 'en' : 'zh'">
-            {{ locale === 'zh' ? 'EN' : '中文' }}
+          <button
+            type="button"
+            class="theme-toggle-btn"
+            :aria-label="theme === 'dark' ? t.themeLight : t.themeDark"
+            :title="theme === 'dark' ? t.themeLight : t.themeDark"
+            @click="toggleTheme"
+          >
+            <svg v-if="theme === 'dark'" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+            </svg>
+            <svg v-else width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+            </svg>
+            <span>{{ theme === 'dark' ? t.themeLight : t.themeDark }}</span>
           </button>
 
-          <button type="button" class="btn-link" @click="openJoinModal">
+          <button type="button" class="btn btn-sm" @click="openJoinModal">
             {{ t.btnQuickJoin }}
-          </button>
-
-          <button
-            v-if="status?.state !== 'Running'"
-            type="button"
-            class="btn btn-primary"
-            :disabled="busyAction"
-            @click="handleUp()"
-          >
-            {{ t.btnConnect }}
-          </button>
-          <button
-            v-else
-            type="button"
-            class="btn btn-danger"
-            :disabled="busyAction"
-            @click="handleDown"
-          >
-            {{ t.btnDisconnect }}
           </button>
         </div>
       </div>
@@ -518,53 +495,52 @@ onBeforeUnmount(() => {
     <!-- Immediate live workspace -->
     <main class="workspace">
       <template v-if="activeTab === 'radar'">
-        <!-- Band 1: 5 Floating KPI Telemetry Cards -->
+        <!-- Band 1 & 2: 5 Floating KPI Cards + Adaptive 6th-Slot Exit Node & Listeners Card -->
         <OverviewKpiRow
           :t="t"
           :status="status"
           :peer-metrics="peerMetrics"
           :rx-series="rxSeries"
           :rtt-series="rttSeries"
-        />
+        >
+          <section class="sheet command-bar-sheet command-slot num">
+            <div class="command-bar">
+              <div class="cmd-exit">
+                <span class="cmd-label">{{ t.exitBarLabel }}</span>
+                <select
+                  v-model="selectedExit"
+                  class="field-select cmd-select num"
+                  :aria-label="t.exitBarLabel"
+                >
+                  <option value="">{{ t.exitNone }}</option>
+                  <option v-for="p in exitCandidates" :key="p.name" :value="p.name">
+                    {{ p.name }} ({{ p.ipv4 }}) · {{ formatPeerRtt(p) }}
+                  </option>
+                </select>
+                <label class="cmd-check">
+                  <input v-model="allowLan" type="checkbox" />
+                  <span>{{ t.allowLan }}</span>
+                </label>
+                <button type="button" class="btn btn-primary btn-sm cmd-apply" @click="handleSetExit()">
+                  {{ t.applyExit }}
+                </button>
+              </div>
 
-        <!-- Band 2: Sleek Single-Line Floating Exit Node & Multi-Transport Strip -->
-        <section class="sheet command-bar-sheet num">
-          <div class="command-bar">
-            <div class="cmd-exit">
-              <span class="cmd-label">{{ t.exitBarLabel }}</span>
-              <select
-                v-model="selectedExit"
-                class="field-select cmd-select num"
-                :aria-label="t.exitBarLabel"
-              >
-                <option value="">{{ t.exitNone }}</option>
-                <option v-for="p in exitCandidates" :key="p.name" :value="p.name">
-                  {{ p.name }} ({{ p.ipv4 }}) · {{ p.rttMillis.toFixed(0) }} ms
-                </option>
-              </select>
-              <label class="cmd-check">
-                <input v-model="allowLan" type="checkbox" />
-                <span>{{ t.allowLan }}</span>
-              </label>
-              <button type="button" class="btn btn-primary btn-sm" @click="handleSetExit()">
-                {{ t.applyExit }}
-              </button>
+              <div class="cmd-listeners" :aria-label="t.transportsTitle">
+                <span
+                  v-for="tr in transportList"
+                  :key="tr.key"
+                  class="cmd-tr"
+                  :title="`${tr.label}: ${tr.addr || 'Disabled'}`"
+                >
+                  <span class="dot" :class="tr.addr ? 'ok' : ''"></span>
+                  <span class="cmd-tr-name">{{ tr.short }}</span>
+                  <span class="cmd-tr-port">{{ shortPort(tr.addr) }}</span>
+                </span>
+              </div>
             </div>
-
-            <div class="cmd-listeners" :aria-label="t.transportsTitle">
-              <span
-                v-for="tr in transportList"
-                :key="tr.key"
-                class="cmd-tr"
-                :title="`${tr.label}: ${tr.addr || 'Disabled'}`"
-              >
-                <span class="dot" :class="tr.addr ? 'ok' : ''"></span>
-                <span class="cmd-tr-name">{{ tr.short }}</span>
-                <span class="cmd-tr-port">{{ shortPort(tr.addr) }}</span>
-              </span>
-            </div>
-          </div>
-        </section>
+          </section>
+        </OverviewKpiRow>
 
         <!-- Band 3: Unified Seamless Mesh Topology | Node Detail Card -->
         <MeshTopologyCanvas
@@ -646,19 +622,16 @@ onBeforeUnmount(() => {
         :bridge="bridge"
         :t="t"
         :status="status"
-        :logs-text="logsText"
         :server-url="config?.server_url || status?.serverUrl || ''"
         @notify="notify($event.text, $event.err)"
         @copy="copyText"
         @published="refreshOverviewAfterAction"
-        @open-logs="activeTab = 'logs'"
       />
 
       <NetCheckLab
         v-else-if="activeTab === 'lab'"
         :t="t"
         :status="status"
-        :logs-text="logsText"
         :netcheck-data="netcheckData"
         :scanning="scanning"
         :dns-result="dnsResult"
@@ -670,15 +643,14 @@ onBeforeUnmount(() => {
         @trigger-roam="handleTriggerRoam"
         @ping="handlePing"
         @copy="copyText"
-        @open-logs="activeTab = 'logs'"
       />
 
       <ConfigStudio
         v-else-if="activeTab === 'config'"
         :config="config"
         :status="status"
-        :logs-text="logsText"
         :t="t"
+        :locale="locale"
         :saving="savingConfig"
         :is-trusted-node="isTrustedNode"
         @save="handleSaveConfig"
@@ -686,7 +658,7 @@ onBeforeUnmount(() => {
         @notify="notify($event.text, $event.err)"
         @open-trust="openTrustModal"
         @open-pair="openPairModal"
-        @open-logs="activeTab = 'logs'"
+        @set-locale="(v) => (locale = v)"
       />
 
       <LogConsole
@@ -787,3 +759,67 @@ onBeforeUnmount(() => {
     </div>
   </div>
 </template>
+
+<style scoped>
+/* Adaptive 6th-slot Exit Node card: fills the empty slot in 2-col tablet & 3-col narrow desktop, full-width bar on 5-col wide desktop & mobile */
+.command-slot {
+  grid-column: 1 / -1;
+}
+
+@container (min-width: 680px) and (max-width: 1119px) {
+  .command-slot {
+    grid-column: auto;
+    display: flex;
+    flex-direction: column;
+  }
+  .command-slot .command-bar {
+    flex: 1;
+    padding: 9px 13px;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .command-slot .cmd-exit {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px 7px;
+    align-items: center;
+  }
+  .command-slot .cmd-label {
+    order: 1;
+    margin-right: auto;
+    font-size: 0.74rem;
+    color: var(--text-muted);
+    font-weight: 600;
+  }
+  .command-slot .cmd-check {
+    order: 2;
+    font-size: 0.71rem;
+  }
+  .command-slot .cmd-select {
+    order: 3;
+    flex: 1 1 calc(100% - 66px);
+    width: 0;
+    min-width: 0;
+    height: 28px;
+    line-height: 26px;
+    font-size: 0.74rem;
+    padding-inline: 8px 20px;
+  }
+  .command-slot .cmd-apply {
+    order: 4;
+    flex: 0 0 auto;
+    padding: 4px 12px;
+    font-size: 0.73rem;
+    height: 28px;
+  }
+  .command-slot .cmd-listeners {
+    gap: 2px 6px;
+    font-size: 0.65rem;
+    justify-content: space-between;
+  }
+  .command-slot .cmd-tr { gap: 3px; }
+  .command-slot .dot { width: 5px; height: 5px; }
+}
+</style>

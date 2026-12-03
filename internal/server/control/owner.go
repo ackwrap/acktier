@@ -191,14 +191,22 @@ func (s *Server) serveOwnerPublication(w http.ResponseWriter, r *http.Request, a
 }
 
 func (s *Server) publishOwner(env types.OwnerAuthorization, audit ...store.AuditEntry) (uint64, error) {
+	// Serialize signed uploads with managed publication and renewal, including
+	// relay updates, so an earlier revocation cannot overtake a later approval.
+	s.managedMu.Lock()
+	defer s.managedMu.Unlock()
 	version, removed, err := s.store.PublishOwner(env, time.Now(), audit...)
 	if err != nil {
 		return 0, err
 	}
+	s.notifyOwnerPublication(removed)
+	return version, nil
+}
+
+func (s *Server) notifyOwnerPublication(removed []types.PublicKey) {
 	for _, key := range removed {
 		s.relay.Disconnect(key)
 	}
 	s.relay.RefreshAuthorizations(s.store.OwnerRelayExpiry)
 	s.broadcastTopologyChange()
-	return version, nil
 }

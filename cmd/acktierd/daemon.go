@@ -2,26 +2,35 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
 	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/ackwrap/acktier/internal/daemon/localapi"
+	"github.com/ackwrap/acktier/internal/daemon/service"
 	"github.com/ackwrap/acktier/internal/daemon/tun"
+	"github.com/ackwrap/acktier/internal/owner"
 	"github.com/ackwrap/acktier/pkg/client"
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
+var errDaemonRestart = errors.New("daemon restart requested")
+
 type daemonFlags struct {
 	statePath         string
+	requireJoined     bool
+	ipcAddr           string
 	apiAddr           string
 	allowRemoteAPI    bool
 	udpAddr           string
@@ -50,7 +59,9 @@ func newDaemonFlagSet() (*flag.FlagSet, *daemonFlags) {
 	opts := &daemonFlags{}
 	// Keep the existing default path so upgrades reuse the node identity.
 	fs.StringVar(&opts.statePath, "state", "./data/acktierd-state.json", "Path to node persistent state")
-	fs.StringVar(&opts.apiAddr, "api", localapi.DefaultAddr, "Loopback LocalAPI listen address for CLI & Desktop GUI")
+	fs.BoolVar(&opts.requireJoined, "require-joined", false, "Require previously verified center enrollment before starting")
+	fs.StringVar(&opts.ipcAddr, "ipc", "auto", "Kernel IPC endpoint: auto | off | pipe://... | unix://...")
+	fs.StringVar(&opts.apiAddr, "api", localapi.DefaultAddr, "Optional loopback TCP LocalAPI listen address (empty to disable TCP port)")
 	fs.BoolVar(&opts.allowRemoteAPI, "insecure-remote-api", false, "Allow binding LocalAPI on non-loopback address (UNSAFE)")
 	fs.StringVar(&opts.udpAddr, "udp", "0.0.0.0:0", "UDP direct data-plane bind address (empty to disable)")
 	fs.StringVar(&opts.tcpAddr, "tcp", "0.0.0.0:0", "TCP direct data-plane bind address (empty to disable)")
@@ -98,10 +109,69 @@ func runDaemon(args []string) {
 	if opts.mtu < 1280 || opts.mtu > 65535 {
 		log.Fatalf("invalid -mtu=%d: expected 1280–65535", opts.mtu)
 	}
-	if !isLoopbackAddr(opts.apiAddr) && !opts.allowRemoteAPI {
+	if strings.TrimSpace(opts.apiAddr) != "" && !isLoopbackAddr(opts.apiAddr) && !opts.allowRemoteAPI {
 		log.Fatalf("refusing to bind LocalAPI on non-loopback address %s; bind 127.0.0.1 / ::1", opts.apiAddr)
 	}
 
+	if service.IsServiceProcess() {
+		if err := service.RunAsService(func(ctx context.Context) error {
+			return serveDaemon(ctx, opts, true)
+		}); err != nil {
+			log.Fatalf("service execution error: %v", err)
+		}
+		return
+	}
+
+	sigCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stopSignals()
+	for sigCtx.Err() == nil {
+		err := serveDaemon(sigCtx, opts, false)
+		if err == errDaemonRestart {
+			continue
+		}
+		if err != nil {
+			log.Fatalf("%v", err)
+		}
+		return
+	}
+}
+
+func resolveDaemonIPC(opts *daemonFlags) (bindIPC bool, target string, strict bool) {
+	raw := strings.TrimSpace(opts.ipcAddr)
+	lower := strings.ToLower(raw)
+	switch lower {
+	case "", "off", "none", "false":
+		return false, "", false
+	case "auto":
+		// Skip global singleton IPC when an isolated custom -api port is passed (e.g. multi-daemon smoke runs).
+		api := strings.TrimSpace(opts.apiAddr)
+		if api != "" && api != localapi.DefaultAddr {
+			return false, "", false
+		}
+		return true, "", api == ""
+	default:
+		return true, raw, true
+	}
+}
+
+func serveDaemon(runCtx context.Context, opts *daemonFlags, asService bool) error {
+	if opts.requireJoined {
+		if err := requireSavedEnrollment(opts.statePath); err != nil {
+			return err
+		}
+		lock, err := lockExclusiveFile(opts.statePath + ".lock")
+		if err != nil {
+			return fmt.Errorf("lock node state: %w", err)
+		}
+		defer lock.Close()
+		if err := requireSavedEnrollment(opts.statePath); err != nil {
+			return err
+		}
+	}
+	_, enrollmentTrust, err := owner.SplitEnrollmentCode(opts.authKey)
+	if err != nil {
+		return err
+	}
 	cfg := client.DefaultNodeConfig(opts.statePath)
 	cfg.TUNMode = client.TUNMode(opts.tunMode)
 	cfg.InterfaceName = opts.ifName
@@ -119,11 +189,12 @@ func runDaemon(args []string) {
 	cfg.ControlLeaseTTL = opts.controlLeaseTTL
 	cfg.OwnerTrustFile = opts.ownerTrust
 	cfg.RequireOwner = true
+	cfg.DeferOwnerCheckUntilUp = strings.TrimSpace(opts.serverURL) == "" || enrollmentTrust != nil
 	cfg.LocalAPIAddr = opts.apiAddr
 
 	node, err := client.NewNode(cfg)
 	if err != nil {
-		log.Fatalf("failed to initialize AckTier node: %v", err)
+		return fmt.Errorf("failed to initialize AckTier node: %w", err)
 	}
 	defer func() {
 		if err := node.Close(); err != nil {
@@ -131,33 +202,84 @@ func runDaemon(args []string) {
 		}
 	}()
 
-	apiListener, err := net.Listen("tcp", opts.apiAddr)
-	if err != nil {
-		log.Printf("[acktierd] LocalAPI listen error: %v", err)
-		return
+	var logFile *os.File
+	writers := []io.Writer{node.LogWriter()}
+	if asService {
+		logPath := service.DefaultServiceLogPath()
+		_ = os.MkdirAll(filepath.Dir(logPath), 0o755)
+		if f, fErr := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); fErr == nil {
+			logFile = f
+			writers = append(writers, f)
+		}
+	} else {
+		writers = append(writers, os.Stderr)
 	}
-	defer apiListener.Close()
+	if logFile != nil {
+		defer logFile.Close()
+	}
+	defer log.SetOutput(log.Writer())
+	log.SetOutput(io.MultiWriter(writers...))
 
-	tokFile, tokErr := localapi.WriteTokenFile(opts.apiAddr, node.LocalAPIToken())
-	if tokErr != nil {
-		log.Printf("[acktierd] warning: failed to write LocalAPI token file: %v", tokErr)
+	var ipcListener net.Listener
+	var ipcURI string
+	if bindIPC, ipcTarget, strictIPC := resolveDaemonIPC(opts); bindIPC {
+		ln, boundURI, ipcErr := localapi.ListenIPC(ipcTarget)
+		if ipcErr != nil {
+			if strictIPC {
+				return fmt.Errorf("[acktierd] Kernel IPC listen error: %w", ipcErr)
+			}
+			log.Printf("[acktierd] warning: kernel IPC unavailable (%v); continuing with TCP LocalAPI", ipcErr)
+		} else {
+			ipcListener = ln
+			ipcURI = boundURI
+			defer ipcListener.Close()
+		}
+	}
+
+	var apiListener net.Listener
+	var tokFile string
+	if strings.TrimSpace(opts.apiAddr) != "" {
+		ln, tcpErr := net.Listen("tcp", opts.apiAddr)
+		if tcpErr != nil {
+			if ipcListener == nil {
+				return fmt.Errorf("[acktierd] LocalAPI listen error: %w", tcpErr)
+			}
+			log.Printf("[acktierd] warning: TCP LocalAPI %s unavailable (%v); continuing on %s", opts.apiAddr, tcpErr, ipcURI)
+		} else {
+			apiListener = ln
+			defer apiListener.Close()
+			var tokErr error
+			tokFile, tokErr = localapi.WriteTokenFile(opts.apiAddr, node.LocalAPIToken())
+			if tokErr != nil {
+				log.Printf("[acktierd] warning: failed to write LocalAPI token file: %v", tokErr)
+			}
+		}
+	}
+	if ipcListener == nil && apiListener == nil {
+		return fmt.Errorf("[acktierd] neither Kernel IPC nor TCP LocalAPI listener is enabled")
 	}
 
 	st := node.Status()
-	fmt.Println("============================================================")
-	fmt.Println(" AckTier Node (acktierd)")
-	fmt.Printf(" NodeKey     : %s\n", st.SelfNodeKey)
-	fmt.Printf(" TUN Device  : %s\n", st.TUNName)
-	fmt.Printf(" Transports  : %v\n", st.ActiveProtocols)
-	fmt.Printf(" LocalAPI    : http://%s (Bearer token required)\n", opts.apiAddr)
-	if tokFile != "" {
-		fmt.Printf(" Token File  : %s (owner-only permissions)\n", tokFile)
+	log.Printf("[acktierd] initialized node %s (TUN=%s, IPC=%s, TCP=%s)", st.SelfNodeKey, st.TUNName, ipcURI, opts.apiAddr)
+	if !asService {
+		fmt.Println("============================================================")
+		fmt.Println(" AckTier Node (acktierd)")
+		fmt.Printf(" NodeKey     : %s\n", st.SelfNodeKey)
+		fmt.Printf(" TUN Device  : %s\n", st.TUNName)
+		fmt.Printf(" Transports  : %v\n", st.ActiveProtocols)
+		if ipcURI != "" {
+			fmt.Printf(" Kernel IPC  : %s (OS ACL authenticated)\n", ipcURI)
+		}
+		if apiListener != nil {
+			fmt.Printf(" LocalAPI    : http://%s (Bearer token required)\n", opts.apiAddr)
+		}
+		if tokFile != "" {
+			fmt.Printf(" Token File  : %s (owner-only permissions)\n", tokFile)
+		}
+		fmt.Println("============================================================")
 	}
-	fmt.Println("============================================================")
 
-	sigCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stopSignals()
-	autoCtx, cancelAutoUp := context.WithCancel(sigCtx)
+	autoCtx, cancelAutoUp := context.WithCancel(runCtx)
 	defer cancelAutoUp()
 	autoDone := make(chan struct{})
 
@@ -197,27 +319,63 @@ func runDaemon(args []string) {
 		}
 	}
 
-	apiSrv := &http.Server{
-		Addr:              opts.apiAddr,
-		Handler:           wrapLocalAPIHandler(node.LocalAPIHandler(), node.LocalAPIToken(), stopAutoUp),
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       20 * time.Second,
-		IdleTimeout:       60 * time.Second,
-		MaxHeaderBytes:    1 << 15,
+	handler := wrapLocalAPIHandler(node.LocalAPIHandler(), node.LocalAPIToken(), stopAutoUp)
+	var lifecycleRequests chan bool
+	if !asService {
+		lifecycleRequests = make(chan bool, 1)
 	}
-	apiDone := make(chan error, 1)
-	go func() { apiDone <- apiSrv.Serve(apiListener) }()
+	handler = withDaemonLifecycle(handler, node.LocalAPIToken(), lifecycleRequests)
+	serveErrCh := make(chan error, 2)
+
+	var ipcSrv *http.Server
+	if ipcListener != nil {
+		ipcSrv = &http.Server{
+			Handler: handler,
+			ConnContext: func(ctx context.Context, _ net.Conn) context.Context {
+				return localapi.WithIPCTrustedConn(ctx)
+			},
+			ReadHeaderTimeout: 5 * time.Second,
+			IdleTimeout:       120 * time.Second,
+			MaxHeaderBytes:    1 << 15,
+		}
+		go func() { serveErrCh <- ipcSrv.Serve(ipcListener) }()
+	}
+
+	var apiSrv *http.Server
+	if apiListener != nil {
+		apiSrv = &http.Server{
+			Addr:              opts.apiAddr,
+			Handler:           handler,
+			ReadHeaderTimeout: 5 * time.Second,
+			IdleTimeout:       120 * time.Second,
+			MaxHeaderBytes:    1 << 15,
+		}
+		go func() { serveErrCh <- apiSrv.Serve(apiListener) }()
+	}
+
+	var restart bool
 	select {
-	case <-sigCtx.Done():
-	case err := <-apiDone:
-		if err != http.ErrServerClosed {
-			log.Printf("[acktierd] LocalAPI server: %v", err)
+	case <-runCtx.Done():
+	case restart = <-lifecycleRequests:
+	case err := <-serveErrCh:
+		if err != nil && err != http.ErrServerClosed {
+			log.Printf("[acktierd] LocalAPI server exited: %v", err)
 		}
 	}
+
 	cancelAutoUp()
 	<-autoDone
-	log.Println("shutting down acktierd...")
-	_ = apiSrv.Close()
+	log.Println("[acktierd] shutting down...")
+	if ipcSrv != nil {
+		_ = ipcSrv.Close()
+	}
+	if apiSrv != nil {
+		_ = apiSrv.Close()
+	}
+	if restart {
+		return errDaemonRestart
+	}
+	return nil
 }
 
 func wrapLocalAPIHandler(next http.Handler, token string, onManualControl func(context.Context)) http.Handler {

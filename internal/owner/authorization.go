@@ -70,6 +70,19 @@ func LoadTrust(path string) (Trust, error) {
 	return t, t.Validate()
 }
 
+// DecodeTrust validates an inline public trust document with the same size and
+// schema restrictions as LoadTrust.
+func DecodeTrust(raw []byte) (Trust, error) {
+	var t Trust
+	if len(raw) > MaxTrust {
+		return t, errors.New("owner trust is too large")
+	}
+	if err := DecodeJSON(bytes.NewReader(raw), &t); err != nil {
+		return t, err
+	}
+	return t, t.Validate()
+}
+
 // Checkpoint is a locally persisted high-water mark, independent of NetMap.Revision.
 type Checkpoint struct {
 	Version uint64 `json:"version"`

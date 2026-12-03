@@ -1,19 +1,32 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
-import { attachDialogLightDismiss, closeDialogSmooth } from '../utils/dialog';
+import { computed, reactive, ref } from 'vue';
+import { useDialogClose } from '../utils/useDialog.js';
+import {
+  formatACLTarget,
+  isIPv4OrCidr,
+  isIPv6OrPrefix,
+  resolveSelectorMembers,
+  splitACLTarget,
+  usesBusinessPorts,
+} from '../utils/aclPolicy.js';
+import AclWizardModals from './AclWizardModals.vue';
 
 const props = defineProps({
   policy: { type: Object, required: true },
+  basePolicy: { type: Object, default: null },
+  dirty: { type: Boolean, default: false },
   t: { type: Object, required: true },
   totalHits: { type: Number, default: 0 },
   dropHits: { type: Number, default: 0 },
 });
 
-const emit = defineEmits(['dirty']);
+const emit = defineEmits(['dirty', 'notify']);
 
 const ruleDialogRef = ref(null);
-const simDialogRef = ref(null);
+const wizardRef = ref(null);
+const closeRuleDialog = useDialogClose(ruleDialogRef);
 const editIdx = ref(-1); // -1 = create new, >=0 = edit existing
+const searchQuery = ref('');
 
 const draft = reactive({
   action: 'accept',
@@ -28,14 +41,6 @@ const dstSelect = ref('*');
 const dstPorts = ref('*');
 const customDst = ref('');
 
-// Connectivity simulator state (inside its own modal)
-const sim = reactive({
-  srcNodeId: '',
-  dstTarget: 'autogroup:internet',
-  proto: 'tcp',
-  port: '443',
-});
-
 const portPresets = [
   { label: '* (All)', val: '*' },
   { label: 'HTTPS 443', val: '443' },
@@ -46,13 +51,7 @@ const portPresets = [
   { label: 'SMB/RDP 445,3389', val: '445,3389' },
 ];
 
-watch(
-  () => props.policy.members,
-  (list) => {
-    if (!sim.srcNodeId && list?.length) sim.srcNodeId = String(list[0].id);
-  },
-  { immediate: true, deep: true },
-);
+const draftPortDisabled = computed(() => !usesBusinessPorts(draft.proto));
 
 const allTags = computed(() => {
   const set = new Set();
@@ -95,8 +94,7 @@ function formatToken(token) {
 }
 
 function isIpOrCidr(str) {
-  const s = String(str || '').trim();
-  return /^(\d{1,3}\.){3}\d{1,3}(\/\d{1,2})?$/.test(s) || (/^[0-9a-fA-F:]+(\/\d{1,3})?$/.test(s) && s.includes(':'));
+  return isIPv4OrCidr(str) || isIPv6OrPrefix(str);
 }
 
 function validatePrincipal(sel, isSrc) {
@@ -117,18 +115,6 @@ function validatePrincipal(sel, isSrc) {
   return `Invalid selector "${s}" (use node:<id>, tag:, group:, host, or CIDR)`;
 }
 
-function splitDst(token) {
-  const s = String(token || '').trim();
-  const idx = s.lastIndexOf(':');
-  if (idx <= 0) return { target: s, port: '', err: `Missing :port in "${s}"` };
-  const target = s.slice(0, idx);
-  const port = s.slice(idx + 1);
-  if (port !== '*' && !/^\d+(-\d+)?(,\d+(-\d+)?)*$/.test(port)) {
-    return { target, port, err: `Invalid port "${port}"` };
-  }
-  return { target, port, err: '' };
-}
-
 function ruleWarnings(rule) {
   const errs = [];
   if (!rule.src?.length) errs.push('Src required');
@@ -138,7 +124,7 @@ function ruleWarnings(rule) {
     if (e) errs.push(e);
   }
   for (const d of rule.dst || []) {
-    const { target, err } = splitDst(d);
+    const { target, err } = splitACLTarget(d);
     if (err) errs.push(err);
     else {
       const e = validatePrincipal(target, false);
@@ -150,40 +136,20 @@ function ruleWarnings(rule) {
 
 const draftWarnings = computed(() => ruleWarnings(draft));
 
-function resolveSelectorMembers(sel) {
-  const s = String(sel || '').trim();
-  const members = props.policy.members || [];
-  if (s === '*') return members;
-  if (s.startsWith('group:')) {
-    const seen = new Map();
-    for (const item of props.policy.acl?.groups?.[s] || []) {
-      for (const m of resolveSelectorMembers(item)) seen.set(m.id, m);
-    }
-    return [...seen.values()];
-  }
-  if (s.startsWith('tag:')) return members.filter((m) => (m.tags || []).includes(s));
-  const nm = s.match(/^(?:node|id):(\d+)$/i);
-  if (nm) {
-    const found = memberById.value.get(Number(nm[1]));
-    return found ? [found] : [];
-  }
-  return [];
-}
-
 function ruleReach(rule) {
   const srcSet = new Set();
   for (const s of rule.src || []) {
-    for (const m of resolveSelectorMembers(s)) srcSet.add(m.id);
+    for (const m of resolveSelectorMembers(props.policy, s)) srcSet.add(m.id);
   }
   let hasInternet = false;
   let hasHost = false;
   const dstSet = new Set();
   for (const d of rule.dst || []) {
-    const { target } = splitDst(d);
+    const { target } = splitACLTarget(d);
     if (target.toLowerCase() === 'autogroup:internet') hasInternet = true;
     else if (props.policy.acl?.hosts?.[target]) hasHost = true;
     else {
-      for (const m of resolveSelectorMembers(target)) dstSet.add(m.id);
+      for (const m of resolveSelectorMembers(props.policy, target)) dstSet.add(m.id);
     }
   }
   const parts = [];
@@ -192,6 +158,28 @@ function ruleReach(rule) {
   if (hasInternet) parts.push('Internet');
   return `${srcSet.size} → ${parts.join(' + ') || '0'}`;
 }
+
+const isSearching = computed(() => searchQuery.value.trim().length > 0);
+
+const visibleRules = computed(() => {
+  const rules = props.policy.acl?.acls || [];
+  const terms = searchQuery.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  return rules
+    .map((rule, idx) => ({ rule, idx }))
+    .filter(({ rule, idx }) => {
+      if (!terms.length) return true;
+      const hay = [
+        `#${idx + 1}`,
+        rule.action || 'accept',
+        rule.proto || '*',
+        ...(rule.src || []),
+        ...(rule.src || []).map(formatToken),
+        ...(rule.dst || []),
+        ...(rule.dst || []).map(formatToken),
+      ].join(' ').toLowerCase();
+      return terms.every((term) => hay.includes(term));
+    });
+});
 
 const ruleHitsMap = computed(() => {
   const rules = props.policy.acl?.acls || [];
@@ -223,40 +211,27 @@ const ruleHitsMap = computed(() => {
   return out;
 });
 
-defineExpose({ openCreateRule });
-
 // Modal controls
-function openCreateRule() {
-  editIdx.value = -1;
-  draft.action = 'accept';
-  draft.proto = 'tcp';
-  draft.src = [];
-  draft.dst = [];
+function openRuleDialog(index, rule) {
+  editIdx.value = index;
+  draft.action = rule?.action || 'accept';
+  draft.proto = rule ? rule.proto || '*' : 'tcp';
+  draft.src = [...(rule?.src || [])];
+  draft.dst = [...(rule?.dst || [])];
   srcSelect.value = '*';
   customSrc.value = '';
   dstSelect.value = '*';
   dstPorts.value = '*';
   customDst.value = '';
   ruleDialogRef.value?.showModal();
+}
+
+function openCreateRule() {
+  openRuleDialog(-1);
 }
 
 function openEditRule(idx) {
-  const r = props.policy.acl.acls[idx];
-  editIdx.value = idx;
-  draft.action = r.action || 'accept';
-  draft.proto = r.proto || '*';
-  draft.src = [...(r.src || [])];
-  draft.dst = [...(r.dst || [])];
-  srcSelect.value = '*';
-  customSrc.value = '';
-  dstSelect.value = '*';
-  dstPorts.value = '*';
-  customDst.value = '';
-  ruleDialogRef.value?.showModal();
-}
-
-async function closeRuleDialog() {
-  await closeDialogSmooth(ruleDialogRef.value);
+  openRuleDialog(idx, props.policy.acl.acls[idx]);
 }
 
 function fillPreset(kind) {
@@ -292,10 +267,25 @@ function addDraftSrc() {
 
 function addDraftDst() {
   const target = (customDst.value.trim() || dstSelect.value || '*').trim();
-  const port = (dstPorts.value || '*').trim();
-  const val = `${target}:${port}`;
+  const port = draftPortDisabled.value ? '*' : (dstPorts.value || '*').trim();
+  const val = formatACLTarget(target, port);
   if (!draft.dst.includes(val)) draft.dst.push(val);
   customDst.value = '';
+}
+
+function applyPresetPlan(plan) {
+  if (plan.prepend?.length) props.policy.acl.acls.unshift(...plan.prepend);
+  if (plan.append?.length) props.policy.acl.acls.push(...plan.append);
+  emit('dirty');
+  emit('notify', { text: props.t.aclQuickAdded });
+}
+
+function openQuickWizard() {
+  wizardRef.value?.openQuickWizard();
+}
+
+function openSimDialog() {
+  wizardRef.value?.openAccessPreview();
 }
 
 async function saveRuleDialog() {
@@ -328,72 +318,7 @@ function moveRule(idx, delta) {
   emit('dirty');
 }
 
-function openSimDialog() {
-  simDialogRef.value?.showModal();
-}
-
-async function closeSimDialog() {
-  await closeDialogSmooth(simDialogRef.value);
-}
-
-function portMatches(spec, portNum) {
-  if (spec === '*') return true;
-  const p = Number(portNum);
-  if (!p) return false;
-  for (const part of String(spec).split(',')) {
-    const trimmed = part.trim();
-    if (trimmed.includes('-')) {
-      const [lo, hi] = trimmed.split('-').map(Number);
-      if (p >= lo && p <= hi) return true;
-    } else if (Number(trimmed) === p) {
-      return true;
-    }
-  }
-  return false;
-}
-
-const simResult = computed(() => {
-  const srcId = Number(sim.srcNodeId || props.policy.members?.[0]?.id || 0);
-  if (!memberById.value.get(srcId)) return null;
-  const rules = props.policy.acl?.acls || [];
-  for (let i = 0; i < rules.length; i++) {
-    const r = rules[i];
-    const protoOk = !r.proto || r.proto === '*' || r.proto.toLowerCase() === sim.proto.toLowerCase();
-    if (!protoOk) continue;
-    const srcMatch = (r.src || []).some((s) => resolveSelectorMembers(s).some((m) => Number(m.id) === srcId));
-    if (!srcMatch) continue;
-    const dstMatch = (r.dst || []).some((d) => {
-      const { target, port } = splitDst(d);
-      if (!portMatches(port, sim.port)) return false;
-      if (sim.dstTarget === 'autogroup:internet') return target.toLowerCase() === 'autogroup:internet' || target === '*';
-      if (sim.dstTarget.startsWith('host:')) return target === sim.dstTarget.slice(5) || target === '*';
-      const targetId = Number(sim.dstTarget.replace(/^node:/, ''));
-      return resolveSelectorMembers(target).some((m) => Number(m.id) === targetId);
-    });
-    if (!dstMatch) continue;
-    return { allowed: (r.action || 'accept') === 'accept', ruleIndex: i + 1 };
-  }
-  return { allowed: false, ruleIndex: 0 };
-});
-
-let detachRule = null;
-let detachSim = null;
-
-onMounted(() => {
-  if (ruleDialogRef.value) {
-    detachRule = attachDialogLightDismiss(ruleDialogRef.value, closeRuleDialog);
-    ruleDialogRef.value.addEventListener('close', () => { ruleDialogRef.value.returnValue = ''; });
-  }
-  if (simDialogRef.value) {
-    detachSim = attachDialogLightDismiss(simDialogRef.value, closeSimDialog);
-    simDialogRef.value.addEventListener('close', () => { simDialogRef.value.returnValue = ''; });
-  }
-});
-
-onBeforeUnmount(() => {
-  if (detachRule) detachRule();
-  if (detachSim) detachSim();
-});
+defineExpose({ openCreateRule, openQuickWizard, openSimDialog });
 </script>
 
 <template>
@@ -405,12 +330,24 @@ onBeforeUnmount(() => {
       </div>
       <div class="bar-actions">
         <button type="button" class="btn-link" @click="openSimDialog">{{ t.tnSimBtn }}</button>
-        <button type="button" class="btn btn-primary" @click="openCreateRule">{{ t.tnAclNew }}</button>
+        <button type="button" class="btn btn-sm" @click="openQuickWizard">{{ t.aclQuickRuleBtn }}</button>
+        <button type="button" class="btn btn-primary btn-sm" @click="openCreateRule">{{ t.tnAclNew }}</button>
       </div>
     </div>
 
+    <div v-if="policy.acl.acls.length" class="acl-search-row">
+      <input
+        v-model="searchQuery"
+        type="search"
+        class="field-input acl-search-input"
+        :placeholder="t.aclSearchPlaceholder"
+        :aria-label="t.aclSearchPlaceholder"
+      />
+      <span v-if="isSearching" class="search-hint">{{ t.aclSearchOrderHint }}</span>
+    </div>
+
     <!-- Clean, strictly-aligned display table (zero inline form clutter) -->
-    <div v-if="policy.acl.acls.length" tabindex="0" role="region" :aria-label="t.tnSubAcl" class="table-wrapper" style="margin-top: 12px;">
+    <div v-if="visibleRules.length" tabindex="0" role="region" :aria-label="t.tnSubAcl" class="table-wrapper" style="margin-top: 10px;">
       <table
         class="mesh-table acl-tbl num"
         :style="{
@@ -436,7 +373,7 @@ onBeforeUnmount(() => {
           </tr>
         </thead>
         <tbody>
-          <tr v-for="(rule, idx) in policy.acl.acls" :key="idx">
+          <tr v-for="{ rule, idx } in visibleRules" :key="idx">
             <th scope="row">
               <span class="act-cell">
                 <span class="rule-idx">#{{ idx + 1 }}</span>
@@ -456,8 +393,8 @@ onBeforeUnmount(() => {
             <td>
               <div class="row-ops">
                 <button type="button" class="btn-link accent" @click="openEditRule(idx)">{{ t.tnEdit }}</button>
-                <button type="button" class="btn-link" :disabled="idx === 0" @click="moveRule(idx, -1)">↑</button>
-                <button type="button" class="btn-link" :disabled="idx === policy.acl.acls.length - 1" @click="moveRule(idx, 1)">↓</button>
+                <button type="button" class="btn-link" :disabled="isSearching || idx === 0" @click="moveRule(idx, -1)">↑</button>
+                <button type="button" class="btn-link" :disabled="isSearching || idx === policy.acl.acls.length - 1" @click="moveRule(idx, 1)">↓</button>
                 <button type="button" class="btn-link danger" @click="removeRule(idx)">{{ t.tnRevoke }}</button>
               </div>
             </td>
@@ -465,7 +402,7 @@ onBeforeUnmount(() => {
         </tbody>
       </table>
     </div>
-    <p v-else class="sec-desc" style="margin-top: 12px;">{{ t.tnAclEmpty }}</p>
+    <p v-else class="sec-desc" style="margin-top: 12px;">{{ isSearching ? t.aclNoSearchMatch : t.tnAclEmpty }}</p>
 
     <!-- MODAL 1: SMART ACL RULE BUILDER -->
     <dialog ref="ruleDialogRef" class="cockpit-dialog wide-dlg" closedby="any" aria-labelledby="dlg-acl-title">
@@ -563,11 +500,19 @@ onBeforeUnmount(() => {
                 <option v-for="m in policy.members" :key="m.id" :value="`node:${m.id}`">{{ m.name }} (node:{{ m.id }} · {{ m.ipv4 }})</option>
               </optgroup>
             </select>
-            <input v-model="dstPorts" type="text" class="field-input num" placeholder="*, 443, 80,443" @keydown.enter.prevent="addDraftDst" />
+            <input
+              v-model="dstPorts"
+              type="text"
+              class="field-input num"
+              :disabled="draftPortDisabled"
+              :placeholder="draftPortDisabled ? '*' : '*, 443, 80,443'"
+              @keydown.enter.prevent="addDraftDst"
+            />
             <input v-model="customDst" type="text" class="field-input num" :placeholder="t.tnCustomCidr" @keydown.enter.prevent="addDraftDst" />
             <button type="button" class="btn" @click="addDraftDst">{{ t.tnAddItem }}</button>
           </div>
-          <div class="port-bar">
+          <p v-if="draftPortDisabled" class="muted-cell" style="margin: 0;">{{ t.aclPortDisabledHint }}</p>
+          <div v-else class="port-bar">
             <button
               v-for="pp in portPresets"
               :key="pp.val"
@@ -593,58 +538,15 @@ onBeforeUnmount(() => {
       </form>
     </dialog>
 
-    <!-- MODAL 2: POLICY CONNECTIVITY SIMULATOR -->
-    <dialog ref="simDialogRef" class="cockpit-dialog" closedby="any" aria-labelledby="dlg-sim-title">
-      <div class="dialog-inner num">
-        <h1 id="dlg-sim-title" class="dialog-title">{{ t.tnSimTitle }}</h1>
-        <div class="field-group" style="margin: 0;">
-          <label class="field-label">{{ t.tnColSrc }}</label>
-          <select v-model="sim.srcNodeId" class="field-select">
-            <option v-for="m in policy.members" :key="m.id" :value="String(m.id)">
-              {{ m.name }} (node:{{ m.id }} · {{ m.ipv4 }})
-            </option>
-          </select>
-        </div>
-        <div class="field-group" style="margin: 0;">
-          <label class="field-label">{{ t.tnPickDstTarget }}</label>
-          <select v-model="sim.dstTarget" class="field-select">
-            <option value="autogroup:internet">autogroup:internet ({{ t.tnInternetExit }})</option>
-            <option v-for="m in policy.members" :key="'d-' + m.id" :value="`node:${m.id}`">
-              {{ m.name }} (node:{{ m.id }} · {{ m.ipv4 }})
-            </option>
-            <option v-for="[hn, hc] in allHosts" :key="'h-' + hn" :value="`host:${hn}`">
-              {{ hn }} ({{ hc }})
-            </option>
-          </select>
-        </div>
-        <div class="dlg-row-two">
-          <div class="field-group" style="margin: 0;">
-            <label class="field-label">{{ t.tnColProto }}</label>
-            <select v-model="sim.proto" class="field-select">
-              <option value="tcp">TCP</option>
-              <option value="udp">UDP</option>
-              <option value="icmp">ICMP</option>
-            </select>
-          </div>
-          <div class="field-group" style="margin: 0;">
-            <label class="field-label">{{ t.tnPickDstPort }}</label>
-            <input v-model="sim.port" type="text" class="field-input" placeholder="443" />
-          </div>
-        </div>
-
-        <div v-if="simResult" class="sim-outcome" :class="simResult.allowed ? 'ok' : 'err'">
-          <span class="dot" :class="simResult.allowed ? 'ok' : 'err'"></span>
-          <strong>{{ simResult.allowed ? t.tnSimAllow : t.tnSimDeny }}</strong>
-          <span class="muted-cell">
-            {{ simResult.ruleIndex ? `${t.tnSimMatched} #${simResult.ruleIndex}` : t.tnSimDefaultDeny }}
-          </span>
-        </div>
-
-        <div class="dialog-footer">
-          <button type="button" class="btn btn-primary" @click="closeSimDialog">{{ t.dlgCancel }}</button>
-        </div>
-      </div>
-    </dialog>
+    <!-- MODALS 2 & 3: SCENARIO QUICK RULE WIZARD + FULL-MESH ACCESS MATRIX -->
+    <AclWizardModals
+      ref="wizardRef"
+      :policy="policy"
+      :base-policy="basePolicy"
+      :dirty="dirty"
+      :t="t"
+      @apply-preset="applyPresetPlan"
+    />
   </section>
 </template>
 
@@ -658,8 +560,27 @@ onBeforeUnmount(() => {
 }
 .bar-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+}
+.btn-sm { padding: 5px 11px; font-size: 0.76rem; }
+.acl-search-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 10px;
+}
+.acl-search-input {
+  max-width: 340px;
+  height: 32px !important;
+  font-size: 0.78rem;
+}
+.search-hint {
+  font-size: 0.72rem;
+  color: var(--status-warn);
+  font-weight: 500;
 }
 .sub-heading {
   margin: 0;

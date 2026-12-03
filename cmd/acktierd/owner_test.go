@@ -11,10 +11,10 @@ import (
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
-func TestLocalOwnerSigningWorkflow(t *testing.T) {
+func TestLocalTrustedNodeSigningWorkflow(t *testing.T) {
 	tmp := t.TempDir()
 	dir := filepath.Join(tmp, "owner")
-	if err := initOwner(dir, types.DefaultPrivateIPv4Pool, types.DefaultPrivateIPv4LastSubnet); err != nil {
+	if err := prepareTrustedNode(dir); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, trustFile)
@@ -29,20 +29,21 @@ func TestLocalOwnerSigningWorkflow(t *testing.T) {
 		!initial.Overlay.IPv6Pool.Contains(dns6) || dns6.As16()[15] != 0x53 {
 		t.Fatalf("unexpected new network pools: %+v", initial.Overlay)
 	}
-	if err := initOwner(dir, types.DefaultPrivateIPv4Pool, types.DefaultPrivateIPv4LastSubnet); err == nil {
-		t.Fatal("initialization could overwrite the selected owner")
+	if err := prepareTrustedNode(dir); err != nil {
+		t.Fatal(err)
+	}
+	signer, pin, err := loadTrustedSigner(dir)
+	if err != nil || pin != initial {
+		t.Fatalf("pairing retry changed the local pin: %+v (%v)", pin, err)
 	}
 	policy := filepath.Join(tmp, "policy.json")
 	if err := os.WriteFile(policy, []byte(`{"members":[],"acl":{"acls":[]}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for want := uint64(1); want <= 2; want++ {
-		if got, err := signOwner(dir, policy, time.Hour); err != nil || got != want {
-			t.Fatalf("signing version: got %d, want %d (%v)", got, want, err)
-		}
-		current, err := owner.LoadTrust(path)
-		if err != nil || current.PublicKey != initial.PublicKey || current.MinimumVersion != want || current.Overlay != initial.Overlay {
-			t.Fatalf("trust export does not match the release: %+v (%v)", current, err)
+		signer, _, err = issueTrustedPolicy(dir, signer, pin, policy, time.Hour, want > 1)
+		if err != nil || signer.LastVersion != want {
+			t.Fatalf("signing version: got %d, want %d (%v)", signer.LastVersion, want, err)
 		}
 		var signed types.OwnerAuthorization
 		if err := owner.ReadJSON(filepath.Join(dir, publicationFile), owner.MaxEnvelope, &signed); err != nil {

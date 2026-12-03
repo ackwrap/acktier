@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref, useId } from 'vue';
-import { buildWorldMapPath } from '../data/worldMapPath.js';
-import { pathKind, peerBytes } from '../utils/peers.js';
+import TopologyBackdrop from '../../../../../web/shared/TopologyBackdrop.vue';
+import { topologyPathKind } from '../utils/peers.js';
 
 const props = defineProps({
   selfNode: { type: Object, required: true },
@@ -46,7 +46,6 @@ function deviceKind(p) {
 
 function peerTransportTag(p) {
   if (!p.online) return props.t.radarLegendOffline;
-  if (pathKind(p) === 'idle') return props.t.filterIdle;
   const rtt = `${Number(p.rttMillis || 0).toFixed(0)} ms`;
   if (p.activePath?.startsWith('direct-')) {
     return `${p.activePath.slice(7).toUpperCase()} · ${rtt}`;
@@ -78,18 +77,17 @@ const displayState = computed(() => {
   pushPeer(all.find((p) => p.name === props.exitNode));
 
   const byQuality = (list) =>
-    list.sort((a, b) => peerBytes(b) - peerBytes(a) || (a.rttMillis || 999) - (b.rttMillis || 999));
+    list.sort((a, b) => (b.rxBytes + b.txBytes) - (a.rxBytes + a.txBytes) || (a.rttMillis || 999) - (b.rttMillis || 999));
 
-  const directList = byQuality(all.filter((p) => pathKind(p) === 'direct'));
-  const meshList = byQuality(all.filter((p) => pathKind(p) === 'mesh'));
-  const relayList = byQuality(all.filter((p) => pathKind(p) === 'relay'));
-  const idleList = all.filter((p) => pathKind(p) === 'idle');
+  const directList = byQuality(all.filter((p) => topologyPathKind(p) === 'direct'));
+  const meshList = byQuality(all.filter((p) => topologyPathKind(p) === 'mesh'));
+  const relayList = byQuality(all.filter((p) => topologyPathKind(p) === 'relay'));
   const offlineList = all.filter((p) => !p.online);
 
   pushPeer(directList[0]);
   pushPeer(meshList[0]);
   pushPeer(relayList[0]);
-  for (const p of [...directList, ...meshList, ...relayList, ...idleList, ...offlineList]) {
+  for (const p of [...directList, ...meshList, ...relayList, ...offlineList]) {
     if (chosen.length >= slots) break;
     pushPeer(p);
   }
@@ -97,9 +95,9 @@ const displayState = computed(() => {
 });
 
 const orderedPeers = computed(() => {
-  const order = { direct: 0, mesh: 1, relay: 2, idle: 3, offline: 4 };
+  const order = { direct: 0, mesh: 1, relay: 2, offline: 3 };
   return [...displayState.value.visible].sort((a, b) => {
-    const diff = order[pathKind(a)] - order[pathKind(b)];
+    const diff = order[topologyPathKind(a)] - order[topologyPathKind(b)];
     if (diff !== 0) return diff;
     return (a.rttMillis || 9999) - (b.rttMillis || 9999);
   });
@@ -113,7 +111,6 @@ const BOT_PAD = 18;
 
 const totalRows = computed(() => Math.max(1, orderedPeers.value.length + (displayState.value.hiddenCount > 0 ? 1 : 0)));
 const viewH = computed(() => Math.max(300, TOP_PAD + totalRows.value * ROW_H + Math.max(0, totalRows.value - 1) * ROW_GAP + BOT_PAD));
-const worldMapD = computed(() => buildWorldMapPath(VIEW_W, viewH.value, 14, 14));
 
 const selfBox = computed(() => ({
   x: 18,
@@ -128,7 +125,7 @@ const peerBoxes = computed(() => {
   const startY = (viewH.value - (totalRows.value * ROW_H + Math.max(0, totalRows.value - 1) * ROW_GAP)) / 2;
   return orderedPeers.value.map((p, idx) => {
     const y = startY + idx * (ROW_H + ROW_GAP);
-    const kind = pathKind(p);
+    const kind = topologyPathKind(p);
     return {
       peer: p,
       kind,
@@ -245,7 +242,6 @@ const edges = computed(() => {
   }
 
   for (const row of peerBoxes.value) {
-    if (row.kind === 'idle') continue;
     const focused = row.peer.name === f;
     const dimmed = hasFocus && !focused;
     let d;
@@ -305,9 +301,6 @@ function isHubDimmed(hub) {
       :aria-label="t.radarTitle"
     >
       <defs>
-        <pattern :id="`world-dots-${uid}`" width="7.5" height="7.5" patternUnits="userSpaceOnUse">
-          <circle cx="3.75" cy="3.75" r="1.25" fill="var(--topo-dot)" />
-        </pattern>
         <radialGradient :id="`hub-glow-${uid}`" cx="50%" cy="50%" r="50%">
           <stop offset="0%" stop-color="var(--status-ok)" stop-opacity="0.2" />
           <stop offset="100%" stop-color="var(--status-ok)" stop-opacity="0" />
@@ -321,8 +314,7 @@ function isHubDimmed(hub) {
         </filter>
       </defs>
 
-      <!-- Subtle Dotted World Map Watermark Backdrop -->
-      <path :d="worldMapD" :fill="`url(#world-dots-${uid})`" class="world-dots-layer" />
+      <TopologyBackdrop :width="VIEW_W" :height="viewH" />
 
       <!-- Soft ambient emerald glow behind OpenWrt Core Router -->
       <ellipse
@@ -518,18 +510,6 @@ function isHubDimmed(hub) {
 </template>
 
 <style scoped>
-.topo-stage {
-  width: 100%;
-  container-type: inline-size;
-  border-radius: 12px;
-  border: 1px solid var(--border-hairline);
-  background: var(--topo-canvas);
-  padding: 12px 10px 8px;
-  overflow-x: auto;
-}
-.world-dots-layer {
-  pointer-events: none;
-}
 .topo-svg {
   width: 100%;
   min-width: 640px;

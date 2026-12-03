@@ -2,7 +2,7 @@
 
 > 简体中文版：[AckTier 完整使用与部署指南（中文）](USER_GUIDE_ZH.md)
 
-**AckTier** is a cross-platform overlay mesh network written in Go. It separates **coordination** from **authority**: the center server (`acktier-server`) distributes encrypted hints, serves STUN, relays traffic, and hosts the Web console, while **only your offline Owner key** signs device membership, overlay IPs, ACLs, DNS, and approved routes.
+**AckTier** is a cross-platform overlay mesh network written in Go. The center handles coordination, STUN, and relaying. By default the center signs policy; in trusted-node mode only one online node signs policy and the center Web console is read-only. Every device verifies signatures locally.
 
 ---
 
@@ -13,7 +13,7 @@ AckTier ships as just two standalone static binaries with no external runtime de
 | Binary | Role | Deployed on | Responsibilities |
 | --- | --- | --- | --- |
 | `acktier-server` | Center server | Public or private VPS | Node HTTPS control plane, center relay, dual-port STUN, embedded Web console `/admin/` |
-| `acktierd` | Node daemon + Control & Owner CLI | Participating hosts + Owner machine | Runs the node daemon by default (`acktierd [flags]` — system/memory TUN, X25519 + AES-256-GCM E2EE, UDP/TCP/HY2/AnyTLS, Peer Mesh, subnet/exit gateway) and provides all CLI & offline Owner signing subcommands (`acktierd up/status/ping/exit-node/owner ...`) |
+| `acktierd` | Node daemon and CLI | Participating devices | Runs the overlay node and provides diagnostics, local control, and trusted-node administration. |
 
 ### Obtain the Binaries
 
@@ -207,31 +207,12 @@ $CenterData = Join-Path $env:LOCALAPPDATA 'AckTier\center\private'
 
 ---
 
-## 5. Owner Root Trust Setup & Binding
+## 5. Choose a signing mode
 
-Select a trusted personal computer or offline workstation to hold the network's Owner signing key (never place `signer.json` on the public center server):
+1. Sign in to `/admin/` and initialize the default **Center-managed signing** mode. Use `-managed-owner` for unattended initialization.
+2. Download `trust.json` and create an enrollment key. Deliver both (and `ca.crt` if needed) to each device over a trusted channel.
 
-1. **Initialize the Owner root keypair**:
-   ```sh
-   # Linux / macOS
-   ./acktierd owner init --dir ~/.local/state/acktier-owner
-   ```
-   ```powershell
-   # Windows PowerShell
-   .\acktierd.exe owner init --dir "$env:LOCALAPPDATA\AckTier\owner"
-   ```
-   This creates:
-   - `trust.json` — **public root trust** (upload to the center and distribute to nodes).
-   - `signer.json` — **private signing key** (keep strictly offline on the Owner computer and back up safely).
-
-2. **Bind Owner trust in the Web console**:
-   - Sign in at `/admin/` to enter the setup wizard.
-   - Upload `trust.json`, verify the SHA-256 network fingerprint and Ed25519 public key, and bind.
-   - *(For unattended deployments, pass `-owner-trust /path/to/trust.json` directly to `acktier-server`.)*
-
-3. **Create an enrollment key**:
-   - Open **Settings → Enrollment keys** and generate a single-use or reusable key with an expiry.
-   - Plaintext is shown **only once**. Deliver the key together with `trust.json` (and `ca.crt` if using a private CA) to each enrolling device via a trusted channel.
+Alternatively, choose [Trusted node](OWNER_CONTROL.md#trusted-node-mode). The center waits for exactly one node to pair. Afterward, the center console is read-only; obtain `trust.json` and manage policy and enrollment directly from that node.
 
 ---
 
@@ -281,17 +262,11 @@ sudo /opt/acktier/bin/acktierd up \
 
 The node submits its join request and waits for Owner authorization.
 
-### 6.3 Approve, Sign Offline, and Publish
+### 6.3 Approve and publish
 
 1. In `/admin/` → **Join requests**, verify the device's public key and click **Review enrollment** to add it to a policy draft (assigning overlay IPv4/IPv6 and optional ACL tags).
-2. In **Access controls**, configure Allow/Deny rules (visual editor, JSON editor, and **Access preview** simulator), then open **Review and export** to download `policy.json`.
-3. Sign `policy.json` offline on the **Owner computer**:
-   ```sh
-   ./acktierd owner sign --dir ~/.local/state/acktier-owner --policy ./policy.json
-   ```
-   This produces `authorization.json`.
-4. Upload `authorization.json` in **Publish authorization** to distribute the signed snapshot.
-5. Re-run `acktierd up` on the node (no `--auth-key` needed anymore):
+2. Configure Allow/Deny rules, review the draft, and sign and publish it from the console. In trusted-node mode, do this on the paired node with `acktierd trusted-node apply` instead.
+3. Re-run `acktierd up` on the node (no `--auth-key` needed anymore):
    ```sh
    sudo /opt/acktier/bin/acktierd up --server https://203.0.113.10:15662
    ```

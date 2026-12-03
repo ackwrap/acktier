@@ -118,6 +118,7 @@ func (a *webAdmin) overview(w http.ResponseWriter, r *http.Request, s webSession
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"networkId":      trust.NetworkID(),
+		"ownerMode":      a.server.OwnerMode(),
 		"minimumVersion": trust.MinimumVersion,
 		"authorization":  authMeta(verified, now),
 		"counts": map[string]int{
@@ -600,7 +601,7 @@ func (s *Server) issueEnrollmentKey(req createEnrollmentRequest, actor string) (
 	if req.Reusable {
 		detail = "可重复"
 	}
-	return s.store.CreatePreAuthKey(req.Label, req.Reusable, false, nil, time.Duration(req.TTLHours)*time.Hour,
+	return s.CreateEnrollmentKey(req.Label, req.Reusable, false, nil, time.Duration(req.TTLHours)*time.Hour,
 		store.AuditEntry{Actor: actor, Action: "key.create", Result: "success", Detail: detail + " · " + strconv.Itoa(req.TTLHours) + "h"})
 }
 

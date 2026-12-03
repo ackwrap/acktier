@@ -1,7 +1,7 @@
 import { createApp } from 'vue';
 import App from './App.vue';
 import { resolveBridge } from './api/bridge';
-import './styles/cockpit.css';
+import '../../../../web/shared/cockpit.css';
 
 // Production LuCI entry: called by htdocs/luci-static/resources/view/acktier/index.js inside Shadow DOM
 window.MountAckTierOpenWrt = async (mountEl, externalBridge) => {

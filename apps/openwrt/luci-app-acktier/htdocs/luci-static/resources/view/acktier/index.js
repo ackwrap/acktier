@@ -10,8 +10,6 @@
 
 const rpcCall = {
 	overview: rpc.declare({ object: 'acktier', method: 'overview' }),
-	status: rpc.declare({ object: 'acktier', method: 'status' }),
-	mesh: rpc.declare({ object: 'acktier', method: 'mesh' }),
 	netcheck: rpc.declare({ object: 'acktier', method: 'netcheck' }),
 	ping: rpc.declare({ object: 'acktier', method: 'ping', params: ['target', 'timeoutMs'] }),
 	dns: rpc.declare({ object: 'acktier', method: 'dns', params: ['name'] }),
@@ -25,7 +23,6 @@ const rpcCall = {
 	networkChange: rpc.declare({ object: 'acktier', method: 'network_change' }),
 	service: rpc.declare({ object: 'acktier', method: 'service', params: ['action'] }),
 	getConfig: rpc.declare({ object: 'acktier', method: 'get_config' }),
-	setConfig: rpc.declare({ object: 'acktier', method: 'set_config' }),
 	saveTrust: rpc.declare({ object: 'acktier', method: 'save_trust', params: ['content'] }),
 	logs: rpc.declare({ object: 'acktier', method: 'logs', params: ['lines'] }),
 	trustedStatus: rpc.declare({ object: 'acktier', method: 'trusted_status' }),
@@ -78,10 +75,8 @@ return view.extend({
 		const bridge = {
 			mode: 'luci',
 			initialTheme: detectLuciDarkTheme() ? 'dark' : 'light',
-			locale: (L.env && L.env.lang && L.env.lang.indexOf('zh') === 0) ? 'zh' : 'zh',
+			locale: 'zh',
 			overview: () => rpcCall.overview(),
-			status: () => rpcCall.status(),
-			mesh: () => rpcCall.mesh(),
 			netcheck: () => rpcCall.netcheck(),
 			ping: (target, timeoutMs) => rpcCall.ping(target, timeoutMs || 3000),
 			dns: (name) => rpcCall.dns(name),
@@ -116,7 +111,7 @@ return view.extend({
 
 		const mountApp = () => {
 			if (typeof window.MountAckTierOpenWrt === 'function') {
-				window.MountAckTierOpenWrt(mountEl, bridge, shadow);
+				window.MountAckTierOpenWrt(mountEl, bridge);
 			}
 		};
 

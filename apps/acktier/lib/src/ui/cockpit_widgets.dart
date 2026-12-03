@@ -1,0 +1,357 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../l10n.dart';
+import 'theme.dart';
+
+enum PillTone { neutral, ok, warn, danger, info }
+
+class CockpitStatusPill extends StatelessWidget {
+  const CockpitStatusPill({
+    super.key,
+    required this.label,
+    this.tone = PillTone.neutral,
+    this.dot = false,
+    this.icon,
+    this.compact = false,
+  });
+
+  final String label;
+  final PillTone tone;
+  final bool dot;
+  final IconData? icon;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = CockpitPalette.of(context);
+    final (fg, bg, border) = switch (tone) {
+      PillTone.ok => (p.ok, p.okSoft, p.ok.withValues(alpha: .28)),
+      PillTone.warn => (p.warn, p.warnSoft, p.warn.withValues(alpha: .28)),
+      PillTone.danger => (
+        p.danger,
+        p.dangerSoft,
+        p.danger.withValues(alpha: .28),
+      ),
+      PillTone.info => (
+        p.indigo,
+        Theme.of(context).colorScheme.secondaryContainer,
+        p.indigo.withValues(alpha: .24),
+      ),
+      PillTone.neutral => (p.muted, p.cardSubtle, p.border),
+    };
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: border),
+      ),
+      child: Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: compact ? 8 : 10,
+          vertical: compact ? 3 : 4,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 5,
+          children: [
+            if (dot)
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(color: fg, shape: BoxShape.circle),
+              ),
+            if (icon != null) Icon(icon, size: compact ? 12 : 14, color: fg),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                  color: fg,
+                  fontSize: compact ? 11.5 : 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class CockpitKpiCard extends StatelessWidget {
+  const CockpitKpiCard({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.value,
+    this.subtitle,
+    this.badge,
+    this.trailingVisual,
+    this.tone = PillTone.neutral,
+    this.accentColor,
+    this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final String value;
+  final String? subtitle;
+  final Widget? badge;
+  final Widget? trailingVisual;
+  final PillTone tone;
+  final Color? accentColor;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = CockpitPalette.of(context);
+    final theme = Theme.of(context);
+    final iconColor =
+        accentColor ??
+        switch (tone) {
+          PillTone.ok => p.ok,
+          PillTone.warn => p.warn,
+          PillTone.danger => p.danger,
+          PillTone.info => p.indigo,
+          PillTone.neutral => p.teal,
+        };
+    final iconBg = iconColor.withValues(
+      alpha: theme.brightness == Brightness.dark ? .18 : .11,
+    );
+
+    final leftColumn = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      spacing: 7,
+      children: [
+        Row(
+          spacing: 7,
+          children: [
+            Container(
+              width: 26,
+              height: 26,
+              decoration: BoxDecoration(
+                color: iconBg,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Icon(icon, size: 15, color: iconColor),
+            ),
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: p.muted,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ),
+        Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 7,
+          runSpacing: 4,
+          children: [
+            Text(
+              value,
+              style: theme.textTheme.headlineSmall?.copyWith(
+                fontSize: 20,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.4,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+            ?badge,
+          ],
+        ),
+        if (subtitle != null && subtitle!.isNotEmpty)
+          Text(
+            subtitle!,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: p.muted,
+              fontSize: 11.8,
+            ),
+          ),
+      ],
+    );
+
+    final body = Padding(
+      padding: const EdgeInsets.fromLTRB(15, 13, 15, 13),
+      child: trailingVisual == null
+          ? leftColumn
+          : Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              spacing: 10,
+              children: [
+                Expanded(child: leftColumn),
+                Flexible(flex: 0, child: trailingVisual!),
+              ],
+            ),
+    );
+
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: onTap == null ? body : InkWell(onTap: onTap, child: body),
+    );
+  }
+}
+
+class CockpitResponsiveGrid extends StatelessWidget {
+  const CockpitResponsiveGrid({
+    super.key,
+    required this.children,
+    this.minItemWidth = 210,
+    this.maxColumns = 5,
+    this.spacing = 12,
+    this.equalHeight = false,
+  });
+
+  final List<Widget> children;
+  final double minItemWidth;
+  final int maxColumns;
+  final double spacing;
+  final bool equalHeight;
+
+  @override
+  Widget build(BuildContext context) {
+    if (children.isEmpty) return const SizedBox.shrink();
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        var cols = ((width + spacing) / (minItemWidth + spacing)).floor();
+        if (cols < 1) cols = 1;
+        if (cols > maxColumns) cols = maxColumns;
+        if (cols > children.length) cols = children.length;
+        // Avoid awkward 4+1 orphan rows when 5 items fit cleanly in 3+2 or 5
+        if (children.length == 5 && cols == 4) cols = 3;
+        if (children.length == 6 && cols == 4) cols = 3;
+        if (children.length == 6 && cols == 5) cols = 3;
+
+        final rows = <Widget>[];
+        for (var i = 0; i < children.length; i += cols) {
+          final slice = children.skip(i).take(cols).toList(growable: false);
+          final row = Row(
+            crossAxisAlignment: equalHeight
+                ? CrossAxisAlignment.stretch
+                : CrossAxisAlignment.start,
+            spacing: spacing,
+            children: [
+              for (final item in slice) Expanded(child: item),
+              for (var pad = slice.length; pad < cols; pad++)
+                const Expanded(child: SizedBox.shrink()),
+            ],
+          );
+          rows.add(equalHeight ? IntrinsicHeight(child: row) : row);
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: spacing,
+          children: rows,
+        );
+      },
+    );
+  }
+}
+
+class CockpitSearchField extends StatelessWidget {
+  const CockpitSearchField({
+    super.key,
+    required this.value,
+    required this.onChanged,
+    required this.hint,
+    this.width,
+  });
+
+  final String value;
+  final ValueChanged<String> onChanged;
+  final String hint;
+  final double? width;
+
+  @override
+  Widget build(BuildContext context) {
+    final field = TextFormField(
+      initialValue: value,
+      onChanged: onChanged,
+      decoration: InputDecoration(
+        hintText: tr(context, hint),
+        prefixIcon: const Icon(Icons.search_rounded, size: 18),
+        isDense: true,
+      ),
+    );
+    return width == null ? field : SizedBox(width: width, child: field);
+  }
+}
+
+class CockpitPanelHeader extends StatelessWidget {
+  const CockpitPanelHeader({
+    super.key,
+    required this.title,
+    this.subtitle,
+    this.icon,
+    this.trailing,
+  });
+
+  final String title;
+  final String? subtitle;
+  final IconData? icon;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = CockpitPalette.of(context);
+    final theme = Theme.of(context);
+    return Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 12,
+      runSpacing: 8,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 8,
+          children: [
+            if (icon != null)
+              Container(
+                width: 28,
+                height: 28,
+                decoration: BoxDecoration(
+                  color: p.teal.withValues(alpha: .12),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Icon(icon, size: 16, color: p.teal),
+              ),
+            Flexible(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 2,
+                children: [
+                  Semantics(
+                    header: true,
+                    child: Text(
+                      tr(context, title),
+                      style: theme.textTheme.titleLarge,
+                    ),
+                  ),
+                  if (subtitle != null)
+                    Text(
+                      tr(context, subtitle!),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: p.muted,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        ?trailing,
+      ],
+    );
+  }
+}

@@ -1,10 +1,10 @@
 <script setup>
 import { computed, ref, useId, watch } from 'vue';
+import { formatPeerRtt } from '../utils/peers.js';
 
 const props = defineProps({
   t: { type: Object, required: true },
   status: { type: Object, default: null },
-  logsText: { type: String, default: '' },
   netcheckData: { type: Object, default: null },
   scanning: { type: Boolean, default: false },
   dnsResult: { type: Object, default: null },
@@ -13,7 +13,7 @@ const props = defineProps({
   lastPing: { type: Object, default: null },
 });
 
-const emit = defineEmits(['run-netcheck', 'lookup-dns', 'trigger-roam', 'ping', 'copy', 'open-logs']);
+const emit = defineEmits(['run-netcheck', 'lookup-dns', 'trigger-roam', 'ping', 'copy']);
 
 const uid = useId();
 const dnsQuery = ref('tokyo-cn2-exit');
@@ -71,14 +71,6 @@ const protoOffset = computed(() => ringCirc * (1 - okProtoCount.value / Math.max
 
 const maxPingRtt = computed(() => Math.max(60, ...pingHistory.value.map((p) => p.rtt)));
 
-const recentLines = computed(() =>
-  (props.logsText || '')
-    .split(/\r?\n/)
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .slice(-4),
-);
-
 function submitDns() {
   if (!dnsQuery.value.trim()) return;
   emit('lookup-dns', dnsQuery.value.trim());
@@ -94,7 +86,7 @@ function runPingProbe() {
   <div class="lab-page">
     <!-- Top 4 Floating Diagnostics KPI Cards with Sparkline / Bars / Ring Gauge -->
     <section class="lab-kpis num">
-      <article class="dk-card">
+      <article class="panel-surface dk-card">
         <div class="dk-left">
           <div class="dk-head">
             <span class="dk-ico ico-mint" aria-hidden="true">
@@ -111,7 +103,7 @@ function runPingProbe() {
         </svg>
       </article>
 
-      <article class="dk-card">
+      <article class="panel-surface dk-card">
         <div class="dk-left">
           <div class="dk-head">
             <span class="dk-ico ico-blue" aria-hidden="true">
@@ -124,7 +116,7 @@ function runPingProbe() {
         </div>
       </article>
 
-      <article class="dk-card">
+      <article class="panel-surface dk-card">
         <div class="dk-left">
           <div class="dk-head">
             <span class="dk-ico ico-teal" aria-hidden="true">
@@ -140,7 +132,7 @@ function runPingProbe() {
         </div>
       </article>
 
-      <article class="dk-card">
+      <article class="panel-surface dk-card">
         <div class="dk-left">
           <div class="dk-head">
             <span class="dk-ico ico-indigo" aria-hidden="true">
@@ -164,162 +156,129 @@ function runPingProbe() {
       </article>
     </section>
 
-    <!-- 2-Column Interactive Diagnostics Studio -->
     <div class="lab-grid">
-      <!-- Left: Interactive Ping Probe Tool + Local Candidates -->
-      <div class="lab-col">
-        <section class="sheet">
-          <div class="pane-block">
-            <div class="lab-head">
-              <h2 class="sec-heading">{{ t.labPingTool }}</h2>
-            </div>
+      <section class="sheet pane-block">
+        <h2 class="sec-heading">{{ t.labPingTool }}</h2>
+        <div class="probe-controls">
+          <select v-model="pingTarget" class="field-select num" :aria-label="t.labPingPick">
+            <option v-for="p in onlinePeers" :key="p.name" :value="p.name">
+              {{ p.name }} ({{ p.ipv4 }} · {{ formatPeerRtt(p) }})
+            </option>
+          </select>
+          <button
+            type="button"
+            class="btn btn-primary btn-sm"
+            :disabled="!pingTarget || pingBusy === pingTarget"
+            @click="runPingProbe"
+          >
+            {{ pingBusy === pingTarget ? '...' : t.radarPingNow }}
+          </button>
+        </div>
 
-            <div class="ping-bar">
-              <select v-model="pingTarget" class="field-select num" :aria-label="t.labPingPick">
-                <option v-for="p in onlinePeers" :key="p.name" :value="p.name">
-                  {{ p.name }} ({{ p.ipv4 }} · {{ p.rttMillis.toFixed(0) }} ms)
-                </option>
-              </select>
-              <button
-                type="button"
-                class="btn btn-primary btn-sm"
-                :disabled="!pingTarget || pingBusy === pingTarget"
-                @click="runPingProbe"
-              >
-                {{ pingBusy === pingTarget ? '...' : t.radarPingNow }}
+        <div v-if="pingHistory.length" class="ping-hist num">
+          <div class="ping-bars">
+            <div v-for="item in pingHistory" :key="item.id" class="pbar-col" :title="`${item.name}: ${item.rtt} ms (${item.via})`">
+              <span class="pbar-val">{{ item.rtt.toFixed(0) }}</span>
+              <span class="pbar-track">
+                <span class="pbar-fill" :style="{ height: `${Math.max(12, Math.round((item.rtt / maxPingRtt) * 100))}%` }"></span>
+              </span>
+              <span class="pbar-lbl">{{ item.time.slice(3) }}</span>
+            </div>
+          </div>
+          <div class="ping-latest">
+            <strong>{{ pingHistory[pingHistory.length - 1].name }}</strong>
+            <span>{{ pingHistory[pingHistory.length - 1].rtt }} ms via {{ pingHistory[pingHistory.length - 1].via }}</span>
+          </div>
+        </div>
+        <p v-else class="sec-desc" style="margin-top: 10px;">{{ t.labNoPingYet }}</p>
+      </section>
+
+      <section class="sheet pane-block">
+        <h2 class="sec-heading">{{ t.dnsTitle }}</h2>
+        <form class="probe-controls" @submit.prevent="submitDns">
+          <input v-model="dnsQuery" type="text" class="field-input" :placeholder="t.dnsPlaceholder" :aria-label="t.dnsTitle" />
+          <button type="submit" class="btn btn-primary btn-sm">{{ t.dnsLookup }}</button>
+        </form>
+
+        <dl v-if="dnsResult" class="kv-list num">
+          <div class="kv-row"><dt class="kv-key">FQDN</dt><dd class="kv-val">{{ dnsResult.fqdn }}</dd></div>
+          <div class="kv-row">
+            <dt class="kv-key">IPv4</dt>
+            <dd class="kv-val"><button type="button" class="meta-copy" @click="emit('copy', dnsResult.ipv4)">{{ dnsResult.ipv4 || '-' }}</button></dd>
+          </div>
+          <div class="kv-row">
+            <dt class="kv-key">IPv6</dt>
+            <dd class="kv-val"><button type="button" class="meta-copy" @click="emit('copy', dnsResult.ipv6)">{{ dnsResult.ipv6 || '-' }}</button></dd>
+          </div>
+        </dl>
+        <p v-else-if="dnsError" class="dns-err">{{ dnsError }}</p>
+      </section>
+
+      <section v-if="netcheckData?.candidates?.length" class="sheet pane-block">
+        <h2 class="sec-heading">{{ t.labCandidates }}</h2>
+        <dl class="kv-list num">
+          <div v-for="(c, idx) in netcheckData.candidates" :key="idx" class="kv-row">
+            <dt class="kv-key">
+              <span class="proto-chip">{{ (c.protocol || c.proto || 'udp').toUpperCase() }}</span>
+              <span>{{ c.source || 'local' }}</span>
+            </dt>
+            <dd class="kv-val">
+              <button type="button" class="meta-copy" @click="emit('copy', c.address || c.addr)">
+                {{ c.address || c.addr || JSON.stringify(c) }}
               </button>
-            </div>
-
-            <div v-if="pingHistory.length" class="ping-hist num">
-              <div class="ping-bars">
-                <div v-for="item in pingHistory" :key="item.id" class="pbar-col" :title="`${item.name}: ${item.rtt} ms (${item.via})`">
-                  <span class="pbar-val">{{ item.rtt.toFixed(0) }}</span>
-                  <span class="pbar-track">
-                    <span class="pbar-fill" :style="{ height: `${Math.max(12, Math.round((item.rtt / maxPingRtt) * 100))}%` }"></span>
-                  </span>
-                  <span class="pbar-lbl">{{ item.time.slice(3) }}</span>
-                </div>
-              </div>
-              <div class="ping-latest">
-                <strong>{{ pingHistory[pingHistory.length - 1].name }}</strong>
-                <span>{{ pingHistory[pingHistory.length - 1].rtt }} ms via {{ pingHistory[pingHistory.length - 1].via }}</span>
-              </div>
-            </div>
-            <p v-else class="sec-desc" style="margin-top: 10px;">{{ t.labNoPingYet }}</p>
+            </dd>
           </div>
-        </section>
+        </dl>
+      </section>
 
-        <section v-if="netcheckData?.candidates?.length" class="sheet">
-          <div class="pane-block">
-            <h2 class="sec-heading">{{ t.labCandidates }}</h2>
-            <dl class="kv-list num">
-              <div v-for="(c, idx) in netcheckData.candidates" :key="idx" class="kv-row">
-                <dt class="kv-key">
-                  <span class="proto-chip">{{ (c.protocol || c.proto || 'udp').toUpperCase() }}</span>
-                  <span>{{ c.source || 'local' }}</span>
-                </dt>
-                <dd class="kv-val">
-                  <button type="button" class="meta-copy" @click="emit('copy', c.address || c.addr)">
-                    {{ c.address || c.addr || JSON.stringify(c) }}
-                  </button>
-                </dd>
-              </div>
-            </dl>
+      <section class="sheet pane-block">
+        <div class="lab-head">
+          <h2 class="sec-heading">{{ t.labTitle }}</h2>
+          <div class="lab-actions">
+            <button type="button" class="btn btn-sm" @click="emit('trigger-roam')">{{ t.btnRoam }}</button>
+            <button type="button" class="btn btn-primary btn-sm" :disabled="scanning" @click="emit('run-netcheck')">
+              {{ scanning ? t.labScanning : t.labRunCheck }}
+            </button>
           </div>
-        </section>
-      </div>
+        </div>
 
-      <!-- Right: NAT Reachability Checklist + MagicDNS Resolver -->
-      <div class="lab-col">
-        <section class="sheet">
-          <div class="pane-block">
-            <div class="lab-head">
-              <h2 class="sec-heading">{{ t.labTitle }}</h2>
-              <div class="lab-actions">
-                <button type="button" class="btn btn-sm" @click="emit('trigger-roam')">{{ t.btnRoam }}</button>
-                <button type="button" class="btn btn-primary btn-sm" :disabled="scanning" @click="emit('run-netcheck')">
-                  {{ scanning ? t.labScanning : t.labRunCheck }}
-                </button>
-              </div>
-            </div>
-
-            <div v-if="netcheckData" class="nat-banner">
-              <span class="nat-check-ico" aria-hidden="true">✓</span>
-              <div>
-                <strong>{{ t.labNatPassed }}</strong>
-                <p class="nat-banner-sub">{{ natTypeText }} · {{ t.labUpnp }} {{ upnpOk ? 'Active' : 'Disabled' }}</p>
-              </div>
-            </div>
-
-            <dl class="kv-list num">
-              <div class="kv-row">
-                <dt class="kv-key">{{ t.labPublicEp }}</dt>
-                <dd class="kv-val">{{ publicEp }}</dd>
-              </div>
-              <div class="kv-row">
-                <dt class="kv-key">{{ t.labRelayRtt }}</dt>
-                <dd class="kv-val">{{ relayRtt ? `${relayRtt.toFixed(1)} ms` : '-' }}</dd>
-              </div>
-              <div v-for="pr in protoChecks" :key="pr.key" class="kv-row">
-                <dt class="kv-key">{{ pr.label }}</dt>
-                <dd class="kv-val">
-                  <span class="reach-pill" :class="pr.ok ? 'ok' : 'off'">
-                    {{ pr.ok ? `✓ ${t.labReachable}` : t.stateOffline }}
-                  </span>
-                </dd>
-              </div>
-            </dl>
+        <div v-if="netcheckData" class="nat-banner">
+          <span class="nat-check-ico" aria-hidden="true">✓</span>
+          <div>
+            <strong>{{ t.labNatPassed }}</strong>
+            <p class="nat-banner-sub">{{ natTypeText }} · {{ t.labUpnp }} {{ upnpOk ? 'Active' : 'Disabled' }}</p>
           </div>
-        </section>
+        </div>
 
-        <section class="sheet">
-          <div class="pane-block">
-            <h2 class="sec-heading">{{ t.dnsTitle }}</h2>
-            <form class="dns-form" @submit.prevent="submitDns">
-              <input v-model="dnsQuery" type="text" class="field-input" :placeholder="t.dnsPlaceholder" :aria-label="t.dnsTitle" />
-              <button type="submit" class="btn btn-primary btn-sm">{{ t.dnsLookup }}</button>
-            </form>
-
-            <dl v-if="dnsResult" class="kv-list num">
-              <div class="kv-row"><dt class="kv-key">FQDN</dt><dd class="kv-val">{{ dnsResult.fqdn }}</dd></div>
-              <div class="kv-row">
-                <dt class="kv-key">IPv4</dt>
-                <dd class="kv-val"><button type="button" class="meta-copy" @click="emit('copy', dnsResult.ipv4)">{{ dnsResult.ipv4 || '-' }}</button></dd>
-              </div>
-              <div class="kv-row">
-                <dt class="kv-key">IPv6</dt>
-                <dd class="kv-val"><button type="button" class="meta-copy" @click="emit('copy', dnsResult.ipv6)">{{ dnsResult.ipv6 || '-' }}</button></dd>
-              </div>
-            </dl>
-            <p v-else-if="dnsError" class="dns-err">{{ dnsError }}</p>
+        <dl class="kv-list num">
+          <div class="kv-row">
+            <dt class="kv-key">{{ t.labPublicEp }}</dt>
+            <dd class="kv-val">{{ publicEp }}</dd>
           </div>
-        </section>
-      </div>
+          <div class="kv-row">
+            <dt class="kv-key">{{ t.labRelayRtt }}</dt>
+            <dd class="kv-val">{{ relayRtt ? `${relayRtt.toFixed(1)} ms` : '-' }}</dd>
+          </div>
+          <div v-for="pr in protoChecks" :key="pr.key" class="kv-row">
+            <dt class="kv-key">{{ pr.label }}</dt>
+            <dd class="kv-val">
+              <span class="reach-pill" :class="pr.ok ? 'ok' : 'off'">
+                {{ pr.ok ? `✓ ${t.labReachable}` : t.stateOffline }}
+              </span>
+            </dd>
+          </div>
+        </dl>
+      </section>
     </div>
-
-    <!-- Bottom Live Diagnostics Log Strip -->
-    <section class="sheet">
-      <div class="mini-log-head">
-        <span class="mini-log-title"><span class="dot ok"></span>{{ t.cfgLiveLogs }}</span>
-        <button type="button" class="btn-link" @click="emit('open-logs')">{{ t.chartAllEvents }} ›</button>
-      </div>
-      <div class="mini-log-body mono">
-        <div v-for="(line, idx) in recentLines" :key="idx" class="mini-log-line">{{ line }}</div>
-      </div>
-    </section>
   </div>
 </template>
 
 <style scoped>
-.lab-page { display: flex; flex-direction: column; gap: 12px; }
-.lab-kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.lab-page { display: flex; flex-direction: column; gap: var(--panel-gap); }
+.lab-kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--panel-gap); }
 @container (min-width: 920px) { .lab-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 .dk-card {
-  background: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
-  border-radius: 14px;
   padding: 13px 16px;
-  box-shadow: var(--card-shadow);
   display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0;
 }
 .dk-left { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
@@ -339,14 +298,17 @@ function runPingProbe() {
 .dk-ring { position: relative; width: 42px; height: 42px; display: grid; place-items: center; flex-shrink: 0; }
 .dk-ring-txt { position: absolute; font-size: 0.68rem; font-weight: 800; color: var(--status-ok); }
 
-.lab-grid { display: grid; grid-template-columns: 1fr; gap: 12px; align-items: start; }
-@container (min-width: 960px) { .lab-grid { grid-template-columns: 1.15fr 1fr; } }
-.lab-col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.lab-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--panel-gap); }
+.lab-grid > .sheet { border-block-end: 1px solid var(--border-hairline); }
+@container (min-width: 960px) {
+  .lab-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lab-grid > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+}
 .lab-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; }
-.lab-actions { display: flex; align-items: center; gap: 8px; }
+.lab-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 
-.ping-bar { display: flex; gap: 8px; margin-top: 12px; }
-.ping-bar .field-select { flex: 1; }
+.probe-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block-start: 12px; }
+.probe-controls :is(.field-select, .field-input) { flex: 1 1 180px; min-inline-size: 0; }
 .ping-hist { margin-top: 14px; display: flex; flex-direction: column; gap: 10px; }
 .ping-bars {
   height: 92px;
@@ -365,7 +327,8 @@ function runPingProbe() {
 .ping-latest strong { color: var(--status-ok); }
 
 .proto-chip {
-  display: inline-block; padding: 1px 6px; border-radius: 5px; margin-right: 6px;
+  display: inline-block; inline-size: 5.2em; text-align: center; overflow-wrap: anywhere;
+  padding: 1px 6px; border-radius: 5px; margin-inline-end: 7px;
   background: color-mix(in srgb, var(--accent) 13%, transparent);
   color: var(--accent); font-size: 0.7rem; font-weight: 700;
 }
@@ -384,16 +347,6 @@ function runPingProbe() {
 .reach-pill { padding: 2px 8px; border-radius: 999px; font-size: 0.72rem; font-weight: 700; }
 .reach-pill.ok { background: color-mix(in srgb, var(--status-ok) 14%, transparent); color: var(--status-ok); }
 .reach-pill.off { background: var(--bg-subtle); color: var(--text-muted); }
-.dns-form { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.dns-form .field-input { flex: 1 1 200px; }
 .dns-err { margin: 10px 0 0; color: var(--status-err); font-size: var(--text-sm); }
-.mini-log-head {
-  padding: 9px 16px; border-bottom: 1px solid var(--border-hairline);
-  display: flex; justify-content: space-between; align-items: center;
-}
-.mini-log-title { display: inline-flex; align-items: center; gap: 7px; font-size: 0.8rem; font-weight: 700; color: var(--text-main); }
-.mini-log-body { padding: 8px 14px; background: var(--log-bg); color: var(--log-text); font-size: 0.72rem; line-height: 1.5; }
-.mini-log-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-dd { margin: 0; }
-@container (width < 640px) { .dk-spark, .dk-bars { display: none; } }
+@container (width < 640px) { .dk-spark, .dk-bars, .dk-ring { display: none; } }
 </style>

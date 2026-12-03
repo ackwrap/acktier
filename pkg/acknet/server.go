@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ackwrap/acktier/internal/owner"
 	"github.com/ackwrap/acktier/pkg/client"
 	"github.com/ackwrap/acktier/pkg/types"
 )
@@ -66,6 +67,10 @@ func (s *Server) ensureNodeLocked() error {
 		return nil
 	}
 
+	_, enrollmentTrust, err := owner.SplitEnrollmentCode(s.AuthKey)
+	if err != nil {
+		return err
+	}
 	us, err := newUserspaceStack(0)
 	if err != nil {
 		return err
@@ -76,23 +81,24 @@ func (s *Server) ensureNodeLocked() error {
 	}
 
 	cfg := client.NodeConfig{
-		StatePath:          statePath,
-		Hostname:           s.Hostname,
-		TUNMode:            client.TUNCustom,
-		CustomTUN:          us,
-		EnableUPnP:         s.EnableUPnP,
-		EnableLANDiscovery: s.EnableLANDiscovery,
-		DisableUDP:         s.DisableUDP,
-		TLSCAFile:          s.TLSCAFile,
-		AllowInsecureHTTP:  s.AllowInsecureHTTP,
-		ControlLeaseTTL:    s.ControlLeaseTTL,
-		OwnerTrustFile:     s.OwnerTrustFile,
-		RequireOwner:       s.RequireOwner,
-		CustomUDPConn:      s.CustomUDPConn,
-		HTTPClient:         s.HTTPClientOverride,
-		RelayDial:          s.RelayDial,
-		GatewayTCPDial:     s.GatewayTCPDial,
-		GatewayUDPDial:     s.GatewayUDPDial,
+		StatePath:              statePath,
+		Hostname:               s.Hostname,
+		TUNMode:                client.TUNCustom,
+		CustomTUN:              us,
+		EnableUPnP:             s.EnableUPnP,
+		EnableLANDiscovery:     s.EnableLANDiscovery,
+		DisableUDP:             s.DisableUDP,
+		TLSCAFile:              s.TLSCAFile,
+		AllowInsecureHTTP:      s.AllowInsecureHTTP,
+		ControlLeaseTTL:        s.ControlLeaseTTL,
+		OwnerTrustFile:         s.OwnerTrustFile,
+		RequireOwner:           s.RequireOwner,
+		DeferOwnerCheckUntilUp: enrollmentTrust != nil,
+		CustomUDPConn:          s.CustomUDPConn,
+		HTTPClient:             s.HTTPClientOverride,
+		RelayDial:              s.RelayDial,
+		GatewayTCPDial:         s.GatewayTCPDial,
+		GatewayUDPDial:         s.GatewayUDPDial,
 	}
 	if !s.DisableDefaultBind {
 		if !s.DisableUDP {

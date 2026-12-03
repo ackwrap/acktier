@@ -1,8 +1,9 @@
 <script setup>
 import { computed, ref, watch } from 'vue';
 import MeshTopologyGraph from './MeshTopologyGraph.vue';
+import TopologyPanel from '../../../../../web/shared/TopologyPanel.vue';
 import { formatBytes } from '../utils/formatBytes.js';
-import { matchesPeerQuery, pathKind, pathTone, peerPathFilters } from '../utils/peers.js';
+import { formatPeerRtt, matchesPeerQuery, pathTone, peerPathFilters, topologyPathKind } from '../utils/peers.js';
 import { useDialogClose } from '../utils/useDialog.js';
 
 const props = defineProps({
@@ -30,7 +31,6 @@ const peers = computed(() => props.status?.peers || []);
 
 function protocolLabel(p) {
   if (!p?.online) return '-';
-  if (pathKind(p) === 'idle') return props.t.filterIdle;
   const map = {
     'direct-hy2': 'Hysteria 2',
     'direct-udp': 'UDP Direct',
@@ -44,8 +44,8 @@ function protocolLabel(p) {
 }
 
 function peerQualityScore(p) {
-  const kind = pathKind(p);
-  if (kind === 'idle' || kind === 'offline') return 0;
+  const kind = topologyPathKind(p);
+  if (kind === 'offline') return 0;
   const rtt = Number(p.rttMillis || 0);
   const lossPct = Number(p.lossRate || 0) * 100;
   const pathBonus = kind === 'direct' ? 4 : kind === 'mesh' ? 0 : -4;
@@ -54,17 +54,21 @@ function peerQualityScore(p) {
 }
 
 function routeSummary(p) {
-  const kind = pathKind(p);
-  if (kind === 'idle' || kind === 'offline') return '-';
+  if (!p?.online) return '-';
   if (p.meshHops) return p.meshHops.replace(/->/g, '→');
   const selfName = props.status?.selfName || 'openwrt-core-gw';
-  if (kind === 'relay') return `${selfName} → ${props.t.radarLegendRelay} → ${p.name}`;
+  if (p.activePath === 'relay') return `${selfName} → ${props.t.radarLegendRelay} → ${p.name}`;
   return `${selfName} → ${p.name}`;
 }
 
 const filteredTopoPeers = computed(() => {
   if (topoFilter.value === 'all') return peers.value;
-  return peers.value.filter((p) => pathKind(p) === topoFilter.value);
+  return peers.value.filter((p) => topologyPathKind(p) === topoFilter.value);
+});
+
+const filterCounts = computed(() => {
+  const { total, direct, mesh, relay, idle, offline } = props.peerMetrics;
+  return { all: total, direct, mesh, relay: relay + idle, offline };
 });
 
 const selectedPeer = computed(() => {
@@ -89,7 +93,7 @@ const activeTransportCount = computed(() => (props.transports || []).filter((tr)
 const pickerMatches = computed(() => {
   const q = pickerQuery.value.trim().toLowerCase();
   return peers.value.filter((p) => {
-    if (pickerFilter.value !== 'all' && pathKind(p) !== pickerFilter.value) return false;
+    if (pickerFilter.value !== 'all' && topologyPathKind(p) !== pickerFilter.value) return false;
     if (!q) return true;
     return matchesPeerQuery(p, q) || (p.os || '').toLowerCase().includes(q);
   });
@@ -120,7 +124,7 @@ function lossToneClass(p) {
 function selectPeer(name) {
   selectedName.value = name;
   const target = peers.value.find((p) => p.name === name);
-  if (target && topoFilter.value !== 'all' && pathKind(target) !== topoFilter.value) {
+  if (target && topoFilter.value !== 'all' && topologyPathKind(target) !== topoFilter.value) {
     topoFilter.value = 'all';
   }
 }
@@ -158,11 +162,7 @@ function firePing(peer) {
 
 <template>
   <!-- Unified seamless 4:1 Sheet: Mesh Topology (Left 4fr) | Node Detail (Right 1fr) -->
-  <section class="sheet">
-    <div class="topo-split">
-      <!-- Left 4fr: Luminous Engineering Topology Pane -->
-      <div class="topo-card">
-        <div class="globe-panel">
+  <TopologyPanel>
           <div class="topo-header">
             <div class="topo-title-block">
               <div class="topo-title-row">
@@ -211,7 +211,6 @@ function firePing(peer) {
             <div class="seg-control num" role="radiogroup" :aria-label="t.radarTitle">
               <button
                 v-for="{ id, label } in peerPathFilters"
-                v-show="id !== 'idle' || peerMetrics.idle || topoFilter === id"
                 :key="id"
                 type="button"
                 class="seg-option"
@@ -219,7 +218,7 @@ function firePing(peer) {
                 @click="topoFilter = id"
               >
                 <span v-if="id !== 'all'" class="dot" :class="pathTone(id)"></span>
-                {{ t[label] }} {{ id === 'all' ? peerMetrics.total : peerMetrics[id] }}
+                {{ t[label] }} {{ filterCounts[id] }}
               </button>
             </div>
 
@@ -245,11 +244,7 @@ function firePing(peer) {
             @select="selectPeer"
             @open-picker="openPicker()"
           />
-        </div>
-      </div>
-
-      <!-- Right 1fr: Rich Node Detail Panel -->
-      <aside class="detail-card">
+    <template #detail>
         <div class="detail-head">
           <span class="detail-head-ico" aria-hidden="true">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><rect x="3" y="4" width="18" height="6" rx="1.5" /><rect x="3" y="14" width="18" height="6" rx="1.5" /></svg>
@@ -270,7 +265,7 @@ function firePing(peer) {
             <div class="detail-kpi-box">
               <span class="detail-kpi-label">{{ t.lblLatency }}</span>
               <strong class="detail-kpi-val" :class="rttToneClass(selectedPeer)">
-                {{ selectedPeer.online ? `${selectedPeer.rttMillis.toFixed(0)} ms` : '-' }}
+                {{ formatPeerRtt(selectedPeer) }}
               </strong>
               <svg class="mini-wave" viewBox="0 0 48 10" aria-hidden="true">
                 <path d="M 1 8 Q 12 6 22 7 T 47 3" fill="none" stroke="var(--status-ok)" stroke-width="1.6" stroke-linecap="round" />
@@ -311,7 +306,7 @@ function firePing(peer) {
             <div class="kv-row">
               <dt class="kv-key">{{ t.lblCurrentRoute }}</dt>
               <dd class="kv-val route-val" :title="routeSummary(selectedPeer)">
-                <span class="dot" :class="pathTone(pathKind(selectedPeer))"></span>
+                <span class="dot" :class="pathTone(topologyPathKind(selectedPeer))"></span>
                 <span>{{ routeSummary(selectedPeer) }}</span>
               </dd>
             </div>
@@ -371,9 +366,8 @@ function firePing(peer) {
             </button>
           </div>
         </div>
-      </aside>
-    </div>
-  </section>
+    </template>
+  </TopologyPanel>
 
   <!-- Native <dialog> Searchable Peer Picker -->
   <dialog ref="pickerDlg" class="cockpit-dialog picker-dialog" closedby="any" :aria-label="t.topoPickerTitle">
@@ -395,14 +389,13 @@ function firePing(peer) {
         <div class="seg-control num" role="radiogroup">
           <button
             v-for="{ id, label } in peerPathFilters"
-            v-show="id !== 'idle' || peerMetrics.idle || pickerFilter === id"
             :key="id"
             type="button"
             class="seg-option"
             :class="{ active: pickerFilter === id }"
             @click="pickerFilter = id"
           >
-            {{ t[label] }} {{ id === 'all' ? peerMetrics.total : peerMetrics[id] }}
+            {{ t[label] }} {{ filterCounts[id] }}
           </button>
         </div>
       </div>
@@ -417,14 +410,14 @@ function firePing(peer) {
           @click="pickFromModal(p.name)"
         >
           <span class="picker-main">
-            <span class="dot" :class="pathTone(pathKind(p))"></span>
+            <span class="dot" :class="pathTone(topologyPathKind(p))"></span>
             <strong class="picker-name">{{ p.name }}</strong>
             <span v-if="status?.exitNode === p.name" class="picker-badge">EXIT</span>
             <span class="picker-ip">{{ p.ipv4 }}</span>
           </span>
           <span class="picker-meta">
-            <span>{{ pathKind(p) === 'idle' ? t.filterIdle : p.online ? p.activePath : t.filterOffline }}</span>
-            <strong>{{ p.online ? `${p.rttMillis.toFixed(0)} ms` : '-' }}</strong>
+            <span>{{ p.online ? p.activePath : t.filterOffline }}</span>
+            <strong>{{ formatPeerRtt(p) }}</strong>
           </span>
         </button>
 
@@ -519,25 +512,8 @@ function firePing(peer) {
   color: var(--accent);
   transform: translateY(-1px);
 }
-.topo-card {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  border-bottom: 1px solid var(--border-hairline);
-}
-.detail-card {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-@container (min-width: 1020px) {
-  .topo-card {
-    border-bottom: none;
-    border-right: 1px solid var(--border-hairline);
-  }
-}
 .detail-head {
-  padding: 13px 18px 11px;
+  padding: 13px var(--panel-inset) 11px;
   border-bottom: 1px solid var(--border-hairline);
   display: flex;
   align-items: center;
@@ -554,8 +530,12 @@ function firePing(peer) {
   font-weight: 700;
   color: var(--text-main);
 }
+@container (min-width: 1020px) {
+  .detail-head { padding-block-start: 20px; }
+  .detail-heading { font-size: var(--text-heading); }
+}
 .detail-body {
-  padding: 14px 18px 16px;
+  padding: 14px var(--panel-inset) 16px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -706,7 +686,9 @@ function firePing(peer) {
   padding: 7px 8px;
   font-size: 0.76rem;
 }
-dd { margin: 0; }
+@container (width < 480px) {
+  .topo-subbar .seg-option { padding-inline: 6px; }
+}
 .picker-dialog { width: min(620px, calc(100vw - 32px)); }
 .picker-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .picker-body { display: flex; flex-direction: column; gap: 12px; }

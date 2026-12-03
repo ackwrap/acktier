@@ -29,7 +29,7 @@ const hitBars = [36, 48, 42, 66, 78, 52, 86, 60, 74, 92, 68, 82, 56, 70, 88, 64]
 <template>
   <section class="pol5-deck num">
     <!-- 1. Policy State -->
-    <article class="pol5-card">
+    <article class="panel-surface pol5-card">
       <div class="pol5-left">
         <div class="pol5-head">
           <span class="pol5-ico ico-mint" aria-hidden="true">
@@ -56,7 +56,7 @@ const hitBars = [36, 48, 42, 66, 78, 52, 86, 60, 74, 92, 68, 82, 56, 70, 88, 64]
     </article>
 
     <!-- 2. ACL Rule Count -->
-    <article class="pol5-card">
+    <article class="panel-surface pol5-card">
       <div class="pol5-left">
         <div class="pol5-head">
           <span class="pol5-ico ico-teal" aria-hidden="true">
@@ -72,7 +72,7 @@ const hitBars = [36, 48, 42, 66, 78, 52, 86, 60, 74, 92, 68, 82, 56, 70, 88, 64]
     </article>
 
     <!-- 3. Groups / Hosts -->
-    <article class="pol5-card">
+    <article class="panel-surface pol5-card">
       <div class="pol5-left">
         <div class="pol5-head">
           <span class="pol5-ico ico-mint" aria-hidden="true">
@@ -90,7 +90,7 @@ const hitBars = [36, 48, 42, 66, 78, 52, 86, 60, 74, 92, 68, 82, 56, 70, 88, 64]
     </article>
 
     <!-- 4. Policy Hits (24h) -->
-    <article class="pol5-card">
+    <article class="panel-surface pol5-card">
       <div class="pol5-left">
         <div class="pol5-head">
           <span class="pol5-ico ico-teal" aria-hidden="true">
@@ -109,7 +109,7 @@ const hitBars = [36, 48, 42, 66, 78, 52, 86, 60, 74, 92, 68, 82, 56, 70, 88, 64]
     </article>
 
     <!-- 5. Block Rate -->
-    <article class="pol5-card pol5-last">
+    <article class="panel-surface pol5-card pol5-last">
       <div class="pol5-left">
         <div class="pol5-head">
           <span class="pol5-ico ico-mint" aria-hidden="true">
@@ -150,11 +150,7 @@ const hitBars = [36, 48, 42, 66, 78, 52, 86, 60, 74, 92, 68, 82, 56, 70, 88, 64]
   .pol5-deck { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 }
 .pol5-card {
-  background: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
-  border-radius: 14px;
   padding: 12px 14px;
-  box-shadow: var(--card-shadow);
   display: flex;
   align-items: center;
   justify-content: space-between;

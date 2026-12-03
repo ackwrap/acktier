@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"reflect"
 	"strings"
 	"time"
 
@@ -34,6 +35,13 @@ type Snapshot struct {
 	Overlay      types.Overlay      `json:"overlay,omitzero"`
 	STUNAddr     string             `json:"stunAddr,omitempty"`
 	STUNAltAddr  string             `json:"stunAltAddr,omitempty"`
+}
+
+// SamePolicy compares all signed fields except the publication version and expiry.
+func (s Snapshot) SamePolicy(other Snapshot) bool {
+	s.Version, other.Version = 0, 0
+	s.ExpiresAt, other.ExpiresAt = time.Time{}, time.Time{}
+	return reflect.DeepEqual(s, other)
 }
 
 // Peer builds the authorized identity and allowed source prefixes.

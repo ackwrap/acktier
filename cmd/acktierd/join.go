@@ -1,0 +1,168 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/ackwrap/acktier/internal/daemon/engine"
+	"github.com/ackwrap/acktier/internal/daemon/enrollment"
+	"github.com/ackwrap/acktier/internal/secfile"
+	"github.com/ackwrap/acktier/pkg/client"
+)
+
+var errJoinRequired = enrollment.ErrRequired
+
+const (
+	exitJoinRequired = 20
+	exitJoinPending  = 21
+)
+
+func importSavedEnrollment(source, target string) error {
+	lock, err := lockExclusiveFile(source + ".lock")
+	if err != nil {
+		return fmt.Errorf("lock enrolled node state: %w", err)
+	}
+	defer lock.Close()
+	raw, err := os.ReadFile(source)
+	if err != nil {
+		return err
+	}
+	enrolled, err := enrollment.Decode(raw)
+	if err != nil {
+		return err
+	}
+	if !enrolled.Ready {
+		return errJoinRequired
+	}
+	if err := secfile.EnsurePrivateDir(filepath.Dir(target)); err != nil {
+		return err
+	}
+	if err := secfile.CheckPrivateFile(target); err == nil {
+		existing, err := enrollment.Read(target)
+		if err != nil {
+			return err
+		}
+		if !existing.Ready {
+			return errJoinRequired
+		}
+		if existing.NodeKey != enrolled.NodeKey || existing.MachineKey != enrolled.MachineKey ||
+			existing.Owner.Trust.PublicKey != enrolled.Owner.Trust.PublicKey {
+			return errors.New("the system profile contains a different enrolled node")
+		}
+		if err := enrolled.Owner.Checkpoint.Check(existing.Owner.Checkpoint, enrolled.Owner.Trust.MinimumVersion); err != nil {
+			return fmt.Errorf("system profile authorization: %w", err)
+		}
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return secfile.WriteNewPrivate(target, raw)
+}
+
+func requireSavedEnrollment(path string) error {
+	saved, err := enrollment.Read(path)
+	if err != nil {
+		return fmt.Errorf("read node enrollment: %w", err)
+	}
+	if !saved.Ready {
+		return errJoinRequired
+	}
+	return nil
+}
+
+func runJoin(args []string) {
+	fs := flag.NewFlagSet("join", flag.ExitOnError)
+	path := fs.String("state", "./data/acktierd-state.json", "Persist the enrolled node identity in this state file")
+	status := fs.Bool("status", false, "Report whether signed enrollment is saved without starting a node")
+	stage := fs.String("stage-request", "", "Save stdin as a private request file for an elevated service join")
+	_ = fs.Parse(args)
+	if fs.NArg() != 0 || strings.TrimSpace(*path) == "" || (*status && *stage != "") {
+		fatalf("join requires a persistent state file")
+	}
+	if *status {
+		saved, err := enrollment.Read(*path)
+		if err != nil {
+			fatalf("read node enrollment: %v", err)
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(saved); err != nil {
+			fatalf("%v", err)
+		}
+		return
+	}
+	if *stage != "" {
+		request, err := readEnrollmentRequest(os.Stdin)
+		if err != nil {
+			fatalf("%v", err)
+		}
+		raw, err := json.Marshal(request)
+		if err == nil {
+			err = secfile.WriteNewPrivate(*stage, raw)
+		}
+		if err != nil {
+			fatalf("stage enrollment request: %v", err)
+		}
+		return
+	}
+	joinFromInput(*path, os.Stdin)
+}
+
+func readEnrollmentRequest(input io.Reader) (client.UpOptions, error) {
+	var request client.UpOptions
+	if err := json.NewDecoder(io.LimitReader(input, 64<<10)).Decode(&request); err != nil {
+		return request, fmt.Errorf("join expects a JSON registration request: %w", err)
+	}
+	return request, nil
+}
+
+func joinFromInput(path string, input io.Reader) {
+	request, err := readEnrollmentRequest(input)
+	if err != nil {
+		fatalf("%v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := enrollNode(ctx, path, request); err != nil {
+		failEnrollment(err)
+	}
+	fmt.Println("Node enrollment verified.")
+}
+
+func failEnrollment(err error) {
+	fmt.Fprintln(os.Stderr, err)
+	switch {
+	case errors.Is(err, errJoinRequired):
+		os.Exit(exitJoinRequired)
+	case errors.Is(err, engine.ErrAwaitingOwner):
+		os.Exit(exitJoinPending)
+	default:
+		os.Exit(1)
+	}
+}
+
+func enrollNode(ctx context.Context, path string, request client.UpOptions) error {
+	lock, err := lockEnrollmentState(path)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	return enrollment.Register(ctx, path, os.Getenv("ACKTIER_TLS_CA"), request)
+}
+
+func lockEnrollmentState(path string) (*os.File, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	lock, err := lockExclusiveFile(path + ".lock")
+	if err != nil {
+		return nil, fmt.Errorf("lock node state: %w", err)
+	}
+	return lock, nil
+}

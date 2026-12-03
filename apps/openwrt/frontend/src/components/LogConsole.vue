@@ -1,5 +1,7 @@
 <script setup>
-import { computed, ref, useId } from 'vue';
+import { computed, ref } from 'vue';
+import { downloadText } from '../utils/download.js';
+import { logLines, parseLogLine } from '../utils/logs.js';
 
 const props = defineProps({
   logsText: { type: String, default: '' },
@@ -9,7 +11,6 @@ const props = defineProps({
 
 const emit = defineEmits(['refresh', 'toggle-pause', 'copy']);
 
-const uid = useId();
 const keyword = ref('');
 const levelFilter = ref('all');
 const catFilter = ref('all');
@@ -24,20 +25,10 @@ function classifyLine(raw, msg, level) {
   return 'daemon';
 }
 
-function extractModule(msg) {
-  const m = msg.match(/^([a-zA-Z0-9_-]+):/);
-  return m ? m[1] : 'system';
-}
-
 const allParsed = computed(() => {
-  return (props.logsText || '')
-    .split(/\r?\n/)
-    .filter((l) => l.trim() !== '')
+  return logLines(props.logsText)
     .map((raw, idx) => {
-      const m = raw.match(/^\[([A-Z]+)\]\s+(\d{2}:\d{2}:\d{2})\s+(.*)$/);
-      const tag = m ? m[1] : '';
-      const time = m ? m[2] : '';
-      const msg = m ? m[3] : raw;
+      const { tag, time, message: msg } = parseLogLine(raw);
 
       let level = 'info';
       if (tag === 'ERR' || tag === 'ERROR' || /\[ERR|ERROR|FATAL|failed/i.test(raw)) level = 'err';
@@ -52,7 +43,6 @@ const allParsed = computed(() => {
         msg,
         raw,
         cat: classifyLine(raw, msg, level),
-        mod: extractModule(msg),
       };
     });
 });
@@ -64,7 +54,6 @@ const stats = computed(() => {
   let warn = 0;
   let err = 0;
   const cats = { all: total, daemon: 0, net: 0, policy: 0, nat: 0, route: 0, alert: 0 };
-  const mods = new Map();
 
   for (const l of allParsed.value) {
     if (l.level === 'mesh') mesh++;
@@ -73,13 +62,7 @@ const stats = computed(() => {
     else info++;
 
     if (cats[l.cat] !== undefined) cats[l.cat]++;
-    mods.set(l.mod, (mods.get(l.mod) || 0) + 1);
   }
-
-  const topModules = [...mods.entries()]
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 5)
-    .map(([name, count], idx) => ({ rank: idx + 1, name, count }));
 
   return {
     total,
@@ -91,32 +74,7 @@ const stats = computed(() => {
     err,
     warnErr: warn + err,
     cats,
-    topModules,
   };
-});
-
-const alerts = computed(() => allParsed.value.filter((l) => l.level === 'warn' || l.level === 'err').slice(-4).reverse());
-
-const trendBuckets = computed(() => {
-  const list = allParsed.value;
-  const n = 6;
-  const out = [];
-  for (let i = 0; i < n; i++) {
-    const start = Math.floor((i * list.length) / n);
-    const end = Math.max(start + 1, Math.floor(((i + 1) * list.length) / n));
-    const slice = list.slice(start, end);
-    const infoC = slice.filter((x) => x.level === 'info').length;
-    const meshC = slice.filter((x) => x.level === 'mesh').length;
-    const warnC = slice.filter((x) => x.level === 'warn' || x.level === 'err').length;
-    out.push({ infoC, meshC, warnC, total: Math.max(1, infoC + meshC + warnC) });
-  }
-  const maxT = Math.max(...out.map((b) => b.total), 2);
-  return out.map((b, i) => ({
-    i,
-    infoH: Math.round((b.infoC / maxT) * 70),
-    meshH: Math.round((b.meshC / maxT) * 70),
-    warnH: Math.round((b.warnC / maxT) * 70),
-  }));
 });
 
 const categories = computed(() => [
@@ -142,13 +100,7 @@ const filteredLines = computed(() => {
 
 function exportLogsFile() {
   const text = filteredLines.value.map((l) => l.raw).join('\n') || props.logsText || '';
-  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `acktierd-${new Date().toISOString().slice(0, 10)}.log`;
-  a.click();
-  URL.revokeObjectURL(url);
+  downloadText(text, `acktierd-${new Date().toISOString().slice(0, 10)}.log`, 'text/plain;charset=utf-8');
 }
 </script>
 
@@ -156,7 +108,7 @@ function exportLogsFile() {
   <div class="logs-page">
     <!-- Top 4 Clickable Log-Level KPI Cards -->
     <section class="log-kpis num">
-      <button type="button" class="lk-card" :class="{ active: levelFilter === 'all' && catFilter === 'all' }" @click="levelFilter = 'all'; catFilter = 'all'">
+      <button type="button" class="panel-surface lk-card" :class="{ active: levelFilter === 'all' && catFilter === 'all' }" @click="levelFilter = 'all'; catFilter = 'all'">
         <div class="lk-left">
           <span class="lk-head"><span class="lk-ico ico-mint">≡</span><span class="lk-lbl">{{ t.logsTotal }}</span></span>
           <strong class="lk-val">{{ stats.total }}</strong>
@@ -166,7 +118,7 @@ function exportLogsFile() {
         </div>
       </button>
 
-      <button type="button" class="lk-card" :class="{ active: levelFilter === 'info' }" @click="levelFilter = 'info'; catFilter = 'all'">
+      <button type="button" class="panel-surface lk-card" :class="{ active: levelFilter === 'info' }" @click="levelFilter = 'info'; catFilter = 'all'">
         <div class="lk-left">
           <span class="lk-head"><span class="lk-ico ico-blue">i</span><span class="lk-lbl">{{ t.logsInfo }}</span></span>
           <strong class="lk-val info">{{ stats.info }} <small>{{ stats.infoPct }}%</small></strong>
@@ -176,7 +128,7 @@ function exportLogsFile() {
         </div>
       </button>
 
-      <button type="button" class="lk-card" :class="{ active: levelFilter === 'mesh' }" @click="levelFilter = 'mesh'; catFilter = 'all'">
+      <button type="button" class="panel-surface lk-card" :class="{ active: levelFilter === 'mesh' }" @click="levelFilter = 'mesh'; catFilter = 'all'">
         <div class="lk-left">
           <span class="lk-head"><span class="lk-ico ico-mint">◈</span><span class="lk-lbl">{{ t.logsMesh }}</span></span>
           <strong class="lk-val mesh">{{ stats.mesh }} <small>{{ stats.meshPct }}%</small></strong>
@@ -186,7 +138,7 @@ function exportLogsFile() {
         </div>
       </button>
 
-      <button type="button" class="lk-card" :class="{ active: levelFilter === 'warnerr' }" @click="levelFilter = 'warnerr'; catFilter = 'all'">
+      <button type="button" class="panel-surface lk-card" :class="{ active: levelFilter === 'warnerr' }" @click="levelFilter = 'warnerr'; catFilter = 'all'">
         <div class="lk-left">
           <span class="lk-head"><span class="lk-ico ico-warn">!</span><span class="lk-lbl">{{ t.logsWarnErr }}</span></span>
           <strong class="lk-val warn">{{ stats.warnErr }} <small>W:{{ stats.warn }} E:{{ stats.err }}</small></strong>
@@ -197,9 +149,7 @@ function exportLogsFile() {
       </button>
     </section>
 
-    <!-- 3-Column Studio Workspace: Categories | Live Structured Log Stream | Insights Rail -->
     <div class="log-studio">
-      <!-- Left: Real Category Filter Rail -->
       <aside class="sheet log-cat-card">
         <div class="side-head">
           <h3 class="side-title">{{ t.logCatTitle }}</h3>
@@ -219,7 +169,6 @@ function exportLogsFile() {
         </nav>
       </aside>
 
-      <!-- Center: Structured Live Log Stream -->
       <section class="sheet log-main-card">
         <div class="pane-block">
           <div class="log-head">
@@ -264,69 +213,21 @@ function exportLogsFile() {
         </div>
       </section>
 
-      <!-- Right: Level Trend + Top 5 Modules + Live Alerts -->
-      <aside class="log-rail">
-        <section class="sheet rail-card">
-          <h3 class="side-title">{{ t.logTrendTitle }}</h3>
-          <div class="trend-legend">
-            <span><i class="lg-dot d-info"></i>INFO</span>
-            <span><i class="lg-dot d-mesh"></i>MESH</span>
-            <span><i class="lg-dot d-warn"></i>WARN/ERR</span>
-          </div>
-          <svg class="trend-svg" :aria-label="t.logTrendTitle" viewBox="0 0 216 84">
-            <line x1="0" y1="76" x2="216" y2="76" stroke="var(--border-hairline)" stroke-width="1" />
-            <g v-for="b in trendBuckets" :key="`${uid}-${b.i}`" :transform="`translate(${10 + b.i * 34}, 0)`">
-              <rect x="0" :y="76 - b.infoH" width="7" :height="Math.max(2, b.infoH)" rx="2" fill="#3b82f6" opacity="0.82" />
-              <rect x="9" :y="76 - b.meshH" width="7" :height="Math.max(2, b.meshH)" rx="2" fill="var(--status-ok)" opacity="0.88" />
-              <rect x="18" :y="76 - b.warnH" width="7" :height="Math.max(0, b.warnH)" rx="2" fill="var(--status-warn)" opacity="0.9" />
-            </g>
-          </svg>
-        </section>
-
-        <section class="sheet rail-card num">
-          <h3 class="side-title">{{ t.logTopModules }}</h3>
-          <ol class="top-list">
-            <li v-for="m in stats.topModules" :key="m.name" class="top-row">
-              <span class="top-rank">{{ m.rank }}</span>
-              <span class="top-name">{{ m.name }}</span>
-              <strong class="top-cnt">{{ m.count }}</strong>
-            </li>
-          </ol>
-        </section>
-
-        <section class="sheet rail-card num">
-          <h3 class="side-title">{{ t.logAlertsTitle }}</h3>
-          <div v-if="alerts.length" class="alert-list">
-            <div v-for="a in alerts" :key="a.id" class="alert-item" :class="`al-${a.level}`">
-              <div class="alert-top">
-                <strong class="alert-mod">{{ a.mod }}</strong>
-                <span class="alert-time">{{ a.time }}</span>
-              </div>
-              <p class="alert-msg">{{ a.msg }}</p>
-            </div>
-          </div>
-          <p v-else class="sec-desc">{{ t.logNoAlerts }}</p>
-        </section>
-      </aside>
     </div>
   </div>
 </template>
 
 <style scoped>
-.logs-page { display: flex; flex-direction: column; gap: 12px; }
+.logs-page { display: flex; flex-direction: column; gap: var(--panel-gap); }
 .log-kpis {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  gap: var(--panel-gap);
 }
 @container (min-width: 920px) {
   .log-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 .lk-card {
-  border: 1px solid var(--border-hairline);
-  border-radius: 14px;
-  background: var(--bg-surface);
-  box-shadow: var(--card-shadow);
   padding: 12px 15px;
   display: flex;
   align-items: center;
@@ -361,12 +262,12 @@ function exportLogsFile() {
 
 .log-studio {
   display: grid;
-  grid-template-columns: 1fr;
-  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--panel-gap);
   align-items: start;
 }
-@container (min-width: 1080px) {
-  .log-studio { grid-template-columns: 196px minmax(0, 1fr) 256px; }
+@container (min-width: 1120px) {
+  .log-studio { grid-template-columns: 196px minmax(0, 1fr); }
 }
 .log-cat-card { padding: 14px 12px; }
 .side-head { margin-bottom: 8px; padding: 0 6px; }
@@ -377,6 +278,7 @@ function exportLogsFile() {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 6px;
   padding: 7px 10px;
   border-radius: 9px;
   border: none;
@@ -384,6 +286,7 @@ function exportLogsFile() {
   color: var(--text-muted);
   font-size: 0.78rem;
   font-weight: 500;
+  text-align: start;
   cursor: pointer;
   transition: background-color 0.14s ease, color 0.14s ease;
 }
@@ -396,7 +299,7 @@ function exportLogsFile() {
 .cat-cnt { font-size: 0.72rem; opacity: 0.85; }
 
 .log-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; }
-.log-title-wrap { display: flex; align-items: center; gap: 8px; }
+.log-title-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .stream-pill {
   display: inline-flex; align-items: center; gap: 5px;
   padding: 2px 9px; border-radius: 999px;
@@ -407,56 +310,42 @@ function exportLogsFile() {
 .log-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
 .log-filter { width: 175px; }
 
-.slog-row { display: flex; align-items: baseline; gap: 9px; padding: 3px 8px; border-radius: 5px; margin-bottom: 2px; }
+.log-viewport {
+  --log-row-inset: 8px;
+  padding-inline: calc(var(--panel-inset) - var(--log-row-inset));
+  container: log-stream / inline-size;
+}
+.slog-row {
+  display: grid;
+  grid-template-columns: 24px 8ch 42px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 3px 9px;
+  padding: 3px var(--log-row-inset);
+  border-radius: 5px;
+  margin-block-end: 2px;
+}
 .slog-row:hover { background: var(--log-hover); }
 .slog-row.row-mesh { background: color-mix(in srgb, var(--status-ok) 7%, transparent); }
 .slog-row.row-warn { background: color-mix(in srgb, var(--status-warn) 10%, transparent); }
 .slog-row.row-err { background: color-mix(in srgb, var(--status-err) 11%, transparent); }
-.slog-num { color: var(--text-dim); opacity: 0.7; user-select: none; min-width: 24px; }
-.slog-time { color: var(--text-muted); white-space: nowrap; }
+.slog-num { color: var(--text-dim); opacity: 0.7; user-select: none; }
+.slog-time { grid-column: 2; color: var(--text-muted); white-space: nowrap; }
 .slog-badge {
+  grid-column: 3;
   padding: 0 6px; border-radius: 4px; font-size: 0.67rem; font-weight: 700;
-  min-width: 42px; text-align: center; white-space: nowrap;
+  text-align: center; white-space: nowrap;
 }
 .slog-badge.b-info { background: color-mix(in srgb, #3b82f6 15%, transparent); color: #3b82f6; }
 .slog-badge.b-mesh { background: color-mix(in srgb, var(--status-ok) 16%, transparent); color: var(--status-ok); }
 .slog-badge.b-warn { background: color-mix(in srgb, var(--status-warn) 18%, transparent); color: var(--status-warn); }
 .slog-badge.b-err { background: color-mix(in srgb, var(--status-err) 18%, transparent); color: var(--status-err); }
-.slog-msg { color: var(--log-text); word-break: break-word; flex: 1; }
+.slog-msg { grid-column: 4; min-inline-size: 0; color: var(--log-text); overflow-wrap: anywhere; }
+@container log-stream (width < 440px) {
+  .slog-msg { grid-column: 1 / -1; }
+}
 
-.log-rail { display: flex; flex-direction: column; gap: 10px; }
-.rail-card { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
-.trend-legend { display: flex; gap: 10px; font-size: 0.7rem; color: var(--text-muted); }
-.lg-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 4px; }
-.d-info { background: #3b82f6; }
-.d-mesh { background: var(--status-ok); }
-.d-warn { background: var(--status-warn); }
-.trend-svg { width: 100%; height: 84px; display: block; }
-.top-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-.top-row {
-  display: flex; align-items: center; gap: 8px; font-size: 0.76rem;
-  padding: 4px 6px; border-radius: 7px; background: var(--bg-panel-alt);
+@container (width < 760px) {
+  .cat-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-.top-rank {
-  width: 18px; height: 18px; border-radius: 50%;
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--accent); font-size: 0.68rem; font-weight: 800;
-  display: grid; place-items: center;
-}
-.top-name { flex: 1; color: var(--text-main); font-weight: 600; }
-.top-cnt { color: var(--text-muted); }
-.alert-list { display: flex; flex-direction: column; gap: 7px; }
-.alert-item {
-  padding: 8px 10px; border-radius: 9px;
-  border-left: 3px solid var(--status-warn);
-  background: color-mix(in srgb, var(--status-warn) 9%, var(--bg-panel-alt));
-}
-.alert-item.al-err {
-  border-left-color: var(--status-err);
-  background: color-mix(in srgb, var(--status-err) 9%, var(--bg-panel-alt));
-}
-.alert-top { display: flex; justify-content: space-between; font-size: 0.72rem; margin-bottom: 2px; }
-.alert-mod { color: var(--text-main); }
-.alert-time { color: var(--text-dim); }
-.alert-msg { margin: 0; font-size: 0.72rem; color: var(--text-muted); word-break: break-word; }
+@container (width < 640px) { .lk-bars { display: none; } }
 </style>

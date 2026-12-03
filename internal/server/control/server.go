@@ -43,6 +43,11 @@ type Config struct {
 	RequireOwner bool   // Serve the Web console and disallow legacy admission. Production must set this.
 
 	DisableRelayData bool // Keep peer signaling on the center relay, but disable data forwarding.
+
+	ManagedSignerPath  string        // Optional private file path for center-managed signing key.
+	ManagedValidFor    time.Duration // Default validity for center-managed signed snapshots (default 7d).
+	ManagedRenewBefore time.Duration // Renew active managed snapshot when remaining TTL <= this (default 48h).
+	ManagedRenewTick   time.Duration // Background renewal check interval (default 10m).
 }
 
 type subscriber struct {
@@ -84,6 +89,9 @@ type Server struct {
 	relay      *relay.Server
 	controller *controllerAuth
 	revision   atomic.Uint64
+
+	managedMu sync.Mutex
+	managed   *managedOwnerSigner
 
 	broadcastMu        sync.Mutex
 	broadcastSchedMu   sync.Mutex
@@ -178,6 +186,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/node/register", s.afterOwnerSetup(s.handleNodeRegister))
 	mux.HandleFunc("POST /api/v1/node/heartbeat", s.afterOwnerSetup(s.handleNodeHeartbeat))
 	mux.HandleFunc("GET /api/v1/node/map/stream", s.afterOwnerSetup(s.handleNodeMapStream))
+	s.mountTrustedNodeAPI(mux)
 
 	if !s.cfg.RequireOwner {
 		// Legacy / non-owner test mode Admin API endpoints
@@ -203,6 +212,10 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if s.OwnerMode() == "trusted-node" {
+			writeError(w, http.StatusForbidden, "trusted node signature required")
+			return
+		}
 		auth := extractBearer(r)
 		if !secretEqual(s.cfg.AdminToken, auth) {
 			writeError(w, http.StatusUnauthorized, "invalid admin token")
@@ -324,7 +337,9 @@ func (s *Server) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 	req.Endpoints = sanitizeEndpoints(req.Endpoints, s.store.Overlay())
 	req.Hostname = sanitizeHostnameMeta(req.Hostname)
 	req.OS = sanitizeHostnameMeta(req.OS)
-	req.AuthKey = strings.TrimSpace(req.AuthKey)
+	if !s.checkRegistrationKey(w, &req) {
+		return
+	}
 	sn, oldKey, err := s.store.RegisterNode(req, extractBearer(r), s.ipam.Allocate, s.ipam.Release)
 	if err != nil {
 		switch {
@@ -779,7 +794,7 @@ func (s *Server) handleAdminCreateKey(w http.ResponseWriter, r *http.Request) {
 	if req.TTLSeconds > 0 {
 		ttl = time.Duration(req.TTLSeconds) * time.Second
 	}
-	pak, err := s.store.CreatePreAuthKey(req.Label, req.Reusable, req.Ephemeral, req.Tags, ttl)
+	pak, err := s.CreateEnrollmentKey(req.Label, req.Reusable, req.Ephemeral, req.Tags, ttl)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

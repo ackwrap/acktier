@@ -4,10 +4,18 @@ import vue from '@vitejs/plugin-vue';
 
 export default defineConfig(({ command }) => ({
   base: command === 'serve' ? '/' : './',
+  publicDir: fileURLToPath(new URL('../../../web/shared/public/', import.meta.url)),
   plugins: [vue()],
+  resolve: { dedupe: ['vue'] },
   server: {
     host: '127.0.0.1',
     port: 5178,
+    fs: {
+      allow: [
+        fileURLToPath(new URL('.', import.meta.url)),
+        fileURLToPath(new URL('../../../web/shared/', import.meta.url)),
+      ],
+    },
   },
   build: {
     outDir: fileURLToPath(

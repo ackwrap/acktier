@@ -12,10 +12,13 @@ import (
 )
 
 const (
-	AdminChallengePath   = "/api/v1/admin/challenge"
-	AdminAuthScheme      = "AckTier-Controller"
-	controllerBindDomain = "AckTier controller bind v1\x00"
-	controllerReqDomain  = "AckTier controller admin request v1\x00"
+	AdminChallengePath        = "/api/v1/admin/challenge"
+	TrustedNodeAPIPath        = "/api/v1/trusted-node"
+	TrustedNodePairPath       = TrustedNodeAPIPath + "/pair"
+	TrustedNodePairCodeHeader = "X-AckTier-Pairing-Code"
+	AdminAuthScheme           = "AckTier-Controller"
+	controllerBindDomain      = "AckTier controller bind v1\x00"
+	controllerReqDomain       = "AckTier controller admin request v1\x00"
 )
 
 // AdminChallenge is returned by GET /api/v1/admin/challenge for one-time signed controller requests.

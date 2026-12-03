@@ -109,6 +109,10 @@ func (s *Server) mountDelegatedControllerAPI(mux *http.ServeMux) {
 }
 
 func (s *Server) handleControllerChallenge(w http.ResponseWriter, r *http.Request) {
+	s.serveControllerChallenge(w, r, false)
+}
+
+func (s *Server) serveControllerChallenge(w http.ResponseWriter, r *http.Request, trustedNode bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !adminTransportOK(r) {
 		writeError(w, http.StatusForbidden, "management API requires HTTPS or local loopback HTTP")
@@ -119,9 +123,8 @@ func (s *Server) handleControllerChallenge(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusServiceUnavailable, "bind the owner in /admin/ before using the management API")
 		return
 	}
-	deleg := s.store.ControllerDelegation()
-	if !deleg.Enabled || deleg.PublicKey == "" {
-		writeError(w, http.StatusForbidden, "controller API delegation is disabled")
+	if s.controllerKey(trust, trustedNode) == "" {
+		writeError(w, http.StatusForbidden, "this signed management API is disabled")
 		return
 	}
 	writeJSON(w, http.StatusOK, owner.AdminChallenge{
@@ -131,6 +134,26 @@ func (s *Server) handleControllerChallenge(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) requireDelegatedController(next http.HandlerFunc) http.HandlerFunc {
+	return s.requireSignedController(next, false)
+}
+
+func (s *Server) controllerKey(trust owner.Trust, trustedNode bool) string {
+	if s.OwnerMode() == "trusted-node" {
+		if trustedNode {
+			return trust.PublicKey
+		}
+		return ""
+	}
+	if trustedNode {
+		return ""
+	}
+	if deleg := s.store.ControllerDelegation(); deleg.Enabled {
+		return deleg.PublicKey
+	}
+	return ""
+}
+
+func (s *Server) requireSignedController(next http.HandlerFunc, trustedNode bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !adminTransportOK(r) {
 			writeError(w, http.StatusForbidden, "management API requires HTTPS or local loopback HTTP")
@@ -141,20 +164,20 @@ func (s *Server) requireDelegatedController(next http.HandlerFunc) http.HandlerF
 			writeError(w, http.StatusServiceUnavailable, "owner setup is required")
 			return
 		}
-		deleg := s.store.ControllerDelegation()
-		if !deleg.Enabled || deleg.PublicKey == "" {
-			writeError(w, http.StatusForbidden, "controller API delegation is disabled")
+		key := s.controllerKey(trust, trustedNode)
+		if key == "" {
+			writeError(w, http.StatusForbidden, "this signed management API is disabled")
 			return
 		}
 		proof, parsed := owner.ParseAdminProof(r.Header.Get("Authorization"))
 		challenge, valid := s.controller.check(proof.Challenge)
-		if !parsed || !valid || !proof.Verify(deleg.PublicKey, trust.NetworkID(), r.Method, r.URL.RequestURI()) {
-			writeError(w, http.StatusUnauthorized, "a fresh request signature from the delegated controller is required")
+		if !parsed || !valid || !proof.Verify(key, trust.NetworkID(), r.Method, r.URL.RequestURI()) {
+			writeError(w, http.StatusUnauthorized, "a fresh signature from the configured authority is required")
 			return
 		}
 		limit := int64(adminPolicyLimit)
 		switch r.URL.Path {
-		case "/api/v1/admin/owner/authorization", delegatedPolicyPath + "/authorization", delegatedPolicyPath + "/authorization/preview":
+		case "/api/v1/admin/owner/authorization", delegatedPolicyPath + "/authorization", delegatedPolicyPath + "/authorization/preview", owner.TrustedNodeAPIPath + "/owner/authorization":
 			limit = owner.MaxEnvelope
 		}
 		var raw []byte
@@ -178,6 +201,9 @@ func (s *Server) requireDelegatedController(next http.HandlerFunc) http.HandlerF
 }
 
 func (s *Server) controllerActor() string {
+	if s.OwnerMode() == "trusted-node" {
+		return "trusted-node"
+	}
 	deleg := s.store.ControllerDelegation()
 	if len(deleg.PublicKey) >= 12 {
 		return "controller:" + deleg.PublicKey[:12]

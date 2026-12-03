@@ -39,32 +39,33 @@ import (
 
 // Options configures external transports, TLS verification, NAT helpers, and virtual NIC dependencies for Engine.
 type Options struct {
-	State               *state.Manager
-	TUN                 tun.Device
-	Hub                 *transport.Hub          // Optional multi-transport hub (UDP/TCP/HY2/AnyTLS)
-	UDPConn             net.PacketConn          // Optional single UDP socket (auto-registered in Hub if Hub is nil)
-	HTTPClient          *http.Client            // Optional HTTP client for Control Plane
-	RelayDial           DialFunc                // Optional stream dialer for Relay Plane
-	GatewayTCPDial      netstack.DialStreamFunc // Optional outbound TCP dialer for Subnet Router / Exit Node
-	GatewayUDPDial      netstack.DialPacketFunc // Optional outbound UDP dialer for Subnet Router / Exit Node
-	ExitDNSQuery        dns.ForwardQuery        // Optional host resolver for Exit Node DNS.
-	TLSCAFile           string                  // Optional custom Root CA PEM path for Control & Center Relay TLS verification
-	AllowInsecureHTTP   bool                    // Explicitly allow plaintext HTTP/Relay to non-loopback servers (lab testing only)
-	LocalAPIAddr        string                  // Optional LocalAPI bind address protected from Gateway SSRF
-	DisableUDP          bool                    // Force disable UDP-based direct transports.
-	EnableLANDiscovery  bool                    // Broadcast/listen for L2 LAN peer discovery beacons
-	EnablePortMap       bool                    // Attempt UPnP IGD / NAT-PMP automatic router port mapping
-	EnableNetMonitor    bool                    // Watch host NIC/IP changes for instant roaming notification
-	BlackholeProbeAfter time.Duration           // Active-tx unanswered duration before fast probe (default 2.5s)
-	BlackholeTimeout    time.Duration           // Active-tx unanswered duration before declaring direct path dead (default 4.5s)
-	NetMonitorInterval  time.Duration           // Interface change poll interval (default 1.5s)
-	ControlLeaseTTL     time.Duration           // Stale NetMap grace period (0 uses the default; minimum 1m)
-	OwnerTrustFile      string                  // Out-of-band public trust configuration.
-	RequireOwner        bool                    // Refuse to start without a pinned owner.
-	Underlay            *underlay.Network       // Socket routing for the system TUN.
-	UnmanagedUnderlay   bool                    // An injected socket/dialer cannot be rebound by the engine.
-	ExitForwarding      kernelforward.Mode      // "auto", "userspace", or "kernel" (empty defaults to userspace unless KernelForwarding is set).
-	KernelForwarding    bool                    // Force Linux kernel forwarding for approved routes served by this node.
+	State                  *state.Manager
+	TUN                    tun.Device
+	Hub                    *transport.Hub          // Optional multi-transport hub (UDP/TCP/HY2/AnyTLS)
+	UDPConn                net.PacketConn          // Optional single UDP socket (auto-registered in Hub if Hub is nil)
+	HTTPClient             *http.Client            // Optional HTTP client for Control Plane
+	RelayDial              DialFunc                // Optional stream dialer for Relay Plane
+	GatewayTCPDial         netstack.DialStreamFunc // Optional outbound TCP dialer for Subnet Router / Exit Node
+	GatewayUDPDial         netstack.DialPacketFunc // Optional outbound UDP dialer for Subnet Router / Exit Node
+	ExitDNSQuery           dns.ForwardQuery        // Optional host resolver for Exit Node DNS.
+	TLSCAFile              string                  // Optional custom Root CA PEM path for Control & Center Relay TLS verification
+	AllowInsecureHTTP      bool                    // Explicitly allow plaintext HTTP/Relay to non-loopback servers (lab testing only)
+	LocalAPIAddr           string                  // Optional LocalAPI bind address protected from Gateway SSRF
+	DisableUDP             bool                    // Force disable UDP-based direct transports.
+	EnableLANDiscovery     bool                    // Broadcast/listen for L2 LAN peer discovery beacons
+	EnablePortMap          bool                    // Attempt UPnP IGD / NAT-PMP automatic router port mapping
+	EnableNetMonitor       bool                    // Watch host NIC/IP changes for instant roaming notification
+	BlackholeProbeAfter    time.Duration           // Active-tx unanswered duration before fast probe (default 2.5s)
+	BlackholeTimeout       time.Duration           // Active-tx unanswered duration before declaring direct path dead (default 4.5s)
+	NetMonitorInterval     time.Duration           // Interface change poll interval (default 1.5s)
+	ControlLeaseTTL        time.Duration           // Stale NetMap grace period (0 uses the default; minimum 1m)
+	OwnerTrustFile         string                  // Out-of-band public trust configuration.
+	RequireOwner           bool                    // Refuse to connect without a pinned owner.
+	DeferOwnerCheckUntilUp bool                    // Allow standby daemon startup before owner trust is provisioned; enforce RequireOwner on Up.
+	Underlay               *underlay.Network       // Socket routing for the system TUN.
+	UnmanagedUnderlay      bool                    // An injected socket/dialer cannot be rebound by the engine.
+	ExitForwarding         kernelforward.Mode      // "auto", "userspace", or "kernel" (empty defaults to userspace unless KernelForwarding is set).
+	KernelForwarding       bool                    // Force Linux kernel forwarding for approved routes served by this node.
 }
 
 // UpRequest parameters for bringing up the AckTier overlay network.
@@ -79,6 +80,8 @@ type UpRequest struct {
 	MaxRelayMbps      float64         `json:"maxRelayMbps,omitempty"`
 	CanRelay          bool            `json:"canRelay,omitempty"`
 	AllowInsecureHTTP bool            `json:"allowInsecureHttp,omitempty"`
+	OwnerTrustFile    string          `json:"ownerTrustFile,omitempty"`
+	EnrollmentTrust   string          `json:"enrollmentTrust,omitempty"` // Public trust JSON for a first join with a plain code.
 }
 
 type systemDNSController interface {
@@ -90,56 +93,57 @@ type systemDNSController interface {
 
 // Engine coordinates Control Plane sync, E2EE Crypto sessions, Multi-Transport, NAT Traversal, Smart Mesh Relay, and TUN I/O.
 type Engine struct {
-	stateMgr           *state.Manager
-	tunDev             tun.Device
-	acceptsBorrowed    bool
-	hub                *transport.Hub
-	selector           *transport.Selector
-	meshRouter         *mesh.Router
-	natDetector        *nat.Detector
-	portMapper         *nat.PortMapper
-	pktFilter          *filter.Engine
-	dnsResolver        *dns.Resolver
-	systemDNS          systemDNSController // sessionMu
-	dnsGateway         *netstack.Gateway
-	overlay            atomic.Pointer[types.Overlay]
-	exitDNSQuery       dns.ForwardQuery
-	dnsSlots           chan struct{}
-	dnsMu              sync.Mutex
-	dnsQueries         map[uint64]*exitDNSWait
-	gateway            *netstack.Gateway
-	kernelGateway      kernelforward.Forwarder
-	forwardingMode     kernelforward.Mode
-	exitFlows          exitFlowTracker
-	underlay           *underlay.Network
-	unmanagedUnderlay  bool
-	httpClient         *http.Client
-	customHTTP         bool
-	customRelayDial    bool
-	rootCAs            *x509.CertPool
-	allowInsecureHTTP  bool
-	localAPIAddr       string
-	cryptoMgr          *crypto.Manager
-	relayCli           *RelayClient
-	disableUDP         bool
-	enableLANDiscovery bool
-	enablePortMap      bool
-	enableNetMonitor   bool
-	netMonInterval     time.Duration
+	stateMgr            *state.Manager
+	tunDev              tun.Device
+	acceptsBorrowed     bool
+	hub                 *transport.Hub
+	selector            *transport.Selector
+	meshRouter          *mesh.Router
+	natDetector         *nat.Detector
+	portMapper          *nat.PortMapper
+	pktFilter           *filter.Engine
+	dnsResolver         *dns.Resolver
+	systemDNS           systemDNSController // sessionMu
+	dnsGateway          *netstack.Gateway
+	overlay             atomic.Pointer[types.Overlay]
+	exitDNSQuery        dns.ForwardQuery
+	dnsSlots            chan struct{}
+	dnsMu               sync.Mutex
+	dnsQueries          map[uint64]*exitDNSWait
+	gateway             *netstack.Gateway
+	kernelGateway       kernelforward.Forwarder
+	forwardingMode      kernelforward.Mode
+	exitFlows           exitFlowTracker
+	underlay            *underlay.Network
+	unmanagedUnderlay   bool
+	httpClient          *http.Client
+	customHTTP          bool
+	customRelayDial     bool
+	rootCAs             *x509.CertPool
+	allowInsecureHTTP   bool
+	localAPIAddr        string
+	cryptoMgr           *crypto.Manager
+	relayCli            *RelayClient
+	disableUDP          bool
+	enableLANDiscovery  bool
+	enablePortMap       bool
+	enableNetMonitor    bool
+	netMonInterval      time.Duration
 	guardVerifyInterval time.Duration
-	controlLeaseTTL    time.Duration
-	ownerTrust         *owner.Trust
-	ownerNetworkID     string
+	controlLeaseTTL     time.Duration
+	requireOwner        bool
+	ownerTrust          *owner.Trust
+	ownerNetworkID      string
 
 	sessionMu          sync.Mutex // Serializes session changes and NetMap installation.
 	sessionEpoch       uint64
 	controlCtx         context.Context
-	configuredV4       netip.Prefix     // sessionMu
-	configuredV6       netip.Prefix     // sessionMu
-	configuredSubnets  []netip.Prefix   // sessionMu, legacy custom device
-	exitCaptured       bool             // sessionMu
-	ownerRelay         types.RelayNode  // sessionMu
-	ownerInstalled     owner.Checkpoint // sessionMu
+	configuredV4       netip.Prefix    // sessionMu
+	configuredV6       netip.Prefix    // sessionMu
+	configuredSubnets  []netip.Prefix  // sessionMu, legacy custom device
+	exitCaptured       bool            // sessionMu
+	ownerRelay         types.RelayNode // sessionMu
+	ownerInstalled     *owner.Verified // sessionMu
 	mu                 sync.RWMutex
 	running            bool
 	runCancel          context.CancelFunc
@@ -213,7 +217,7 @@ func New(opts Options) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	if opts.RequireOwner && trust == nil {
+	if opts.RequireOwner && !opts.DeferOwnerCheckUntilUp && trust == nil {
 		return nil, errors.New("no owner configured: provision the selected owner's trust.json with -owner-trust")
 	}
 	if err := kernelforward.RecoverStale(opts.TUN); err != nil {
@@ -253,17 +257,17 @@ func New(opts Options) (*Engine, error) {
 		tunDev:          opts.TUN,
 		acceptsBorrowed: tun.AcceptsBorrowedPackets(opts.TUN),
 		hub:             opts.Hub,
-		selector:     transport.NewSelector(),
-		meshRouter:   mesh.NewRouter(st.NodeKey.Public()),
-		natDetector:  nat.NewDetector(),
-		portMapper:   nat.NewPortMapper(),
-		pktFilter:    filter.New(),
-		dnsResolver:  dns.NewResolver(),
-		systemDNS:    &dns.SystemDNS{},
-		exitDNSQuery: opts.ExitDNSQuery,
-		dnsSlots:     make(chan struct{}, 128),
-		dnsQueries:   make(map[uint64]*exitDNSWait),
-		underlay:     physical,
+		selector:        transport.NewSelector(),
+		meshRouter:      mesh.NewRouter(st.NodeKey.Public()),
+		natDetector:     nat.NewDetector(),
+		portMapper:      nat.NewPortMapper(),
+		pktFilter:       filter.New(),
+		dnsResolver:     dns.NewResolver(),
+		systemDNS:       &dns.SystemDNS{},
+		exitDNSQuery:    opts.ExitDNSQuery,
+		dnsSlots:        make(chan struct{}, 128),
+		dnsQueries:      make(map[uint64]*exitDNSWait),
+		underlay:        physical,
 		unmanagedUnderlay: opts.UnmanagedUnderlay || opts.UDPConn != nil || opts.HTTPClient != nil || opts.RelayDial != nil ||
 			opts.GatewayTCPDial != nil || opts.GatewayUDPDial != nil,
 		httpClient:         securehttp.NoRedirects(httpCli),
@@ -279,6 +283,7 @@ func New(opts Options) (*Engine, error) {
 		enableNetMonitor:   opts.EnableNetMonitor,
 		netMonInterval:     opts.NetMonitorInterval,
 		controlLeaseTTL:    leaseTTL,
+		requireOwner:       opts.RequireOwner,
 		ownerTrust:         trust,
 		peersByKey:         make(map[types.PublicKey]*peerRuntime),
 		peersByIP:          make(map[netip.Addr]*peerRuntime),
@@ -397,6 +402,11 @@ func validateControlServerURL(rawURL string, requireTLS bool) (*url.URL, bool, e
 // Up authenticates with acktier-server, configures the virtual NIC, and starts background topology, NAT, & mesh loops.
 func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 	e.sessionMu.Lock()
+	authKey, networkID, importedTrust, err := e.configureEnrollmentLocked(req)
+	if err != nil {
+		e.sessionMu.Unlock()
+		return nil, err
+	}
 	e.sessionEpoch++
 	epoch := e.sessionEpoch
 	e.sessionMu.Unlock()
@@ -473,14 +483,14 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 	regReq := types.RegisterRequest{
 		MachineKey:       cur.MachineKey.Public(),
 		NodeKey:          cur.NodeKey.Public(),
-		AuthKey:          strings.TrimSpace(req.AuthKey),
+		AuthKey:          authKey,
 		Hostname:         hostname,
 		OS:               runtime.GOOS,
 		TransportPorts:   e.collectLocalTransportPorts(),
 		Endpoints:        endpoints,
 		AdvertisedRoutes: routes,
 		CanRelay:         canRelay,
-		OwnerNetworkID:   e.ownerNetworkID,
+		OwnerNetworkID:   networkID,
 	}
 
 	// Origin-scoped token lookup: NEVER send a saved NodeToken to a different control server!
@@ -532,11 +542,11 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 	normOrigin := state.NormalizeServerOrigin(serverURL)
 	var verified *owner.Verified
 	var trustedRelay types.RelayNode
-	if e.ownerTrust != nil {
+	if e.ownerTrust != nil || importedTrust != nil {
 		trustedRelay = ownerRelayForControl(parsedURL)
-		nm, v, err := e.verifyOwnerMapLocked(regResp.NetMap, trustedRelay)
+		nm, v, err := e.verifyOwnerMapLocked(regResp.NetMap, trustedRelay, importedTrust)
 		if err != nil {
-			if errors.Is(err, errAwaitingOwner) {
+			if errors.Is(err, ErrAwaitingOwner) {
 				if v != nil {
 					e.suspendAuthorizationLocked()
 				}

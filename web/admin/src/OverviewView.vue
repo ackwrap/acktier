@@ -1,158 +1,126 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
-import { api, copyableCode, fmtBytes, fmtTime } from '/admin/assets/api.js';
-import { translateMessage as t } from '/admin/assets/i18n.js';
-import { buildTopologyCanvas } from '/admin/assets/views_overview.js';
-import { renderAuditRow } from '/admin/assets/views_audit.js';
-import { vDomNodes } from './dom-nodes.js';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { api, fmtBytes, fmtTime } from './lib/api.js';
+import { t } from './lib/i18n.js';
+import { translateCenterMessage } from './i18n/center_messages.js';
+import CenterMetrics from './CenterMetrics.vue';
+import CenterTopology from './CenterTopology.vue';
+import CopyPill from './components/CopyPill.vue';
+import { useCenterOverview } from './useCenterOverview.js';
 
-const props = defineProps({ updateChrome: { type: Function, required: true } });
-const data = shallowRef(null);
-const error = ref('');
-const controller = new AbortController();
-
-onMounted(async () => {
-  try {
-    const overview = await api('overview', { signal: controller.signal });
-    data.value = overview;
-    props.updateChrome(overview);
-  } catch (err) {
-    if (!controller.signal.aborted) error.value = err.message;
-  }
+const props = defineProps({
+  updateChrome: { type: Function, required: true },
+  readOnly: Boolean,
 });
-onBeforeUnmount(() => controller.abort());
 
-const authorization = computed(() => {
-  const auth = data.value?.authorization;
-  if (!auth) return null;
+const { data, error } = useCenterOverview(props.updateChrome);
+const policy = ref(null);
+const policyError = ref('');
 
-  const hoursLeft = Math.max(0, Math.round((Date.parse(auth.expiresAt) - Date.now()) / 3600000));
-  return {
-    ...auth,
-    tone: auth.expired ? 'err' : hoursLeft < 24 ? 'warn' : 'ok',
-    status: auth.expired
-      ? t('Authorization expired (node data plane suspended)')
-      : t('Valid · About {0} hour(s) remaining', hoursLeft),
-    expiryLabel: t('Expires {0}', fmtTime(auth.expiresAt)),
-    digestNodes: [copyableCode(auth.digest, t('Copy snapshot digest'), true)],
-  };
-});
+if (props.readOnly) {
+  const controller = new AbortController();
+  onMounted(async () => {
+    try {
+      policy.value = (await api('policy/active', { signal: controller.signal })).snapshot;
+    } catch (err) {
+      if (!controller.signal.aborted) policyError.value = err.message;
+    }
+  });
+  onBeforeUnmount(() => controller.abort());
+}
+
+const authorization = computed(() => data.value?.authorization);
 const metrics = computed(() => {
   const counts = data.value?.counts || {};
   const relay = data.value?.relay || {};
+  const auth = authorization.value;
   return [
+    {
+      label: t('Authorization status'),
+      value: auth ? t(auth.expired ? 'Expired' : 'Active') : '—',
+      detail: auth ? t('Expires {0}', fmtTime(auth.expiresAt)) : t('No signed authorization published.'),
+      icon: 'shield',
+      tone: !auth || auth.expired ? 'var(--status-warn)' : 'var(--status-ok)',
+      href: props.readOnly ? '' : '#publish',
+    },
     {
       label: t('Control stream online'),
       value: `${counts.membersOnline || 0} / ${counts.members || 0}`,
       detail: t("Based on the center's control-stream heartbeat"),
-      icon: 'kpi-icon-online',
-      href: '#nodes/status:member',
+      icon: 'online',
+      href: props.readOnly ? '' : '#nodes/status:member',
     },
     {
       label: t('Pending join requests'),
       value: counts.requests || 0,
-      detail: t('Review keys and add to a draft'),
-      icon: 'kpi-icon-requests',
-      href: '#requests',
+      detail: props.readOnly ? '' : t('Review keys and add to a draft'),
+      icon: 'requests',
+      tone: '#3b82f6',
+      href: props.readOnly ? '' : '#requests',
     },
     {
       label: t('Unsigned policy drafts'),
       value: counts.drafts || 0,
       detail: t('{0} available enrollment key(s)', counts.keysActive || 0),
-      icon: 'kpi-icon-drafts',
-      href: '#policy',
+      icon: 'drafts',
+      tone: 'var(--status-mesh)',
+      href: props.readOnly ? '' : '#policy',
     },
     {
       label: t('Center relay'),
       value: t('{0} session(s)', relay.clients || 0),
       detail: t('Forwarded {0} frames ({1})', relay.frames || 0, fmtBytes(relay.bytes)),
-      icon: 'kpi-icon-relay',
+      icon: 'relay',
+      href: '#diagnostics',
     },
   ];
 });
-const topology = computed(() => [buildTopologyCanvas(data.value?.topology)]);
-const auditRows = computed(() => (data.value?.recentAudit || []).map(renderAuditRow));
+
+const auditRows = computed(() => (data.value?.recentAudit || []).map((row) => {
+  const subject = row.action === 'authorization.publish' && /^v\d+$/.test(row.target || '')
+    ? t('Authorization snapshot')
+    : row.target || '';
+  const note = String(row.action || '').startsWith('draft.')
+    ? String(row.detail || '').replace(/^base=v\d+(?: +|$)/, '')
+    : String(row.detail || '');
+  return { ...row, subject, note: note ? translateCenterMessage(note) : '' };
+}));
 </script>
 
 <template>
   <div class="admin-view overview-view">
-    <header class="page-head">
-      <div>
-        <h1>{{ t('Overview and coordination') }}</h1>
-        <p>{{ t('Monitor signed authorization, member activity, and join requests.') }}</p>
-      </div>
-      <div class="toolbar-row">
-        <a class="btn secondary" href="#requests">
-          {{ data ? t('Join requests ({0})', data.counts?.requests || 0) : t('Join requests') }}
-        </a>
-        <a class="btn primary btn-upload icon-start" href="#publish">{{ t('Upload signed authorization') }}</a>
-      </div>
-    </header>
-
-    <div v-if="error" class="callout error icon-start" role="alert">{{ error }}</div>
-    <p v-else-if="!data" class="empty-state" role="status">{{ t('Loading overview…') }}</p>
+    <div v-if="error" class="callout-banner err" role="alert">{{ error }}</div>
+    <p v-else-if="!data" class="sheet pane-block sec-desc" role="status">{{ t('Loading overview…') }}</p>
     <template v-else>
-      <div class="overview-brief">
-        <section class="card overview-authorization">
-          <div class="toolbar-row between">
-            <h2>{{ t('Authorization status') }}</h2>
-            <a class="badge ok icon-start overview-trust" href="#publish">
-              {{ t('Root trust') }} · {{ t('Pinned') }}
-            </a>
-          </div>
-          <template v-if="authorization">
-            <div class="authorization-state" :class="authorization.tone">
-              <strong>{{ authorization.status }}</strong>
-              <time :datetime="authorization.expiresAt">{{ authorization.expiryLabel }}</time>
+      <CenterMetrics :items="metrics">
+        <section class="sheet command-bar-sheet ov-cmd-slot num">
+          <div class="command-bar ov-cmd-bar">
+            <div class="ov-cmd-net">
+              <strong class="ov-cmd-lbl">{{ t('Network') }}</strong>
+              <CopyPill v-if="data.networkId" :text="data.networkId" :label="t('Copy network fingerprint')" truncate />
             </div>
-            <dl class="kv-grid authorization-facts">
-              <div>
-                <dt>{{ t('Signed members / compiled rules') }}</dt>
-                <dd>{{ t('{0} member(s) · {1} filter rule(s)', authorization.members, authorization.rules) }}</dd>
-              </div>
-              <div>
-                <dt>{{ t('Snapshot SHA-256 digest') }}</dt>
-                <dd v-dom-nodes="authorization.digestNodes"></dd>
-              </div>
-            </dl>
-          </template>
-          <div v-else class="callout warn icon-start">
-            <strong>{{ t('No signed authorization published.') }}</strong>
-            {{ t(' The owner key is pinned. To authorize members, verify their keys in Join requests, add them to a draft, export the policy, and run ') }}
-            <code>acktierd owner sign</code>
-            {{ t(' on the owner computer. Then open Publish authorization and upload ') }}
-            <code>authorization.json</code>.
+            <div v-if="!readOnly" class="ov-cmd-acts">
+              <a class="btn btn-sm" href="#requests">{{ t('Join requests ({0})', data.counts?.requests || 0) }}</a>
+              <a class="btn btn-primary btn-sm" href="#publish">{{ t('Authorization') }}</a>
+            </div>
           </div>
         </section>
+      </CenterMetrics>
 
-        <div class="kpi-grid overview-metrics">
-          <article v-for="metric in metrics" :key="metric.icon" class="kpi-card">
-            <div class="kpi-top">
-              <a v-if="metric.href" class="card-link kpi-label" :href="metric.href">{{ metric.label }}</a>
-              <span v-else class="kpi-label">{{ metric.label }}</span>
-              <span class="kpi-glyph icon" :class="metric.icon" aria-hidden="true"></span>
-            </div>
-            <span class="kpi-value">{{ metric.value }}</span>
-            <span class="kpi-foot">{{ metric.detail }}</span>
-          </article>
-        </div>
+      <div v-if="authorization?.expired" class="callout-banner warn" role="status">
+        {{ t('Authorization expired (node data plane suspended)') }}
       </div>
 
-      <section class="card form-stack overview-section">
-        <div class="toolbar-row between">
-          <h2>{{ t('Member and link topology') }}</h2>
-          <a class="btn ghost sm" href="#nodes">{{ t('View all nodes') }}</a>
-        </div>
-        <div v-dom-nodes="topology"></div>
-      </section>
+      <CenterTopology :nodes="data.topology?.nodes" :links="data.topology?.links" :read-only="readOnly" />
 
-      <section class="card form-stack overview-section">
-        <div class="toolbar-row between">
-          <h2>{{ t('Recent audit events') }}</h2>
-          <a class="btn ghost sm" href="#audit">{{ t('View full audit log') }}</a>
+      <section class="sheet pane-block overview-section">
+        <div class="sec-head-row">
+          <h2 class="sec-heading">{{ t('Recent audit events') }}</h2>
+          <a class="btn btn-sm" href="#audit">{{ t('View full audit log') }}</a>
         </div>
-        <div v-if="auditRows.length" class="table-wrapper" tabindex="0" role="region" :aria-label="t('Recent actions')">
-          <table class="tbl-audit">
+
+        <div v-if="auditRows.length" class="table-wrapper ov-audit-wrap" tabindex="0" role="region" :aria-label="t('Recent actions')">
+          <table class="mesh-table num">
             <thead>
               <tr>
                 <th scope="col">{{ t('Time') }}</th>
@@ -162,11 +130,58 @@ const auditRows = computed(() => (data.value?.recentAudit || []).map(renderAudit
                 <th scope="col">{{ t('Result and details') }}</th>
               </tr>
             </thead>
-            <tbody v-dom-nodes="auditRows"></tbody>
+            <tbody>
+              <tr v-for="(row, idx) in auditRows" :key="`${row.at}-${idx}`">
+                <th scope="row" class="mono"><time :datetime="row.at">{{ fmtTime(row.at) }}</time></th>
+                <td>{{ row.actor || '—' }}</td>
+                <td><code class="mini-chip">{{ row.action }}</code></td>
+                <td class="break-cell"><code v-if="row.subject">{{ row.subject }}</code><span v-else>—</span></td>
+                <td>
+                  <span class="state-pill" :class="row.result === 'success' ? 'ok' : 'err'">
+                    {{ row.result === 'success' ? t('Success') : t('Failure') }}
+                  </span>
+                  <span v-if="row.note" class="audit-note"> {{ row.note }}</span>
+                </td>
+              </tr>
+            </tbody>
           </table>
         </div>
-        <div v-else class="empty-state">{{ t('No audit events yet.') }}</div>
+        <p v-else class="sec-desc">{{ t('No audit events yet.') }}</p>
       </section>
+
+      <section v-if="authorization" class="sheet footer-bar-sheet">
+        <footer class="meta-footer num">
+          <span>{{ t('{0} member(s) · {1} filter rule(s)', authorization.members, authorization.rules) }}</span>
+          <time :datetime="authorization.expiresAt">{{ t('Expires {0}', fmtTime(authorization.expiresAt)) }}</time>
+          <span>{{ t('Snapshot SHA-256 digest') }}</span>
+          <CopyPill v-if="authorization.digest" :text="authorization.digest" :label="t('Copy snapshot digest')" truncate />
+        </footer>
+      </section>
+
+      <details v-if="readOnly" class="sheet pane-block">
+        <summary class="sec-heading">{{ t('Active signed policy') }}</summary>
+        <p v-if="policyError" class="callout-banner err">{{ policyError }}</p>
+        <pre v-else-if="policy" class="mono snap-pre" tabindex="0">{{ JSON.stringify(policy, null, 2) }}</pre>
+        <p v-else class="sec-desc">{{ t('No signed authorization has been published.') }}</p>
+      </details>
     </template>
   </div>
 </template>
+
+<style scoped>
+.ov-cmd-slot { grid-column: 1 / -1; }
+.ov-cmd-bar { justify-content: space-between; }
+.ov-cmd-net { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.ov-cmd-lbl { font-size: var(--text-sm); color: var(--text-main); white-space: nowrap; }
+.ov-cmd-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+@container (min-width: 680px) and (max-width: 1119px) {
+  .ov-cmd-slot { grid-column: auto; display: flex; flex-direction: column; }
+  .ov-cmd-bar { flex: 1; flex-direction: column; align-items: stretch; justify-content: space-between; padding: 10px 13px; gap: 8px; }
+  .ov-cmd-acts { justify-content: flex-end; }
+}
+.sec-head-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 12px; }
+.ov-audit-wrap { margin-top: 4px; }
+.break-cell { white-space: normal; word-break: break-all; overflow-wrap: anywhere; max-width: 240px; }
+.audit-note { color: var(--text-muted); font-size: 0.78rem; }
+.snap-pre { max-height: 30rem; overflow: auto; font-size: 0.78rem; margin: 12px 0 0; padding: 12px; border-radius: 10px; background: var(--bg-subtle); }
+</style>

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -24,10 +25,89 @@ import (
 // using per-request Ed25519 challenge signatures (never sharing Web passwords,
 // browser cookies, node tokens, or the owner's policy-signing root key).
 type ControllerClient struct {
-	baseURL    string
-	networkID  string
-	privateKey ed25519.PrivateKey
-	httpCli    *http.Client
+	baseURL     string
+	networkID   string
+	privateKey  ed25519.PrivateKey
+	httpCli     *http.Client
+	trustedNode bool
+}
+
+// NewTrustedNodeClient uses the bound node's Ed25519 signing key on the normal
+// center control listener. This is separate from the transport NodeKey.
+func NewTrustedNodeClient(serverURL, networkID string, privateKey ed25519.PrivateKey, customHTTP *http.Client) *ControllerClient {
+	c := NewControllerClient(serverURL, networkID, privateKey, customHTTP)
+	c.trustedNode = true
+	return c
+}
+
+func (c *ControllerClient) managementPath(path string) string {
+	if c.trustedNode {
+		return owner.TrustedNodeAPIPath + strings.TrimPrefix(path, "/api/v1/admin")
+	}
+	return path
+}
+
+// PairTrustedNode consumes a one-time setup code and submits the first signed
+// policy. Only the public trust and signed authorization leave the node.
+func (c *ControllerClient) PairTrustedNode(ctx context.Context, code string, trust owner.Trust, env types.OwnerAuthorization) (uint64, error) {
+	if !c.trustedNode || trust.NetworkID() != c.networkID || len(c.privateKey) != ed25519.PrivateKeySize ||
+		owner.NewTrust(c.privateKey.Public().(ed25519.PublicKey), 1).PublicKey != trust.PublicKey {
+		return 0, fmt.Errorf("invalid trusted node pairing identity")
+	}
+	if _, err := owner.Verify(trust, env); err != nil {
+		return 0, err
+	}
+	if err := c.validateTrustedCenterURL(); err != nil {
+		return 0, err
+	}
+	ch, err := c.requestChallenge(ctx, owner.TrustedNodePairPath+"/challenge", code)
+	if err != nil {
+		return 0, err
+	}
+	raw, err := json.Marshal(struct {
+		Trust         owner.Trust              `json:"trust"`
+		Authorization types.OwnerAuthorization `json:"authorization"`
+	}{trust, env})
+	if err != nil {
+		return 0, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+owner.TrustedNodePairPath, bytes.NewReader(raw))
+	if err != nil {
+		return 0, err
+	}
+	proof, err := owner.FormatAdminProof(c.privateKey, c.networkID, ch.Challenge, req.Method, req.URL.RequestURI(), raw)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Authorization", proof)
+	req.Header.Set(owner.TrustedNodePairCodeHeader, code)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.httpCli.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return 0, fmt.Errorf("trusted node pairing failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	var out struct{ Version uint64 }
+	err = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&out)
+	return out.Version, err
+}
+
+func (c *ControllerClient) validateTrustedCenterURL() error {
+	u, err := url.Parse(c.baseURL)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" ||
+		(u.Scheme != "https" && (u.Scheme != "http" || !isControllerLoopback(u.Hostname()))) {
+		return fmt.Errorf("trusted node operations require an HTTPS center origin or local loopback HTTP")
+	}
+	return nil
+}
+
+func isControllerLoopback(host string) bool {
+	ip, err := netip.ParseAddr(host)
+	return strings.EqualFold(host, "localhost") || (err == nil && ip.Unmap().IsLoopback())
 }
 
 func NewControllerClient(adminServerURL, networkID string, privateKey ed25519.PrivateKey, customHTTP *http.Client) *ControllerClient {
@@ -69,10 +149,22 @@ func (c *ControllerClient) ConfigureTLS(caFile string) error {
 }
 
 func (c *ControllerClient) challenge(ctx context.Context) (owner.AdminChallenge, error) {
+	if c.trustedNode {
+		if err := c.validateTrustedCenterURL(); err != nil {
+			return owner.AdminChallenge{}, err
+		}
+	}
+	return c.requestChallenge(ctx, c.managementPath(owner.AdminChallengePath), "")
+}
+
+func (c *ControllerClient) requestChallenge(ctx context.Context, path, pairingCode string) (owner.AdminChallenge, error) {
 	var ch owner.AdminChallenge
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+owner.AdminChallengePath, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
 	if err != nil {
 		return ch, err
+	}
+	if pairingCode != "" {
+		req.Header.Set(owner.TrustedNodePairCodeHeader, pairingCode)
 	}
 	resp, err := c.httpCli.Do(req)
 	if err != nil {
@@ -90,6 +182,7 @@ func (c *ControllerClient) challenge(ctx context.Context) (owner.AdminChallenge,
 }
 
 func (c *ControllerClient) doSigned(ctx context.Context, method, path string, reqBody any, respOut any) error {
+	path = c.managementPath(path)
 	ch, err := c.challenge(ctx)
 	if err != nil {
 		return err

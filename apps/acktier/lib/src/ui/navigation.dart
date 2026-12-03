@@ -1,0 +1,372 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../l10n.dart';
+import 'brand.dart';
+import 'cockpit_controls.dart';
+import 'theme.dart';
+
+class AppDestination {
+  const AppDestination(this.title, this.icon, this.page, {this.desktopTitle});
+
+  final String title;
+  final String? desktopTitle;
+  final IconData icon;
+  final Widget page;
+
+  String label(bool desktop) => desktop ? (desktopTitle ?? title) : title;
+}
+
+class AdaptiveNavigation extends StatefulWidget {
+  const AdaptiveNavigation({
+    super.key,
+    required this.title,
+    required this.destinations,
+    this.actions = const [],
+    this.connectedHost,
+    this.connectionLabel = 'Connected',
+    this.quickDestination,
+    this.selectedIndex,
+    this.onSelectedIndexChanged,
+  });
+
+  final String title;
+  final List<AppDestination> destinations;
+  final List<Widget> actions;
+  final String? connectedHost;
+  final String connectionLabel;
+  final String? quickDestination;
+  final int? selectedIndex;
+  final ValueChanged<int>? onSelectedIndexChanged;
+
+  @override
+  State<AdaptiveNavigation> createState() => _AdaptiveNavigationState();
+}
+
+class _AdaptiveNavigationState extends State<AdaptiveNavigation> {
+  int _index = 0;
+
+  void _select(int next) {
+    if (widget.onSelectedIndexChanged != null) {
+      widget.onSelectedIndexChanged!(next);
+    } else {
+      setState(() => _index = next);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final desktop = isDesktopConsole(context);
+    final rawIndex = widget.selectedIndex ?? _index;
+    final index = rawIndex >= widget.destinations.length || rawIndex < 0
+        ? 0
+        : rawIndex;
+    final quickIndex = widget.quickDestination == null
+        ? -1
+        : widget.destinations.indexWhere(
+            (destination) => destination.title == widget.quickDestination,
+          );
+    final page = IndexedStack(
+      index: index,
+      children: [
+        for (final destination in widget.destinations) destination.page,
+      ],
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact =
+            constraints.maxWidth < 700 || constraints.maxHeight < 420;
+        if (compact) {
+          final p = CockpitPalette.of(context);
+          return Scaffold(
+            appBar: AppBar(
+              title: Row(
+                mainAxisSize: MainAxisSize.min,
+                spacing: 8,
+                children: [
+                  const BrandMark(size: 24),
+                  Flexible(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          tr(context, widget.title),
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleMedium
+                              ?.copyWith(fontWeight: FontWeight.w700),
+                        ),
+                        if (widget.connectedHost != null)
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            spacing: 4,
+                            children: [
+                              Container(
+                                width: 6,
+                                height: 6,
+                                decoration: BoxDecoration(
+                                  color: p.ok,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                              Flexible(
+                                child: Text(
+                                  widget.connectedHost!,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.bodySmall
+                                      ?.copyWith(fontSize: 11, color: p.muted),
+                                ),
+                              ),
+                            ],
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              actions: [
+                const CockpitThemeToggle(compact: true),
+                const SizedBox(width: 4),
+                ...widget.actions,
+                const SizedBox(width: 6),
+              ],
+            ),
+            body: page,
+            bottomNavigationBar: DecoratedBox(
+              decoration: BoxDecoration(
+                border: Border(top: BorderSide(color: p.border)),
+              ),
+              child: NavigationBar(
+                selectedIndex: index,
+                onDestinationSelected: _select,
+                destinations: [
+                  for (final destination in widget.destinations)
+                    NavigationDestination(
+                      icon: Icon(destination.icon),
+                      label: tr(context, destination.title),
+                    ),
+                ],
+              ),
+            ),
+          );
+        }
+
+        return Scaffold(
+          appBar: PreferredSize(
+            preferredSize: Size.fromHeight(desktop ? 58 : 64),
+            child: _TopBar(
+              availableWidth: constraints.maxWidth,
+              desktop: desktop,
+              connectedHost: widget.connectedHost,
+              connectionLabel: widget.connectionLabel,
+              destinations: widget.destinations,
+              selectedIndex: index,
+              onSelect: _select,
+              onQuickOpen: quickIndex >= 0 ? () => _select(quickIndex) : null,
+              actions: widget.actions,
+            ),
+          ),
+          body: page,
+        );
+      },
+    );
+  }
+}
+
+class _TopBar extends StatelessWidget {
+  const _TopBar({
+    required this.availableWidth,
+    required this.desktop,
+    required this.connectedHost,
+    required this.connectionLabel,
+    required this.destinations,
+    required this.selectedIndex,
+    required this.onSelect,
+    required this.onQuickOpen,
+    required this.actions,
+  });
+
+  final double availableWidth;
+  final bool desktop;
+  final String? connectedHost;
+  final String connectionLabel;
+  final List<AppDestination> destinations;
+  final int selectedIndex;
+  final ValueChanged<int> onSelect;
+  final VoidCallback? onQuickOpen;
+  final List<Widget> actions;
+
+  @override
+  Widget build(BuildContext context) {
+    final width = availableWidth;
+    final p = CockpitPalette.of(context);
+    final showStatus = connectedHost != null && width >= 1120;
+    final showQuick = onQuickOpen != null && width >= 980;
+    final showTheme = width >= 660;
+
+    return Material(
+      color: p.card,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border(bottom: BorderSide(color: p.border)),
+        ),
+        child: SafeArea(
+          bottom: false,
+          child: Center(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: desktop ? desktopContentWidth : 1280,
+              ),
+              child: Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: desktop ? desktopGutter : 20,
+                ),
+                child: Row(
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      spacing: 12,
+                      children: [
+                        BrandLockup(markSize: desktop ? 26 : 28),
+                        if (showStatus)
+                          _ConnectionPill(
+                            host: connectedHost!,
+                            label: connectionLabel,
+                          ),
+                      ],
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Align(
+                        alignment: Alignment.center,
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            spacing: desktop ? 4 : 6,
+                            children: [
+                              for (var i = 0; i < destinations.length; i++)
+                                _TopNavTab(
+                                  label: tr(
+                                    context,
+                                    destinations[i].label(desktop),
+                                  ),
+                                  selected: i == selectedIndex,
+                                  onTap: () => onSelect(i),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      spacing: 8,
+                      children: [
+                        if (showTheme) const CockpitThemeToggle(compact: true),
+                        if (showQuick)
+                          OutlinedButton.icon(
+                            onPressed: onQuickOpen,
+                            style: compactCockpitButtonStyle(context),
+                            icon: const Icon(Icons.bolt_rounded, size: 15),
+                            label: Text(tr(context, 'Quick enrollment')),
+                          ),
+                        ...actions,
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ConnectionPill extends StatelessWidget {
+  const _ConnectionPill({required this.host, required this.label});
+
+  final String host;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = CockpitPalette.of(context);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: p.okSoft,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: p.ok.withValues(alpha: .26)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 6,
+          children: [
+            Container(
+              width: 7,
+              height: 7,
+              decoration: BoxDecoration(color: p.ok, shape: BoxShape.circle),
+            ),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 190),
+              child: Text(
+                '${tr(context, label)} · $host',
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.labelMedium
+                    ?.copyWith(color: p.ok, fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TopNavTab extends StatelessWidget {
+  const _TopNavTab({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = CockpitPalette.of(context);
+    final theme = Theme.of(context);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        height: 58,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          border: Border(
+            bottom: BorderSide(
+              color: selected ? p.teal : Colors.transparent,
+              width: 2.5,
+            ),
+          ),
+        ),
+        child: Text(
+          label,
+          style: theme.textTheme.labelLarge?.copyWith(
+            fontSize: 13.5,
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            color: selected ? p.ink : p.muted,
+          ),
+        ),
+      ),
+    );
+  }
+}

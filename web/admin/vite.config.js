@@ -4,19 +4,24 @@ import vue from '@vitejs/plugin-vue';
 
 export default defineConfig({
   base: '/admin/',
-  input: { views: fileURLToPath(new URL('./src/main.js', import.meta.url)) },
+  publicDir: fileURLToPath(new URL('./public/', import.meta.url)),
   plugins: [vue()],
+  resolve: { dedupe: ['vue'] },
   build: {
-    outDir: fileURLToPath(new URL('../../internal/server/control/web/assets/vue/', import.meta.url)),
+    outDir: fileURLToPath(new URL('../../internal/server/control/web/', import.meta.url)),
     emptyOutDir: true,
-    license: { fileName: 'LICENSES.txt' },
+    assetsDir: 'assets',
+    cssCodeSplit: false,
+    license: { fileName: 'assets/LICENSES.txt' },
     rolldownOptions: {
-      // The shell and Vue views share the same session, locale, and API helpers.
-      external: (id) => id.startsWith('/admin/assets/'),
-      preserveEntrySignatures: 'strict',
+      input: fileURLToPath(new URL('./index.html', import.meta.url)),
       output: {
-        entryFileNames: '[name].js',
-        assetFileNames: '[name][extname]',
+        entryFileNames: 'assets/app.js',
+        chunkFileNames: 'assets/chunks/[name]-[hash].js',
+        assetFileNames: (assetInfo) => {
+          if (assetInfo.names?.[0]?.endsWith('.css')) return 'assets/app.css';
+          return 'assets/[name][extname]';
+        },
       },
     },
   },

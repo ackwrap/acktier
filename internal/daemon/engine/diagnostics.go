@@ -40,6 +40,7 @@ type PeerStatus struct {
 // StatusResponse represents the full local daemon status returned over LocalAPI.
 type StatusResponse struct {
 	State              string                          `json:"state"` // "Running" | "Stopped"
+	NetworkAuthorized  bool                            `json:"networkAuthorized"`
 	TUNName            string                          `json:"tunName"`
 	SelfName           string                          `json:"selfName,omitempty"`
 	SelfNodeKey        string                          `json:"selfNodeKey"`
@@ -231,6 +232,7 @@ func (e *Engine) Status() StatusResponse {
 	centerMode := e.relayCli.mode.Load()
 	res := StatusResponse{
 		State:              stateStr,
+		NetworkAuthorized:  authorized,
 		TUNName:            e.tunDev.Name(),
 		SelfName:           nm.Self.Name,
 		SelfNodeKey:        st.NodeKey.Public().ShortString(),

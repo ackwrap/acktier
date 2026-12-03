@@ -1,6 +1,7 @@
 package secfile
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -34,5 +35,23 @@ func TestWritePrivate(t *testing.T) {
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("temporary file was not removed: %v", err)
+	}
+}
+
+func TestWriteNewPrivateDoesNotReplace(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "signer.json")
+	if err := WriteNewPrivate(path, []byte("original")); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteNewPrivate(path, []byte("replacement")); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("creating an existing file: %v", err)
+	}
+	assertPrivate(t, path)
+	if got, err := os.ReadFile(path); err != nil || string(got) != "original" {
+		t.Fatalf("existing file was changed: %v", err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+		t.Fatalf("temporary files were left behind: %v", err)
 	}
 }

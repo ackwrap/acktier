@@ -1,0 +1,236 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../l10n.dart';
+import 'theme.dart';
+
+class AppAppearance extends InheritedWidget {
+  const AppAppearance({
+    super.key,
+    required this.setTheme,
+    required this.setLocale,
+    required super.child,
+  });
+
+  final ValueChanged<ThemeMode> setTheme;
+  final ValueChanged<Locale?> setLocale;
+
+  static AppAppearance? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<AppAppearance>();
+
+  @override
+  bool updateShouldNotify(AppAppearance oldWidget) => false;
+}
+
+class CockpitChoice<T> extends StatelessWidget {
+  const CockpitChoice({
+    super.key,
+    required this.label,
+    required this.value,
+    required this.options,
+    required this.onChanged,
+  });
+
+  final String label;
+  final T value;
+  final List<({T value, String label, Color? dot})> options;
+  final ValueChanged<T> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = CockpitPalette.of(context);
+    final theme = Theme.of(context);
+    return Semantics(
+      label: label,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: p.cardSubtle,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: p.border),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(2),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final option in options)
+                _SegmentedOption(
+                  label: option.label,
+                  dot: option.dot,
+                  selected: option.value == value,
+                  compact: true,
+                  textTheme: theme.textTheme,
+                  palette: p,
+                  onTap: () => onChanged(option.value),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class CockpitSegmentedBar<T> extends StatelessWidget {
+  const CockpitSegmentedBar({
+    super.key,
+    required this.selected,
+    required this.options,
+    required this.onSelected,
+    this.compact = false,
+  });
+
+  final T selected;
+  final List<({T value, String label})> options;
+  final ValueChanged<T> onSelected;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final p = CockpitPalette.of(context);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: p.cardSubtle,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: p.border),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(2),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final option in options)
+              _SegmentedOption(
+                label: option.label,
+                selected: option.value == selected,
+                compact: compact,
+                textTheme: theme.textTheme,
+                palette: p,
+                onTap: () => onSelected(option.value),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SegmentedOption extends StatelessWidget {
+  const _SegmentedOption({
+    required this.label,
+    required this.selected,
+    required this.compact,
+    required this.textTheme,
+    required this.palette,
+    required this.onTap,
+    this.dot,
+  });
+
+  final String label;
+  final bool selected;
+  final bool compact;
+  final TextTheme textTheme;
+  final CockpitPalette palette;
+  final VoidCallback onTap;
+  final Color? dot;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: selected ? palette.card : Colors.transparent,
+    elevation: selected ? 0.5 : 0,
+    shadowColor: palette.shadow,
+    borderRadius: BorderRadius.circular(999),
+    child: InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(999),
+      child: Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: compact ? 10 : 12,
+          vertical: compact ? 5 : 6,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 5,
+          children: [
+            if (dot != null)
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(color: dot, shape: BoxShape.circle),
+              ),
+            Text(
+              label,
+              style: textTheme.bodySmall?.copyWith(
+                color: selected ? palette.ink : palette.muted,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+/// Single target-state theme button:
+/// Shows "🌙 Dark / 深色" when currently light, and "☀️ Light / 浅色" when currently dark.
+class CockpitThemeToggle extends StatelessWidget {
+  const CockpitThemeToggle({super.key, this.compact = false});
+
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final appearance = AppAppearance.maybeOf(context);
+    if (appearance == null) return const SizedBox.shrink();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final p = CockpitPalette.of(context);
+    final targetLabel = tr(context, isDark ? 'Light' : 'Dark');
+    final targetIcon = isDark
+        ? Icons.wb_sunny_outlined
+        : Icons.dark_mode_outlined;
+    final nextMode = isDark ? ThemeMode.light : ThemeMode.dark;
+
+    return Tooltip(
+      message: '${tr(context, 'Appearance')}: $targetLabel',
+      child: OutlinedButton.icon(
+        onPressed: () => appearance.setTheme(nextMode),
+        style:
+            (compact ? compactCockpitButtonStyle(context) : const ButtonStyle())
+                .copyWith(
+                  backgroundColor: WidgetStatePropertyAll(p.cardSubtle),
+                ),
+        icon: Icon(targetIcon, color: isDark ? p.warn : p.indigo),
+        label: Text(targetLabel),
+      ),
+    );
+  }
+}
+
+class CockpitLanguageButton extends StatelessWidget {
+  const CockpitLanguageButton({super.key, this.fullLabel = false});
+
+  final bool fullLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    final appearance = AppAppearance.maybeOf(context);
+    if (appearance == null) return const SizedBox.shrink();
+    final isZh = Localizations.localeOf(context).languageCode == 'zh';
+    final p = CockpitPalette.of(context);
+    final label = fullLabel
+        ? (isZh ? '切换到 English' : '切换到 简体中文')
+        : (isZh ? 'EN' : '中文');
+
+    return Tooltip(
+      message: tr(context, 'Switch language'),
+      child: OutlinedButton.icon(
+        onPressed: () => appearance.setLocale(Locale(isZh ? 'en' : 'zh')),
+        style: compactCockpitButtonStyle(context)
+            .copyWith(backgroundColor: WidgetStatePropertyAll(p.cardSubtle)),
+        icon: Icon(Icons.translate_rounded, color: p.teal),
+        label: Text(label),
+      ),
+    );
+  }
+}

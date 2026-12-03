@@ -18,7 +18,7 @@ func TestPolicyAnalysisStopsAtInvalidGroups(t *testing.T) {
 		Groups: map[string][]string{"group:invalid": {"group:invalid"}},
 		ACLs:   []types.ACLGrantEntry{{Action: "accept", Src: []string{"group:invalid"}, Dst: []string{"*:443"}}},
 	}}
-	an := analyzePolicy(p, 0, nil, nil)
+	an := analyzePolicy(p, 0, nil, nil, 0)
 	if an.Valid || len(an.Rules) != 0 || len(an.Issues) != 1 || an.Issues[0].Level != "error" {
 		t.Fatalf("invalid group should return validation errors without expanding selectors: %+v", an)
 	}

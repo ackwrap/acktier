@@ -68,6 +68,23 @@ func TestOwnerKeepaliveCannotRenewSignedExpiry(t *testing.T) {
 		if e.acceptControlEvent(ctx, types.MapStreamEvent{Type: "netmap", NetMap: &unsigned}) || !e.isRunning() {
 			t.Fatal("unsigned update or HTTP refusal affected installed authorization")
 		}
+		_, wrongKey, err := ed25519.GenerateKey(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Version++
+		s.ExpiresAt = now.Add(time.Hour)
+		forged, err := owner.Sign(s, wrongKey, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		badMap := nm
+		badMap.Revision++
+		badMap.OwnerAuthorization = &forged
+		if e.acceptControlEvent(ctx, types.MapStreamEvent{Type: "netmap", NetMap: &badMap}) ||
+			e.Status().Revision != nm.Revision || st.Get().Owner.Checkpoint.Version != 1 {
+			t.Fatal("node accepted a broadcast signed by an unrelated key")
+		}
 		time.Sleep(59 * time.Second)
 		if !e.acceptControlEvent(ctx, types.MapStreamEvent{Type: "keepalive", Revision: 5}) {
 			t.Fatal("matching heartbeat rejected before expiry")

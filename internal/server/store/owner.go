@@ -14,12 +14,31 @@ var (
 	ErrOwnerNotConfigured = errors.New("owner trust is not configured")
 	ErrOwnerAlreadySet    = errors.New("owner trust has already been configured")
 	ErrOwnerInvalid       = errors.New("invalid owner authorization")
+	ErrOwnerChanged       = errors.New("active owner authorization changed")
+	ErrDraftBaseChanged   = errors.New("active policy changed since draft review")
+)
+
+type OwnerMode string
+
+const (
+	OwnerUnbound        OwnerMode = "unbound"
+	OwnerExternal       OwnerMode = "external"
+	OwnerTrustedNode    OwnerMode = "trusted-node"
+	OwnerTrustedWaiting OwnerMode = "trusted-node-waiting"
+	OwnerManaged        OwnerMode = "managed"
+	OwnerManagedPending OwnerMode = "managed_pending"
+	// An older database did not record its signing mode.
+	OwnerLegacy OwnerMode = ""
 )
 
 type storedOwner struct {
 	Trust          owner.Trust               `json:"trust"`
+	Mode           OwnerMode                 `json:"mode,omitempty"`
+	PolicyVersion  uint64                    `json:"policyVersion,omitempty"`
 	Authorization  *types.OwnerAuthorization `json:"authorization,omitempty"`
 	MemberGrantEnd map[string]time.Time      `json:"memberGrantEnd,omitempty"`
+	PairingHash    string                    `json:"pairingHash,omitempty"`
+	PairingExpires time.Time                 `json:"pairingExpires,omitzero"`
 }
 
 // Stored and verified publications are immutable once installed.
@@ -33,8 +52,29 @@ func (s *FileStore) restoreOwner() error {
 	if pinned == nil {
 		return nil
 	}
+	if pinned.Mode == OwnerTrustedWaiting {
+		if len(pinned.PairingHash) != 64 || pinned.PairingExpires.IsZero() ||
+			pinned.Authorization != nil || len(s.data.Publications) != 0 {
+			return errors.New("invalid pending trusted node setup")
+		}
+		return nil
+	}
 	if err := pinned.Trust.Validate(); err != nil {
 		return err
+	}
+	switch pinned.Mode {
+	case OwnerManagedPending:
+		if pinned.Authorization != nil || pinned.PolicyVersion != 0 || len(s.data.Publications) != 0 {
+			return errors.New("pending managed owner has a published authorization")
+		}
+		return nil
+	case OwnerManaged, OwnerTrustedNode:
+		if pinned.Authorization == nil {
+			return errors.New("bound signing mode is missing its initial authorization")
+		}
+	case OwnerLegacy, OwnerExternal:
+	default:
+		return errors.New("invalid stored owner mode")
 	}
 	if pinned.MemberGrantEnd == nil {
 		// Older databases only retained the signed publication history.
@@ -58,6 +98,12 @@ func (s *FileStore) restoreOwner() error {
 	if err := (owner.Checkpoint{}).Check(verified.Checkpoint, pinned.Trust.MinimumVersion); err != nil {
 		return err
 	}
+	if pinned.PolicyVersion > verified.Checkpoint.Version {
+		return errors.New("stored policy version exceeds active authorization")
+	}
+	if pinned.PolicyVersion == 0 {
+		pinned.PolicyVersion = verified.Checkpoint.Version
+	}
 	recordMemberGrants(pinned.MemberGrantEnd, verified)
 	s.owner = ownerPublication{envelope: pinned.Authorization, verified: verified}
 	return nil
@@ -66,25 +112,25 @@ func (s *FileStore) restoreOwner() error {
 // ConfigureOwner pins a public key supplied by the local operator, or raises
 // the minimum version for an existing pin. It does not replace the key.
 func (s *FileStore) ConfigureOwner(trust owner.Trust) error {
-	return s.configureOwner(trust, false)
+	return s.configureOwner(trust, OwnerExternal, false)
 }
 
 // InitializeOwner pins a public key exactly once. The Web installer cannot
 // replace a root or change its minimum version after installation.
 func (s *FileStore) InitializeOwner(trust owner.Trust, audit ...AuditEntry) error {
-	return s.configureOwner(trust, true, audit...)
+	return s.configureOwner(trust, OwnerExternal, true, audit...)
 }
 
-func (s *FileStore) configureOwner(trust owner.Trust, firstOnly bool, audit ...AuditEntry) error {
+func (s *FileStore) configureOwner(trust owner.Trust, mode OwnerMode, firstOnly bool, audit ...AuditEntry) error {
 	if err := trust.Validate(); err != nil {
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	prev, publication := s.data.Owner, s.owner
-	next := &storedOwner{Trust: trust}
+	next := &storedOwner{Trust: trust, Mode: mode}
 	if prev != nil {
-		if firstOnly {
+		if firstOnly || prev.Mode == OwnerManaged || prev.Mode == OwnerManagedPending || prev.Mode == OwnerTrustedNode || prev.Mode == OwnerTrustedWaiting {
 			return ErrOwnerAlreadySet
 		}
 		if prev.Trust.PublicKey != trust.PublicKey {
@@ -93,9 +139,11 @@ func (s *FileStore) configureOwner(trust owner.Trust, firstOnly bool, audit ...A
 		if trust.MinimumVersion <= prev.Trust.MinimumVersion {
 			return nil
 		}
+		next.Mode = prev.Mode
 		next.MemberGrantEnd = prev.MemberGrantEnd
 		if publication.verified != nil && publication.verified.Checkpoint.Version >= trust.MinimumVersion {
 			next.Authorization = prev.Authorization
+			next.PolicyVersion = prev.PolicyVersion
 		}
 	}
 	s.data.Owner = next
@@ -110,12 +158,21 @@ func (s *FileStore) configureOwner(trust owner.Trust, firstOnly bool, audit ...A
 }
 
 func (s *FileStore) OwnerTrust() (owner.Trust, bool) {
+	trust, mode := s.OwnerSetup()
+	if mode == OwnerUnbound || mode == OwnerManagedPending || mode == OwnerTrustedWaiting {
+		return owner.Trust{}, false
+	}
+	return trust, true
+}
+
+// OwnerSetup also returns any prepared, but not yet pinned, managed trust.
+func (s *FileStore) OwnerSetup() (owner.Trust, OwnerMode) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.data.Owner == nil {
-		return owner.Trust{}, false
+		return owner.Trust{}, OwnerUnbound
 	}
-	return s.data.Owner.Trust, true
+	return s.data.Owner.Trust, s.data.Owner.Mode
 }
 
 // Overlay returns the published network pools, or the initial plan while the
@@ -126,7 +183,7 @@ func (s *FileStore) Overlay() types.Overlay {
 	if s.owner.verified != nil {
 		return s.owner.verified.Snapshot.Overlay
 	}
-	if s.data.Owner != nil {
+	if s.data.Owner != nil && s.data.Owner.Mode != OwnerManagedPending && s.data.Owner.Mode != OwnerTrustedWaiting {
 		return s.data.Owner.Trust.Overlay
 	}
 	return types.Overlay{}
@@ -137,6 +194,26 @@ func (s *FileStore) Overlay() types.Overlay {
 func (s *FileStore) OwnerTopology() (*types.OwnerAuthorization, *owner.Verified, []StoredNode) {
 	env, verified, _, nodes := s.OwnerMapTopology()
 	return env, verified, nodes
+}
+
+// OwnerPolicyTopology includes the first version of the currently active policy.
+func (s *FileStore) OwnerPolicyTopology() (*owner.Verified, []StoredNode, uint64) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.owner.verified, s.listNodesLocked(), s.policyVersionLocked()
+}
+
+func (s *FileStore) policyVersionLocked() uint64 {
+	if s.owner.verified == nil {
+		return 0
+	}
+	return s.data.Owner.PolicyVersion
+}
+
+// DraftBaseStale accepts a base in the current policy's version range, which
+// includes versions that only renewed the signature without changing policy.
+func DraftBaseStale(base, policyVersion, active uint64) bool {
+	return base < policyVersion || base > active
 }
 
 // OwnerMapTopology also returns the immutable expiration index for prior
@@ -202,12 +279,20 @@ func (s *FileStore) PublishOwner(env types.OwnerAuthorization, now time.Time, au
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	pinned := s.data.Owner
-	if pinned == nil {
+	if pinned == nil || pinned.Mode == OwnerManagedPending || pinned.Mode == OwnerTrustedWaiting {
 		return 0, nil, ErrOwnerNotConfigured
 	}
+	next, removed, err := s.publishOwnerLocked(pinned, env, now, nil, audit...)
+	if err != nil {
+		return 0, nil, err
+	}
+	return next.Checkpoint.Version, removed, nil
+}
+
+func (s *FileStore) publishOwnerLocked(pinned *storedOwner, env types.OwnerAuthorization, now time.Time, draft *Draft, audit ...AuditEntry) (*owner.Verified, []types.PublicKey, error) {
 	next, err := owner.Verify(pinned.Trust, env)
 	if err != nil {
-		return 0, nil, fmt.Errorf("%w: %v", ErrOwnerInvalid, err)
+		return nil, nil, fmt.Errorf("%w: %v", ErrOwnerInvalid, err)
 	}
 	var mark owner.Checkpoint
 	prev := s.owner
@@ -215,14 +300,17 @@ func (s *FileStore) PublishOwner(env types.OwnerAuthorization, now time.Time, au
 		mark = prev.verified.Checkpoint
 	}
 	if err := mark.Check(next.Checkpoint, pinned.Trust.MinimumVersion); err != nil {
-		return 0, nil, err
+		return nil, nil, err
 	}
 	if !now.Before(next.Snapshot.ExpiresAt) {
-		return 0, nil, fmt.Errorf("%w: snapshot has expired", ErrOwnerInvalid)
+		return nil, nil, fmt.Errorf("%w: snapshot has expired", ErrOwnerInvalid)
 	}
 	idempotent := mark == next.Checkpoint
 	audit = slices.Clone(audit)
 	for i := range audit {
+		if audit[i].Target != "" {
+			continue
+		}
 		audit[i].Target = fmt.Sprintf("v%d", next.Checkpoint.Version)
 		audit[i].Detail = next.Checkpoint.Digest[:16]
 		if idempotent {
@@ -232,35 +320,58 @@ func (s *FileStore) PublishOwner(env types.OwnerAuthorization, now time.Time, au
 	if idempotent {
 		if len(audit) != 0 {
 			if err := s.commitLocked(stateChange{}, audit...); err != nil {
-				return 0, nil, err
+				return nil, nil, err
 			}
 		}
-		return mark.Version, nil, nil
+		return prev.verified, nil, nil
 	}
 	copyEnv := &types.OwnerAuthorization{Payload: slices.Clone(env.Payload), Signature: slices.Clone(env.Signature)}
-	prevGrants := pinned.MemberGrantEnd
+	previousOwner := s.data.Owner
+	nextOwner := *pinned
 	grants := make(map[string]time.Time)
-	for key, until := range prevGrants {
+	for key, until := range pinned.MemberGrantEnd {
 		if now.Before(until) {
 			grants[key] = until
 		}
 	}
 	recordMemberGrants(grants, next)
-	pinned.MemberGrantEnd = grants
-	pinned.Authorization = copyEnv
+	nextOwner.MemberGrantEnd = grants
+	nextOwner.Authorization = copyEnv
+	if prev.verified == nil || !prev.verified.Snapshot.SamePolicy(next.Snapshot) {
+		nextOwner.PolicyVersion = next.Checkpoint.Version
+	}
+	s.data.Owner = &nextOwner
 	prevHistory := s.data.Publications
 	record := publicationRecord(copyEnv, next, now)
 	change := stateChange{owner: true, publication: &record}
+	var prevDraft Draft
+	if draft != nil {
+		prevDraft = s.data.Drafts[draft.ID]
+		saved := *draft
+		saved.BaseVersion = next.Checkpoint.Version
+		saved.UpdatedAt = now.UTC()
+		if !saved.UpdatedAt.After(prevDraft.UpdatedAt) {
+			saved.UpdatedAt = prevDraft.UpdatedAt.Add(time.Nanosecond)
+		}
+		s.data.Drafts[saved.ID] = saved
+		change.draft = saved.ID
+	}
 	s.data.Publications = append(slices.Clone(prevHistory), record)
 	if over := len(s.data.Publications) - maxPublications; over > 0 {
 		change.prunedVersion = s.data.Publications[over-1].Version
 		s.data.Publications = slices.Delete(s.data.Publications, 0, over)
 	}
 	if err := s.commitLocked(change, audit...); err != nil {
-		pinned.Authorization = prev.envelope
-		pinned.MemberGrantEnd = prevGrants
+		s.data.Owner = previousOwner
 		s.data.Publications = prevHistory
-		return 0, nil, err
+		if draft != nil {
+			if prevDraft.ID == "" {
+				delete(s.data.Drafts, draft.ID)
+			} else {
+				s.data.Drafts[draft.ID] = prevDraft
+			}
+		}
+		return nil, nil, err
 	}
 	s.owner = ownerPublication{envelope: copyEnv, verified: next}
 	var removed []types.PublicKey
@@ -271,5 +382,5 @@ func (s *FileStore) PublishOwner(env types.OwnerAuthorization, now time.Time, au
 			}
 		}
 	}
-	return next.Checkpoint.Version, removed, nil
+	return next, removed, nil
 }

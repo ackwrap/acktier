@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref, useId, watch } from 'vue';
 import { formatBytes } from '../utils/formatBytes.js';
-import { matchesPeerQuery, pathKind, pathTone, peerBytes, peerPathFilters } from '../utils/peers.js';
+import { formatPeerRtt, matchesPeerQuery, pathKind, pathTone, peerBytes, peerPathFilters } from '../utils/peers.js';
 
 const props = defineProps({
   status: { type: Object, default: null },
@@ -98,7 +98,7 @@ function rttToneClass(rtt) {
   <div class="peers-page">
     <!-- Top 4 Floating Peer Summary Cards -->
     <section class="peer-kpis num">
-      <article class="pk-card">
+      <article class="panel-surface pk-card">
         <div class="pk-left">
           <div class="pk-head">
             <span class="pk-ico ico-mint" aria-hidden="true">
@@ -120,7 +120,7 @@ function rttToneClass(rtt) {
         </div>
       </article>
 
-      <article class="pk-card">
+      <article class="panel-surface pk-card">
         <div class="pk-left">
           <div class="pk-head">
             <span class="pk-ico ico-blue" aria-hidden="true">
@@ -146,7 +146,7 @@ function rttToneClass(rtt) {
         </svg>
       </article>
 
-      <article class="pk-card">
+      <article class="panel-surface pk-card">
         <div class="pk-left">
           <div class="pk-head">
             <span class="pk-ico ico-indigo" aria-hidden="true">
@@ -172,7 +172,7 @@ function rttToneClass(rtt) {
         </svg>
       </article>
 
-      <article class="pk-card">
+      <article class="panel-surface pk-card">
         <div class="pk-left">
           <div class="pk-head">
             <span class="pk-ico ico-violet" aria-hidden="true">
@@ -193,7 +193,7 @@ function rttToneClass(rtt) {
 
     <!-- Main Peers & Link Status Table Card -->
     <section class="sheet">
-      <div class="pane-block">
+      <div class="pane-block peers-table-head">
         <div class="toolbar">
           <div class="title-lockup">
             <span class="head-ico ico-mint" aria-hidden="true">
@@ -208,7 +208,6 @@ function rttToneClass(rtt) {
             <div class="seg-control" role="radiogroup" :aria-label="t.peersTitle">
               <button
                 v-for="{ id, label } in peerPathFilters"
-                v-show="id !== 'idle' || peerStats.idle || pathFilter === id"
                 :key="id"
                 type="button"
                 class="seg-option"
@@ -234,7 +233,7 @@ function rttToneClass(rtt) {
         </div>
       </div>
 
-      <div tabindex="0" role="region" aria-labelledby="acktier-peers-caption" class="table-wrapper">
+      <div tabindex="0" role="region" aria-labelledby="acktier-peers-caption" class="table-wrapper peers-table">
         <table
           class="mesh-table num"
           :style="{
@@ -273,7 +272,6 @@ function rttToneClass(rtt) {
                     <svg v-else width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="7" rx="1.5" /><rect x="3" y="13" width="18" height="7" rx="1.5" /></svg>
                   </span>
                   <span class="node-name">{{ p.name }}</span>
-                  <span v-if="status?.exitNode === p.name" class="inline-tag">· Exit</span>
                   <span v-if="p.canRelay" class="inline-tag">· Relay</span>
                   <span v-if="status?.exitNode === p.name" class="exit-pill">EXIT</span>
                 </span>
@@ -283,14 +281,14 @@ function rttToneClass(rtt) {
                 <span class="path-cell">
                   <span class="dot" :class="pathTone(pathKind(p))"></span>
                   <span class="path-pill" :class="`tone-${pathTone(pathKind(p))}`">
-                    {{ pathKind(p) === 'idle' ? t.filterIdle : p.online ? p.activePath : t.filterOffline }}
+                    {{ p.online ? p.activePath : t.filterOffline }}
                   </span>
                 </span>
                 <div v-if="p.directAddr" class="sub-line">{{ p.directAddr }}</div>
                 <div v-else-if="p.meshHops" class="sub-line">{{ p.meshHops.replace(/->/g, '→') }}</div>
               </td>
               <td>
-                <span v-if="p.online">{{ p.rttMillis.toFixed(1) }} ms / {{ ((p.lossRate || 0) * 100).toFixed(1) }}%</span>
+                <span v-if="p.online">{{ formatPeerRtt(p, 1) }} / {{ ((p.lossRate || 0) * 100).toFixed(1) }}%</span>
                 <span v-else class="sub-line">-</span>
                 <div v-if="pingMap[p.name]" class="ping-ok">
                   Ping {{ pingMap[p.name].rttMillis }} ms ({{ pingMap[p.name].via }})
@@ -404,10 +402,20 @@ function rttToneClass(rtt) {
 
 <style scoped>
 .peers-page {
+  --peers-row-inset: 12px;
+  --peers-row-radius: 10px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--panel-gap);
 }
+.peers-table-head { padding-block-end: 10px; border-bottom: 0; }
+.peers-table {
+  margin: 0 var(--panel-inset) 15px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--peers-row-radius);
+}
+.peers-table th,
+.peers-table td { padding-inline: var(--peers-row-inset); }
 .peer-kpis {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -419,11 +427,7 @@ function rttToneClass(rtt) {
   }
 }
 .pk-card {
-  background: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
-  border-radius: 14px;
   padding: 13px 16px;
-  box-shadow: var(--card-shadow);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -477,7 +481,9 @@ function rttToneClass(rtt) {
 
 .is-exit-row th, .is-exit-row td { background: color-mix(in srgb, var(--status-ok) 7%, var(--bg-surface)); }
 .is-offline-row { opacity: 0.58; }
-.node-cell { display: inline-flex; align-items: center; gap: 7px; }
+.node-cell,
+.route-target { align-items: center; gap: 7px; }
+.node-cell { display: inline-flex; }
 .dev-ico {
   width: 24px;
   height: 24px;
@@ -566,12 +572,12 @@ function rttToneClass(rtt) {
   grid-template-columns: minmax(190px, 1fr) 2.2fr auto;
   align-items: center;
   gap: 14px;
-  padding: 10px 12px;
-  border-radius: 10px;
+  padding: 10px var(--peers-row-inset);
+  border-radius: var(--peers-row-radius);
   border: 1px solid var(--border-hairline);
   background: var(--bg-panel-alt);
 }
-.route-target { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.route-target { display: flex; min-width: 0; }
 .route-target-txt { display: flex; flex-direction: column; min-width: 0; }
 .route-target-txt strong { font-size: 0.84rem; color: var(--text-main); }
 .route-chain { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -606,6 +612,10 @@ function rttToneClass(rtt) {
 .route-rtt.rtt-ok { color: var(--status-ok); }
 .route-rtt.rtt-warn { color: var(--status-warn); }
 .route-rtt.rtt-err { color: var(--status-err); }
+
+@container (width < 760px) {
+  .peers-table { margin-block-end: 14px; }
+}
 
 @container (width < 720px) {
   .pk-spark, .pk-bars { display: none; }

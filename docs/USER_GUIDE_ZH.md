@@ -2,7 +2,7 @@
 
 > English version: [User & Deployment Guide (English)](USER_GUIDE.md)
 
-**AckTier** 是用 Go 编写的跨平台去中心化信任 Mesh 虚拟组网系统。它采用「**中心协调 + 所有者（Owner）离线签名授权 + 端到端加密多协议直连/多跳中继**」架构：中心服务器只负责信令、STUN、中继和分发策略，**不持有签名私钥**，所有成员准入、虚拟 IP、ACL 访问控制与路由批准均由你在本地 Owner 设备上离线签名生效。
+**AckTier** 是跨平台 Mesh 虚拟组网系统。中心负责信令、STUN 和中继；默认由中心签发策略，也可指定一台在线可信节点签发。可信节点模式下，中心控制台只读，每台设备都会独立验签。
 
 ---
 
@@ -13,7 +13,7 @@ AckTier 一共只需要两个独立可执行程序（单文件无运行时依赖
 | 可执行文件 | 角色 | 部署位置 | 核心职责 |
 | --- | --- | --- | --- |
 | `acktier-server` | 中心服务器 | 公网/内网 VPS | 节点控制流（HTTPS）、中心中继、双端口 STUN、Web 管理台 `/admin/` |
-| `acktierd` | 节点守护进程 + 控制/签名 CLI | 接入设备 + Owner 电脑 | 直接运行（`acktierd [参数]`）启动节点（系统 TUN、X25519 + AES-256-GCM 端到端加密、UDP/TCP/HY2/AnyTLS、Peer Mesh、子网/出口网关）；带子命令（`acktierd up/status/ping/exit-node/owner ...`）执行节点控制与 Owner 离线签名 |
+| `acktierd` | 节点守护进程和 CLI | 接入设备 | 启动组网节点，执行诊断、本机控制和可信节点管理。 |
 
 ### 获取二进制程序
 
@@ -208,37 +208,20 @@ $CenterData = Join-Path $env:LOCALAPPDATA 'AckTier\center\private'
 
 ---
 
-## 5. 初始化 Owner 根信任与首次绑定
+## 5. 选择签名模式
 
-选择一台**你信任的个人电脑或离线管理机**作为 Owner 签名机（不要把 `signer.json` 放在公网中心服务器上）：
+1. 登录 `/admin/`，初始化默认的**中心托管**模式。无界面部署可用 `-managed-owner`。
+2. 生成入网申请码，把**节点接入地址和完整入网码**通过可信渠道交给接入设备。更新后的托管中心签发的码已包含验签公钥，新节点等待管理员批准，无需单独下载 `trust.json`。旧码仍需配合信任文件首次入网；若使用私有 CA，也需提供对应 CA。
 
-1. **生成 Owner 根密钥对**：
-   ```sh
-   # Linux / macOS
-   ./acktierd owner init --dir ~/.local/state/acktier-owner
-   ```
-   ```powershell
-   # Windows PowerShell
-   .\acktierd.exe owner init --dir "$env:LOCALAPPDATA\AckTier\owner"
-   ```
-   目录下会生成两个文件：
-   - `trust.json`：**公开根信任文件**（需要上传给中心，并分发给所有节点）。
-   - `signer.json`：**绝密签名私钥**（永远只留在 Owner 电脑并做好离线备份，切勿上传）。
-
-2. **在 Web 后台绑定根信任**：
-   - 登录 `/admin/`，首次进入会显示根信任绑定向导。
-   - 上传 `trust.json`，核对屏幕上的 SHA-256 网络指纹与公钥，确认绑定。
-   - *(无界面自动化部署也可在中心启动参数直接加 `-owner-trust /path/to/trust.json`。)*
-
-3. **创建入网申请码（Enrollment Key）**：
-   - 进入后台 **设置（Settings）→ 入网申请码**，点击生成申请码（可选单次或可复用、设置有效期）。
-   - 申请码明文**仅显示一次**，请妥善复制并连同 `trust.json`（若中心使用私有 CA，另附 `ca.crt`）通过可信渠道交给待接入设备。
+如果中心只负责协调和广播，选择 [可信节点模式](OWNER_CONTROL.md#trusted-node-mode)。中心生成一次性配对码，等待指定的唯一节点在线签名配对。配对后中心控制台只读，所有设备和策略管理都在可信节点进行；新设备也从该节点取得 `trust.json`。
 
 ---
 
 ## 6. 部署节点并接入组网（`acktierd`）
 
 ### 6.1 启动节点守护进程
+
+以下命令中的 `trust.json` 适用于可信节点模式和旧入网码。使用新版托管入网码时，可跳过安装信任文件的步骤和 `-owner-trust` 参数，在 `acktierd up --auth-key` 中提供完整码。
 
 #### Linux（需 `/dev/net/tun` 和 `CAP_NET_ADMIN`）
 
@@ -283,17 +266,11 @@ sudo /opt/acktier/bin/acktierd up \
 
 首次提交后，节点会提示「等待 Owner 签名审批」。
 
-### 6.3 审批设备、离线签名与发布策略
+### 6.3 审批设备并发布策略
 
 1. 打开中心后台 `/admin/` → **入网申请（Join requests）**，核对设备的公钥与主机名，点击 **审核入网**，将其加入策略草稿（自动分配虚拟 IPv4/IPv6，可配置标签与 ACL）。
-2. 在 **访问控制（Access controls）** 中按需配置 Allow/Deny 规则（支持可视化编辑、策略 JSON 与**访问预览**模拟校验），然后进入 **审阅与导出** 下载完整 `policy.json`。
-3. 把 `policy.json` 拿到 **Owner 电脑** 上离线签名：
-   ```sh
-   ./acktierd owner sign --dir ~/.local/state/acktier-owner --policy ./policy.json
-   ```
-   命令会在 Owner 目录下生成签名产物 `authorization.json`。
-4. 回到后台 **签名授权发布（Publish authorization）**，上传 `authorization.json` 并发布。
-5. 回到节点机再次执行入网（无需再传 `--auth-key`）：
+2. 在 **访问控制（Access controls）** 中配置 Allow/Deny，审阅策略后直接签名并发布。可信节点模式下，改为在配对节点编辑策略，用 `acktierd trusted-node apply` 签名发布。
+3. 回到节点机再次执行入网（无需再传 `--auth-key`）：
    ```sh
    sudo /opt/acktier/bin/acktierd up --server https://203.0.113.10:15662
    ```

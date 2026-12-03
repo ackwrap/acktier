@@ -151,8 +151,7 @@ func TestWebAdminIsolationPasswordSetupInventoryAndDraftWorkflow(t *testing.T) {
 		t.Fatalf("missing strict CSP or Cache-Control headers: csp=%q", csp)
 	}
 	for _, asset := range []string{
-		"/admin/assets/icons.css", "/admin/assets/base.css", "/admin/assets/components.css", "/admin/assets/app.js",
-		"/admin/assets/vue/views.css", "/admin/assets/vue/views.js", "/admin/assets/vue/LICENSES.txt",
+		"/admin/assets/app.css", "/admin/assets/app.js", "/admin/assets/LICENSES.txt", "/admin/assets/acktier-icon.svg",
 	} {
 		cli.doJSON(http.MethodGet, asset, nil, http.StatusOK, nil)
 	}
@@ -200,24 +199,15 @@ func TestWebAdminIsolationPasswordSetupInventoryAndDraftWorkflow(t *testing.T) {
 		}
 	}
 
-	// 5. Setup preview & owner binding (rejects signer.json, requires confirm=true, allows only once).
+	// Set a known trust fixture to exercise draft and authorization validation.
 	ownerPub, ownerPriv, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	trust := owner.NewTrust(ownerPub, 1)
-	cli.doJSON(http.MethodPost, "/admin/api/setup/preview", map[string]any{"seed": ownerPriv.Seed(), "lastVersion": 0}, http.StatusBadRequest, nil)
-	var preview struct {
-		NetworkID string `json:"networkId"`
-		PublicKey string `json:"publicKey"`
+	if err := st.InitializeOwner(trust); err != nil {
+		t.Fatal(err)
 	}
-	cli.doJSON(http.MethodPost, "/admin/api/setup/preview", trust, http.StatusOK, &preview)
-	if preview.NetworkID != trust.NetworkID() || preview.PublicKey != trust.PublicKey {
-		t.Fatalf("unexpected trust preview: %+v", preview)
-	}
-	cli.doJSON(http.MethodPost, "/admin/api/setup", map[string]any{"trust": trust, "confirm": false}, http.StatusBadRequest, nil)
-	cli.doJSON(http.MethodPost, "/admin/api/setup", map[string]any{"trust": trust, "confirm": true}, http.StatusOK, nil)
-	cli.doJSON(http.MethodPost, "/admin/api/setup", map[string]any{"trust": owner.NewTrust(ownerPub, 2), "confirm": true}, http.StatusConflict, nil)
 
 	// 6. Issue single-use key via Web API, register node with >=2 transports, verify heartbeat updates & manual inventory isolation.
 	var createdKey struct {
@@ -506,29 +496,27 @@ func TestWebAdminConcurrentSetupAndRemotePlainHTTPBlocked(t *testing.T) {
 		}
 	}
 
-	// Concurrent first-run setup pins exactly one owner
+	// Concurrent first-run managed setup commits exactly one signer.
 	type res struct {
-		trust owner.Trust
-		code  int
+		key  string
+		code int
 	}
 	var reqs [2]*http.Request
-	var trusts [2]owner.Trust
 	for i := range reqs {
 		c := &adminSessionClient{t: t, h: h}
 		c.login(testWebAdminPassword, http.StatusOK)
-		pub, _, _ := ed25519.GenerateKey(nil)
-		trusts[i] = owner.NewTrust(pub, 1)
-		body, _ := json.Marshal(map[string]any{"trust": trusts[i], "confirm": true})
-		reqs[i] = c.newRequest(http.MethodPost, "/admin/api/setup", body, true)
+		reqs[i] = c.newRequest(http.MethodPost, "/admin/api/setup/managed", []byte(`{"confirm":true}`), true)
 	}
 	start := make(chan struct{})
 	out := make(chan res, 2)
-	for i, r := range reqs {
+	for _, r := range reqs {
 		go func() {
 			<-start
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, r)
-			out <- res{trusts[i], w.Code}
+			var response struct{ PublicKey string }
+			_ = json.Unmarshal(w.Body.Bytes(), &response)
+			out <- res{response.PublicKey, w.Code}
 		}()
 	}
 	close(start)
@@ -547,7 +535,7 @@ func TestWebAdminConcurrentSetupAndRemotePlainHTTPBlocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.Close()
-	if got, ok := reopened.OwnerTrust(); !ok || got != a.trust {
+	if got, ok := reopened.OwnerTrust(); !ok || got.PublicKey != a.key {
 		t.Fatalf("persisted owner mismatch: %+v", got)
 	}
 }
