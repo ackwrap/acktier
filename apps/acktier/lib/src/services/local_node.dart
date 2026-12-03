@@ -551,6 +551,7 @@ class TrustedNodeIdentity {
     this.publicKey,
     this.centerUrl,
     this.daemonExecutable,
+    this.localEnrollmentFailure,
   });
 
   final String directory;
@@ -559,6 +560,7 @@ class TrustedNodeIdentity {
   final String? publicKey;
   final String? centerUrl;
   final String? daemonExecutable;
+  final Object? localEnrollmentFailure;
 
   String get policyPath => '$directory${Platform.pathSeparator}policy.json';
 
@@ -570,6 +572,7 @@ class TrustedNodeIdentity {
         publicKey: publicKey,
         centerUrl: center.toString(),
         daemonExecutable: executable,
+        localEnrollmentFailure: localEnrollmentFailure,
       );
 
   bool usesCenter(String? address) {
@@ -619,7 +622,9 @@ TrustedNodeIdentity? inspectTrustedNodeDir(String rawDir) {
   try {
     final signer = jsonDecode(signerFile.readAsStringSync());
     final trust = jsonDecode(trustFile.readAsStringSync());
-    if (signer is! Map || trust is! Map) return null;
+    if (signer is! Map || trust is! Map || signer['pairingPending'] == true) {
+      return null;
+    }
     final version = (signer['lastVersion'] as num?)?.toInt() ?? 0;
     final paired = authFile.existsSync() || version > 0;
     if (!paired) return null;

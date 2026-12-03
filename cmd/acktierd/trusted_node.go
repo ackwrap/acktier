@@ -40,7 +40,7 @@ func runNodeKey(args []string) {
 
 func runTrustedNode(args []string) {
 	if len(args) == 0 {
-		fatalf("usage: acktierd trusted-node status|pair|join-local|requests|nodes|prepare-member|apply|renew|key-create|key-list|key-revoke [flags]")
+		fatalf("usage: acktierd trusted-node status|pair|connect|join-local|requests|nodes|prepare-member|apply|renew|key-create|key-list|key-revoke [flags]")
 	}
 	command := args[0]
 	fs := flag.NewFlagSet("trusted-node "+command, flag.ExitOnError)
@@ -54,7 +54,7 @@ func runTrustedNode(args []string) {
 	var expectedVersion uint64
 	ttl := trustednode.DefaultSignedTTL
 	switch command {
-	case "status", "pair", "requests", "nodes", "key-list", "prepare-member":
+	case "status", "pair", "connect", "requests", "nodes", "key-list", "prepare-member":
 	case "join-local":
 		fs.StringVar(&nodeState, "state", "", "Persistent state of this device's local daemon")
 	case "apply":
@@ -111,8 +111,12 @@ func executeTrustedNode(command, dir, server, tlsCA string, ttl time.Duration, p
 		if err != nil {
 			return err
 		}
-		_ = trustednode.SaveConnection(dir, server)
+		if err := trustednode.SaveConnection(dir, server); err != nil {
+			return err
+		}
 		fmt.Printf("Trusted node paired; policy v%d is active. Provision devices with %s.\n", version, filepath.Join(dir, trustFile))
+	case "connect":
+		return trustednode.Connect(ctx, cc, dir, server)
 	case "join-local":
 		if strings.TrimSpace(nodeState) == "" {
 			return errors.New("join-local requires a persistent --state")

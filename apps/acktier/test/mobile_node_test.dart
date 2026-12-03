@@ -8,6 +8,74 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  testWidgets('mobile pairing keeps ownership when local enrollment is busy', (
+    tester,
+  ) async {
+    const channel = MethodChannel('com.ackwrap.acktier/vpn');
+    const center = 'https://center.example:8443';
+    final actions = <String>[];
+    final status = <String, Object?>{
+      'ready': true,
+      'serverUrl': 'https://other.example:8443',
+    };
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'status') return jsonEncode(status);
+      final args = call.arguments as Map;
+      final action = args['action'] as String;
+      actions.add(action);
+      if (action == 'trustedPair') {
+        status['trusted'] = {
+          'paired': true,
+          'directory': '/private/trusted-node',
+          'centerUrl': center,
+          'version': 1,
+          'policy': {
+            'members': <Object?>[],
+            'acl': {'acls': <Object?>[]},
+          },
+        };
+      }
+      if (action == 'trustedJoinLocal') {
+        throw PlatformException(code: 'vpn_enrollment_busy');
+      }
+      return jsonEncode({'status': status, 'data': <Object?>[]});
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await tester.binding.setSurfaceSize(const Size(440, 960));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(const AckTierApp());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Config'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Pair this node'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Node control URL'),
+      center,
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Pairing code'),
+      'a' * 32,
+    );
+    await tester.tap(find.text('Pair this node'));
+    await tester.pumpAndSettle();
+
+    expect(actions.take(2), ['trustedPair', 'trustedJoinLocal']);
+    expect(find.text('Policy'), findsOneWidget);
+    expect(
+      find.textContaining('Node paired; local enrollment is incomplete.'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Config'));
+    await tester.pumpAndSettle();
+    expect(find.text('Finish local setup'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
     testWidgets('${platform.name} requires approval before VPN consent', (
       tester,
@@ -228,11 +296,30 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('v4'), findsWidgets);
         expect(find.text('Copy trust.json'), findsOneWidget);
+        Future<void> openDns() async {
+          final tab = find.widgetWithText(Tab, 'DNS & STUN');
+          await tester.ensureVisible(tab);
+          await tester.tap(tab);
+          await tester.pumpAndSettle();
+        }
+
+        await openDns();
+        final dns = find.widgetWithText(TextField, 'Base domain suffix');
+        await tester.ensureVisible(dns);
+        await tester.enterText(dns, 'draft.test');
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Overview'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Policy'));
+        await tester.pumpAndSettle();
+        await openDns();
+        expect(tester.widget<TextField>(dns).controller!.text, 'draft.test');
         await tester.tap(find.text('Publish network policy').first);
         await tester.pumpAndSettle();
         await tester.tap(find.text('Continue'));
         await tester.pumpAndSettle();
         expect(publishedPolicies, hasLength(1));
+        expect(publishedPolicies.single, contains('draft.test'));
 
         // Verify invite helper round-trip
         final invite = formatClientInvite(

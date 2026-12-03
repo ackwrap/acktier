@@ -83,6 +83,8 @@ const _zh = {
   'Local connection not yet complete': '本机接入尚未完成',
   'Finish local setup': '完成本机接入',
   'Trusted node connected': '可信节点已接入',
+  'Use a pairing code': '使用配对码',
+  'Node paired; local enrollment is incomplete.': '配对成功，本机接入尚未完成。',
   'This device connects using its own network identity.': '本机使用自己的组网身份接入。',
   'Manage device access and network policy from this device.':
       '在本机管理设备接入和组网策略。',
@@ -713,6 +715,11 @@ const _zh = {
   'Verify the public key above or paste the key from the device.':
       '请先勾选上方已核对确认，或粘贴设备端显示的公钥。',
   'Approve & publish now': '批准并立即签发',
+  'Invalid enrollment details': '入网资料格式不正确。',
+  'Review the unpublished policy changes before publishing this approval.':
+      '请先核对草稿中尚未发布的策略修改，再发布本次审批。',
+  'The active policy has changed. Reload it before publishing this draft.':
+      '活动策略已发生变化。重新加载后再发布此草稿。',
   'Signed network authorization has expired. Renew authorization to restore mesh connectivity.':
       '网络签名授权已过期，请立即点击“续期授权”以恢复组网通信。',
   'Signed network authorization expires within 48 hours. Renew authorization to keep peers connected.':

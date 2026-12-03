@@ -9,6 +9,17 @@ typedef ParsedJoinInput = ({
   bool hasBundledTrust,
 });
 
+extension JoinInputFields on ParsedJoinInput {
+  bool get isEmpty => serverUrl == null && authKey == null && trustJson == null;
+}
+
+const ParsedJoinInput _emptyJoinInput = (
+  serverUrl: null,
+  authKey: null,
+  trustJson: null,
+  hasBundledTrust: false,
+);
+
 /// Formats a readable short fingerprint for a nodeKey or Ed25519 hex public key.
 String shortKeyFingerprint(String? raw) {
   if (raw == null) return '—';
@@ -66,52 +77,54 @@ String formatClientInvite({
 /// enrollment code, trust.json document, or server URL.
 ParsedJoinInput parseSmartJoinInput(String raw) {
   final text = raw.trim();
-  if (text.isEmpty) {
-    return (
-      serverUrl: null,
-      authKey: null,
-      trustJson: null,
-      hasBundledTrust: false,
-    );
-  }
+  if (text.isEmpty) return _emptyJoinInput;
 
   // 1. JSON invite bundle or standalone trust.json
-  if (text.startsWith('{') && text.endsWith('}')) {
+  if (text.startsWith('{')) {
     try {
       final decoded = jsonDecode(text);
-      if (decoded is Json) {
-        if (decoded['acktierInvite'] != null ||
-            decoded.containsKey('authKey') ||
-            decoded.containsKey('serverUrl')) {
-          final url = (decoded['serverUrl'] as String?)?.trim();
-          final key = (decoded['authKey'] as String?)?.trim();
-          String? trustStr;
-          if (decoded['trust'] case final Map trustMap
-              when trustMap['publicKey'] is String &&
-                  trustMap['minimumVersion'] is num) {
-            trustStr = jsonEncode(trustMap);
-          }
-          return (
-            serverUrl: url != null && url.isNotEmpty ? url : null,
-            authKey: key != null && key.isNotEmpty ? key : null,
-            trustJson: trustStr,
-            hasBundledTrust:
-                trustStr != null || (key != null && hasEmbeddedTrustSuffix(key)),
-          );
+      if (decoded is! Json) return _emptyJoinInput;
+      if (decoded.containsKey('acktierInvite') ||
+          decoded.containsKey('authKey') ||
+          decoded.containsKey('serverUrl')) {
+        final version = decoded['acktierInvite'];
+        final server = decoded['serverUrl'];
+        final authKey = decoded['authKey'];
+        final trust = decoded['trust'];
+        if ((version != null && version != 1) ||
+            (server != null && server is! String) ||
+            (authKey != null && authKey is! String) ||
+            (trust != null && !_looksLikeTrust(trust))) {
+          return _emptyJoinInput;
         }
-        if (decoded['publicKey'] is String &&
-            decoded['minimumVersion'] is num) {
-          return (
-            serverUrl: null,
-            authKey: null,
-            trustJson: jsonEncode(decoded),
-            hasBundledTrust: false,
-          );
-        }
+        final url = server is String && server.trim().isNotEmpty
+            ? centerOrigin(server).toString()
+            : null;
+        final key = authKey is String && authKey.trim().isNotEmpty
+            ? authKey.trim()
+            : null;
+        return (
+          serverUrl: url,
+          authKey: key,
+          trustJson: trust == null ? null : jsonEncode(trust),
+          hasBundledTrust:
+              trust != null || (key != null && hasEmbeddedTrustSuffix(key)),
+        );
+      }
+      if (_looksLikeTrust(decoded)) {
+        return (
+          serverUrl: null,
+          authKey: null,
+          trustJson: jsonEncode(decoded),
+          hasBundledTrust: false,
+        );
       }
     } on FormatException {
-      // Fall through to command/token parsing.
+      return _emptyJoinInput;
+    } on AppFailure {
+      return _emptyJoinInput;
     }
+    return _emptyJoinInput;
   }
 
   // 2. CLI command line, e.g. acktierd up --server "https://..." --auth-key "ackkey-..."
@@ -137,7 +150,11 @@ ParsedJoinInput parseSmartJoinInput(String raw) {
     if (tokenMatch != null) key = tokenMatch.group(0);
   }
   if (url == null) {
-    final urlMatch = RegExp(r'https?://[^\s"' "'" r']+').firstMatch(text);
+    final urlMatch = RegExp(
+      r'https?://[^\s"'
+      "'"
+      r']+',
+    ).firstMatch(text);
     if (urlMatch != null) url = urlMatch.group(0);
   }
 
@@ -160,10 +177,12 @@ ParsedJoinInput parseSmartJoinInput(String raw) {
     );
   }
 
-  return (
-    serverUrl: null,
-    authKey: null,
-    trustJson: null,
-    hasBundledTrust: false,
-  );
+  return _emptyJoinInput;
 }
+
+bool _looksLikeTrust(Object? value) =>
+    value is Json &&
+    value['publicKey'] is String &&
+    (value['publicKey'] as String).trim().isNotEmpty &&
+    value['minimumVersion'] is int &&
+    (value['minimumVersion'] as int) > 0;

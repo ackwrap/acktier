@@ -38,6 +38,7 @@ class _MobileNodePageState extends State<MobileNodePage>
   final _code = TextEditingController();
   final _hostname = TextEditingController();
   Json? _status;
+  Json? _trustedSnapshot;
   TrustedNodeIdentity? _trustedOverride;
   Object? _failure;
   Timer? _poll;
@@ -46,7 +47,7 @@ class _MobileNodePageState extends State<MobileNodePage>
   bool _preferencesApplied = false;
   int _statusRequest = 0;
   int _pollTicks = 0;
-  int _tabIndex = 0;
+  String _tab = 'Overview';
 
   @override
   void initState() {
@@ -154,7 +155,14 @@ class _MobileNodePageState extends State<MobileNodePage>
         }
       });
     }
-    setState(() => _status = status);
+    setState(() {
+      _status = status;
+      final signer = status['trusted'];
+      _trustedSnapshot = signer is Json && signer['paired'] == true
+          ? signer
+          : null;
+      _trustedOverride = null;
+    });
   }
 
   Future<void> _refresh() async {
@@ -239,22 +247,32 @@ class _MobileNodePageState extends State<MobileNodePage>
 
   Future<void> _handleSmartPaste(String raw) async {
     final parsed = parseSmartJoinInput(raw);
-    if (parsed.serverUrl != null) _server.text = parsed.serverUrl!;
-    if (parsed.authKey != null) _code.text = parsed.authKey!;
-    if (parsed.trustJson != null) {
-      await _run(() => _call('importTrust', parsed.trustJson!));
+    if (parsed.isEmpty) {
+      showNotice(context, 'Invalid enrollment details');
+      return;
     }
-    if (mounted) {
+    await _run(() async {
+      final trust = parsed.trustJson;
+      final status = trust == null
+          ? _status
+          : await _call('importTrust', trust);
+      if (!mounted) return status;
+      if (parsed.serverUrl case final server?) _server.text = server;
+      if (parsed.authKey case final key?) _code.text = key;
       showNotice(
         context,
-        parsed.trustJson != null
+        trust != null
             ? 'Invite applied (URL, code & trust)'
             : 'Pasted enrollment details',
       );
-    }
+      return status;
+    });
   }
 
-  Future<void> _persistMobilePrefs({String? language, String? themeMode}) async {
+  Future<void> _persistMobilePrefs({
+    String? language,
+    String? themeMode,
+  }) async {
     try {
       final prefs = _status?['preferences'] as Json? ?? const {};
       await _bridge.rpc('savePreferences', {
@@ -270,11 +288,28 @@ class _MobileNodePageState extends State<MobileNodePage>
 
   TrustedNodeIdentity? get _trustedIdentity {
     if (_trustedOverride != null) return _trustedOverride;
-    final raw = _status?['trusted'];
-    if (raw is Json && raw['paired'] == true) {
-      return trustedIdentityFromMobileJson(raw);
-    }
-    return null;
+    final snapshot = _trustedSnapshot;
+    return snapshot == null ? null : trustedIdentityFromMobileJson(snapshot);
+  }
+
+  Future<void> _useTrustedIdentity(
+    TrustedNodeIdentity identity,
+    String tab,
+  ) async {
+    _statusRequest++;
+    setState(() {
+      _trustedOverride = identity;
+      _tab = tab;
+    });
+    await _refresh();
+    if (!mounted) return;
+    final failure = identity.localEnrollmentFailure;
+    showNotice(
+      context,
+      failure == null
+          ? 'Node paired'
+          : '${tr(context, 'Node paired; local enrollment is incomplete.')} ${describeFailure(context, failure)}',
+    );
   }
 
   Future<void> _openCenterAdmin() async {
@@ -287,12 +322,7 @@ class _MobileNodePageState extends State<MobileNodePage>
       ),
     );
     if (mounted && identity != null) {
-      setState(() {
-        _trustedOverride = identity;
-        _tabIndex = 0;
-      });
-      await _refresh();
-      if (mounted) showNotice(context, 'Node paired');
+      await _useTrustedIdentity(identity, 'Overview');
     }
   }
 
@@ -315,12 +345,7 @@ class _MobileNodePageState extends State<MobileNodePage>
       ),
     );
     if (mounted && identity != null) {
-      setState(() {
-        _trustedOverride = identity;
-        _tabIndex = 2;
-      });
-      await _refresh();
-      if (mounted) showNotice(context, 'Node paired');
+      await _useTrustedIdentity(identity, 'Policy');
     }
   }
 
@@ -335,10 +360,12 @@ class _MobileNodePageState extends State<MobileNodePage>
     final ready = status?['ready'] == true;
     final pending = status?['pending'] == true;
     final imported = status?['trustImported'] == true;
-    final trustKeyFp = shortKeyFingerprint(status?['trustPublicKey'] as String?);
+    final trustKeyFp = shortKeyFingerprint(
+      status?['trustPublicKey'] as String?,
+    );
     final config = status?['interface'] as Json?;
     final nodeStatus = connected ? (status?['nodeStatus'] as Json?) : null;
-    final trustedJson = status?['trusted'] as Json?;
+    final trustedJson = _trustedSnapshot;
     final trusted = _trustedIdentity;
     final nodeKey = status?['nodeKey'] as String?;
     final server = status?['serverUrl'] as String? ?? '—';
@@ -381,24 +408,29 @@ class _MobileNodePageState extends State<MobileNodePage>
       (label: 'Diagnostics', icon: Icons.radar_rounded),
       (label: 'Config', icon: Icons.tune_rounded),
     ];
-    final safeIndex = _tabIndex >= tabLabels.length ? 0 : _tabIndex;
-    final activeTabName = tabLabels[safeIndex].label;
+    final safeIndex = tabLabels
+        .indexWhere((item) => item.label == _tab)
+        .clamp(0, tabLabels.length - 1);
 
-    final body = switch (activeTabName) {
+    Widget pageFor(String name) => switch (name) {
       'Nodes' => MobilePeersTab(
         authorized: connected,
         nodeStatus: nodeStatus,
         bridge: _bridge,
         onRefresh: _refresh,
-        onOpenPolicy: trusted != null ? () => setState(() => _tabIndex = 2) : null,
+        onOpenPolicy: trusted != null
+            ? () => setState(() => _tab = 'Policy')
+            : null,
       ),
       'Policy' => TrustedAclStudio(
         identity: trusted!,
         centerUrl: trusted.centerUrl,
         driver: driver,
-        status: nodeStatus,
+        status: trusted.usesCenter(status?['serverUrl'] as String?)
+            ? nodeStatus
+            : null,
         initialPolicy: trustedJson?['policy'] as Json?,
-        visible: true,
+        visible: _tab == 'Policy',
         onConnectCenter: _openTrustedPairing,
         onPolicyPublished: () => unawaited(_refresh()),
       ),
@@ -410,25 +442,23 @@ class _MobileNodePageState extends State<MobileNodePage>
       ),
       'Config' => MobileConfigTab(
         busy: _busy,
-        ready: ready,
+        ready:
+            ready &&
+            trusted?.usesCenter(status?['serverUrl'] as String?) == true,
         running: running || starting,
         nodeKey: nodeKey,
         trusted: trusted,
         trustJson: trustedJson?['trustJson'] as String?,
+        failure: _failure,
         onShowNodeKey: () => _run(() async {
           final res = await _bridge.rpc('nodeKey');
           return res.status;
         }),
         onPairOrConnectTrusted: _openTrustedPairing,
-        onOpenPolicy: () => setState(() => _tabIndex = 2),
-        onFinishTrustedLocalSetup: trusted?.centerUrl == null
+        onOpenPolicy: () => setState(() => _tab = 'Policy'),
+        onFinishTrustedLocalSetup: driver == null
             ? null
-            : () => _run(() async {
-                final res = await _bridge.rpc('trustedJoinLocal', {
-                  'trusted': {'serverUrl': trusted!.centerUrl},
-                });
-                return res.status;
-              }),
+            : () => _run(driver.joinLocal),
         onOpenCenterAdmin: _openCenterAdmin,
         onLanguageChanged: (lang) =>
             unawaited(_persistMobilePrefs(language: lang)),
@@ -489,14 +519,21 @@ class _MobileNodePageState extends State<MobileNodePage>
           ),
         ],
       ),
-      body: body,
+      body: IndexedStack(
+        index: safeIndex,
+        children: [
+          for (final item in tabLabels)
+            KeyedSubtree(key: ValueKey(item.label), child: pageFor(item.label)),
+        ],
+      ),
       bottomNavigationBar: DecoratedBox(
         decoration: BoxDecoration(
           border: Border(top: BorderSide(color: p.border)),
         ),
         child: NavigationBar(
           selectedIndex: safeIndex,
-          onDestinationSelected: (idx) => setState(() => _tabIndex = idx),
+          onDestinationSelected: (idx) =>
+              setState(() => _tab = tabLabels[idx].label),
           destinations: [
             for (final item in tabLabels)
               NavigationDestination(
@@ -607,10 +644,7 @@ class _MobileNodePageState extends State<MobileNodePage>
                 ),
                 Text('${tr(context, 'Saved center URL')}: $server'),
                 if (nodeKey != null && nodeKey.isNotEmpty && !connected)
-                  DevicePublicKeyBanner(
-                    nodeKey: nodeKey,
-                    highlight: pending,
-                  ),
+                  DevicePublicKeyBanner(nodeKey: nodeKey, highlight: pending),
                 if (connected && config != null)
                   Wrap(
                     spacing: 10,
@@ -791,7 +825,9 @@ class _MobileNodePageState extends State<MobileNodePage>
                         ButtonRow(
                           children: [
                             OutlinedButton.icon(
-                              onPressed: _busy ? null : () => _run(_chooseTrust),
+                              onPressed: _busy
+                                  ? null
+                                  : () => _run(_chooseTrust),
                               icon: const Icon(
                                 Icons.file_open_outlined,
                                 size: 16,

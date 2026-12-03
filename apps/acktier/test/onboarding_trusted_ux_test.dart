@@ -25,7 +25,11 @@ class _FakeTrustedDriver implements TrustedNodeDriver {
     {'nodeKey': 'nodekey:${'d' * 64}', 'hostname': 'office-laptop'},
   ];
   final List<String> published = [];
+  final List<int?> submittedVersions = [];
+  int externalUpdates = 0;
   int renewed = 0;
+
+  int get activeVersion => 2 + published.length + renewed + externalUpdates;
 
   @override
   Future<void> pair(String code) async {}
@@ -57,6 +61,10 @@ class _FakeTrustedDriver implements TrustedNodeDriver {
 
   @override
   Future<String> apply(String source, {int? expectedVersion}) async {
+    submittedVersions.add(expectedVersion);
+    if (expectedVersion != activeVersion) {
+      throw const AppFailure('active_policy_changed');
+    }
     published.add(source);
     pending.clear();
     return 'Published signed policy v3.';
@@ -70,7 +78,7 @@ class _FakeTrustedDriver implements TrustedNodeDriver {
 
   @override
   Future<TrustedSignerSnapshot?> inspect() async => TrustedSignerSnapshot(
-    version: 2 + published.length + renewed,
+    version: activeVersion,
     networkId: 'net-test',
     publicKey: 'c' * 64,
     centerUrl: center.toString(),
@@ -92,31 +100,46 @@ class _OfflineClient extends LocalNodeClient {
 }
 
 void main() {
-  test('parseSmartJoinInput parses invite bundle, CLI command, and .trust1.', () {
-    final invite = formatClientInvite(
-      serverUrl: 'https://mesh.example.com:8443',
-      authKey: 'ackkey-secret',
-      trustJson: '{"publicKey":"${'a' * 64}","minimumVersion":3}',
-    );
-    final parsedInvite = parseSmartJoinInput(invite);
-    expect(parsedInvite.serverUrl, 'https://mesh.example.com:8443');
-    expect(parsedInvite.authKey, 'ackkey-secret');
-    expect(parsedInvite.trustJson, contains('"minimumVersion":3'));
-    expect(parsedInvite.hasBundledTrust, isTrue);
+  test(
+    'parseSmartJoinInput parses invite bundle, CLI command, and .trust1.',
+    () {
+      final invite = formatClientInvite(
+        serverUrl: 'https://mesh.example.com:8443',
+        authKey: 'ackkey-secret',
+        trustJson: '{"publicKey":"${'a' * 64}","minimumVersion":3}',
+      );
+      final parsedInvite = parseSmartJoinInput(invite);
+      expect(parsedInvite.serverUrl, 'https://mesh.example.com:8443');
+      expect(parsedInvite.authKey, 'ackkey-secret');
+      expect(parsedInvite.trustJson, contains('"minimumVersion":3'));
+      expect(parsedInvite.hasBundledTrust, isTrue);
 
-    final parsedCli = parseSmartJoinInput(
-      'acktierd up --server "https://node.example:9443" --auth-key "ackkey-cli.trust1.xyz"',
-    );
-    expect(parsedCli.serverUrl, 'https://node.example:9443');
-    expect(parsedCli.authKey, 'ackkey-cli.trust1.xyz');
-    expect(parsedCli.hasBundledTrust, isTrue);
+      final parsedCli = parseSmartJoinInput(
+        'acktierd up --server "https://node.example:9443" --auth-key "ackkey-cli.trust1.xyz"',
+      );
+      expect(parsedCli.serverUrl, 'https://node.example:9443');
+      expect(parsedCli.authKey, 'ackkey-cli.trust1.xyz');
+      expect(parsedCli.hasBundledTrust, isTrue);
 
-    final parsedTrust = parseSmartJoinInput(
-      '{"publicKey":"${'b' * 64}","minimumVersion":1}',
-    );
-    expect(parsedTrust.serverUrl, isNull);
-    expect(parsedTrust.authKey, isNull);
-    expect(parsedTrust.trustJson, isNotNull);
+      final parsedTrust = parseSmartJoinInput(
+        '{"publicKey":"${'b' * 64}","minimumVersion":1}',
+      );
+      expect(parsedTrust.serverUrl, isNull);
+      expect(parsedTrust.authKey, isNull);
+      expect(parsedTrust.trustJson, isNotNull);
+    },
+  );
+
+  test('invalid JSON invites do not supply partial enrollment fields', () {
+    for (final text in [
+      '{"acktierInvite":1,"serverUrl":42,"authKey":"ackkey-fixture"}',
+      '{"acktierInvite":1,"serverUrl":"https://mesh.example","authKey":false}',
+      '{"authKey":"ackkey-fixture","trust":{"publicKey":"x","minimumVersion":0}}',
+      '{"authKey":"ackkey-fixture","trust":',
+      '{"serverUrl":"invalid-center","authKey":"ackkey-fixture"}',
+    ]) {
+      expect(parseSmartJoinInput(text).isEmpty, isTrue, reason: text);
+    }
   });
 
   testWidgets('desktop persists selected theme mode across restarts', (
@@ -157,6 +180,76 @@ void main() {
   });
 
   testWidgets(
+    'a dirty policy keeps its original version and a new approval stays staged',
+    (tester) async {
+      final driver = _FakeTrustedDriver(
+        expiresAt: DateTime.now().add(const Duration(days: 7)),
+      );
+      await tester.binding.setSurfaceSize(const Size(1280, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      Future<void> setVisible(bool visible) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: TrustedAclStudio(
+                identity: const TrustedNodeIdentity(
+                  directory: '/fake/trusted',
+                  version: 2,
+                ),
+                driver: driver,
+                visible: visible,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await setVisible(true);
+      final dnsTab = find.widgetWithText(Tab, 'DNS & STUN');
+      await tester.ensureVisible(dnsTab);
+      await tester.tap(dnsTab);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Base domain suffix'),
+        'local-draft.test',
+      );
+      await tester.pumpAndSettle();
+
+      await setVisible(false);
+      driver.externalUpdates++;
+      await setVisible(true);
+      expect(find.text('local-draft.test'), findsOneWidget);
+      expect(
+        find.textContaining('The active policy has changed.'),
+        findsOneWidget,
+      );
+
+      await tester.tap(
+        find.textContaining('Pending device enrollment requests'),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Approve device'));
+      await tester.pumpAndSettle();
+      expect(find.text('Approve & publish now'), findsNothing);
+      await tester.tap(find.byType(Checkbox));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add to policy draft'));
+      await tester.pumpAndSettle();
+      expect(driver.submittedVersions, isEmpty);
+
+      await tester.tap(find.text('Publish network policy').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle();
+      expect(driver.submittedVersions, [2]);
+      expect(driver.published, isEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
     'TrustedAclStudio shows expiring lease warning and supports one-step Approve & publish now',
     (tester) async {
       final driver = _FakeTrustedDriver(
@@ -183,10 +276,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Expiring within 48h banner and pending request banner appear
-      expect(
-        find.textContaining('expires within 48 hours'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('expires within 48 hours'), findsOneWidget);
       expect(
         find.textContaining('Pending device enrollment requests'),
         findsOneWidget,

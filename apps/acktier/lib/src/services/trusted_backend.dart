@@ -110,11 +110,13 @@ class MobileTrustedNode implements TrustedNodeDriver {
     await bridge.rpc('trustedPair', _base({'code': code}));
   }
 
-  Future<TrustedNodeIdentity> connectPaired() async {
-    final res = await bridge.rpc('trustedConnect', _base());
-    final data = res.data;
-    if (data is! Json) throw const AppFailure('trusted_identity_unavailable');
-    return trustedIdentityFromMobileJson(data, fallbackCenter: center);
+  Future<void> connectPaired() async {
+    await bridge.rpc('trustedConnect', _base());
+  }
+
+  Future<Json?> joinLocal() async {
+    final res = await bridge.rpc('trustedJoinLocal', _base());
+    return res.status;
   }
 
   @override
@@ -193,6 +195,7 @@ class MobileTrustedNode implements TrustedNodeDriver {
 TrustedNodeIdentity trustedIdentityFromMobileJson(
   Json map, {
   Uri? fallbackCenter,
+  Object? localEnrollmentFailure,
 }) {
   final rawCenter = map['centerUrl'] as String? ?? fallbackCenter?.toString();
   return TrustedNodeIdentity(
@@ -201,5 +204,6 @@ TrustedNodeIdentity trustedIdentityFromMobileJson(
     networkId: map['networkId'] as String?,
     publicKey: map['publicKey'] as String?,
     centerUrl: rawCenter != null && rawCenter.isNotEmpty ? rawCenter : null,
+    localEnrollmentFailure: localEnrollmentFailure,
   );
 }

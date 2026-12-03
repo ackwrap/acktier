@@ -3,6 +3,7 @@ import NetworkExtension
 
 final class PacketTunnelProvider: NEPacketTunnelProvider {
   private let queue = DispatchQueue(label: "com.ackwrap.acktier.packet-tunnel")
+  private let diagnosticsQueue = DispatchQueue(label: "com.ackwrap.acktier.diagnostics", qos: .userInitiated)
   private var startCompletion: ((Error?) -> Void)?
   private var monitor: DispatchSourceTimer?
   private var startDeadline: DispatchTime?
@@ -49,19 +50,21 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
   override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
     guard let completion = completionHandler else { return }
-    queue.async {
-      if messageData == Data("status".utf8) {
+    if messageData == Data("status".utf8) {
+      queue.async {
         let reply = try? VpnCore.rawReply("status")
         completion(reply.flatMap { try? JSONSerialization.data(withJSONObject: $0) })
-        return
       }
-      guard let payload = (try? JSONSerialization.jsonObject(with: messageData)) as? [String: Any],
-            let action = payload["action"] as? String,
-            ["ping", "netcheck", "dns", "roam"].contains(action)
-      else {
-        completion(nil)
-        return
-      }
+      return
+    }
+    guard let payload = (try? JSONSerialization.jsonObject(with: messageData)) as? [String: Any],
+          let action = payload["action"] as? String,
+          ["ping", "netcheck", "dns", "roam"].contains(action)
+    else {
+      completion(nil)
+      return
+    }
+    diagnosticsQueue.async {
       do {
         let reply = try VpnCore.rawReply(action, payload)
         completion(try? JSONSerialization.data(withJSONObject: reply))

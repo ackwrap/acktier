@@ -45,9 +45,9 @@ class _DesktopConnectionState extends State<DesktopConnection> {
       : (widget.daemonExecutable ?? defaultDaemonExecutable());
   late final _defaultDirectory = _isMobile
       ? 'mobile-trusted-node'
-      : Directory(
-          widget.signingDirectory ?? desktopTrustedSigningDirectory(),
-        ).absolute.path;
+      : Directory(widget.signingDirectory ?? desktopTrustedSigningDirectory())
+            .absolute
+            .path;
   late final _executable = TextEditingController(text: _defaultExecutable);
   late final _center = TextEditingController(text: widget.nodeControlUrl ?? '');
   late final _directory = TextEditingController(text: _defaultDirectory);
@@ -56,6 +56,7 @@ class _DesktopConnectionState extends State<DesktopConnection> {
   Object? _error;
   bool _busy = false;
   bool _obscureCode = true;
+  late bool _showPairingCode = !widget.recoverTrustedConnection;
 
   @override
   void initState() {
@@ -133,28 +134,49 @@ class _DesktopConnectionState extends State<DesktopConnection> {
   Future<void> _openPaired() => _run(() async {
     final driver = _driver();
     if (driver is MobileTrustedNode) {
-      final identity = await driver.connectPaired();
-      if (mounted) Navigator.of(context).pop(identity);
-      return;
+      await driver.connectPaired();
+    } else if (driver is TrustedNode &&
+        inspectTrustedNodeDir(driver.directory) == null) {
+      await driver.command('connect');
+    } else {
+      await driver.list('nodes');
     }
-    await driver.list('nodes');
     if (mounted) await _finish(driver);
   });
 
   Future<void> _finish(TrustedNodeDriver driver) async {
     if (driver is MobileTrustedNode) {
-      final snap = await driver.inspect();
-      if (!mounted) return;
-      if (snap == null) {
+      final status = await driver.bridge.invokeStatus('status');
+      final trusted = status?['trusted'];
+      if (trusted is! Json || trusted['paired'] != true) {
         throw const AppFailure('trusted_identity_unavailable');
       }
+      final identity = trustedIdentityFromMobileJson(
+        trusted,
+        fallbackCenter: driver.center,
+      );
+      Json snapshot = trusted;
+      Object? localEnrollmentFailure;
+      if (status?['ready'] != true ||
+          !identity.usesCenter(status?['serverUrl'] as String?)) {
+        try {
+          final updated = await driver.joinLocal();
+          if (updated?['trusted'] case final Json signer) snapshot = signer;
+          if (updated?['ready'] != true) {
+            localEnrollmentFailure = const AppFailure(
+              'daemon_enrollment_unverified',
+            );
+          }
+        } catch (error) {
+          localEnrollmentFailure = error;
+        }
+      }
+      if (!mounted) return;
       Navigator.of(context).pop(
-        TrustedNodeIdentity(
-          directory: driver.directory,
-          version: snap.version > 0 ? snap.version : 1,
-          networkId: snap.networkId,
-          publicKey: snap.publicKey,
-          centerUrl: driver.center.toString(),
+        trustedIdentityFromMobileJson(
+          snapshot,
+          fallbackCenter: driver.center,
+          localEnrollmentFailure: localEnrollmentFailure,
         ),
       );
       return;
@@ -230,7 +252,7 @@ class _DesktopConnectionState extends State<DesktopConnection> {
                           }
                         },
                       ),
-                      if (!widget.recoverTrustedConnection)
+                      if (_showPairingCode)
                         TextFormField(
                           controller: _code,
                           readOnly: _busy,
@@ -281,13 +303,20 @@ class _DesktopConnectionState extends State<DesktopConnection> {
                         ),
                       ButtonRow(
                         children: [
-                          if (widget.recoverTrustedConnection)
+                          if (!_showPairingCode) ...[
                             CockpitActionButton(
                               label: tr(context, 'Connect signing center'),
                               icon: Icons.link_rounded,
                               onPressed: _busy ? null : _openPaired,
-                            )
-                          else ...[
+                            ),
+                            TextButton(
+                              onPressed: _busy
+                                  ? null
+                                  : () =>
+                                        setState(() => _showPairingCode = true),
+                              child: Text(tr(context, 'Use a pairing code')),
+                            ),
+                          ] else ...[
                             CockpitActionButton(
                               label: tr(context, 'Pair this node'),
                               icon: Icons.link_rounded,

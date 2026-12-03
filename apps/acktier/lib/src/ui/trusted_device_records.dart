@@ -222,7 +222,9 @@ class _ApproveTrustedDeviceDialog extends StatefulWidget {
 
 class _ApproveTrustedDeviceDialogState
     extends State<_ApproveTrustedDeviceDialog> {
-  static final _labelPattern = RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?$');
+  static final _labelPattern = RegExp(
+    r'^[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?$',
+  );
   final _form = GlobalKey<FormState>();
   final _keyInput = TextEditingController();
   late final TextEditingController _nameInput;
@@ -232,8 +234,7 @@ class _ApproveTrustedDeviceDialogState
   void initState() {
     super.initState();
     final hostname = '${widget.request['hostname'] ?? ''}'.trim().toLowerCase();
-    final initial =
-        _labelPattern.hasMatch(hostname) && hostname != 'localhost'
+    final initial = _labelPattern.hasMatch(hostname) && hostname != 'localhost'
         ? hostname
         : '';
     _nameInput = TextEditingController(text: initial);
@@ -284,6 +285,13 @@ class _ApproveTrustedDeviceDialogState
                   'Check the public key directly on the device before approving it.',
                 ),
               ),
+              if (!widget.canPublishNow)
+                Text(
+                  tr(
+                    context,
+                    'Review the unpublished policy changes before publishing this approval.',
+                  ),
+                ),
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(

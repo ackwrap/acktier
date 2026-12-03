@@ -75,9 +75,7 @@ class LocalNodeStandby extends StatelessWidget {
                       : signing!.centerUrl == null
                       ? 'Trusted signer found'
                       : 'Network owner paired',
-                  subtitle: signing == null
-                      ? message
-                      : 'Manage device access and network policy from this device.',
+                  subtitle: signing == null ? message : 'Manage device access and network policy from this device.',
                   trailing: pendingApproval && autoChecking
                       ? CockpitStatusPill(
                           label: tr(context, 'Auto-checking approval'),
@@ -274,10 +272,8 @@ class DevicePublicKeyBanner extends StatelessWidget {
               children: [
                 Text(
                   tr(context, 'This device public key'),
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    color: p.muted,
-                    fontWeight: FontWeight.w600,
-                  ),
+                  style: Theme.of(context).textTheme.labelSmall
+                      ?.copyWith(color: p.muted, fontWeight: FontWeight.w600),
                 ),
                 SelectableText(
                   groupedKeyBlocks(nodeKey),
@@ -369,24 +365,29 @@ class _LocalNodeJoinDialogState extends State<LocalNodeJoinDialog> {
   }
 
   Future<void> _handleSmartPaste(String raw) async {
+    if (!mounted || widget.trustStore.busy) return;
     final parsed = parseSmartJoinInput(raw);
+    if (parsed.isEmpty) {
+      showNotice(context, 'Invalid enrollment details');
+      return;
+    }
+    final trust = widget.useSigningCenter ? null : parsed.trustJson;
+    if (trust != null) {
+      await widget.trustStore.importText(widget.executable, trust);
+      if (!mounted || widget.trustStore.error != null) return;
+    }
     if (parsed.serverUrl != null && !widget.useSigningCenter) {
       _server.text = parsed.serverUrl!;
     }
     if (parsed.authKey != null) {
       _key.text = parsed.authKey!;
     }
-    if (parsed.trustJson != null && !widget.useSigningCenter) {
-      await widget.trustStore.importText(widget.executable, parsed.trustJson!);
-    }
-    if (mounted) {
-      showNotice(
-        context,
-        parsed.trustJson != null
-            ? 'Invite applied (URL, code & trust)'
-            : 'Pasted enrollment details',
-      );
-    }
+    showNotice(
+      context,
+      trust != null
+          ? 'Invite applied (URL, code & trust)'
+          : 'Pasted enrollment details',
+    );
   }
 
   @override
@@ -462,7 +463,10 @@ class _LocalNodeJoinDialogState extends State<LocalNodeJoinDialog> {
                   contentPadding: EdgeInsets.zero,
                   dense: true,
                   title: Text(
-                    tr(context, 'Start local daemon automatically once approved'),
+                    tr(
+                      context,
+                      'Start local daemon automatically once approved',
+                    ),
                   ),
                   value: _autoStart,
                   onChanged: (v) => setState(() => _autoStart = v),
@@ -554,7 +558,11 @@ class _LocalNodeEnrollmentCodeFieldState
       await widget.onSmartPaste!(raw);
     } else {
       final parsed = parseSmartJoinInput(raw);
-      widget.controller.text = parsed.authKey ?? raw;
+      if (parsed.authKey case final key?) {
+        widget.controller.text = key;
+      } else {
+        showNotice(context, 'Invalid enrollment details');
+      }
     }
   }
 

@@ -31,9 +31,10 @@ const (
 )
 
 type LocalSigner struct {
-	Seed        []byte        `json:"seed"`
-	LastVersion uint64        `json:"lastVersion"`
-	Overlay     types.Overlay `json:"overlay,omitzero"`
+	Seed           []byte        `json:"seed"`
+	LastVersion    uint64        `json:"lastVersion"`
+	Overlay        types.Overlay `json:"overlay,omitzero"`
+	PairingPending bool          `json:"pairingPending,omitempty"`
 }
 
 type connectionMeta struct {
@@ -173,7 +174,7 @@ func Inspect(dir string) (Status, error) {
 	}
 	_, authErr := os.Stat(filepath.Join(clean, PublicationFile))
 	paired := authErr == nil || signer.LastVersion > 0
-	if !paired {
+	if !paired || signer.PairingPending {
 		return Status{}, nil
 	}
 	version := trust.MinimumVersion
@@ -224,9 +225,12 @@ func Pair(ctx context.Context, cc *client.ControllerClient, dir, code string) (u
 	// Recover a pairing that committed at the center before the reply arrived.
 	if current, err := cc.GetOwnerAuthorization(ctx); err == nil {
 		if v, err := owner.Verify(trust, *current); err == nil && v.Checkpoint.Version == signer.LastVersion {
-			return v.Checkpoint.Version, writeOwnerFile(dir, TrustFile, SignerTrust(signer, v.Checkpoint.Version))
+			return confirmPairing(dir, signer, v.Checkpoint.Version)
 		}
 		return 0, errors.New("the center is already paired with a different authorization state")
+	}
+	if signer.LastVersion == 0 {
+		signer.PairingPending = true
 	}
 	signer, env, err := IssuePolicy(dir, signer, trust, filepath.Join(dir, PolicyFile), nil, DefaultSignedTTL, false)
 	if err != nil {
@@ -236,10 +240,48 @@ func Pair(ctx context.Context, cc *client.ControllerClient, dir, code string) (u
 	if err != nil {
 		return 0, err
 	}
+	return confirmPairing(dir, signer, version)
+}
+
+func confirmPairing(dir string, signer LocalSigner, version uint64) (uint64, error) {
 	if version != signer.LastVersion {
 		return 0, errors.New("the center returned an unexpected authorization version")
 	}
-	return version, writeOwnerFile(dir, TrustFile, SignerTrust(signer, version))
+	if err := writeOwnerFile(dir, TrustFile, SignerTrust(signer, version)); err != nil {
+		return 0, err
+	}
+	if signer.PairingPending {
+		signer.PairingPending = false
+		if err := writeOwnerFile(dir, SignerFile, signer); err != nil {
+			return 0, err
+		}
+	}
+	return version, nil
+}
+
+// Connect verifies an existing binding, including a pairing whose response was lost.
+func Connect(ctx context.Context, cc *client.ControllerClient, dir, server string) error {
+	lock, err := LockSigner(dir)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	signer, trust, err := LoadSigner(dir)
+	if err != nil {
+		return err
+	}
+	if signer.PairingPending {
+		active, err := ReadActive(ctx, cc, trust, signer.LastVersion)
+		if err != nil {
+			return err
+		}
+		if _, err := confirmPairing(dir, signer, active.Checkpoint.Version); err != nil {
+			return err
+		}
+	} else if _, err := cc.Nodes(ctx); err != nil {
+		return err
+	}
+	return SaveConnection(dir, server)
 }
 
 func Publish(

@@ -50,10 +50,10 @@ class MainActivity : FlutterActivity() {
                                     throw VpnFailure("vpn_operation_failed", "missing rpc action")
                                 }
                                 val reply = MobileCore.requestReply(context, action, payload)
-                                reply.optJSONObject("status")?.let { MobileCore.decorateStatus(it) }
-                                if (action == "trustedPair" || action == "trustedJoinLocal") {
+                                if (action == "trustedJoinLocal") {
                                     MobileCore.serviceFailure = null
                                 }
+                                reply.optJSONObject("status")?.let { MobileCore.decorateStatus(it) }
                                 val encoded = reply.toString()
                                 runOnUiThread { result.success(encoded) }
                             }

@@ -79,6 +79,8 @@ func failure(err error) reply {
 		code = "daemon_unreachable"
 	case errors.Is(err, mobilevpn.ErrStaleInterface):
 		code = "vpn_routes_changed"
+	case errors.Is(err, context.DeadlineExceeded):
+		code = "timeout"
 	case strings.Contains(err.Error(), "no owner configured:"):
 		code = "daemon_enrollment_trust_missing"
 	case strings.Contains(err.Error(), "invalid pairing code"):
@@ -89,11 +91,18 @@ func failure(err error) reply {
 
 func run(cmd command) reply {
 	mobile.Lock()
-	defer mobile.Unlock()
 	core, err := appCoreLocked(cmd.Directory)
 	if err != nil {
+		mobile.Unlock()
 		return failure(err)
 	}
+	switch cmd.Action {
+	case "ping", "netcheck", "dns", "roam":
+		mobile.Unlock()
+		return runDiagnostic(core, cmd)
+	}
+	defer mobile.Unlock()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var data any
@@ -127,23 +136,7 @@ func run(cmd command) reply {
 			err = errors.Join(err, mobile.session.Close())
 			mobile.session = nil
 		}
-	case "ping":
-		data, err = core.Ping(ctx, cmd.Target)
-	case "netcheck":
-		data, err = core.NetCheck(ctx)
-	case "dns":
-		data, err = core.LookupDNS(cmd.Target)
-	case "roam":
-		err = core.Roam()
 	case "trustedPair":
-		if mobile.session == nil {
-			lock, lockErr := lockProfile(cmd.Directory)
-			if lockErr == nil {
-				data, err = core.TrustedPair(ctx, cmd.Trusted)
-				err = errors.Join(err, lock.Close())
-				break
-			}
-		}
 		data, err = core.TrustedPair(ctx, cmd.Trusted)
 	case "trustedConnect":
 		data, err = core.TrustedConnect(ctx, cmd.Trusted.ServerURL)
@@ -174,6 +167,28 @@ func run(cmd command) reply {
 	default:
 		err = errors.New("unrecognized mobile VPN command")
 	}
+	return commandReply(core, data, err)
+}
+
+func runDiagnostic(core *mobilevpn.Controller, cmd command) reply {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var data any
+	var err error
+	switch cmd.Action {
+	case "ping":
+		data, err = core.Ping(ctx, cmd.Target)
+	case "netcheck":
+		data, err = core.NetCheck(ctx)
+	case "dns":
+		data, err = core.LookupDNS(cmd.Target)
+	case "roam":
+		err = core.Roam()
+	}
+	return commandReply(core, data, err)
+}
+
+func commandReply(core *mobilevpn.Controller, data any, err error) reply {
 	if err != nil {
 		return failure(err)
 	}

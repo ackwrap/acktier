@@ -135,20 +135,24 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
   }
 
   Future<void> _smartPaste(String raw) async {
+    if (!mounted || widget.trustStore.busy) return;
     final parsed = parseSmartJoinInput(raw);
+    if (parsed.isEmpty) {
+      showNotice(context, 'Invalid enrollment details');
+      return;
+    }
+    if (parsed.trustJson case final trust?) {
+      await widget.trustStore.importText(widget.executable, trust);
+      if (!mounted || widget.trustStore.error != null) return;
+    }
     if (parsed.serverUrl != null) _serverCtrl.text = parsed.serverUrl!;
     if (parsed.authKey != null) _authKeyCtrl.text = parsed.authKey!;
-    if (parsed.trustJson != null) {
-      await widget.trustStore.importText(widget.executable, parsed.trustJson!);
-    }
-    if (mounted) {
-      showNotice(
-        context,
-        parsed.trustJson != null
-            ? 'Invite applied (URL, code & trust)'
-            : 'Pasted enrollment details',
-      );
-    }
+    showNotice(
+      context,
+      parsed.trustJson != null
+          ? 'Invite applied (URL, code & trust)'
+          : 'Pasted enrollment details',
+    );
   }
 
   @override
@@ -364,8 +368,7 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
                         CockpitPanelHeader(
                           icon: Icons.terminal_rounded,
                           title: 'Local daemon & OS service',
-                          subtitle:
-                              'Communicates over OS-kernel Named Pipe / Unix Domain Socket with real-time event streaming.',
+                          subtitle: 'Communicates over OS-kernel Named Pipe / Unix Domain Socket with real-time event streaming.',
                           trailing: CockpitStatusPill(
                             label: tr(
                               context,

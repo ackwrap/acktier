@@ -56,15 +56,8 @@ func (c *Controller) TrustedPair(ctx context.Context, req TrustedRequest) (trust
 	if _, err := trustednode.Pair(ctx, cc, c.trustedDir, code); err != nil {
 		return trustednode.Status{}, err
 	}
-	_ = trustednode.SaveConnection(c.trustedDir, server)
-
-	// Automatically enroll this mobile device's local node profile when idle.
-	c.mu.Lock()
-	idle := c.node == nil
-	statePath := c.statePath
-	c.mu.Unlock()
-	if idle {
-		_ = trustednode.JoinLocal(ctx, cc, c.trustedDir, statePath, server, "", false)
+	if err := trustednode.SaveConnection(c.trustedDir, server); err != nil {
+		return trustednode.Status{}, err
 	}
 	return trustednode.Inspect(c.trustedDir)
 }
@@ -78,13 +71,13 @@ func (c *Controller) TrustedConnect(ctx context.Context, serverURL string) (trus
 	if err != nil {
 		return trustednode.Status{}, err
 	}
-	if _, err := cc.Nodes(ctx); err != nil {
+	if err := trustednode.Connect(ctx, cc, c.trustedDir, server); err != nil {
 		return trustednode.Status{}, err
 	}
-	_ = trustednode.SaveConnection(c.trustedDir, server)
 	return trustednode.Inspect(c.trustedDir)
 }
 
+// TrustedJoinLocal requires the caller to hold the mobile profile lock.
 func (c *Controller) TrustedJoinLocal(ctx context.Context, serverURL string) error {
 	c.mu.Lock()
 	if c.node != nil {

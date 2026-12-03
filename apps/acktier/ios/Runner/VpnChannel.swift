@@ -86,18 +86,16 @@ final class VpnChannel {
       return try VpnCore.encodeJSON(reply)
     }
 
-    if action == "trustedJoinLocal" {
+    let joiningLocally = action == "trustedJoinLocal"
+    if joiningLocally {
       guard !changing else { throw VpnFailure(code: "vpn_enrollment_busy") }
       changing = true
-      defer { changing = false }
-      let manager = try await loadManager()
-      try requireIdle(manager)
-      reportDisconnectError = false
-    } else if action == "trustedPair" {
-      reportDisconnectError = false
     }
+    defer { if joiningLocally { changing = false } }
+    if joiningLocally { try requireIdle(try await loadManager()) }
 
     var reply = try await profileReply(action, payload)
+    if joiningLocally { reportDisconnectError = false }
     if let live = try? await currentStatus() {
       reply["status"] = live
     }

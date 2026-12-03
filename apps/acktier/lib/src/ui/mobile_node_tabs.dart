@@ -90,8 +90,7 @@ class _MobilePeersTabState extends State<MobilePeersTab> {
                   const CockpitPanelHeader(
                     icon: Icons.devices_outlined,
                     title: 'Nodes',
-                    subtitle:
-                        'Connect the VPN to view online mesh peers, paths, and latency.',
+                    subtitle: 'Connect the VPN to view online mesh peers, paths, and latency.',
                   ),
                   if (widget.onOpenPolicy != null)
                     Align(
@@ -309,9 +308,7 @@ class _MobilePeerTile extends StatelessWidget {
             children: [
               Text(
                 pingNote ??
-                    (online && rtt > 0
-                        ? '${rtt.toStringAsFixed(1)} ms'
-                        : '—'),
+                    (online && rtt > 0 ? '${rtt.toStringAsFixed(1)} ms' : '—'),
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w700,
@@ -397,10 +394,11 @@ class _MobileDiagnosticsTabState extends State<MobileDiagnosticsTab> {
     final natLabel = natRaw.isEmpty || natRaw == 'unknown'
         ? tr(context, 'Unknown')
         : natRaw;
-    final relayRtt = (_netcheck?['centerRelayRttMs'] as num? ??
-            st?['centerRelayRttMs'] as num? ??
-            0)
-        .toDouble();
+    final relayRtt =
+        (_netcheck?['centerRelayRttMs'] as num? ??
+                st?['centerRelayRttMs'] as num? ??
+                0)
+            .toDouble();
     final relayConnected = st?['relayConnected'] == true;
 
     return AppPage(
@@ -490,9 +488,8 @@ class _MobileDiagnosticsTabState extends State<MobileDiagnosticsTab> {
                       context,
                       'Connect the VPN before running live probes or peer pings.',
                     ),
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: p.muted,
-                    ),
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(color: p.muted),
                   ),
                 if (_netcheck != null)
                   KeyValueRow(
@@ -658,9 +655,7 @@ class _MobileDiagnosticsTabState extends State<MobileDiagnosticsTab> {
                                 'target': q,
                               });
                               if (mounted && reply.data is Json) {
-                                setState(
-                                  () => _dnsResult = reply.data as Json,
-                                );
+                                setState(() => _dnsResult = reply.data as Json);
                               }
                             }),
                       icon: const Icon(Icons.search_rounded, size: 16),
@@ -706,6 +701,7 @@ class MobileConfigTab extends StatelessWidget {
     required this.nodeKey,
     required this.trusted,
     required this.trustJson,
+    this.failure,
     required this.onShowNodeKey,
     required this.onPairOrConnectTrusted,
     required this.onOpenPolicy,
@@ -720,6 +716,7 @@ class MobileConfigTab extends StatelessWidget {
   final String? nodeKey;
   final TrustedNodeIdentity? trusted;
   final String? trustJson;
+  final Object? failure;
   final VoidCallback onShowNodeKey;
   final VoidCallback onPairOrConnectTrusted;
   final VoidCallback onOpenPolicy;
@@ -815,6 +812,7 @@ class MobileConfigTab extends StatelessWidget {
                 ),
                 if (signing?.centerUrl case final address?)
                   Text('${tr(context, 'Signing center')}: $address'),
+                if (failure case final error?) FailureText(error),
                 ButtonRow(
                   children: [
                     CockpitActionButton(

@@ -148,7 +148,9 @@ TrustedSignerSnapshot? inspectTrustedFilesOnDisk(String rawDir) {
     final trustRaw = trustFile.readAsStringSync();
     final trust = jsonDecode(trustRaw);
     final signer = jsonDecode(signerFile.readAsStringSync());
-    if (trust is! Json || signer is! Json) return null;
+    if (trust is! Json || signer is! Json || signer['pairingPending'] == true) {
+      return null;
+    }
     final lastVersion = (signer['lastVersion'] as num?)?.toInt() ?? 0;
     if (!authFile.existsSync() && lastVersion <= 0) return null;
     DateTime? expiresAt;

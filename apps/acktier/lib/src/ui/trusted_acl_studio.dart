@@ -62,7 +62,9 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
       if (mounted) setState(() {});
     });
   late Json _working;
-  late int _version;
+  late int _draftVersion;
+  int? _activeVersion;
+  int _metadataRequest = 0;
   late final TextEditingController _rawJson;
   final _dnsDomain = TextEditingController();
   final _dnsServers = TextEditingController();
@@ -83,7 +85,7 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
   @override
   void initState() {
     super.initState();
-    _version = widget.identity.version;
+    _draftVersion = widget.identity.version;
     final loaded =
         widget.initialPolicy ??
         readTrustedPolicyFile(widget.identity.directory) ??
@@ -91,30 +93,45 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
     _working = deepCloneJson(loaded);
     _rawJson = TextEditingController(text: prettyJson(_working));
     _syncControllers();
-    if (widget.visible) {
-      unawaited(
-        _refreshSignerMetadata(loadPolicyIfClean: widget.initialPolicy == null),
-      );
-    }
+    if (widget.visible) unawaited(_refreshSignerMetadata());
     _syncPendingPolling();
   }
 
   @override
   void didUpdateWidget(covariant TrustedAclStudio oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.identity.directory != widget.identity.directory) {
-      _reloadFromSource();
-    } else if (oldWidget.identity.version != widget.identity.version) {
-      if (!_dirty) _reloadFromSource();
-    }
-    if (!oldWidget.visible && widget.visible) {
-      unawaited(
-        _refreshSignerMetadata(loadPolicyIfClean: widget.initialPolicy == null),
+    final signerChanged =
+        oldWidget.identity.directory != widget.identity.directory ||
+        oldWidget.identity.publicKey != widget.identity.publicKey;
+    final connectionChanged =
+        signerChanged ||
+        oldWidget.centerUrl != widget.centerUrl ||
+        oldWidget.executable != widget.executable;
+    if (signerChanged) {
+      _metadataRequest++;
+      _activeVersion = null;
+      _expiresAt = null;
+      _trustJson = null;
+      _error = null;
+      _lastOutput = null;
+      _pendingRequests = 0;
+      _replaceDraft(
+        widget.initialPolicy ??
+            readTrustedPolicyFile(widget.identity.directory) ??
+            _emptyPolicy(),
+        widget.identity.version,
       );
     }
+    if (widget.visible &&
+        (!oldWidget.visible ||
+            connectionChanged ||
+            oldWidget.identity.version != widget.identity.version)) {
+      unawaited(_refreshSignerMetadata());
+    }
     if (oldWidget.visible != widget.visible ||
-        oldWidget.centerUrl != widget.centerUrl ||
-        oldWidget.driver != widget.driver) {
+        connectionChanged ||
+        oldWidget.driver?.center != widget.driver?.center ||
+        oldWidget.driver?.directory != widget.driver?.directory) {
       _syncPendingPolling();
     }
   }
@@ -173,24 +190,41 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
     }
   }
 
-  Future<void> _refreshSignerMetadata({bool loadPolicyIfClean = false}) async {
-    TrustedSignerSnapshot? snap;
-    if (_node case final driver?) {
-      snap = await driver.inspect();
-    } else if (supportsLocalDaemon) {
-      snap = inspectTrustedFilesOnDisk(widget.identity.directory);
-    }
-    if (!mounted || snap == null) return;
-    setState(() {
-      if (snap!.version > 0) _version = snap.version;
-      _expiresAt = snap.expiresAt;
-      _trustJson = snap.trustJson;
-      if (loadPolicyIfClean && !_dirty && snap.policy != null) {
-        _working = deepCloneJson(snap.policy!);
-        _rawJson.text = prettyJson(_working);
-        _syncControllers();
+  Future<void> _refreshSignerMetadata({bool discardDraft = false}) async {
+    final request = ++_metadataRequest;
+    final originalSource = _rawJson.text;
+    try {
+      final driver = _node;
+      final snap = driver != null
+          ? await driver.inspect()
+          : supportsLocalDaemon
+          ? inspectTrustedFilesOnDisk(widget.identity.directory)
+          : null;
+      if (!mounted || request != _metadataRequest) return;
+      final policy = snap?.policy ?? widget.initialPolicy;
+      final version = snap?.policy == null
+          ? widget.identity.version
+          : snap!.version;
+      setState(() {
+        if (snap != null) {
+          if (snap.version > 0) _activeVersion = snap.version;
+          _expiresAt = snap.expiresAt;
+          _trustJson = snap.trustJson;
+        }
+        final canReplace =
+            !_dirty || (discardDraft && _rawJson.text == originalSource);
+        if (canReplace && policy != null && version >= _draftVersion) {
+          _replaceDraft(policy, version);
+          if (discardDraft) _error = null;
+        } else if (discardDraft && policy == null) {
+          _error = const AppFailure('invalid_policy');
+        }
+      });
+    } catch (error) {
+      if (mounted && request == _metadataRequest && discardDraft) {
+        setState(() => _error = error);
       }
-    });
+    }
   }
 
   static Json _emptyPolicy() => <String, dynamic>{
@@ -215,38 +249,16 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
     _stunSecondary.text = '${_working['stunAltAddr'] ?? ''}';
   }
 
-  Future<void> _reloadFromSource() async {
-    if (widget.initialPolicy != null) {
-      setState(() {
-        _working = deepCloneJson(widget.initialPolicy!);
-        _rawJson.text = prettyJson(_working);
-        _syncControllers();
-        _dirty = false;
-        _error = null;
-      });
-      return;
-    }
-    if (supportsLocalDaemon) {
-      final loaded = readTrustedPolicyFile(widget.identity.directory);
-      if (loaded != null) {
-        setState(() {
-          _version = _readDesktopVersion();
-          _working = deepCloneJson(loaded);
-          _rawJson.text = prettyJson(_working);
-          _syncControllers();
-          _dirty = false;
-          _error = null;
-        });
-      }
-    }
-    setState(() => _dirty = false);
-    await _refreshSignerMetadata(loadPolicyIfClean: true);
+  void _replaceDraft(Json policy, int version) {
+    _working = deepCloneJson(policy);
+    _rawJson.text = prettyJson(_working);
+    _syncControllers();
+    _draftVersion = version;
+    _dirty = false;
   }
 
-  int _readDesktopVersion() => supportsLocalDaemon
-      ? (inspectTrustedNodeDir(widget.identity.directory)?.version ??
-            widget.identity.version)
-      : _version;
+  Future<void> _reloadFromSource() =>
+      _refreshSignerMetadata(discardDraft: true);
 
   void _mutatePolicy(void Function(Json policy) fn) {
     setState(() {
@@ -350,6 +362,7 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
     }
     if (!mounted || _busy) return;
     final source = _rawJson.text;
+    final version = _draftVersion;
     setState(() {
       _busy = true;
       _error = null;
@@ -357,12 +370,11 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
     try {
       final out = publish != null
           ? await publish(source)
-          : await node!.apply(source, expectedVersion: _version);
+          : await node!.apply(source, expectedVersion: version);
       if (!mounted) return;
       setState(() {
         _lastOutput = out.trim();
         _dirty = _rawJson.text != source;
-        _version = _readDesktopVersion();
       });
       await _refreshSignerMetadata();
       unawaited(_pollPendingCount());
@@ -377,14 +389,13 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
 
   Future<void> _approveDevice(TrustedNodeDriver node, Json request) async {
     if (_busy) return;
-    final canPublish =
-        widget.onPublishOverride != null || _node != null;
     final approval = await confirmTrustedDevice(
       context,
       request,
-      canPublishNow: canPublish,
+      canPublishNow: !_dirty,
     );
     if (!mounted || _busy || approval == null) return;
+    final publishNow = approval.publishNow && !_dirty;
     final source = _rawJson.text;
     final draft = parsePolicy(source);
     if (draft == null) {
@@ -408,15 +419,18 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
         policy['members'] = readPolicyMembers(policy)..add(member);
       });
       stagedOk = true;
-      if (!approval.publishNow && mounted) {
-        showNotice(context, 'Device added to draft. Publish to approve access.');
+      if (!publishNow && mounted) {
+        showNotice(
+          context,
+          'Device added to draft. Publish to approve access.',
+        );
       }
     } catch (error) {
       if (mounted) setState(() => _error = error);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
-    if (stagedOk && approval.publishNow && mounted) {
+    if (stagedOk && publishNow && mounted) {
       await _publish(skipConfirm: true);
     }
   }
@@ -435,10 +449,7 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
           ? await widget.onRenewOverride!()
           : await node!.renew();
       if (!mounted) return;
-      setState(() {
-        _lastOutput = out.trim();
-        _version = _readDesktopVersion();
-      });
+      setState(() => _lastOutput = out.trim());
       await _refreshSignerMetadata();
       widget.onPolicyPublished?.call();
       if (mounted) showNotice(context, 'Authorization renewed');
@@ -453,6 +464,7 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
   Widget build(BuildContext context) {
     final p = CockpitPalette.of(context);
     final node = _node;
+    final version = _activeVersion ?? _draftVersion;
     final canPublish =
         !_busy && (node != null || widget.onPublishOverride != null);
     final canRenew = !_busy && (node != null || widget.onRenewOverride != null);
@@ -519,8 +531,8 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         CockpitStatusPill(
-                          label: _version > 0
-                              ? 'v$_version'
+                          label: version > 0
+                              ? 'v$version'
                               : tr(context, 'Paired'),
                           tone: PillTone.ok,
                           dot: true,
@@ -629,7 +641,7 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                           widget.executable,
                         )),
                         node: node,
-                        version: _version,
+                        version: version,
                         active: widget.visible && _tabs.index == 1,
                         stagedKeys: {
                           for (final member in members) member['nodeKey'],
@@ -724,6 +736,14 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                 spacing: 10,
                 children: [
                   if (_error case final error?) FailureText(error),
+                  if (_dirty && version > _draftVersion)
+                    StudioBannerNote(
+                      tone: PillTone.warn,
+                      text: tr(
+                        context,
+                        'The active policy has changed. Reload it before publishing this draft.',
+                      ),
+                    ),
                   if (leaseExpired || leaseExpiringSoon)
                     StudioBannerNote(
                       tone: leaseExpired ? PillTone.danger : PillTone.warn,
@@ -765,8 +785,8 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                   if (MediaQuery.sizeOf(context).width >= 720 &&
                       MediaQuery.sizeOf(context).height >= 620)
                     PolicyTopKpisBar(
-                      statusLabel: _version > 0
-                          ? 'v$_version'
+                      statusLabel: version > 0
+                          ? 'v$version'
                           : tr(context, 'Paired'),
                       statusSubtitle: tr(context, 'Network owner'),
                       statusTone: leaseExpired ? PillTone.danger : PillTone.ok,
@@ -808,7 +828,7 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
             rules: rules,
             totalHits: totalHits,
             dropHits: dropHits,
-            version: _version,
+            version: version,
           ),
         ),
       ],

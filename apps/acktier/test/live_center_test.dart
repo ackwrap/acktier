@@ -204,7 +204,19 @@ void main() {
       expect((await admin.session()).mode, SigningMode.waiting);
       final dir = directory.uri.resolve('trusted/').toFilePath();
       final node = TrustedNode(daemon(), centerOrigin(nodeUrl!), dir);
-      await node.pair(pairing['code'] as String);
+      Future<Json> signerStatus() async =>
+          jsonDecode(await node.command('status')) as Json;
+      final code = pairing['code'] as String;
+      final invalidCode = code == '0' * 32 ? '1' * 32 : '0' * 32;
+      await expectLater(node.pair(invalidCode), throwsA(isA<AppFailure>()));
+      expect((await signerStatus())['paired'], isFalse);
+      expect(inspectTrustedNodeDir(dir), isNull);
+      expect((await admin.session()).mode, SigningMode.waiting);
+
+      await node.pair(code);
+      final confirmed = await signerStatus();
+      expect(confirmed['paired'], isTrue);
+      final pairedVersion = confirmed['version'] as int;
       expect((await admin.session()).mode, SigningMode.observer);
       await expectLater(
         admin.call('POST', '/keys', body: {'label': 'forbidden'}),
@@ -313,8 +325,8 @@ void main() {
       expect(await node.list('requests'), hasLength(1));
       source['members'] = [member];
       expect(
-        await node.apply(jsonEncode(source), expectedVersion: 1),
-        contains('policy v2'),
+        await node.apply(jsonEncode(source), expectedVersion: pairedVersion),
+        contains('policy v${pairedVersion + 1}'),
       );
       expect(
         rows((jsonDecode(await policy.readAsString()) as Json)['members'])
@@ -322,7 +334,7 @@ void main() {
         request['nodeKey'],
       );
       await expectLater(
-        node.apply(jsonEncode(source), expectedVersion: 1),
+        node.apply(jsonEncode(source), expectedVersion: pairedVersion),
         throwsA(
           isA<AppFailure>().having(
             (error) => error.detail,
@@ -332,7 +344,7 @@ void main() {
         ),
       );
       final active = await admin.call('GET', '/policy/active') as Json;
-      expect((active['snapshot'] as Json)['version'], 2);
+      expect((active['snapshot'] as Json)['version'], pairedVersion + 1);
 
       await reopened.forget();
       expect(reopened.document, isNull);
@@ -363,7 +375,7 @@ void main() {
       final updated = await admin.call('GET', '/policy/active') as Json;
       final snapshot = updated['snapshot'] as Json;
       final original = active['snapshot'] as Json;
-      expect(snapshot['version'], 3);
+      expect(snapshot['version'], pairedVersion + 2);
       expect(rows(snapshot['members']).map((member) => member['nodeKey']), [
         request['nodeKey'],
         localKey,
@@ -380,7 +392,7 @@ void main() {
       );
       expect(await enrollSigningDevice(), contains('enrollment verified'));
       final retried = await admin.call('GET', '/policy/active') as Json;
-      expect((retried['snapshot'] as Json)['version'], 3);
+      expect((retried['snapshot'] as Json)['version'], pairedVersion + 2);
       expect((await node.list('key-list')).length, keys.length);
     },
     skip: skip,
