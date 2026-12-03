@@ -21,21 +21,26 @@ import (
 	"github.com/ackwrap/acktier/internal/daemon/engine"
 	"github.com/ackwrap/acktier/internal/daemon/enrollment"
 	"github.com/ackwrap/acktier/internal/daemon/mobilevpn"
+	"github.com/ackwrap/acktier/internal/owner"
 	"github.com/ackwrap/acktier/internal/secfile"
 	"golang.org/x/sys/unix"
 )
 
 type command struct {
-	Action     string                `json:"action"`
-	Directory  string                `json:"directory"`
-	Join       mobilevpn.JoinRequest `json:"join"`
-	Trust      string                `json:"trust"`
-	FD         *int                  `json:"fd"`
-	Generation uint64                `json:"generation"`
+	Action      string                   `json:"action"`
+	Directory   string                   `json:"directory"`
+	Join        mobilevpn.JoinRequest    `json:"join"`
+	Trusted     mobilevpn.TrustedRequest `json:"trusted"`
+	Preferences mobilevpn.UIPreferences  `json:"preferences"`
+	Trust       string                   `json:"trust"`
+	Target      string                   `json:"target"`
+	FD          *int                     `json:"fd"`
+	Generation  uint64                   `json:"generation"`
 }
 
 type reply struct {
 	Status *mobilevpn.Status `json:"status,omitempty"`
+	Data   any               `json:"data,omitempty"`
 	Code   string            `json:"code,omitempty"`
 	Detail string            `json:"detail,omitempty"`
 }
@@ -70,10 +75,14 @@ func failure(err error) reply {
 		code = "daemon_enrollment_pending"
 	case errors.Is(err, mobilevpn.ErrRunning):
 		code = "vpn_enrollment_busy"
+	case errors.Is(err, mobilevpn.ErrNotRunning):
+		code = "daemon_unreachable"
 	case errors.Is(err, mobilevpn.ErrStaleInterface):
 		code = "vpn_routes_changed"
 	case strings.Contains(err.Error(), "no owner configured:"):
 		code = "daemon_enrollment_trust_missing"
+	case strings.Contains(err.Error(), "invalid pairing code"):
+		code = "invalid_pairing_code"
 	}
 	return reply{Code: code, Detail: err.Error()}
 }
@@ -85,10 +94,19 @@ func run(cmd command) reply {
 	if err != nil {
 		return failure(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	var data any
 	switch cmd.Action {
 	case "status":
+	case "nodeKey":
+		err = withProfileLock(cmd.Directory, func() error {
+			key, keyErr := core.EnsureNodeKey()
+			data = map[string]string{"nodeKey": key}
+			return keyErr
+		})
+	case "savePreferences":
+		err = core.SavePreferences(cmd.Preferences)
 	case "join":
 		err = enrollLocked(ctx, core, cmd)
 	case "importTrust":
@@ -109,6 +127,50 @@ func run(cmd command) reply {
 			err = errors.Join(err, mobile.session.Close())
 			mobile.session = nil
 		}
+	case "ping":
+		data, err = core.Ping(ctx, cmd.Target)
+	case "netcheck":
+		data, err = core.NetCheck(ctx)
+	case "dns":
+		data, err = core.LookupDNS(cmd.Target)
+	case "roam":
+		err = core.Roam()
+	case "trustedPair":
+		if mobile.session == nil {
+			lock, lockErr := lockProfile(cmd.Directory)
+			if lockErr == nil {
+				data, err = core.TrustedPair(ctx, cmd.Trusted)
+				err = errors.Join(err, lock.Close())
+				break
+			}
+		}
+		data, err = core.TrustedPair(ctx, cmd.Trusted)
+	case "trustedConnect":
+		data, err = core.TrustedConnect(ctx, cmd.Trusted.ServerURL)
+	case "trustedJoinLocal":
+		err = withProfileLock(cmd.Directory, func() error {
+			return core.TrustedJoinLocal(ctx, cmd.Trusted.ServerURL)
+		})
+	case "trustedRequests":
+		data, err = core.TrustedList(ctx, cmd.Trusted.ServerURL, "requests")
+	case "trustedNodes":
+		data, err = core.TrustedList(ctx, cmd.Trusted.ServerURL, "nodes")
+	case "trustedKeyList":
+		data, err = core.TrustedList(ctx, cmd.Trusted.ServerURL, "key-list")
+	case "trustedKeyCreate":
+		data, err = core.TrustedCreateKey(ctx, cmd.Trusted)
+	case "trustedKeyRevoke":
+		err = core.TrustedRevokeKey(ctx, cmd.Trusted)
+	case "trustedPrepareMember":
+		data, err = core.TrustedPrepareMember(ctx, cmd.Trusted)
+	case "trustedApply":
+		var out string
+		out, err = core.TrustedPublish(ctx, cmd.Trusted, false)
+		data = map[string]string{"message": out}
+	case "trustedRenew":
+		var out string
+		out, err = core.TrustedPublish(ctx, cmd.Trusted, true)
+		data = map[string]string{"message": out}
 	default:
 		err = errors.New("unrecognized mobile VPN command")
 	}
@@ -119,7 +181,7 @@ func run(cmd command) reply {
 	if err != nil {
 		return failure(err)
 	}
-	return reply{Status: &status}
+	return reply{Status: &status, Data: data}
 }
 
 func lockProfile(directory string) (*os.File, error) {
@@ -140,12 +202,18 @@ func lockProfile(directory string) (*os.File, error) {
 	return file, nil
 }
 
-func enrollLocked(ctx context.Context, core *mobilevpn.Controller, cmd command) error {
-	lock, err := lockProfile(cmd.Directory)
+func withProfileLock(directory string, fn func() error) error {
+	lock, err := lockProfile(directory)
 	if err != nil {
 		return err
 	}
-	return errors.Join(core.Enroll(ctx, cmd.Join), lock.Close())
+	return errors.Join(fn(), lock.Close())
+}
+
+func enrollLocked(ctx context.Context, core *mobilevpn.Controller, cmd command) error {
+	return withProfileLock(cmd.Directory, func() error {
+		return core.Enroll(ctx, cmd.Join)
+	})
 }
 
 func startLocked(ctx context.Context, core *mobilevpn.Controller, directory string) error {
@@ -178,11 +246,13 @@ func attach(core *mobilevpn.Controller, cmd command) error {
 	return core.Attach(cmd.Generation, os.NewFile(uintptr(fd), "mobile VPN"))
 }
 
+const maxCommandBytes = owner.MaxPayload + 64<<10
+
 //export AckTierRequest
 func AckTierRequest(data unsafe.Pointer, size C.int) *C.char {
 	var response reply
 	var cmd command
-	if size <= 0 || size > 32<<10 || json.Unmarshal(C.GoBytes(data, size), &cmd) != nil {
+	if size <= 0 || size > maxCommandBytes || json.Unmarshal(C.GoBytes(data, size), &cmd) != nil {
 		response = failure(errors.New("invalid mobile VPN command"))
 	} else {
 		response = run(cmd)

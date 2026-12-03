@@ -9,18 +9,18 @@ import '../services/daemon_service.dart';
 import '../services/desktop_settings.dart';
 import '../services/enrollment_trust.dart';
 import '../services/local_node.dart';
-import 'cockpit_widgets.dart';
 import 'connection.dart';
 import 'desktop_pages.dart';
 import 'desktop_tray.dart';
 import 'local_node_enrollment.dart';
-import 'theme.dart';
 import 'local_node_lab_view.dart';
 import 'local_node_overview.dart';
 import 'local_node_pages.dart';
 import 'local_node_peers_view.dart';
+import 'local_node_telemetry.dart';
 import 'navigation.dart';
 import 'shared.dart';
+import 'theme.dart';
 import 'trusted_acl_studio.dart';
 
 class LocalNodeConsole extends StatefulWidget {
@@ -56,6 +56,7 @@ class LocalNodeConsole extends StatefulWidget {
 
 class _LocalNodeConsoleState extends State<LocalNodeConsole> {
   late final EnrollmentTrustStore _trustStore;
+  final NodeTelemetryBuffer _telemetry = NodeTelemetryBuffer();
   late LocalNodeClient _client;
   late bool _ownsClient;
   late String _executable;
@@ -67,6 +68,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
   StreamSubscription<Json>? _watchSub;
   Timer? _reconnectTimer;
   Timer? _fallbackPollTimer;
+  Timer? _approvalPollTimer;
   int _watchGeneration = 0;
 
   Json? _status;
@@ -74,18 +76,10 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
   Object? _error;
   bool _busy = false;
   bool _refreshing = false;
-  bool _logsPaused = false;
+  bool _checkingApproval = false;
+  bool _autoStartAfterApproval = false;
   bool _streamingActive = false;
   int _navIndex = 0;
-
-  final List<double> _rxSeries = [];
-  final List<double> _txSeries = [];
-  final List<({String time, String level, String tag, String message})> _logs =
-      [];
-  final Set<String> _seenDaemonLogKeys = <String>{};
-  Map<String, ({int rx, int tx})>? _lastPeerCounters;
-  final Stopwatch _sampleClock = Stopwatch()..start();
-  int? _lastSampleAtMs;
 
   @override
   void initState() {
@@ -99,7 +93,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
         widget.initialTrustedNode ??
         (widget.detectTrustedOnDisk ? _detectTrustedNode() : null);
     _trustedDirInput = _trustedNode?.directory ?? '';
-    _appendLog(
+    _telemetry.appendLog(
       'INFO',
       'ipc',
       'Connecting via ${_client.isKernelIpc ? 'Kernel IPC' : 'Loopback HTTP'} (${_client.activeEndpoint})',
@@ -116,6 +110,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
   @override
   void dispose() {
     _stopLiveWatch();
+    _approvalPollTimer?.cancel();
     _trustStore.dispose();
     if (_ownsClient) _client.close();
     super.dispose();
@@ -197,16 +192,17 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
       final mesh = event['mesh'];
       final logs = event['logs'];
       if (logs is List) {
-        _ingestDaemonLogs(logs.whereType<Json>());
+        _telemetry.ingestDaemonLogs(logs.whereType<Json>());
       }
       if (st is Json) {
-        _recordTelemetrySample(st);
+        _telemetry.recordSample(st);
         setState(() {
           _streamingActive = true;
           _status = st;
           _mesh = hasCenterAuthorization(st) && mesh is Json ? mesh : null;
           _error = null;
         });
+        _syncApprovalPolling();
       }
       return;
     }
@@ -214,56 +210,9 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
     if (type == 'log') {
       final logItem = event['log'];
       if (logItem is Json) {
-        setState(() {
-          _ingestDaemonLogs([logItem]);
-        });
+        setState(() => _telemetry.ingestDaemonLogs([logItem]));
       }
     }
-  }
-
-  void _ingestDaemonLogs(Iterable<Json> items) {
-    if (_logsPaused) return;
-    for (final item in items) {
-      final rawTime = '${item['time'] ?? ''}';
-      final rawLevel = '${item['level'] ?? 'INFO'}'.toUpperCase();
-      final level = rawLevel == 'ERROR' ? 'ERR' : rawLevel;
-      final source = '${item['source'] ?? 'daemon'}';
-      final message = '${item['message'] ?? ''}'.trim();
-      if (message.isEmpty) continue;
-
-      final dedupKey = '$rawTime|$source|$message';
-      if (!_seenDaemonLogKeys.add(dedupKey)) continue;
-      if (_seenDaemonLogKeys.length > 600) {
-        _seenDaemonLogKeys.remove(_seenDaemonLogKeys.first);
-      }
-
-      var formattedTime = rawTime;
-      final parsed = DateTime.tryParse(rawTime)?.toLocal();
-      if (parsed != null) {
-        formattedTime =
-            '${parsed.hour.toString().padLeft(2, '0')}:${parsed.minute.toString().padLeft(2, '0')}:${parsed.second.toString().padLeft(2, '0')}';
-      } else if (formattedTime.isEmpty) {
-        final now = DateTime.now();
-        formattedTime =
-            '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';
-      }
-      _logs.insert(0, (
-        time: formattedTime,
-        level: level,
-        tag: source,
-        message: message,
-      ));
-      if (_logs.length > 200) _logs.removeLast();
-    }
-  }
-
-  void _appendLog(String level, String tag, String message) {
-    if (_logsPaused) return;
-    final now = DateTime.now();
-    final t =
-        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';
-    _logs.insert(0, (time: t, level: level, tag: tag, message: message));
-    if (_logs.length > 200) _logs.removeLast();
   }
 
   Future<void> _refreshServiceStatus() async {
@@ -279,11 +228,65 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
       _serviceStatus = st;
       _enrollment = enrollment;
     });
+    _syncApprovalPolling();
+  }
+
+  void _syncApprovalPolling() {
+    if (!widget.autoPoll ||
+        _enrollment?.pending != true ||
+        _status != null ||
+        (_savedCenterUrl?.isEmpty ?? true)) {
+      _approvalPollTimer?.cancel();
+      _approvalPollTimer = null;
+      return;
+    }
+    _approvalPollTimer ??= Timer.periodic(const Duration(seconds: 5), (_) {
+      if (!_busy && !_checkingApproval && mounted) {
+        unawaited(_silentCheckApproval());
+      }
+    });
+  }
+
+  Future<void> _silentCheckApproval() async {
+    final server = _savedCenterUrl;
+    if (_checkingApproval ||
+        _busy ||
+        server == null ||
+        server.isEmpty ||
+        _enrollment?.pending != true) {
+      return;
+    }
+    _checkingApproval = true;
+    try {
+      await joinCenterBeforeStartup(_client, _executable, {
+        'serverUrl': server,
+      });
+      await _refreshServiceStatus();
+      if (!mounted) return;
+      if (_enrollment?.ready == true) {
+        setState(() => _error = null);
+        showNotice(context, 'Center enrollment confirmed');
+        if (_autoStartAfterApproval && _status == null) {
+          _autoStartAfterApproval = false;
+          await _startDaemon();
+        }
+      }
+    } on AppFailure {
+      // Remain in pending state while still awaiting owner approval.
+    } catch (_) {
+    } finally {
+      _checkingApproval = false;
+    }
   }
 
   String? get _savedCenterUrl => [
     _status?['serverUrl'],
     _enrollment?.serverUrl,
+  ].whereType<String>().where((value) => value.isNotEmpty).firstOrNull;
+
+  String? get _localNodeKey => [
+    _status?['selfNodeKey'],
+    _enrollment?.nodeKey,
   ].whereType<String>().where((value) => value.isNotEmpty).firstOrNull;
 
   TrustedNodeIdentity? _detectTrustedNode({String? explicitDir}) {
@@ -343,12 +346,13 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
         }
       }
       if (!mounted || generation != _watchGeneration) return;
-      _recordTelemetrySample(status);
+      _telemetry.recordSample(status);
       setState(() {
         _status = status;
         _mesh = mesh;
         _error = null;
       });
+      _syncApprovalPolling();
     } catch (error) {
       if (!mounted || generation != _watchGeneration) return;
       _handleStatusFailure(error);
@@ -370,75 +374,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
   void _clearDaemonStatus() {
     _status = null;
     _mesh = null;
-    _resetTelemetry();
-  }
-
-  void _resetTelemetry() {
-    _rxSeries.clear();
-    _txSeries.clear();
-    _lastPeerCounters = null;
-    _lastSampleAtMs = null;
-  }
-
-  void _recordTelemetrySample(Json status) {
-    if (!hasCenterAuthorization(status) || !status.containsKey('peers')) {
-      _resetTelemetry();
-      return;
-    }
-    final counters = <String, ({int rx, int tx})>{};
-    for (final peer in status['peers'] as List? ?? const []) {
-      if (peer
-          case {
-            'nodeKey': final String key,
-            'rxBytes': final int rx,
-            'txBytes': final int tx,
-          }
-          when key.isNotEmpty && rx >= 0 && tx >= 0) {
-        counters[key] = (rx: rx, tx: tx);
-      } else {
-        _resetTelemetry();
-        return;
-      }
-    }
-    if (counters.isEmpty) {
-      _resetTelemetry();
-      return;
-    }
-    final previous = _lastPeerCounters;
-    final now = _sampleClock.elapsedMilliseconds;
-    final lastSampleAt = _lastSampleAtMs;
-    if (previous != null && lastSampleAt != null) {
-      final continuous =
-          previous.length == counters.length &&
-          counters.entries.every((entry) {
-            final old = previous[entry.key];
-            return old != null &&
-                old.rx <= entry.value.rx &&
-                old.tx <= entry.value.tx;
-          });
-      final elapsedMs = now - lastSampleAt;
-      if (!continuous) {
-        _resetTelemetry();
-      } else if (elapsedMs > 200) {
-        var received = 0;
-        var sent = 0;
-        for (final entry in counters.entries) {
-          final old = previous[entry.key]!;
-          received += entry.value.rx - old.rx;
-          sent += entry.value.tx - old.tx;
-        }
-        _rxSeries.add(received * 8 / elapsedMs / 1000);
-        _txSeries.add(sent * 8 / elapsedMs / 1000);
-        if (_rxSeries.length > 16) {
-          _rxSeries.removeAt(0);
-          _txSeries.removeAt(0);
-        }
-      } else {
-        return;
-      }
-    }
-    _lastPeerCounters = counters;
-    _lastSampleAtMs = now;
+    _telemetry.resetTelemetry();
   }
 
   Future<bool> _runAction(
@@ -454,13 +390,13 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
     try {
       await task();
       if (notice != null) {
-        _appendLog('INFO', 'action', notice);
+        _telemetry.appendLog('INFO', 'action', notice);
         if (mounted) showNotice(context, notice);
       }
       await _refresh(silent: true);
       return true;
     } catch (error) {
-      _appendLog('ERR', 'action', '$error');
+      _telemetry.appendLog('ERR', 'action', '$error');
       if (mounted) {
         setState(() => _error = error);
         if (notifyFailure) showNotice(context, describeFailure(context, error));
@@ -529,21 +465,30 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
   Future<void> _showQuickJoinDialog() async {
     final signing = _trustedNode;
     final server = _savedCenterUrl ?? signing?.centerUrl;
+    final daemonOffline = _status == null && _client.targetsLocalDaemon;
     final body = await showDialog<Json>(
       context: context,
       builder: (context) => LocalNodeJoinDialog(
         serverUrl: server ?? '',
         useSigningCenter: signing?.usesCenter(server) == true,
-        hostname: '${_status?['selfName'] ?? ''}',
+        hostname: '${_status?['selfName'] ?? _enrollment?.hostname ?? ''}',
         executable: _executable,
         trustStore: _trustStore,
+        offerAutoStart: daemonOffline,
       ),
     );
     if (body == null || !mounted) return;
-    await _joinCenter(body);
+    final wantAutoStart = body['autoStart'] == true;
+    final request = Map<String, dynamic>.of(body)..remove('autoStart');
+    _autoStartAfterApproval = wantAutoStart;
+    final ok = await _joinCenter(request);
+    if (ok && wantAutoStart && mounted && _status == null && _enrollment?.ready == true) {
+      _autoStartAfterApproval = false;
+      await _startDaemon();
+    }
   }
 
-  Future<void> _joinCenter(Json body) => _runAction(
+  Future<bool> _joinCenter(Json body) => _runAction(
     () async {
       try {
         if (_trustStore.busy) {
@@ -572,6 +517,16 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
     notice: 'Center enrollment confirmed',
     notifyFailure: true,
   );
+
+  Future<void> _checkPendingApprovalNow() async {
+    final server = _savedCenterUrl;
+    if (server == null || server.isEmpty) return;
+    final ok = await _joinCenter({'serverUrl': server});
+    if (ok && _autoStartAfterApproval && mounted && _status == null && _enrollment?.ready == true) {
+      _autoStartAfterApproval = false;
+      await _startDaemon();
+    }
+  }
 
   Future<void> _openCenterAdmin() async {
     final identity = await Navigator.of(context).push<TrustedNodeIdentity>(
@@ -671,25 +626,6 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
     unawaited(_refresh());
   }
 
-  List<({String badge, String message, String time, PillTone tone})>
-  _recentOverviewEvents(BuildContext context) {
-    return _logs
-        .take(4)
-        .map(
-          (e) => (
-            badge: '[${e.tag}] ${e.level}',
-            message: e.message,
-            time: e.time,
-            tone: switch (e.level) {
-              'ERR' => PillTone.danger,
-              'WARN' => PillTone.warn,
-              _ => PillTone.ok,
-            },
-          ),
-        )
-        .toList(growable: false);
-  }
-
   @override
   Widget build(BuildContext context) {
     final authorized = hasCenterAuthorization(_status);
@@ -698,6 +634,8 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
       _status?['ipv6'],
       _status?['selfName'],
     ].whereType<String>().where((value) => value.isNotEmpty).firstOrNull;
+    final virtualIpv4 =
+        authorized ? (_status?['ipv4'] as String? ?? '') : '';
     final trusted = _trustedNode;
     final ownsConnectedNetwork =
         authorized &&
@@ -712,6 +650,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
         _status != null || (serviceMatches && _serviceStatus?.running == true);
     final canControl = !_busy && _client.targetsLocalDaemon;
     final enrolled = _enrollment?.ready == true;
+    final pendingApproval = _enrollment?.pending == true && !authorized;
     final verifyServiceEnrollment = serviceMatches && _enrollment == null;
     final canStartDaemon =
         canControl && !daemonRunning && (enrolled || verifyServiceEnrollment);
@@ -758,9 +697,17 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
           : '',
       daemonState: daemonState,
       centerUrl: _savedCenterUrl,
+      nodeKey: _localNodeKey,
+      pendingApproval: pendingApproval,
+      enrolled: enrolled,
+      autoChecking: _approvalPollTimer != null,
       signing: trusted,
       onOpenPolicy: trusted == null ? null : _openTrustedPolicy,
       onFinishTrustedSetup: canFinishTrustedSetup ? _finishTrustedSetup : null,
+      onCheckApproval:
+          pendingApproval && !_busy && (_savedCenterUrl?.isNotEmpty ?? false)
+          ? _checkPendingApprovalNow
+          : null,
       onJoin:
           trusted == null &&
               !_busy &&
@@ -790,9 +737,9 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
               child: authorized
                   ? LocalNodeOverview(
                       status: _status,
-                      rxSeries: List.unmodifiable(_rxSeries),
-                      txSeries: List.unmodifiable(_txSeries),
-                      events: _recentOverviewEvents(context),
+                      rxSeries: List.unmodifiable(_telemetry.rxSeries),
+                      txSeries: List.unmodifiable(_telemetry.txSeries),
+                      events: _telemetry.recentOverviewEvents(),
                       busy: _busy,
                       apiUrl: _client.activeEndpoint,
                       updateLabel: updateLabel,
@@ -879,6 +826,8 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
           membershipLabel: membershipLabel,
           daemonState: daemonState,
           centerUrl: _savedCenterUrl,
+          nodeKey: _localNodeKey,
+          pendingApproval: pendingApproval,
           canInstallService:
               canControl &&
               enrolled &&
@@ -916,13 +865,11 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
         'Logs',
         Icons.terminal_rounded,
         LocalNodeLogsTab(
-          entries: _logs,
-          paused: _logsPaused,
-          onTogglePause: () => setState(() => _logsPaused = !_logsPaused),
-          onClear: () => setState(() {
-            _logs.clear();
-            _seenDaemonLogKeys.clear();
-          }),
+          entries: _telemetry.logs,
+          paused: _telemetry.paused,
+          onTogglePause: () =>
+              setState(() => _telemetry.paused = !_telemetry.paused),
+          onClear: () => setState(_telemetry.clearLogs),
         ),
       ),
     ];
@@ -959,6 +906,8 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
       canStartDaemon: canStartDaemon,
       canStopDaemon: canControl && daemonRunning,
       canRestartDaemon: canRestartDaemon,
+      statusSummary: membershipLabel,
+      virtualIp: virtualIpv4.isEmpty ? null : virtualIpv4,
       onDaemonAction: _changeDaemon,
       child: content,
     );

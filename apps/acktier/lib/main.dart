@@ -8,11 +8,11 @@ import 'src/services/desktop.dart';
 import 'src/services/desktop_instance.dart';
 import 'src/services/desktop_settings.dart';
 import 'src/services/local_node.dart';
-import 'src/ui/mobile_node.dart';
 import 'src/ui/cockpit_controls.dart';
 import 'src/ui/connection.dart';
 import 'src/ui/desktop_tray.dart';
 import 'src/ui/local_node_console.dart';
+import 'src/ui/mobile_node.dart';
 import 'src/ui/theme.dart';
 
 Future<void> main() async {
@@ -80,6 +80,22 @@ class _AckTierAppState extends State<AckTierApp> {
     if (widget.desktopSettings?.language case final language?) {
       _locale = Locale(language);
     }
+    if (widget.desktopSettings?.themeMode case final mode?) {
+      _themeMode = switch (mode) {
+        'light' => ThemeMode.light,
+        'dark' => ThemeMode.dark,
+        _ => ThemeMode.system,
+      };
+    }
+  }
+
+  void _setTheme(ThemeMode mode) {
+    try {
+      widget.desktopSettings?.saveThemeMode(mode.name);
+    } on FileSystemException catch (error) {
+      stderr.writeln('Could not save the AckTier desktop theme: $error');
+    }
+    setState(() => _themeMode = mode);
   }
 
   void _setLocale(Locale? locale) {
@@ -116,7 +132,7 @@ class _AckTierAppState extends State<AckTierApp> {
     localizationsDelegates: GlobalMaterialLocalizations.delegates,
     supportedLocales: const [Locale('en'), Locale('zh')],
     builder: (_, child) => AppAppearance(
-      setTheme: (theme) => setState(() => _themeMode = theme),
+      setTheme: _setTheme,
       setLocale: _setLocale,
       child: child!,
     ),

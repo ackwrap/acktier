@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tray_manager/tray_manager.dart' as tray;
 import 'package:window_manager/window_manager.dart' as desktop;
@@ -27,6 +28,8 @@ class DesktopTray extends StatefulWidget {
     required this.canStopDaemon,
     required this.canRestartDaemon,
     required this.onDaemonAction,
+    this.statusSummary,
+    this.virtualIp,
     required this.child,
   });
 
@@ -34,6 +37,8 @@ class DesktopTray extends StatefulWidget {
   final bool canStopDaemon;
   final bool canRestartDaemon;
   final Future<bool> Function(DaemonAction action) onDaemonAction;
+  final String? statusSummary;
+  final String? virtualIp;
   final Widget child;
 
   @override
@@ -46,6 +51,8 @@ class _DesktopTrayState extends State<DesktopTray> {
   bool _exiting = false;
   tray.TrayIcon? _icon;
   tray.Menu? _menu;
+  tray.MenuItem? _statusItem;
+  tray.MenuItem? _copyIpItem;
   final _items = <String, tray.MenuItem>{};
 
   @override
@@ -71,6 +78,32 @@ class _DesktopTrayState extends State<DesktopTray> {
         return;
       }
 
+      _statusItem = tray.MenuItem.createWithLabelAndType(
+        _formattedStatusLine(),
+        tray.MenuItemType.normal,
+      );
+      if (_statusItem != null) {
+        _statusItem!.isEnabled = false;
+        menu.addItem(_statusItem!);
+      }
+      _copyIpItem = tray.MenuItem.createWithLabelAndType(
+        _copyIpLabel(),
+        tray.MenuItemType.normal,
+      );
+      if (_copyIpItem != null) {
+        _copyIpItem!.addListener((event) {
+          final ip = widget.virtualIp;
+          if (mounted &&
+              event is tray.MenuItemClickedEvent &&
+              ip != null &&
+              ip.isNotEmpty) {
+            unawaited(Clipboard.setData(ClipboardData(text: ip)));
+          }
+        });
+        menu.addItem(_copyIpItem!);
+      }
+      menu.addSeparator();
+
       _addItem('Show AckTier', _showWindow);
       _addItem('Hide window', () => _appWindow()?.hide());
       menu.addSeparator();
@@ -91,7 +124,7 @@ class _DesktopTrayState extends State<DesktopTray> {
       _syncMenu();
 
       icon.icon = image;
-      icon.setTooltip('AckTier');
+      icon.setTooltip(_tooltipText());
       icon.setContextMenu(menu);
       icon.setContextMenuTrigger(
         Platform.isWindows
@@ -119,6 +152,29 @@ class _DesktopTrayState extends State<DesktopTray> {
     }
   }
 
+  String _formattedStatusLine() {
+    final summary = widget.statusSummary;
+    final ip = widget.virtualIp;
+    final translated = summary != null ? tr(context, summary) : 'AckTier';
+    return ip != null && ip.isNotEmpty ? '$translated · $ip' : translated;
+  }
+
+  String _copyIpLabel() {
+    final ip = widget.virtualIp;
+    final base = tr(context, 'Copy virtual IP');
+    return ip != null && ip.isNotEmpty ? '$base ($ip)' : base;
+  }
+
+  String _tooltipText() {
+    final ip = widget.virtualIp;
+    if (ip != null && ip.isNotEmpty) return 'AckTier · $ip';
+    final summary = widget.statusSummary;
+    if (summary != null && summary.isNotEmpty) {
+      return 'AckTier · ${tr(context, summary)}';
+    }
+    return 'AckTier';
+  }
+
   void _addItem(String label, VoidCallback action) {
     final item = tray.MenuItem.createWithLabelAndType(
       tr(context, label),
@@ -136,13 +192,16 @@ class _DesktopTrayState extends State<DesktopTray> {
     for (final entry in _items.entries) {
       entry.value.label = tr(context, entry.key);
     }
+    _statusItem?.label = _formattedStatusLine();
+    _copyIpItem
+      ?..label = _copyIpLabel()
+      ..isEnabled = widget.virtualIp != null && widget.virtualIp!.isNotEmpty;
+    _icon?.setTooltip(_tooltipText());
     _items['Start acktierd']?.isEnabled = widget.canStartDaemon;
     _items['Stop acktierd']?.isEnabled = widget.canStopDaemon;
     _items['Restart acktierd']?.isEnabled = widget.canRestartDaemon;
     final icon = _icon;
     if (Platform.isLinux && icon?.isVisible() == true) {
-      // Linux panel clients cache the D-Bus menu layout. Reattaching it emits
-      // LayoutUpdated so newly enabled items become clickable in the panel.
       icon!.setContextMenu(_menu);
     }
   }
@@ -150,7 +209,6 @@ class _DesktopTrayState extends State<DesktopTray> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    // Subscribe before the first frame; the menu also follows locale changes.
     Localizations.localeOf(context);
     _syncMenu();
   }
@@ -160,7 +218,9 @@ class _DesktopTrayState extends State<DesktopTray> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.canStartDaemon != widget.canStartDaemon ||
         oldWidget.canStopDaemon != widget.canStopDaemon ||
-        oldWidget.canRestartDaemon != widget.canRestartDaemon) {
+        oldWidget.canRestartDaemon != widget.canRestartDaemon ||
+        oldWidget.statusSummary != widget.statusSummary ||
+        oldWidget.virtualIp != widget.virtualIp) {
       _syncMenu();
     }
   }
@@ -195,6 +255,10 @@ class _DesktopTrayState extends State<DesktopTray> {
     _icon = null;
     _menu?.dispose();
     _menu = null;
+    _statusItem?.dispose();
+    _statusItem = null;
+    _copyIpItem?.dispose();
+    _copyIpItem = null;
     for (final item in _items.values) {
       item.dispose();
     }

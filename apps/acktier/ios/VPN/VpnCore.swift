@@ -68,7 +68,7 @@ enum VpnCore {
     return directory
   }
 
-  static func call(_ action: String, _ arguments: [String: Any] = [:]) throws -> VpnStatus {
+  private static func execute(_ action: String, _ arguments: [String: Any]) throws -> Data {
     var request = arguments
     request["action"] = action
     request["directory"] = try directory.get().path
@@ -80,7 +80,23 @@ enum VpnCore {
       throw VpnFailure(code: "invalid_response")
     }
     defer { free(raw) }
-    let response = try JSONDecoder().decode(Reply.self, from: Data(bytes: raw, count: strlen(raw)))
+    return Data(bytes: raw, count: strlen(raw))
+  }
+
+  static func rawReply(_ action: String, _ arguments: [String: Any] = [:]) throws -> [String: Any] {
+    let data = try execute(action, arguments)
+    guard let reply = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+      throw VpnFailure(code: "invalid_response")
+    }
+    if let code = reply["code"] as? String, !code.isEmpty {
+      throw VpnFailure(code: code, detail: reply["detail"] as? String)
+    }
+    return reply
+  }
+
+  static func call(_ action: String, _ arguments: [String: Any] = [:]) throws -> VpnStatus {
+    let data = try execute(action, arguments)
+    let response = try JSONDecoder().decode(Reply.self, from: data)
     if let code = response.code {
       throw VpnFailure(code: code, detail: response.detail)
     }
@@ -88,5 +104,10 @@ enum VpnCore {
       throw VpnFailure(code: "invalid_response")
     }
     return status
+  }
+
+  static func encodeJSON(_ object: [String: Any]) throws -> String {
+    let data = try JSONSerialization.data(withJSONObject: object)
+    return String(decoding: data, as: UTF8.self)
   }
 }

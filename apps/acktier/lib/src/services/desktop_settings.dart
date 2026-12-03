@@ -33,6 +33,23 @@ class DesktopSettings {
     _write(settings);
   }
 
+  String? get themeMode => switch (_read()['themeMode']) {
+    'light' => 'light',
+    'dark' => 'dark',
+    'system' => 'system',
+    _ => null,
+  };
+
+  void saveThemeMode(String? mode) {
+    final settings = _read();
+    if (mode == null || mode == 'system') {
+      settings.remove('themeMode');
+    } else {
+      settings['themeMode'] = mode;
+    }
+    _write(settings);
+  }
+
   TrustedNodeIdentity? detectTrustedNode({String? explicitDir}) {
     final stored = _read()['trustedNode'];
     final connection = stored is Json ? stored : const <String, dynamic>{};
