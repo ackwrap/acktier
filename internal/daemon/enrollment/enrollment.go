@@ -16,9 +16,11 @@ import (
 var ErrRequired = errors.New("join an AckTier center before starting this daemon")
 
 type Saved struct {
-	Ready     bool   `json:"ready"`
-	Pending   bool   `json:"pending,omitempty"`
-	ServerURL string `json:"serverUrl,omitempty"`
+	Ready         bool   `json:"ready"`
+	Pending       bool   `json:"pending,omitempty"`
+	ServerURL     string `json:"serverUrl,omitempty"`
+	NodeKeyString string `json:"nodeKey,omitempty"`
+	Hostname      string `json:"hostname,omitempty"`
 
 	NodeKey    types.PublicKey  `json:"-"`
 	MachineKey types.PublicKey  `json:"-"`
@@ -41,7 +43,14 @@ func Decode(raw []byte) (Saved, error) {
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return Saved{}, err
 	}
-	saved := Saved{ServerURL: st.ServerURL}
+	saved := Saved{
+		ServerURL: st.ServerURL,
+		Hostname:  st.Hostname,
+	}
+	if !st.NodeKey.IsZero() {
+		saved.NodeKey = st.NodeKey.Public()
+		saved.NodeKeyString = saved.NodeKey.String()
+	}
 	if st.Owner == nil || st.NodeKey.IsZero() || st.MachineKey.IsZero() {
 		return saved, nil
 	}

@@ -48,12 +48,30 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
   }
 
   override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
-    guard messageData == Data("status".utf8), let completion = completionHandler else {
-      completionHandler?(nil)
-      return
-    }
+    guard let completion = completionHandler else { return }
     queue.async {
-      completion(try? JSONEncoder().encode(VpnCore.call("status")))
+      if messageData == Data("status".utf8) {
+        let reply = try? VpnCore.rawReply("status")
+        completion(reply.flatMap { try? JSONSerialization.data(withJSONObject: $0) })
+        return
+      }
+      guard let payload = (try? JSONSerialization.jsonObject(with: messageData)) as? [String: Any],
+            let action = payload["action"] as? String,
+            ["ping", "netcheck", "dns", "roam"].contains(action)
+      else {
+        completion(nil)
+        return
+      }
+      do {
+        let reply = try VpnCore.rawReply(action, payload)
+        completion(try? JSONSerialization.data(withJSONObject: reply))
+      } catch let failure as VpnFailure {
+        let errObj: [String: Any] = ["code": failure.code, "detail": failure.detail ?? ""]
+        completion(try? JSONSerialization.data(withJSONObject: errObj))
+      } catch {
+        let errObj: [String: Any] = ["code": "vpn_operation_failed", "detail": error.localizedDescription]
+        completion(try? JSONSerialization.data(withJSONObject: errObj))
+      }
     }
   }
 

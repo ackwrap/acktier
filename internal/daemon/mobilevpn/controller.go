@@ -1,25 +1,33 @@
-// Package mobilevpn runs an ordinary AckTier node inside a mobile VPN provider.
+// Package mobilevpn runs an AckTier node and optional trusted-node signer
+// inside a mobile VPN provider.
 package mobilevpn
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/ackwrap/acktier/internal/daemon/engine"
 	"github.com/ackwrap/acktier/internal/daemon/enrollment"
+	"github.com/ackwrap/acktier/internal/daemon/state"
+	"github.com/ackwrap/acktier/internal/daemon/trustednode"
 	"github.com/ackwrap/acktier/internal/owner"
 	"github.com/ackwrap/acktier/internal/secfile"
 	"github.com/ackwrap/acktier/pkg/client"
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
-var ErrRunning = errors.New("disconnect the VPN before changing enrollment")
+var (
+	ErrRunning    = errors.New("disconnect the VPN before changing enrollment")
+	ErrNotRunning = errors.New("connect the VPN before running live diagnostics")
+)
 
 type JoinRequest struct {
 	ServerURL string `json:"serverUrl"`
@@ -27,40 +35,63 @@ type JoinRequest struct {
 	Hostname  string `json:"hostname"`
 }
 
+type UIPreferences struct {
+	Language  string `json:"language,omitempty"`
+	ThemeMode string `json:"themeMode,omitempty"`
+}
+
 type Status struct {
-	Ready         bool       `json:"ready"`
-	Pending       bool       `json:"pending"`
-	ServerURL     string     `json:"serverUrl,omitempty"`
-	TrustImported bool       `json:"trustImported"`
-	Running       bool       `json:"running"`
-	Authorized    bool       `json:"authorized"`
-	Connected     bool       `json:"connected"`
-	Interface     *Interface `json:"interface,omitempty"`
-	MTU           int        `json:"mtu,omitempty"`
+	Ready          bool                   `json:"ready"`
+	Pending        bool                   `json:"pending"`
+	ServerURL      string                 `json:"serverUrl,omitempty"`
+	NodeKey        string                 `json:"nodeKey,omitempty"`
+	Hostname       string                 `json:"hostname,omitempty"`
+	TrustImported  bool                   `json:"trustImported"`
+	TrustPublicKey string                 `json:"trustPublicKey,omitempty"`
+	TrustNetworkID string                 `json:"trustNetworkId,omitempty"`
+	Running        bool                   `json:"running"`
+	Authorized     bool                   `json:"authorized"`
+	Connected      bool                   `json:"connected"`
+	Interface      *Interface             `json:"interface,omitempty"`
+	MTU            int                    `json:"mtu,omitempty"`
+	NodeStatus     *client.StatusResponse `json:"nodeStatus,omitempty"`
+	Mesh           *client.MeshStatusReport `json:"mesh,omitempty"`
+	Trusted        *trustednode.Status    `json:"trusted,omitempty"`
+	Preferences    *UIPreferences         `json:"preferences,omitempty"`
 }
 
 type Controller struct {
-	mu        sync.Mutex
-	statePath string
-	trustPath string
-	node      *client.Node
-	tunnel    *tunnel
+	mu          sync.Mutex
+	dir         string
+	statePath   string
+	trustPath   string
+	trustedDir  string
+	prefsPath   string
+	node        *client.Node
+	tunnel      *tunnel
 }
 
 func New(dir string) *Controller {
 	return &Controller{
-		statePath: filepath.Join(dir, "node.json"),
-		trustPath: filepath.Join(dir, "enrollment-trust.json"),
+		dir:        dir,
+		statePath:  filepath.Join(dir, "node.json"),
+		trustPath:  filepath.Join(dir, "enrollment-trust.json"),
+		trustedDir: filepath.Join(dir, "trusted-node"),
+		prefsPath:  filepath.Join(dir, "ui-settings.json"),
 	}
 }
 
-func (c *Controller) savedTrust() []byte {
+func (c *Controller) TrustedDir() string {
+	return c.trustedDir
+}
+
+func (c *Controller) savedTrust() (*owner.Trust, []byte) {
 	trust, err := owner.LoadTrust(c.trustPath)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	raw, _ := json.Marshal(trust)
-	return raw
+	return &trust, raw
 }
 
 func (c *Controller) ImportTrust(raw []byte) error {
@@ -86,6 +117,49 @@ func (c *Controller) ForgetTrust() error {
 	return nil
 }
 
+func (c *Controller) SavePreferences(prefs UIPreferences) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	clean := UIPreferences{}
+	switch prefs.Language {
+	case "en", "zh":
+		clean.Language = prefs.Language
+	}
+	switch prefs.ThemeMode {
+	case "light", "dark", "system":
+		clean.ThemeMode = prefs.ThemeMode
+	}
+	raw, err := json.Marshal(clean)
+	if err != nil {
+		return err
+	}
+	return secfile.WritePrivate(c.prefsPath, raw)
+}
+
+func (c *Controller) readPreferencesLocked() *UIPreferences {
+	var prefs UIPreferences
+	if owner.ReadJSON(c.prefsPath, 4096, &prefs) != nil {
+		return nil
+	}
+	if prefs.Language == "" && prefs.ThemeMode == "" {
+		return nil
+	}
+	return &prefs
+}
+
+func (c *Controller) EnsureNodeKey() (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.node != nil {
+		return c.node.Status().SelfNodeKey, nil
+	}
+	st, err := state.LoadOrCreate(c.statePath)
+	if err != nil {
+		return "", err
+	}
+	return st.Get().NodeKey.Public().String(), nil
+}
+
 func ordinaryOptions() client.UpOptions {
 	return client.UpOptions{
 		RelayMode:        types.RelayModeOff,
@@ -102,7 +176,8 @@ func (c *Controller) Enroll(ctx context.Context, request JoinRequest) error {
 	}
 	opts := ordinaryOptions()
 	opts.ServerURL, opts.AuthKey, opts.Hostname = request.ServerURL, request.AuthKey, request.Hostname
-	opts.EnrollmentTrust = string(c.savedTrust())
+	_, trustRaw := c.savedTrust()
+	opts.EnrollmentTrust = string(trustRaw)
 	err := enrollment.Register(ctx, c.statePath, "", opts)
 	if errors.Is(err, engine.ErrAwaitingOwner) {
 		return nil
@@ -163,6 +238,59 @@ func (c *Controller) Stop() error {
 	return node.Close()
 }
 
+func (c *Controller) Ping(ctx context.Context, target string) (*client.PingResult, error) {
+	c.mu.Lock()
+	node := c.node
+	c.mu.Unlock()
+	if node == nil || !node.Status().NetworkAuthorized {
+		return nil, ErrNotRunning
+	}
+	return node.Ping(ctx, strings.TrimSpace(target))
+}
+
+func (c *Controller) NetCheck(ctx context.Context) (*client.NetCheckReport, error) {
+	c.mu.Lock()
+	node := c.node
+	c.mu.Unlock()
+	if node == nil || !node.Status().NetworkAuthorized {
+		return nil, ErrNotRunning
+	}
+	report := node.NetCheck(ctx)
+	return &report, nil
+}
+
+func (c *Controller) LookupDNS(host string) (map[string]string, error) {
+	c.mu.Lock()
+	node := c.node
+	c.mu.Unlock()
+	if node == nil || !node.Status().NetworkAuthorized {
+		return nil, ErrNotRunning
+	}
+	v4, v6, fqdn, ok := node.LookupDNS(strings.TrimSpace(host))
+	if !ok {
+		return nil, fmt.Errorf("hostname %q was not found in MagicDNS", strings.TrimSpace(host))
+	}
+	out := map[string]string{"fqdn": fqdn}
+	if v4.IsValid() {
+		out["ipv4"] = v4.String()
+	}
+	if v6.IsValid() {
+		out["ipv6"] = v6.String()
+	}
+	return out, nil
+}
+
+func (c *Controller) Roam() error {
+	c.mu.Lock()
+	node := c.node
+	c.mu.Unlock()
+	if node == nil {
+		return ErrNotRunning
+	}
+	node.NotifyNetworkChange()
+	return nil
+}
+
 func (c *Controller) Status() (Status, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -170,20 +298,40 @@ func (c *Controller) Status() (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
+	trust, trustRaw := c.savedTrust()
 	status := Status{
 		Ready:         saved.Ready,
 		Pending:       saved.Pending,
 		ServerURL:     saved.ServerURL,
-		TrustImported: len(c.savedTrust()) != 0,
+		NodeKey:       saved.NodeKeyString,
+		Hostname:      saved.Hostname,
+		TrustImported: len(trustRaw) != 0,
 		Running:       c.node != nil,
+		Preferences:   c.readPreferencesLocked(),
 	}
-	if c.node != nil && c.node.Status().NetworkAuthorized {
-		config, attached := c.tunnel.snapshot()
-		if config.IPv4.IsValid() || config.IPv6.IsValid() {
-			status.Authorized = true
-			status.Connected = attached
-			status.Interface = &config
-			status.MTU = c.tunnel.MTU()
+	if trust != nil {
+		status.TrustPublicKey = trust.PublicKey
+		status.TrustNetworkID = trust.NetworkID()
+	}
+	if inspected, err := trustednode.Inspect(c.trustedDir); err == nil && inspected.Paired {
+		status.Trusted = &inspected
+	}
+	if c.node != nil {
+		nodeSt := c.node.Status()
+		if status.NodeKey == "" && nodeSt.SelfNodeKey != "" {
+			status.NodeKey = nodeSt.SelfNodeKey
+		}
+		if nodeSt.NetworkAuthorized {
+			config, attached := c.tunnel.snapshot()
+			if config.IPv4.IsValid() || config.IPv6.IsValid() {
+				status.Authorized = true
+				status.Connected = attached
+				status.Interface = &config
+				status.MTU = c.tunnel.MTU()
+				mesh := c.node.MeshStatus()
+				status.NodeStatus = &nodeSt
+				status.Mesh = &mesh
+			}
 		}
 	}
 	return status, nil

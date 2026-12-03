@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ackwrap/acktier/internal/daemon/trustednode"
 	"github.com/ackwrap/acktier/internal/owner"
 	"github.com/ackwrap/acktier/pkg/types"
 )
@@ -14,7 +15,7 @@ import (
 func TestLocalTrustedNodeSigningWorkflow(t *testing.T) {
 	tmp := t.TempDir()
 	dir := filepath.Join(tmp, "owner")
-	if err := prepareTrustedNode(dir); err != nil {
+	if err := trustednode.Prepare(dir); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, trustFile)
@@ -29,10 +30,10 @@ func TestLocalTrustedNodeSigningWorkflow(t *testing.T) {
 		!initial.Overlay.IPv6Pool.Contains(dns6) || dns6.As16()[15] != 0x53 {
 		t.Fatalf("unexpected new network pools: %+v", initial.Overlay)
 	}
-	if err := prepareTrustedNode(dir); err != nil {
+	if err := trustednode.Prepare(dir); err != nil {
 		t.Fatal(err)
 	}
-	signer, pin, err := loadTrustedSigner(dir)
+	signer, pin, err := trustednode.LoadSigner(dir)
 	if err != nil || pin != initial {
 		t.Fatalf("pairing retry changed the local pin: %+v (%v)", pin, err)
 	}
@@ -41,7 +42,7 @@ func TestLocalTrustedNodeSigningWorkflow(t *testing.T) {
 		t.Fatal(err)
 	}
 	for want := uint64(1); want <= 2; want++ {
-		signer, _, err = issueTrustedPolicy(dir, signer, pin, policy, time.Hour, want > 1)
+		signer, _, err = trustednode.IssuePolicy(dir, signer, pin, policy, nil, time.Hour, want > 1)
 		if err != nil || signer.LastVersion != want {
 			t.Fatalf("signing version: got %d, want %d (%v)", signer.LastVersion, want, err)
 		}
@@ -54,5 +55,9 @@ func TestLocalTrustedNodeSigningWorkflow(t *testing.T) {
 			v.Snapshot.PacketFilter[0].Action != types.FilterDrop {
 			t.Fatalf("empty policy did not issue a deny-by-default authorization: %+v (%v)", v, err)
 		}
+	}
+	inspected, err := trustednode.Inspect(dir)
+	if err != nil || !inspected.Paired || inspected.ExpiresAt == "" || inspected.TrustJSON == "" {
+		t.Fatalf("expected inspected status with lease expiry and trust json: %+v (%v)", inspected, err)
 	}
 }

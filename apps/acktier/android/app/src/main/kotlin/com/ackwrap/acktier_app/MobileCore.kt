@@ -15,7 +15,7 @@ internal object MobileCore {
     private val library by lazy { System.loadLibrary("acktier_node") }
     private external fun request(message: ByteArray): ByteArray?
 
-    fun call(context: Context, action: String, arguments: JSONObject = JSONObject()): JSONObject {
+    fun requestReply(context: Context, action: String, arguments: JSONObject = JSONObject()): JSONObject {
         val stateDirectory = File(context.noBackupFilesDir, "acktier")
         arguments.put("directory", stateDirectory.absolutePath).put("action", action)
         try {
@@ -28,15 +28,20 @@ internal object MobileCore {
         val reply = JSONObject(raw.toString(Charsets.UTF_8))
         val code = reply.optString("code")
         if (code.isNotEmpty()) throw VpnFailure(code, reply.optString("detail"))
-        return reply.getJSONObject("status")
+        return reply
     }
 
-    fun report(context: Context): String {
-        val status = call(context, "status").put("starting", starting)
+    fun call(context: Context, action: String, arguments: JSONObject = JSONObject()): JSONObject =
+        requestReply(context, action, arguments).getJSONObject("status")
+
+    fun decorateStatus(status: JSONObject): JSONObject {
+        status.put("starting", starting)
         val failure = serviceFailure
         if (failure != null) {
             status.put("errorCode", failure.code).putOpt("errorDetail", failure.message)
         }
-        return status.toString()
+        return status
     }
+
+    fun report(context: Context): String = decorateStatus(call(context, "status")).toString()
 }

@@ -26,7 +26,7 @@ class MainActivity : FlutterActivity() {
                 MobileCore.serviceFailure = null
                 result.success(null)
             }
-            "status", "join", "importTrust", "forgetTrust", "connect" -> {
+            "status", "join", "importTrust", "forgetTrust", "connect", "rpc" -> {
                 MobileCore.worker.execute {
                     try {
                         val context = applicationContext
@@ -40,6 +40,22 @@ class MainActivity : FlutterActivity() {
                                     throw VpnFailure("vpn_enrollment_required")
                                 }
                                 runOnUiThread { prepareVpn(result) }
+                            }
+                            "rpc" -> {
+                                val map = call.arguments as? Map<*, *>
+                                    ?: throw VpnFailure("vpn_operation_failed", "missing rpc payload")
+                                val payload = JSONObject(map)
+                                val action = payload.optString("action")
+                                if (action.isEmpty()) {
+                                    throw VpnFailure("vpn_operation_failed", "missing rpc action")
+                                }
+                                val reply = MobileCore.requestReply(context, action, payload)
+                                reply.optJSONObject("status")?.let { MobileCore.decorateStatus(it) }
+                                if (action == "trustedPair" || action == "trustedJoinLocal") {
+                                    MobileCore.serviceFailure = null
+                                }
+                                val encoded = reply.toString()
+                                runOnUiThread { result.success(encoded) }
                             }
                             else -> {
                                 val arguments = when (call.method) {

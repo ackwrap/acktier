@@ -22,7 +22,7 @@ final class VpnChannel {
 
   private func handle(_ call: FlutterMethodCall, result: FlutterResult) async {
     switch call.method {
-    case "status", "join", "importTrust", "forgetTrust", "connect", "disconnect":
+    case "status", "join", "importTrust", "forgetTrust", "connect", "disconnect", "rpc":
       break
     default:
       result(FlutterMethodNotImplemented)
@@ -31,13 +31,21 @@ final class VpnChannel {
 
     do {
       if call.method == "status" {
-        result(try await currentStatus().json())
+        result(try VpnCore.encodeJSON(try await currentStatus()))
+        return
+      }
+      if call.method == "rpc" {
+        result(try await handleRpc(call))
         return
       }
       guard !changing else { throw VpnFailure(code: "vpn_enrollment_busy") }
       changing = true
       defer { changing = false }
-      result(try await change(call)?.json())
+      if let updated = try await change(call) {
+        result(try VpnCore.encodeJSON(updated))
+      } else {
+        result(nil)
+      }
     } catch {
       let failure = error as? VpnFailure
       result(FlutterError(
@@ -48,7 +56,55 @@ final class VpnChannel {
     }
   }
 
-  private func change(_ call: FlutterMethodCall) async throws -> VpnStatus? {
+  private func handleRpc(_ call: FlutterMethodCall) async throws -> String {
+    guard let payload = call.arguments as? [String: Any],
+          let action = payload["action"] as? String, !action.isEmpty
+    else {
+      throw VpnFailure(code: "vpn_operation_failed", detail: "missing rpc action")
+    }
+    if ["ping", "netcheck", "dns", "roam"].contains(action) {
+      guard let session = try await loadManager()?.connection as? NETunnelProviderSession,
+            session.status == .connected
+      else {
+        throw VpnFailure(code: "daemon_unreachable")
+      }
+      let message = try JSONSerialization.data(withJSONObject: payload)
+      guard let responseData = await sendProviderData(session, message, timeoutMs: 8000),
+            var reply = (try? JSONSerialization.jsonObject(with: responseData)) as? [String: Any]
+      else {
+        throw VpnFailure(code: "timeout")
+      }
+      if let code = reply["code"] as? String, !code.isEmpty {
+        throw VpnFailure(code: code, detail: reply["detail"] as? String)
+      }
+      if var st = reply["status"] as? [String: Any] {
+        st["connected"] = (st["authorized"] as? Bool == true) && (st["connected"] as? Bool == true)
+        st["running"] = true
+        st["starting"] = false
+        reply["status"] = st
+      }
+      return try VpnCore.encodeJSON(reply)
+    }
+
+    if action == "trustedJoinLocal" {
+      guard !changing else { throw VpnFailure(code: "vpn_enrollment_busy") }
+      changing = true
+      defer { changing = false }
+      let manager = try await loadManager()
+      try requireIdle(manager)
+      reportDisconnectError = false
+    } else if action == "trustedPair" {
+      reportDisconnectError = false
+    }
+
+    var reply = try await profileReply(action, payload)
+    if let live = try? await currentStatus() {
+      reply["status"] = live
+    }
+    return try VpnCore.encodeJSON(reply)
+  }
+
+  private func change(_ call: FlutterMethodCall) async throws -> [String: Any]? {
     let manager = try await loadManager()
     switch call.method {
     case "disconnect":
@@ -56,20 +112,22 @@ final class VpnChannel {
       manager?.connection.stopVPNTunnel()
       return nil
     case "connect":
-      var status = try await profile("status")
-      guard status.ready, !status.pending else {
+      var status = try await profileStatus("status")
+      let ready = status["ready"] as? Bool == true
+      let pending = status["pending"] as? Bool == true
+      guard ready, !pending else {
         throw VpnFailure(code: "vpn_enrollment_required")
       }
       try requireIdle(manager)
       try await connect(manager)
-      status.starting = true
+      status["starting"] = true
       return status
     case "join":
       try requireIdle(manager)
       guard let join = call.arguments as? [String: String] else {
         throw VpnFailure(code: "vpn_operation_failed")
       }
-      let status = try await profile("join", ["join": join])
+      let status = try await profileStatus("join", ["join": join])
       reportDisconnectError = false
       return status
     case "importTrust":
@@ -77,10 +135,10 @@ final class VpnChannel {
       guard let trust = call.arguments as? String else {
         throw VpnFailure(code: "enrollment_trust_import_failed")
       }
-      return try await profile("importTrust", ["trust": trust])
+      return try await profileStatus("importTrust", ["trust": trust])
     default:
       try requireIdle(manager)
-      return try await profile("forgetTrust")
+      return try await profileStatus("forgetTrust")
     }
   }
 
@@ -114,7 +172,6 @@ final class VpnChannel {
       manager.protocolConfiguration = configuration
       manager.localizedDescription = "AckTier"
       manager.isEnabled = true
-      // iOS requests consent when the app first saves this configuration.
       try await manager.saveToPreferences()
       try await manager.loadFromPreferences()
     }
@@ -122,32 +179,41 @@ final class VpnChannel {
     reportDisconnectError = true
   }
 
-  private func currentStatus() async throws -> VpnStatus {
-    var status = try await profile("status")
+  private func currentStatus() async throws -> [String: Any] {
+    var status = try await profileStatus("status")
     guard let session = try await loadManager()?.connection as? NETunnelProviderSession else {
       return status
     }
     switch session.status {
     case .connected, .reasserting:
-      if var live = await providerStatus(session) {
-        live.connected = session.status == .connected && live.authorized && live.connected
-        live.running = live.running && [.connected, .reasserting].contains(session.status)
-        live.starting = session.status == .connecting || session.status == .disconnecting
+      if let data = await sendProviderData(session, Data("status".utf8), timeoutMs: 1500),
+         let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+         var live = reply["status"] as? [String: Any]
+      {
+        let authorized = live["authorized"] as? Bool == true
+        let attached = live["connected"] as? Bool == true
+        let coreRunning = live["running"] as? Bool == true
+        live["connected"] = session.status == .connected && authorized && attached
+        live["running"] = coreRunning && [.connected, .reasserting].contains(session.status)
+        live["starting"] = session.status == .connecting || session.status == .disconnecting
+        if let trusted = status["trusted"] { live["trusted"] = trusted }
+        if let prefs = status["preferences"] { live["preferences"] = prefs }
         return live
       }
       fallthrough
     case .connecting, .disconnecting:
-      status.starting = session.status != .disconnected && session.status != .invalid
+      status["starting"] = session.status != .disconnected && session.status != .invalid
     case .disconnected:
-      if reportDisconnectError, !status.pending, #available(iOS 16.0, *) {
+      let pending = status["pending"] as? Bool == true
+      if reportDisconnectError, !pending, #available(iOS 16.0, *) {
         let failure: NSError? = await withCheckedContinuation { continuation in
           session.fetchLastDisconnectError { error in
             continuation.resume(returning: error as NSError?)
           }
         }
         if let failure = failure, reportDisconnectError, session.status == .disconnected {
-          status.errorCode = failure.userInfo["AckTierCode"] as? String ?? "vpn_operation_failed"
-          status.errorDetail = failure.localizedDescription
+          status["errorCode"] = failure.userInfo["AckTierCode"] as? String ?? "vpn_operation_failed"
+          status["errorDetail"] = failure.localizedDescription
         }
       }
     case .invalid:
@@ -158,30 +224,40 @@ final class VpnChannel {
     return status
   }
 
-  private func providerStatus(_ session: NETunnelProviderSession) async -> VpnStatus? {
-    await withCheckedContinuation { (continuation: CheckedContinuation<VpnStatus?, Never>) in
+  private func sendProviderData(
+    _ session: NETunnelProviderSession, _ payload: Data, timeoutMs: Int
+  ) async -> Data? {
+    await withCheckedContinuation { (continuation: CheckedContinuation<Data?, Never>) in
       var finished = false
       let finish: (Data?) -> Void = { data in
         guard !finished else { return }
         finished = true
-        continuation.resume(returning: data.flatMap { try? JSONDecoder().decode(VpnStatus.self, from: $0) })
+        continuation.resume(returning: data)
       }
       do {
-        try session.sendProviderMessage(Data("status".utf8)) { data in
+        try session.sendProviderMessage(payload) { data in
           DispatchQueue.main.async { finish(data) }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(1500)) { finish(nil) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(timeoutMs)) { finish(nil) }
       } catch {
         finish(nil)
       }
     }
   }
 
-  private func profile(_ action: String, _ arguments: [String: Any] = [:]) async throws -> VpnStatus {
+  private func profileReply(_ action: String, _ arguments: [String: Any] = [:]) async throws -> [String: Any] {
     try await withCheckedThrowingContinuation { continuation in
       profileQueue.async {
-        continuation.resume(with: Result { try VpnCore.call(action, arguments) })
+        continuation.resume(with: Result { try VpnCore.rawReply(action, arguments) })
       }
     }
+  }
+
+  private func profileStatus(_ action: String, _ arguments: [String: Any] = [:]) async throws -> [String: Any] {
+    let reply = try await profileReply(action, arguments)
+    guard let status = reply["status"] as? [String: Any] else {
+      throw VpnFailure(code: "invalid_response")
+    }
+    return status
   }
 }

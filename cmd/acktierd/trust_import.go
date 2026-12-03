@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -15,12 +16,22 @@ import (
 func runTrustImport(args []string) {
 	fs := flag.NewFlagSet("trust-import", flag.ExitOnError)
 	file := fs.String("file", "", "Public trust.json to import")
+	fromStdin := fs.Bool("stdin", false, "Read public trust.json from stdin")
 	save := fs.String("save", "", "Path for the validated public trust document")
 	_ = fs.Parse(args)
-	if fs.NArg() != 0 || strings.TrimSpace(*file) == "" || strings.TrimSpace(*save) == "" {
-		fatalf("trust-import requires --file and --save")
+	hasFile := strings.TrimSpace(*file) != ""
+	if fs.NArg() != 0 || strings.TrimSpace(*save) == "" || hasFile == *fromStdin {
+		fatalf("trust-import requires --save and exactly one of --file or --stdin")
 	}
-	trust, err := importTrust(*file, *save)
+	var (
+		trust owner.Trust
+		err   error
+	)
+	if *fromStdin {
+		trust, err = importTrustReader(os.Stdin, *save)
+	} else {
+		trust, err = importTrust(*file, *save)
+	}
 	if err != nil {
 		fatalf("%v", err)
 	}
@@ -41,6 +52,25 @@ func importTrust(file, save string) (owner.Trust, error) {
 	if err != nil {
 		return owner.Trust{}, fmt.Errorf("validate trust.json: %w", err)
 	}
+	return persistValidatedTrust(trust, save)
+}
+
+func importTrustReader(r io.Reader, save string) (owner.Trust, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, owner.MaxTrust+1))
+	if err != nil {
+		return owner.Trust{}, err
+	}
+	if len(raw) > owner.MaxTrust {
+		return owner.Trust{}, errors.New("trust.json exceeds the maximum size")
+	}
+	trust, err := owner.DecodeTrust(raw)
+	if err != nil {
+		return owner.Trust{}, fmt.Errorf("validate trust.json: %w", err)
+	}
+	return persistValidatedTrust(trust, save)
+}
+
+func persistValidatedTrust(trust owner.Trust, save string) (owner.Trust, error) {
 	raw, err := json.Marshal(trust)
 	if err != nil {
 		return owner.Trust{}, err
