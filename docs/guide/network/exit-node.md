@@ -1,0 +1,63 @@
+# 出口节点（Exit Node）
+
+出口节点（Exit Node）允许客户端将全部公网流量（IPv4 `0.0.0.0/0` 与 IPv6 `::/0`）及非虚拟网域名解析通过加密隧道转发给指定的网关节点出网，同时具备严格的防泄漏保护机制。
+
+## 1. 配置出口网关节点
+
+1. 在具备公网出网能力的网关节点上宣告出口：
+   ```sh
+   acktierd up --server https://203.0.113.10:15662 --advertise-exit-node
+   ```
+2. 在策略中完成两项授权并由 Owner 签名发布：
+   - **路由批准**：在 `/admin/` 设备路由设置中批准该网关的 `0.0.0.0/0` 与 `::/0`（或在 `policy.json` 对应成员加入 `"routes": ["0.0.0.0/0", "::/0"]`）。
+   - **ACL 放行（含出口 DNS）**：同时放行客户端到公网目标（如 `autogroup:internet`）以及到网关节点虚拟身份 **UDP 53 端口** 的权限，例如：
+     - 目标 `autogroup:internet`（所需协议与端口）
+     - 目标 `tag:exit:53`（UDP，用于加密出口 DNS 查询）
+
+> [!TIP]
+> **版本匹配提示**
+>
+> 客户端与出口网关请尽量保持相近的 AckTier 版本，以获得完整的加密出口 DNS 支持。
+
+## 2. 客户端开启与切换出口节点
+
+在客户端（需系统 TUN 模式 `-tun os` 及对应管理员/root 权限）执行：
+
+```sh
+# 公网走出口，默认保留本机直连局域网
+acktierd exit-node <网关节点名>
+
+# 重新放行先前关闭的直连局域网
+acktierd exit-node --allow-lan-access=true <网关节点名>
+
+# 在保持出口的同时关闭局域网直连
+acktierd exit-node --allow-lan-access=false <网关节点名>
+
+# 取消出口节点，恢复正常直连上网与系统 DNS
+acktierd exit-node none
+```
+
+也可在 `acktierd up` 时附带 `--exit-node <网关节点名>`。不传 `--allow-lan-access` 会沿用已保存的设置。
+
+## 3. 路由接管与防泄漏保护机制
+
+当出口节点启用时，AckTier 采取**「故障闭环（Fail-Closed）」**策略防止流量意外明文泄漏：
+- 如果所选出口仅批准了 IPv4 而未批准 IPv6（或反之），未获批准的地址族流量会被保留阻断而不会泄漏到物理网卡。
+- 如果出口节点临时失联，客户端**不会**自动撤回全局捕获路由，而是在 `acktierd status` 中报错提示；你可以切换至其他可用出口，或执行 `acktierd exit-node none` / `acktierd down` 恢复正常网络。
+
+### 各平台 DNS 与流量防泄漏实现细节
+
+- **Linux**：
+  - 出口解析器同时接管 `systemd-resolved` 绑定到物理网卡的域查询；即使开启 `--allow-lan-access`，物理网卡上的 53（DNS）和 853（DoT）出站端口仍会被阻断（仅允许 `acktierd` 自身底层 socket 用于初始化解析中心域名）。
+  - 若系统存在优先级高于出口捕获的策略路由规则，会在 `status` 中提示策略路由冲突。
+  - 守护进程会持久化备份原始 `/etc/resolv.conf`，重启或 `down` 时自动还原。
+- **Windows**：
+  - 为 Wintun 配置 MagicDNS 并安装默认 NRPT 规则。
+  - 通过动态 **Windows Filtering Platform (WFP)** 流量守卫阻断 Wintun、环回、AckTier 底层连接、必要 DHCP/IPv6 邻居发现及显式允许的本地局域网之外的全部流量，同时独立阻断物理网卡 53/853 DNS/DoT 泄漏（即使进程异常退出，内核也会自动清理动态 WFP 过滤器）。
+  - *注意*：Windows Sandbox 默认设置了 `SendDnsToHost=1` 会绕过客户端 NRPT/Wintun 直接通过 Hyper-V RPC 请求宿主机 DNS。
+- **macOS**：
+  - 修改各网络服务的 DNS 前会持久化保存原配置，并在随后接入的新网络服务上同步应用出口 DNS；即便进程异常终止，下次不带出口启动系统 TUN 时也会自动恢复原 DNS。
+
+---
+
+[← 返回中文专题文档目录](../../README.md)

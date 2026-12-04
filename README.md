@@ -4,7 +4,7 @@
 
 The repository is [ackwrap/acktier](https://github.com/ackwrap/acktier). The Go module is `github.com/ackwrap/acktier`.
 
-See the **[Complete Usage & Deployment Guide (English)](docs/USER_GUIDE.md)** | **[完整使用与部署指南（中文）](docs/USER_GUIDE_ZH.md)**, [architecture and roadmap](docs/PROJECT_PLAN.md), [capability matrix and failover behavior](docs/CAPABILITIES.md), and [Go SDK guide](docs/SDK_GUIDE.md).
+See the **[Complete Usage & Deployment Guide (English)](docs/USER_GUIDE.md)** | **[完整使用与部署指南（中文）](docs/USER_GUIDE_ZH.md)** | **[中文专题文档目录](docs/README.md)**（从 [功能简介](docs/guide/introduction.md) 开始）, [architecture and roadmap](docs/PROJECT_PLAN.md), [capability matrix and failover behavior](docs/CAPABILITIES.md), and [Go SDK guide](docs/SDK_GUIDE.md).
 
 ## Components and Go SDKs
 

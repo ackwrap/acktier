@@ -341,8 +341,8 @@ acktierd down                           # 断开组网并恢复系统路由/DNS
   1. 出口网关执行 `acktierd up --advertise-exit-node`，并在后台批准 `0.0.0.0/0`（和 `::/0`）及对应的 ACL（含出口 DNS 的 UDP 53 端口）。
   2. 客户端切换出口：
      ```sh
-     acktierd exit-node <网关节点名>                   # 全局流量走出口节点
-     acktierd exit-node <网关节点名> --allow-lan-access # 保留本地局域网直连
+     acktierd exit-node <网关节点名>                         # 公网走出口，默认保留直连局域网
+     acktierd exit-node --allow-lan-access=false <网关节点名> # 显式隔离本地局域网
      acktierd exit-node none                          # 取消出口节点
      ```
 - **Linux 网关转发模式**：默认 `-exit-forwarding=auto` 自动优先启用内核原生转发 + `nftables` NAT，无条件时自动回退 userspace gVisor 网关。

@@ -5,6 +5,11 @@
 - Keep new files at 1,000 lines or fewer. If a change would push an existing file over 1,000 lines, split it into focused files that each meet the limit.
 - Existing files already over 1,000 lines are grandfathered. Do not edit or split them solely to meet this limit. For future additions, use a separate file or split the oversized file rather than growing it.
 
+## Cross-client UI changes
+
+- Apply UI changes to every client that has the corresponding feature: the center Web UI, OpenWrt LuCI, Flutter/Dart desktop and mobile, and other supported clients. Keep the behavior consistent while adapting to each client's layout and controls.
+- Verify the change on each affected client and regenerate any checked-in UI bundles. If a client has no corresponding feature, note that in the delivery summary.
+
 ## Build and test
 
 - Use Go 1.27.4 or newer from the module root. `go build -o bin/ ./cmd/...` emits both binaries (`acktier-server` and `acktierd`); `go build ./cmd/...` checks compilation without overwriting `bin/`.

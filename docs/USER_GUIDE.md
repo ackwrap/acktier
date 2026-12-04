@@ -337,8 +337,8 @@ acktierd down                           # Disconnect and restore system routes/D
   1. Gateway advertises exit: `acktierd up --advertise-exit-node`. Approve `0.0.0.0/0` (and `::/0`) plus ACL access (including UDP port 53 to the exit node for DNS).
   2. Client selects exit:
      ```sh
-     acktierd exit-node <gateway-name>
-     acktierd exit-node <gateway-name> --allow-lan-access
+     acktierd exit-node <gateway-name>                          # Keep directly connected LANs by default
+     acktierd exit-node --allow-lan-access=false <gateway-name> # Isolate the local LAN
      acktierd exit-node none
      ```
 - **Linux forwarding**: `-exit-forwarding=auto` automatically prefers native Linux kernel forwarding + `nftables` NAT when safe, falling back cleanly to the userspace gVisor gateway otherwise.
