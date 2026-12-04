@@ -20,4 +20,9 @@ export const aclChineseMessages = {
   "Members": "成员",
   "Tags": "标签",
   "Host aliases": "主机别名",
+  "Zoom in": "放大",
+  "Zoom out": "缩小",
+  "Reset zoom": "重置视图",
+  "Search by name or address": "按名称或地址搜索",
+  "+{0} more · Search": "+{0} 更多 · 搜索",
 };

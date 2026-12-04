@@ -443,24 +443,33 @@ void main() {
         matching: find.byTooltip('https://mesh.example.com:8443'),
       );
       Rect nodeRect(String name) => tester.getRect(
-        find.descendant(
-          of: canvas,
-          matching: find.widgetWithText(ListTile, name),
-        ),
+        find
+            .descendant(
+              of: canvas,
+              matching: find.ancestor(
+                of: find.text(name),
+                matching: find.byType(Material),
+              ),
+            )
+            .first,
       );
       expect(
         tester.getCenter(centerTile).dx,
         closeTo(tester.getCenter(canvas).dx, 1),
       );
       expect(
-        nodeRect('desktop-node').right,
-        lessThan(tester.getRect(centerTile).left),
+        tester.getRect(centerTile).bottom,
+        lessThan(nodeRect('desktop-node').top),
       );
       expect(
-        nodeRect('tokyo-exit').left,
-        greaterThan(tester.getRect(centerTile).right),
+        tester.getRect(centerTile).bottom,
+        lessThan(nodeRect('tokyo-exit').top),
       );
-      expect(tester.getSize(canvas).height, lessThan(175));
+      expect(
+        nodeRect('desktop-node').right,
+        lessThan(nodeRect('tokyo-exit').left - 100),
+      );
+      expect(tester.getSize(canvas).height, lessThan(400));
       expect(find.text('Reference node'), findsNothing);
       expect(tester.takeException(), isNull);
     },

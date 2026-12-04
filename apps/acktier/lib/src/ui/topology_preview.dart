@@ -7,6 +7,7 @@ import '../l10n.dart';
 import 'peer_transport_control.dart';
 import '../services/center.dart';
 import 'cockpit_controls.dart';
+import 'cockpit_widgets.dart';
 import 'shared.dart';
 import 'theme.dart';
 
@@ -227,10 +228,16 @@ class _DesktopTopology extends StatefulWidget {
 }
 
 class _DesktopTopologyState extends State<_DesktopTopology> {
-  static const _pageSize = 7;
+  static const _maxRightSlots = 4;
+  final _search = TextEditingController();
   _NodeFilter _filter = _NodeFilter.all;
-  int _page = 0;
   Object? _selectedKey;
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
 
   List<Json> _orderedNodes() => [
     for (final node in widget.nodes)
@@ -238,6 +245,22 @@ class _DesktopTopologyState extends State<_DesktopTopology> {
     for (final node in widget.nodes)
       if (node['online'] != true) node,
   ];
+
+  List<Json> _prioritizePeers(
+    List<Json> peers,
+    Object? selectedKey,
+    int count,
+  ) {
+    if (peers.length <= count) return peers;
+    final picked = <Json>[];
+    final selected = peers.where((n) => n['key'] == selectedKey).firstOrNull;
+    if (selected != null) picked.add(selected);
+    for (final peer in peers) {
+      if (picked.length >= count) break;
+      if (peer['key'] != selectedKey) picked.add(peer);
+    }
+    return picked;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -247,16 +270,36 @@ class _DesktopTopologyState extends State<_DesktopTopology> {
     final centerColor = CockpitPalette.of(context).indigo;
     final ordered = _orderedNodes();
     final online = ordered.where((node) => node['online'] == true).length;
-    final filtered = switch (_filter) {
+    final byStatus = switch (_filter) {
       _NodeFilter.all => ordered,
       _NodeFilter.online => ordered.sublist(0, online),
       _NodeFilter.offline => ordered.sublist(online),
     };
-    final pages = math.max(1, (filtered.length / _pageSize).ceil());
-    final page = _page.clamp(0, pages - 1);
-    final visible = filtered.skip(page * _pageSize).take(_pageSize).toList();
+    final q = _search.text.trim().toLowerCase();
+    final filtered = q.isEmpty
+        ? byStatus
+        : byStatus
+              .where(
+                (node) =>
+                    _nodeLabel(node).toLowerCase().contains(q) ||
+                    '${node['ip'] ?? ''}'.toLowerCase().contains(q),
+              )
+              .toList(growable: false);
+    final anchorKey = _topologyAnchor(filtered, center);
+    final anchorNode = filtered.where((n) => n['key'] == anchorKey).firstOrNull;
+    final otherPeers = filtered
+        .where((n) => n['key'] != anchorKey)
+        .toList(growable: false);
+    final hiddenCount = otherPeers.length > _maxRightSlots
+        ? otherPeers.length - (_maxRightSlots - 1)
+        : 0;
+    final chosenPeers = hiddenCount > 0
+        ? _prioritizePeers(otherPeers, _selectedKey, _maxRightSlots - 1)
+        : otherPeers;
+    final visible = <Json>[?anchorNode, ...chosenPeers];
     final selected =
         visible.where((node) => node['key'] == _selectedKey).firstOrNull ??
+        filtered.where((node) => node['key'] == _selectedKey).firstOrNull ??
         visible.firstOrNull;
     final selectedKey = selected?['key'];
     final selectedIndex = filtered.indexWhere(
@@ -267,7 +310,6 @@ class _DesktopTopologyState extends State<_DesktopTopology> {
     void step(int offset) {
       final index = selectedIndex + offset;
       setState(() {
-        _page = index ~/ _pageSize;
         _selectedKey = filtered[index]['key'];
       });
     }
@@ -279,13 +321,9 @@ class _DesktopTopologyState extends State<_DesktopTopology> {
             _TopologyPicker(nodes: ordered, selectedKey: selectedKey),
       );
       if (!mounted || node == null) return;
-      final index = _orderedNodes().indexWhere(
-        (entry) => entry['key'] == node['key'],
-      );
-      if (index < 0) return;
+      _search.clear();
       setState(() {
         _filter = _NodeFilter.all;
-        _page = index ~/ _pageSize;
         _selectedKey = node['key'];
       });
     }
@@ -346,52 +384,63 @@ class _DesktopTopologyState extends State<_DesktopTopology> {
             spacing: 10,
             runSpacing: 6,
             children: [
-              CockpitChoice<_NodeFilter>(
-                label: tr(context, 'Mesh topology'),
-                value: _filter,
-                options: [
-                  (
-                    value: _NodeFilter.all,
-                    label: '${tr(context, 'All')} ${widget.nodes.length}',
-                    dot: null,
-                  ),
-                  (
-                    value: _NodeFilter.online,
-                    label: '${tr(context, 'Online')} $online',
-                    dot: colors.primary,
-                  ),
-                  (
-                    value: _NodeFilter.offline,
-                    label:
-                        '${tr(context, 'Offline')} ${widget.nodes.length - online}',
-                    dot: colors.outline,
-                  ),
-                ],
-                onChanged: (value) => setState(() {
-                  _filter = value;
-                  _page = 0;
-                }),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: CockpitChoice<_NodeFilter>(
+                  label: tr(context, 'Mesh topology'),
+                  value: _filter,
+                  options: [
+                    (
+                      value: _NodeFilter.all,
+                      label: '${tr(context, 'All')} ${widget.nodes.length}',
+                      dot: null,
+                    ),
+                    (
+                      value: _NodeFilter.online,
+                      label: '${tr(context, 'Online')} $online',
+                      dot: colors.primary,
+                    ),
+                    (
+                      value: _NodeFilter.offline,
+                      label:
+                          '${tr(context, 'Offline')} ${widget.nodes.length - online}',
+                      dot: colors.outline,
+                    ),
+                  ],
+                  onChanged: (value) => setState(() {
+                    _filter = value;
+                  }),
+                ),
               ),
               Wrap(
                 crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 5,
+                spacing: 6,
+                runSpacing: 6,
                 children: [
-                  IconButton.outlined(
-                    tooltip: tr(context, 'Previous node'),
-                    style: compactCockpitButtonStyle(context, iconOnly: true),
-                    icon: const Icon(Icons.chevron_left),
-                    onPressed: selectedIndex > 0 ? () => step(-1) : null,
+                  CockpitSearchField(
+                    controller: _search,
+                    onChanged: (_) => setState(() {}),
+                    hint: 'Search by name or address',
+                    width: 186,
                   ),
-                  IconButton.outlined(
-                    tooltip: tr(context, 'Next node'),
-                    style: compactCockpitButtonStyle(context, iconOnly: true),
-                    icon: const Icon(Icons.chevron_right),
-                    onPressed:
-                        selectedIndex >= 0 &&
-                            selectedIndex + 1 < filtered.length
-                        ? () => step(1)
-                        : null,
-                  ),
+                  if (filtered.length > 2) ...[
+                    IconButton.outlined(
+                      tooltip: tr(context, 'Previous node'),
+                      style: compactCockpitButtonStyle(context, iconOnly: true),
+                      icon: const Icon(Icons.chevron_left),
+                      onPressed: selectedIndex > 0 ? () => step(-1) : null,
+                    ),
+                    IconButton.outlined(
+                      tooltip: tr(context, 'Next node'),
+                      style: compactCockpitButtonStyle(context, iconOnly: true),
+                      icon: const Icon(Icons.chevron_right),
+                      onPressed:
+                          selectedIndex >= 0 &&
+                              selectedIndex + 1 < filtered.length
+                          ? () => step(1)
+                          : null,
+                    ),
+                  ],
                   OutlinedButton(
                     onPressed: widget.nodes.isEmpty ? null : openPicker,
                     style: compactCockpitButtonStyle(context),
@@ -409,7 +458,9 @@ class _DesktopTopologyState extends State<_DesktopTopology> {
             center: center,
             centerColor: centerColor,
             selectedKey: selectedKey,
+            hiddenCount: hiddenCount,
             select: (node) => setState(() => _selectedKey = node['key']),
+            onOpenPicker: widget.nodes.isEmpty ? null : openPicker,
           ),
         ],
       ),
@@ -484,9 +535,9 @@ class _DesktopTopologyState extends State<_DesktopTopology> {
                           '${tr(context, 'Devices')}: ${widget.nodes.length}',
                         ),
                         Text('${tr(context, 'Links')}: ${widget.links.length}'),
-                        if (pages > 1)
+                        if (hiddenCount > 0)
                           Text(
-                            '${tr(context, 'Devices shown')}: ${page * _pageSize + 1}–${page * _pageSize + visible.length} / ${filtered.length}',
+                            '${tr(context, 'Devices shown')}: ${visible.length} / ${filtered.length}',
                           ),
                       ],
                     ),
@@ -502,14 +553,16 @@ class _DesktopTopologyState extends State<_DesktopTopology> {
   }
 }
 
-class _DesktopTopologyCanvas extends StatelessWidget {
+class _DesktopTopologyCanvas extends StatefulWidget {
   const _DesktopTopologyCanvas({
     required this.nodes,
     required this.links,
     required this.center,
     required this.centerColor,
     required this.selectedKey,
+    required this.hiddenCount,
     required this.select,
+    this.onOpenPicker,
   });
 
   final List<Json> nodes;
@@ -517,12 +570,53 @@ class _DesktopTopologyCanvas extends StatelessWidget {
   final TopologyCenter? center;
   final Color centerColor;
   final Object? selectedKey;
+  final int hiddenCount;
   final ValueChanged<Json> select;
+  final VoidCallback? onOpenPicker;
+
+  @override
+  State<_DesktopTopologyCanvas> createState() => _DesktopTopologyCanvasState();
+}
+
+class _DesktopTopologyCanvasState extends State<_DesktopTopologyCanvas> {
+  final _zoomCtrl = TransformationController();
+
+  @override
+  void dispose() {
+    _zoomCtrl.dispose();
+    super.dispose();
+  }
+
+  double get _scale => _zoomCtrl.value.getMaxScaleOnAxis().clamp(0.65, 2.2);
+
+  void _zoomBy(double delta, Size viewport) {
+    final current = _scale;
+    final next = (current + delta).clamp(0.65, 2.2);
+    final factor = next / current;
+    final cx = viewport.width / 2;
+    final cy = viewport.height / 2;
+    final scaleMatrix = Matrix4.translationValues(cx, cy, 0)
+      ..multiply(Matrix4.diagonal3Values(factor, factor, 1))
+      ..multiply(Matrix4.translationValues(-cx, -cy, 0));
+    _zoomCtrl.value = scaleMatrix..multiply(_zoomCtrl.value);
+  }
+
+  void _resetZoom() {
+    _zoomCtrl.value = Matrix4.identity();
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final nodes = widget.nodes;
+    final links = widget.links;
+    final center = widget.center;
+    final centerColor = widget.centerColor;
+    final selectedKey = widget.selectedKey;
+    final select = widget.select;
+    final stageHeight = nodes.isEmpty ? 200.0 : 340.0;
+
     return Material(
       color: colors.surfaceContainer,
       shape: RoundedRectangleBorder(
@@ -531,8 +625,8 @@ class _DesktopTopologyCanvas extends StatelessWidget {
       ),
       clipBehavior: Clip.antiAlias,
       child: nodes.isEmpty && center == null
-          ? Padding(
-              padding: const EdgeInsets.all(36),
+          ? SizedBox(
+              height: 200,
               child: Center(
                 child: Text(tr(context, 'No devices in the current topology')),
               ),
@@ -540,13 +634,7 @@ class _DesktopTopologyCanvas extends StatelessWidget {
           : LayoutBuilder(
               builder: (context, size) {
                 final scale = MediaQuery.textScalerOf(context).scale(15) / 15;
-                final layout = _TopologyLayout(
-                  size.maxWidth,
-                  scale,
-                  nodes,
-                  center,
-                );
-                final focusKey = layout.anchor;
+                final focusKey = _topologyAnchor(nodes, center);
                 final focusLinks = {
                   for (final link in links)
                     if (link['a'] == focusKey)
@@ -554,301 +642,240 @@ class _DesktopTopologyCanvas extends StatelessWidget {
                     else if (link['b'] == focusKey)
                       link['a']: link,
                 };
+                if (size.maxWidth < 420 * scale) {
+                  return Padding(
+                    key: const ValueKey('mesh-topology-node-list'),
+                    padding: const EdgeInsets.all(10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      spacing: 8,
+                      children: [
+                        if (center != null)
+                          SizedBox(
+                            height: 54 * scale,
+                            child: _TopologyCenterTile(
+                              center: center,
+                              color: centerColor,
+                            ),
+                          ),
+                        if (nodes.isEmpty)
+                          Text(
+                            tr(context, 'No devices in the current topology'),
+                          ),
+                        for (final node in nodes)
+                          _TopologyNodeTile(
+                            node: node,
+                            selected: selectedKey == node['key'],
+                            local: node['key'] == center?.localNodeKey,
+                            report: focusLinks[node['key']],
+                            showSummary: true,
+                            onTap: () => select(node),
+                          ),
+                        if (widget.hiddenCount > 0 &&
+                            widget.onOpenPicker != null)
+                          SizedBox(
+                            height: 44 * scale,
+                            child: _TopologyMoreTile(
+                              count: widget.hiddenCount,
+                              onTap: widget.onOpenPicker!,
+                            ),
+                          ),
+                      ],
+                    ),
+                  );
+                }
+                final layout = _TopologyLayout(
+                  size.maxWidth,
+                  scale,
+                  nodes,
+                  center,
+                  hiddenPeerCount: widget.hiddenCount,
+                );
                 final centerMembers = nodes
                     .where((node) => _hasCenterControlLink(center, node))
                     .map(_nodeLabel)
                     .join(', ');
-                return Align(
-                  alignment: Alignment.topCenter,
-                  child: SizedBox(
-                    key: const ValueKey('mesh-topology-canvas'),
-                    width: layout.width,
-                    height: layout.height,
-                    child: Semantics(
-                      label: centerMembers.isEmpty
-                          ? null
-                          : '${tr(context, 'Center connection')}: $centerMembers',
-                      child: CustomPaint(
-                        painter: _DesktopTopologyLinks(
-                          links,
-                          layout.nodes,
-                          selectedKey,
-                          colors.primary,
-                          colors.outline,
-                          {
+                final viewport = Size(size.maxWidth, stageHeight);
+
+                final canvasContent = SizedBox(
+                  key: const ValueKey('mesh-topology-canvas'),
+                  width: layout.width,
+                  height: layout.height,
+                  child: Semantics(
+                    label: centerMembers.isEmpty
+                        ? null
+                        : '${tr(context, 'Center connection')}: $centerMembers',
+                    child: CustomPaint(
+                      painter: _DesktopTopologyLinks(
+                        links,
+                        layout.nodes,
+                        selectedKey,
+                        colors.primary,
+                        colors.outline,
+                        colors.surface,
+                        {
+                          for (final node in nodes)
+                            if (node['online'] == true) node['key'],
+                        },
+                        centerPaths: layout.centerPaths,
+                        centerColor: centerColor,
+                      ),
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.translucent,
+                        onTapUp: (event) {
+                          final otherKey = layout.businessPeerAt(
+                            links,
+                            event.localPosition,
+                          );
+                          final node = nodes
+                              .where((n) => n['key'] == otherKey)
+                              .firstOrNull;
+                          if (node != null) select(node);
+                        },
+                        child: Stack(
+                          children: [
+                            if (layout.centerTile case final centerTile?)
+                              Positioned.fromRect(
+                                rect: centerTile,
+                                child: _TopologyCenterTile(
+                                  center: center!,
+                                  color: centerColor,
+                                ),
+                              ),
+                            if (nodes.isEmpty)
+                              Positioned(
+                                left: 12,
+                                right: 12,
+                                bottom: 12,
+                                child: Text(
+                                  tr(
+                                    context,
+                                    'No devices in the current topology',
+                                  ),
+                                  textAlign: TextAlign.center,
+                                ),
+                              ),
                             for (final node in nodes)
-                              if (node['online'] == true) node['key'],
-                          },
-                          centerLinks: layout.centerLinks,
-                          centerObstacle: layout.centerObstacle,
-                          centerColor: centerColor,
-                        ),
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.translucent,
-                          onTapUp: (event) {
-                            final otherKey = layout.businessPeerAt(
-                              links,
-                              event.localPosition,
-                            );
-                            final node = nodes
-                                .where((n) => n['key'] == otherKey)
-                                .firstOrNull;
-                            if (node != null) select(node);
-                          },
-                          child: Stack(
-                            children: [
-                              if (layout.centerTile case final centerTile?)
-                                Positioned.fromRect(
-                                  rect: centerTile,
-                                  child: _TopologyCenterTile(
-                                    center: center!,
-                                    color: centerColor,
-                                  ),
+                              Positioned.fromRect(
+                                rect: layout.nodes[node['key']]!,
+                                child: _TopologyNodeTile(
+                                  node: node,
+                                  selected: selectedKey == node['key'],
+                                  local: node['key'] == center?.localNodeKey,
+                                  report: focusLinks[node['key']],
+                                  showSummary:
+                                      layout.corridorWidth < 130 ||
+                                      (focusLinks.length > 3 &&
+                                          selectedKey != node['key']),
+                                  onTap: () => select(node),
                                 ),
-                              if (nodes.isEmpty)
-                                Positioned(
-                                  left: 12,
-                                  right: 12,
-                                  bottom: 12,
-                                  child: Text(
-                                    tr(
-                                      context,
-                                      'No devices in the current topology',
-                                    ),
-                                    textAlign: TextAlign.center,
-                                  ),
+                              ),
+                            if (layout.moreTile case final moreRect?)
+                              Positioned.fromRect(
+                                rect: moreRect,
+                                child: _TopologyMoreTile(
+                                  count: widget.hiddenCount,
+                                  onTap: widget.onOpenPicker ?? () {},
                                 ),
-                              for (final node in nodes)
-                                Positioned.fromRect(
-                                  rect: layout.nodes[node['key']]!,
-                                  child: _TopologyNodeTile(
-                                    node: node,
-                                    selected: selectedKey == node['key'],
-                                    local: node['key'] == center?.localNodeKey,
-                                    report: focusLinks[node['key']],
-                                    onTap: () => select(node),
+                              ),
+                            if (layout.corridorWidth >= 130)
+                              for (final link in links)
+                                if (link['a'] == focusKey ||
+                                    link['b'] == focusKey)
+                                  ..._buildLinkPills(
+                                    link: link,
+                                    focusKey: focusKey,
+                                    selectedKey: selectedKey,
+                                    nodes: nodes,
+                                    bounds: layout.nodes,
+                                    showAll: focusLinks.length <= 3,
+                                    onlineColor: colors.primary,
+                                    select: select,
                                   ),
-                                ),
-                            ],
-                          ),
+                          ],
                         ),
                       ),
                     ),
+                  ),
+                );
+
+                return SizedBox(
+                  height: stageHeight,
+                  child: Stack(
+                    children: [
+                      ClipRect(
+                        child: InteractiveViewer(
+                          transformationController: _zoomCtrl,
+                          minScale: 0.65,
+                          maxScale: 2.2,
+                          boundaryMargin: const EdgeInsets.all(140),
+                          child: SizedBox(
+                            width: size.maxWidth,
+                            height: stageHeight,
+                            child: Center(child: canvasContent),
+                          ),
+                        ),
+                      ),
+                      if (nodes.isNotEmpty)
+                        PositionedDirectional(
+                          end: 10,
+                          bottom: 10,
+                          child: ValueListenableBuilder<Matrix4>(
+                            valueListenable: _zoomCtrl,
+                            builder: (_, _, _) => _TopologyZoomControls(
+                              scale: _scale,
+                              onZoomOut: () => _zoomBy(-0.2, viewport),
+                              onReset: _resetZoom,
+                              onZoomIn: () => _zoomBy(0.2, viewport),
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
                 );
               },
             ),
     );
   }
-}
 
-class _TopologyNodeTile extends StatelessWidget {
-  const _TopologyNodeTile({
-    required this.node,
-    required this.selected,
-    required this.local,
-    required this.report,
-    required this.onTap,
-  });
-
-  final Json node;
-  final bool selected;
-  final bool local;
-  final Json? report;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final online = node['online'] == true;
-    final ip = node['ip'];
-    final highlighted = selected || local;
-    final meta = local
-        ? tr(context, 'This device')
-        : online
-        ? _linkSummary(report)
-        : tr(context, 'Offline');
-    final address = ip is String ? ip : '';
-    return Material(
-      color: highlighted ? colors.surface : colors.surfaceContainerLow,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(10),
-        side: BorderSide(
-          color: highlighted ? colors.primary : colors.outlineVariant,
-          width: highlighted ? 1.5 : 1,
+  List<Widget> _buildLinkPills({
+    required Json link,
+    required Object? focusKey,
+    required Object? selectedKey,
+    required List<Json> nodes,
+    required Map<Object?, Rect> bounds,
+    required bool showAll,
+    required Color onlineColor,
+    required ValueChanged<Json> select,
+  }) {
+    final otherKey = link['a'] == focusKey ? link['b'] : link['a'];
+    if (!showAll && otherKey != selectedKey) return const [];
+    final otherNode = nodes.where((n) => n['key'] == otherKey).firstOrNull;
+    final cable = _businessCableFor(link, bounds);
+    final summary = _linkSummary(link);
+    if (otherNode == null || cable == null || summary.isEmpty) return const [];
+    final anchorNode = nodes.where((n) => n['key'] == focusKey).firstOrNull;
+    final bothOnline =
+        otherNode['online'] == true && anchorNode?['online'] == true;
+    if (!bothOnline) return const [];
+    final selected = otherKey == selectedKey || focusKey == selectedKey;
+    return [
+      Positioned(
+        left: cable.midpoint.dx - 80,
+        top: cable.midpoint.dy - 14,
+        width: 160,
+        height: 28,
+        child: Center(
+          child: _TopologyLinkPill(
+            label: summary,
+            color: onlineColor,
+            selected: selected,
+            onTap: () => select(otherNode),
+          ),
         ),
       ),
-      clipBehavior: Clip.antiAlias,
-      child: Stack(
-        alignment: AlignmentDirectional.centerStart,
-        children: [
-          if (local)
-            PositionedDirectional(
-              top: 14,
-              bottom: 14,
-              start: 0,
-              width: 4,
-              child: ColoredBox(color: colors.primary),
-            ),
-          ListTile(
-            dense: true,
-            isThreeLine: address.isNotEmpty && meta.isNotEmpty,
-            selected: selected,
-            selectedColor: colors.onSurface,
-            minVerticalPadding: 0,
-            minTileHeight: 0,
-            minLeadingWidth: 8,
-            horizontalTitleGap: 8,
-            contentPadding: const EdgeInsets.symmetric(horizontal: 10),
-            leading: Icon(
-              Icons.circle,
-              size: 10,
-              color: online ? colors.primary : colors.outline,
-            ),
-            title: Text(
-              _nodeLabel(node),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: highlighted
-                  ? theme.textTheme.bodySmall?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    )
-                  : theme.textTheme.bodySmall?.copyWith(
-                      color: colors.onSurfaceVariant,
-                    ),
-            ),
-            subtitle: address.isNotEmpty || meta.isNotEmpty
-                ? Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (address.isNotEmpty)
-                        Text(
-                          address,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: colors.onSurfaceVariant,
-                          ),
-                        ),
-                      if (meta.isNotEmpty)
-                        Text(
-                          meta,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: colors.onSurfaceVariant,
-                          ),
-                        ),
-                    ],
-                  )
-                : null,
-            onTap: onTap,
-          ),
-        ],
-      ),
-    );
+    ];
   }
-}
-
-class _DesktopTopologyLinks extends CustomPainter {
-  const _DesktopTopologyLinks(
-    this.links,
-    this.bounds,
-    this.selected,
-    this.color,
-    this.offlineColor,
-    this.online, {
-    required this.centerLinks,
-    this.centerObstacle,
-    required this.centerColor,
-  });
-
-  final List<Json> links;
-  final Map<Object?, Rect> bounds;
-  final Object? selected;
-  final Color color;
-  final Color offlineColor;
-  final Set<Object?> online;
-  final List<({Offset from, Offset to})> centerLinks;
-  final Rect? centerObstacle;
-  final Color centerColor;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final stroke = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round;
-    for (final (:from, :to) in centerLinks) {
-      final midX = (from.dx + to.dx) / 2;
-      final midY = (from.dy + to.dy) / 2;
-      final path = Path()..moveTo(from.dx, from.dy);
-      if (centerObstacle != null) {
-        path.cubicTo(midX, from.dy, midX, to.dy, to.dx, to.dy);
-      } else {
-        path.cubicTo(from.dx, midY, to.dx, midY, to.dx, to.dy);
-      }
-      stroke
-        ..color = centerColor
-        ..strokeWidth = 1.5;
-      _drawBrokenLine(canvas, path, stroke, segment: 5, stride: 9);
-    }
-    final marker = Paint();
-    for (final link in links) {
-      final cable = _businessCableFor(link, bounds, centerObstacle);
-      if (cable == null) continue;
-      final (:path, :start, :end) = cable;
-      final focused = link['a'] == selected || link['b'] == selected;
-      final offline =
-          !online.contains(link['a']) || !online.contains(link['b']);
-      stroke
-        ..strokeWidth = focused ? 2 : 1.5
-        ..color = (offline ? offlineColor : color).withValues(
-          alpha: focused ? .9 : .28,
-        );
-      if (offline) {
-        _drawBrokenLine(canvas, path, stroke, segment: 1.5, stride: 6);
-      } else {
-        canvas.drawPath(path, stroke);
-      }
-      marker.color = stroke.color;
-      canvas.drawCircle(start, focused ? 4 : 3, marker);
-      canvas.drawCircle(end, focused ? 4 : 3, marker);
-    }
-  }
-
-  void _drawBrokenLine(
-    Canvas canvas,
-    Path path,
-    Paint stroke, {
-    required double segment,
-    required double stride,
-  }) {
-    for (final measure in path.computeMetrics()) {
-      for (double offset = 0; offset < measure.length; offset += stride) {
-        canvas.drawPath(
-          measure.extractPath(
-            offset,
-            math.min(offset + segment, measure.length),
-          ),
-          stroke,
-        );
-      }
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _DesktopTopologyLinks oldDelegate) =>
-      oldDelegate.links != links ||
-      oldDelegate.bounds != bounds ||
-      oldDelegate.selected != selected ||
-      oldDelegate.color != color ||
-      oldDelegate.offlineColor != offlineColor ||
-      oldDelegate.online != online ||
-      oldDelegate.centerLinks != centerLinks ||
-      oldDelegate.centerObstacle != centerObstacle ||
-      oldDelegate.centerColor != centerColor;
 }
 
 const _mapBackground = Color(0xff142139);

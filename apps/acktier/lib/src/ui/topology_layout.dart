@@ -16,96 +16,121 @@ class _TopologyLayout {
     double availableWidth,
     double scale,
     List<Json> visible,
-    TopologyCenter? center,
-  ) : width = math.min(availableWidth, math.max(740.0, 640 * scale)),
-      anchor = _topologyAnchor(visible, center) {
-    const inset = 14.0;
-    const gap = 22.0;
+    TopologyCenter? center, {
+    int hiddenPeerCount = 0,
+  }) : width = math.min(availableWidth, math.max(820.0, 720 * scale)),
+       anchor = _topologyAnchor(visible, center) {
+    const inset = 18.0;
     const rowGap = 10.0;
     final group = visible.where((node) => node['key'] != anchor).toList();
-    final rowHeight = math.max(74.0, 57 * scale + 14);
-    final centerHeight = math.max(78.0, 58 * scale + 16);
-    final centerWidth = math.max(
-      0.0,
-      math.min(width - 2 * inset, math.max(192.0, 163 * scale)),
-    );
-    final alongside =
-        center != null && visible.isNotEmpty && width >= 555 * scale;
-    final stacked = center != null && !alongside;
-    final nodeWidth = math.max(
-      0.0,
-      math.min(
-        244.0,
-        (width - 2 * inset - (alongside ? centerWidth + 2 * gap : gap)) / 2,
-      ),
-    );
-    final bodyTop = inset + (stacked ? centerHeight + gap : 0);
-    final branchHeight =
-        rowHeight * group.length + rowGap * math.max(0, group.length - 1);
-    final bodyHeight = math.max(
-      math.max(rowHeight, branchHeight),
-      alongside ? centerHeight : 0.0,
-    );
-    final axis = bodyTop + bodyHeight / 2;
+    final totalSlots = group.length + (hiddenPeerCount > 0 ? 1 : 0);
+    final rightInset = totalSlots > 1 ? 28.0 : 18.0;
 
     if (center != null) {
+      final centerHeight = math.max(46.0, 42 * scale);
+      final centerWidth = math.max(
+        0.0,
+        math.min(width - 2 * inset, math.max(396.0, 350 * scale)),
+      );
       centerTile = Rect.fromLTWH(
         (width - centerWidth) / 2,
-        alongside ? axis - centerHeight / 2 : inset,
+        inset,
         centerWidth,
         centerHeight,
       );
-      centerObstacle = alongside ? centerTile : null;
     }
+
     if (visible.isEmpty) {
-      height = centerHeight + inset * 2 + math.max(24.0, 20 * scale);
+      corridorWidth = 0;
+      height = 200.0;
+      moreTile = null;
       return;
     }
 
-    final sidebarWidth = alongside
-        ? nodeWidth
-        : math.min(width - 2 * inset, math.max(nodeWidth, 166 * scale));
+    final bodyTop = centerTile != null ? centerTile!.bottom + 32 : 16.0;
+    final corridor = width >= 560 ? math.max(150.0, width * 0.28) : 44.0;
+    final nodeWidth = math.max(
+      120.0,
+      math.min(232.0, (width - inset - rightInset - corridor) / 2),
+    );
+    final rowHeight = totalSlots >= 4
+        ? 50.0
+        : (totalSlots == 3 ? 56.0 : 68.0);
+    final anchorHeight = 72.0;
+    final branchHeight =
+        rowHeight * totalSlots + rowGap * math.max(0, totalSlots - 1);
+    height = 340.0;
+    final axis = bodyTop + (height - bodyTop - 16.0) / 2;
+
     nodes[anchor] = Rect.fromLTWH(
-      group.isEmpty && !alongside ? (width - sidebarWidth) / 2 : inset,
-      axis - rowHeight / 2,
-      group.isEmpty ? sidebarWidth : nodeWidth,
-      rowHeight,
+      totalSlots == 0 ? (width - nodeWidth) / 2 : inset,
+      axis - anchorHeight / 2,
+      nodeWidth,
+      anchorHeight,
     );
     for (final (index, node) in group.indexed) {
       nodes[node['key']] = Rect.fromLTWH(
-        width - nodeWidth - inset,
+        width - rightInset - nodeWidth,
         axis - branchHeight / 2 + index * (rowHeight + rowGap),
         nodeWidth,
         rowHeight,
       );
     }
-    height = math.max(
-      bodyTop + bodyHeight + inset,
-      (centerObstacle?.bottom ?? 0) + (group.isEmpty ? inset : 32),
-    );
+    moreTile = hiddenPeerCount > 0
+        ? Rect.fromLTWH(
+            width - rightInset - nodeWidth,
+            axis - branchHeight / 2 + group.length * (rowHeight + rowGap),
+            nodeWidth,
+            rowHeight,
+          )
+        : null;
+    corridorWidth = group.isEmpty
+        ? 0.0
+        : (nodes[group.first['key']]!.left - nodes[anchor]!.right);
+
     if (centerTile case final tile?) {
-      for (final node in visible.where(
-        (n) => _hasCenterControlLink(center, n),
-      )) {
-        final rect = nodes[node['key']]!;
-        final left = rect.center.dx < tile.center.dx;
-        centerLinks.add(
-          alongside
-              ? (
-                  from: (left ? tile.centerLeft : tile.centerRight).translate(
-                    0,
-                    -12,
-                  ),
-                  to: (left ? rect.centerRight : rect.centerLeft).translate(
-                    0,
-                    -12,
-                  ),
-                )
-              : (
-                  from: tile.bottomCenter.translate(left ? -16 : 16, 0),
-                  to: rect.topCenter,
-                ),
+      final anchorNode = visible.where((n) => n['key'] == anchor).firstOrNull;
+      if (anchorNode != null && _hasCenterControlLink(center, anchorNode)) {
+        final anchorRect = nodes[anchor]!;
+        centerPaths.add(
+          _verticalCable(
+            Offset(tile.left + tile.width * 0.28, tile.bottom),
+            anchorRect.topCenter,
+          ),
         );
+      }
+      final onlinePeers = group
+          .where((n) => _hasCenterControlLink(center, n))
+          .toList();
+      if (onlinePeers.length == 1) {
+        final peerRect = nodes[onlinePeers.first['key']]!;
+        centerPaths.add(
+          _verticalCable(
+            Offset(tile.right - tile.width * 0.28, tile.bottom),
+            peerRect.topCenter,
+          ),
+        );
+      } else if (onlinePeers.length > 1) {
+        final spineX = width - 12;
+        final sx = tile.right - tile.width * 0.22;
+        final sy = tile.bottom;
+        final elbowY = sy + 20;
+        final lastY = nodes[onlinePeers.last['key']]!.center.dy;
+        final spineEndY = math.max(elbowY, lastY);
+        centerPaths.add(
+          Path()
+            ..moveTo(sx, sy)
+            ..cubicTo(sx, elbowY, spineX, sy, spineX, elbowY)
+            ..lineTo(spineX, spineEndY),
+        );
+        for (final peer in onlinePeers) {
+          final rect = nodes[peer['key']]!;
+          centerPaths.add(
+            Path()
+              ..moveTo(spineX, rect.center.dy)
+              ..lineTo(rect.right, rect.center.dy),
+          );
+        }
       }
     }
   }
@@ -114,19 +139,20 @@ class _TopologyLayout {
   final Object? anchor;
   final nodes = <Object?, Rect>{};
   late final double height;
+  late final double corridorWidth;
   Rect? centerTile;
-  Rect? centerObstacle;
-  final centerLinks = <({Offset from, Offset to})>[];
+  late final Rect? moreTile;
+  final centerPaths = <Path>[];
 
   Object? businessPeerAt(List<Json> links, Offset position) {
     Object? closest;
-    var distance = 64.0;
+    var distance = 144.0;
     for (final link in links) {
       final other = link['a'] == anchor
           ? link['b']
           : (link['b'] == anchor ? link['a'] : null);
       if (other == null) continue;
-      final cable = _businessCableFor(link, nodes, centerObstacle);
+      final cable = _businessCableFor(link, nodes);
       if (cable == null) continue;
       for (final metric in cable.path.computeMetrics()) {
         for (var offset = 0.0; offset <= metric.length; offset += 4) {
@@ -142,11 +168,15 @@ class _TopologyLayout {
   }
 }
 
-({Path path, Offset start, Offset end})? _businessCableFor(
-  Json link,
-  Map<Object?, Rect> bounds,
-  Rect? centerObstacle,
-) {
+Path _verticalCable(Offset start, Offset end) {
+  final midY = (start.dy + end.dy) / 2;
+  return Path()
+    ..moveTo(start.dx, start.dy)
+    ..cubicTo(start.dx, midY, end.dx, midY, end.dx, end.dy);
+}
+
+({Path path, Offset start, Offset end, Offset midpoint, bool sameColumn})?
+_businessCableFor(Json link, Map<Object?, Rect> bounds) {
   final a = bounds[link['a']];
   final b = bounds[link['b']];
   if (a == null || b == null || a == b) return null;
@@ -156,32 +186,131 @@ class _TopologyLayout {
   final start = sameColumn ? left.centerLeft : left.centerRight;
   final end = right.centerLeft;
   final bend = sameColumn
-      ? start.dx - math.min(120, 30 + (end.dy - start.dy).abs() * .45)
+      ? start.dx - math.min(96.0, 36 + (end.dy - start.dy).abs() * .35)
       : (start.dx + end.dx) / 2;
+  final path = Path()
+    ..moveTo(start.dx, start.dy)
+    ..cubicTo(bend, start.dy, bend, end.dy, end.dx, end.dy);
+  final midpoint = Offset(bend, (start.dy + end.dy) / 2);
   return (
-    path: _topologyBusinessCable(start, end, bend, centerObstacle),
+    path: path,
     start: start,
     end: end,
+    midpoint: midpoint,
+    sameColumn: sameColumn,
   );
 }
 
-Path _topologyBusinessCable(
-  Offset start,
-  Offset end,
-  double bend,
-  Rect? center,
-) {
-  final path = Path()..moveTo(start.dx, start.dy);
-  if (center != null && start.dx < center.left && end.dx > center.right) {
-    final rail = center.bottom + 16;
-    final left = center.left - 10;
-    final right = center.right + 10;
-    return path
-      ..cubicTo(left, start.dy, left, rail, center.left, rail)
-      ..lineTo(center.right, rail)
-      ..cubicTo(right, rail, right, end.dy, end.dx, end.dy);
+class _DesktopTopologyLinks extends CustomPainter {
+  const _DesktopTopologyLinks(
+    this.links,
+    this.bounds,
+    this.selected,
+    this.color,
+    this.offlineColor,
+    this.surfaceColor,
+    this.online, {
+    required this.centerPaths,
+    required this.centerColor,
+  });
+
+  final List<Json> links;
+  final Map<Object?, Rect> bounds;
+  final Object? selected;
+  final Color color;
+  final Color offlineColor;
+  final Color surfaceColor;
+  final Set<Object?> online;
+  final List<Path> centerPaths;
+  final Color centerColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final dotPaint = Paint()..color = offlineColor.withValues(alpha: .16);
+    for (var y = 14.0; y < size.height; y += 18.0) {
+      for (var x = 14.0; x < size.width; x += 18.0) {
+        canvas.drawCircle(Offset(x, y), 1.0, dotPaint);
+      }
+    }
+
+    final stroke = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round;
+    for (final path in centerPaths) {
+      stroke
+        ..color = centerColor.withValues(alpha: .55)
+        ..strokeWidth = 1.35;
+      _drawBrokenLine(canvas, path, stroke, segment: 4, stride: 8);
+    }
+
+    final portFill = Paint()..color = surfaceColor;
+    final portRing = Paint()..style = PaintingStyle.stroke;
+    for (final link in links) {
+      final cable = _businessCableFor(link, bounds);
+      if (cable == null) continue;
+      final (:path, :start, :end, midpoint: _, sameColumn: _) = cable;
+      final focused = link['a'] == selected || link['b'] == selected;
+      final offline =
+          !online.contains(link['a']) || !online.contains(link['b']);
+      final baseColor = (offline ? offlineColor : color).withValues(
+        alpha: focused ? .95 : .38,
+      );
+      if (focused && !offline) {
+        stroke
+          ..strokeWidth = 7
+          ..color = color.withValues(alpha: .14);
+        canvas.drawPath(path, stroke);
+      }
+      stroke
+        ..strokeWidth = focused ? 2.4 : 1.6
+        ..color = baseColor;
+      if (offline) {
+        _drawBrokenLine(canvas, path, stroke, segment: 2, stride: 6);
+      } else {
+        canvas.drawPath(path, stroke);
+      }
+      portRing
+        ..color = baseColor
+        ..strokeWidth = focused ? 2.0 : 1.5;
+      final r = focused ? 4.2 : 3.2;
+      canvas.drawCircle(start, r, portFill);
+      canvas.drawCircle(start, r, portRing);
+      canvas.drawCircle(end, r, portFill);
+      canvas.drawCircle(end, r, portRing);
+    }
   }
-  return path..cubicTo(bend, start.dy, bend, end.dy, end.dx, end.dy);
+
+  void _drawBrokenLine(
+    Canvas canvas,
+    Path path,
+    Paint stroke, {
+    required double segment,
+    required double stride,
+  }) {
+    for (final measure in path.computeMetrics()) {
+      for (double offset = 0; offset < measure.length; offset += stride) {
+        canvas.drawPath(
+          measure.extractPath(
+            offset,
+            math.min(offset + segment, measure.length),
+          ),
+          stroke,
+        );
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _DesktopTopologyLinks oldDelegate) =>
+      oldDelegate.links != links ||
+      oldDelegate.bounds != bounds ||
+      oldDelegate.selected != selected ||
+      oldDelegate.color != color ||
+      oldDelegate.offlineColor != offlineColor ||
+      oldDelegate.surfaceColor != surfaceColor ||
+      oldDelegate.online != online ||
+      oldDelegate.centerPaths != centerPaths ||
+      oldDelegate.centerColor != centerColor;
 }
 
 class _Legend extends StatelessWidget {

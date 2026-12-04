@@ -2,7 +2,7 @@
 import { computed, nextTick, ref } from 'vue';
 import TopologyBackdrop from '../../shared/TopologyBackdrop.vue';
 import TopologyPanel from '../../shared/TopologyPanel.vue';
-import { formatPathDelivery, formatPathLoad, topologyCable } from '../../shared/topology_edges.js';
+import { cableMidpoint, controlSpinePaths, formatPathDelivery, formatPathLoad, topologyCable, verticalCable } from '../../shared/topology_edges.js';
 import NodeNatRows from './components/NodeNatRows.vue';
 import { t } from './lib/i18n.js';
 
@@ -14,10 +14,55 @@ const props = defineProps({
 });
 
 const nodePicker = ref(null);
+const searchInput = ref(null);
 const selectedKey = ref('');
 const filter = ref('all');
+const query = ref('');
 const width = 768;
-const maxNeighbors = 6;
+const maxNeighbors = 4;
+const zoom = ref(1);
+const pan = ref({ x: 0, y: 0 });
+const dragging = ref(false);
+let dragOrigin = null;
+
+function zoomBy(delta) {
+  zoom.value = Math.min(2.2, Math.max(0.6, Number((zoom.value + delta).toFixed(2))));
+}
+
+function resetView() {
+  zoom.value = 1;
+  pan.value = { x: 0, y: 0 };
+}
+
+function onWheel(e) {
+  if (!e.ctrlKey && !e.metaKey) return;
+  e.preventDefault();
+  zoomBy(e.deltaY < 0 ? 0.15 : -0.15);
+}
+
+function onPointerDown(e) {
+  if (e.button !== 0 || e.target?.closest?.('.map-peer, .map-more, .map-edge-pill.clickable, .topo-zoom-bar')) {
+    return;
+  }
+  dragging.value = true;
+  dragOrigin = { x: e.clientX - pan.value.x, y: e.clientY - pan.value.y };
+  e.currentTarget?.setPointerCapture?.(e.pointerId);
+}
+
+function onPointerMove(e) {
+  if (!dragging.value || !dragOrigin) return;
+  pan.value = { x: e.clientX - dragOrigin.x, y: e.clientY - dragOrigin.y };
+}
+
+function onPointerUp() {
+  dragging.value = false;
+  dragOrigin = null;
+}
+
+function focusSearch() {
+  nextTick(() => searchInput.value?.focus());
+}
+
 const filters = computed(() => {
   const online = props.nodes.filter(node => node.online).length;
   return [
@@ -26,7 +71,13 @@ const filters = computed(() => {
     { id: 'offline', label: t('Offline'), count: props.nodes.length - online, dot: 'off' },
   ];
 });
-const filteredNodes = computed(() => props.nodes.filter(node => filter.value === 'all' || node.online === (filter.value === 'online')));
+const searchTerm = computed(() => query.value.trim().toLowerCase());
+function matchesSearch(node) {
+  return `${node.name || ''} ${node.ip || ''}`.toLowerCase().includes(searchTerm.value);
+}
+const filteredNodes = computed(() => props.nodes.filter(node =>
+  (filter.value === 'all' || node.online === (filter.value === 'online')) && matchesSearch(node),
+));
 const selected = computed(() => filteredNodes.value.find(node => node.key === selectedKey.value) ||
   filteredNodes.value.find(node => node.online) || filteredNodes.value[0]);
 const nodesByKey = computed(() => new Map(props.nodes.map(node => [node.key, node])));
@@ -47,36 +98,78 @@ const chart = computed(() => {
   const matches = filter.value === 'all' ? neighbors.value : neighbors.value.filter(item => item.node.online === (filter.value === 'online'));
   const linkedKeys = new Set(matches.map(item => item.node.key));
   const otherNodes = filteredNodes.value.filter(node => node.key !== selected.value.key && !linkedKeys.has(node.key));
-  const peers = [...matches, ...otherNodes.map(node => ({ node }))].slice(0, maxNeighbors);
-  const rowGap = 58;
-  const height = Math.max(142, 32 + peers.length * rowGap);
-  const axis = height / 2;
-  const origin = { x: 18, y: axis - 33, node: selected.value };
-  const center = { x: width / 2 - 88, y: axis - 33, w: 176, h: 66 };
-  const endY = (height - (peers.length - 1) * rowGap) / 2;
-  const rows = peers.map((peer, i) => ({ ...peer, x: width - 236, y: endY + rowGap * i - 24 }));
-  const anchors = new Map([[origin.node.key, { x: origin.x + 188, y: axis }]]);
-  for (const row of rows) anchors.set(row.node.key, { x: row.x, y: row.y + 24 });
+  const allPeers = [...matches, ...otherNodes.map(node => ({ node }))];
+  const hiddenCount = allPeers.length > maxNeighbors ? allPeers.length - (maxNeighbors - 1) : 0;
+  const peers = hiddenCount > 0 ? allPeers.slice(0, maxNeighbors - 1) : allPeers;
+  const rowH = 48;
+  const rowGap = 10;
+  const bodyTop = 82;
+  const bottomPad = 18;
+  const totalSlots = peers.length + (hiddenCount > 0 ? 1 : 0);
+  const branchHeight = totalSlots ? totalSlots * rowH + (totalSlots - 1) * rowGap : 72;
+  const height = 336;
+  const axis = bodyTop + (height - bodyTop - bottomPad) / 2;
+  const origin = { x: 20, y: axis - 38, w: 208, h: 76, node: selected.value };
+  const center = { x: width / 2 - 160, y: 14, w: 320, h: 42 };
+  const peerX = 516;
+  const peerW = 224;
+  const startY = axis - branchHeight / 2;
+  const rows = peers.map((peer, i) => ({
+    ...peer,
+    x: peerX,
+    y: startY + i * (rowH + rowGap),
+    w: peerW,
+    h: rowH,
+  }));
+  const moreBox = hiddenCount > 0
+    ? { x: peerX, y: startY + peers.length * (rowH + rowGap), w: peerW, h: rowH, count: hiddenCount }
+    : null;
+  const anchors = new Map([[origin.node.key, { x: origin.x + origin.w, y: axis }]]);
+  for (const row of rows) anchors.set(row.node.key, { x: row.x, y: row.y + row.h / 2 });
   const centerLinks = [];
   if (origin.node.online) {
-    centerLinks.push({ key: origin.node.key, d: topologyCable(origin.x + 188, axis - 12, center.x, axis - 12) });
+    centerLinks.push({
+      key: origin.node.key,
+      d: verticalCable(center.x + center.w * 0.28, center.y + center.h, origin.x + origin.w / 2, origin.y),
+    });
   }
-  for (const row of rows) {
-    if (!row.node.online) continue;
-    centerLinks.push({ key: row.node.key, d: topologyCable(center.x + center.w, axis - 12, row.x, row.y + 12) });
+  const onlineRows = rows.filter(row => row.node.online);
+  if (onlineRows.length === 1) {
+    centerLinks.push({
+      key: onlineRows[0].node.key,
+      d: verticalCable(center.x + center.w * 0.72, center.y + center.h, onlineRows[0].x + onlineRows[0].w / 2, onlineRows[0].y),
+    });
+  } else if (onlineRows.length > 1) {
+    controlSpinePaths(
+      center.x + center.w * 0.78,
+      center.y + center.h,
+      width - 12,
+      peerX + peerW,
+      onlineRows.map(row => row.y + row.h / 2),
+    ).forEach((d, idx) => centerLinks.push({ key: `spine-${idx}`, d }));
   }
+  const primaryPeerKey = rows[0]?.node.key;
   const edges = props.links.flatMap(link => {
     const a = anchors.get(link.a);
     const b = anchors.get(link.b);
     if (!a || !b || a === b) return [];
     const focused = link.a === origin.node.key || link.b === origin.node.key;
+    const otherKey = link.a === origin.node.key ? link.b : link.a;
+    const otherNode = nodesByKey.value.get(otherKey);
     const [left, right] = a.x <= b.x ? [a, b] : [b, a];
-    const d = left.x === right.x
-      ? `M ${left.x} ${left.y} C ${left.x - 28} ${left.y} ${right.x - 28} ${right.y} ${right.x} ${right.y}`
-      : topologyCable(left.x, left.y, right.x, right.y, center);
-    return [{ key: `${link.a}/${link.b}`, d, focused }];
+    const sameColumn = left.x === right.x;
+    const d = sameColumn
+      ? `M ${left.x} ${left.y} C ${left.x - 42} ${left.y} ${right.x - 42} ${right.y} ${right.x} ${right.y}`
+      : topologyCable(left.x, left.y, right.x, right.y);
+    const mid = sameColumn ? { x: left.x - 42, y: (left.y + right.y) / 2 } : cableMidpoint(left.x, left.y, right.x, right.y);
+    const proto = link.proto ? link.proto.toUpperCase() : '';
+    const lat = rtt(link) !== '—' ? rtt(link) : '';
+    const label = [proto, lat].filter(Boolean).join(' · ');
+    const pillW = label ? Math.max(72, label.length * 7.2 + 22) : 0;
+    const showPill = Boolean(focused && label && (rows.length <= 4 || otherKey === primaryPeerKey));
+    return [{ key: `${link.a}/${link.b}`, d, focused, left, right, mid, label, pillW, showPill, otherNode }];
   });
-  return { height, origin, center, rows, edges, centerLinks };
+  return { height, origin, center, rows, moreBox, edges, centerLinks };
 });
 
 function shortName(node) {
@@ -91,6 +184,7 @@ function rtt(link) {
 
 function selectPeer(node, keyboard) {
   if (filter.value !== 'all' && node.online !== (filter.value === 'online')) filter.value = 'all';
+  if (!matchesSearch(node)) query.value = '';
   selectedKey.value = node.key;
   if (keyboard) nextTick(() => nodePicker.value?.focus({ preventScroll: true }));
 }
@@ -123,35 +217,78 @@ function selectPeer(node, keyboard) {
           @click="filter = item.id"
         ><span v-if="item.dot" class="dot" :class="item.dot" aria-hidden="true"></span>{{ item.label }} {{ item.count }}</button>
       </div>
-      <select
-        v-if="selected"
-        ref="nodePicker"
-        class="topology-select"
-        :aria-label="t('Select topology device')"
-        :value="selected.key"
-        @change="selectedKey = $event.target.value"
-      >
-        <option v-for="node in filteredNodes" :key="node.key" :value="node.key">{{ node.name }}</option>
-      </select>
+      <div class="topology-actions">
+        <input
+          ref="searchInput"
+          v-model.trim="query"
+          type="search"
+          class="topology-search"
+          :placeholder="t('Search by name or address')"
+          :aria-label="t('Search by name or address')"
+        />
+        <select
+          v-if="selected"
+          ref="nodePicker"
+          class="topology-select"
+          :aria-label="t('Select topology device')"
+          :value="selected.key"
+          @change="selectedKey = $event.target.value"
+        >
+          <option v-for="node in filteredNodes" :key="node.key" :value="node.key">{{ node.name }}</option>
+        </select>
+      </div>
     </div>
     <p v-if="chart?.centerLinks.length" class="sec-desc center-link-legend">{{ t('Center connection') }}</p>
     <div v-if="chart" class="topo-stage center-map">
-      <svg class="center-map-svg" :viewBox="`0 0 ${width} ${chart.height}`" role="group" :aria-label="t('Network members and observed link topology')">
+      <div
+        class="topo-viewport"
+        :class="{ dragging }"
+        @wheel="onWheel"
+        @pointerdown="onPointerDown"
+        @pointermove="onPointerMove"
+        @pointerup="onPointerUp"
+        @pointercancel="onPointerUp"
+      >
+        <div
+          class="topo-svg-pan"
+          :style="{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }"
+        >
+          <svg class="center-map-svg" :viewBox="`0 0 ${width} ${chart.height}`" preserveAspectRatio="xMidYMid meet" role="group" :aria-label="t('Network members and observed link topology')">
         <TopologyBackdrop :width="width" :height="chart.height" />
         <path v-for="edge in chart.centerLinks" :key="edge.key" :d="edge.d" class="map-control-edge" />
-        <path v-for="edge in chart.edges" :key="edge.key" :d="edge.d" class="map-edge" :class="{ focused: edge.focused }" />
+        <template v-for="edge in chart.edges" :key="edge.key">
+          <path v-if="edge.focused" :d="edge.d" class="map-edge-halo" />
+          <path :d="edge.d" class="map-edge" :class="{ focused: edge.focused }" />
+          <circle v-if="edge.focused" :cx="edge.left.x" :cy="edge.left.y" r="4" class="map-port" />
+          <circle v-if="edge.focused" :cx="edge.right.x" :cy="edge.right.y" r="4" class="map-port" />
+        </template>
+        <g
+          v-for="edge in chart.edges.filter(item => item.showPill)"
+          :key="`pill-${edge.key}`"
+          :transform="`translate(${edge.mid.x} ${edge.mid.y})`"
+          class="map-edge-pill"
+          :class="{ clickable: Boolean(edge.otherNode) }"
+          @click="edge.otherNode && selectPeer(edge.otherNode, $event.detail === 0)"
+        >
+          <rect :x="-edge.pillW / 2" y="-11" :width="edge.pillW" height="22" rx="11" />
+          <text y="3.5" text-anchor="middle">{{ edge.label }}</text>
+        </g>
         <g :transform="`translate(${chart.center.x} ${chart.center.y})`" class="map-node control-center">
-          <rect :width="chart.center.w" :height="chart.center.h" rx="12" />
-          <text x="88" y="29" text-anchor="middle">{{ t('Center') }}</text>
-          <text x="88" y="48" text-anchor="middle" class="map-ip">{{ t(signalingOnly ? 'Signaling only' : 'Control plane') }}</text>
+          <rect :width="chart.center.w" :height="chart.center.h" rx="14" />
+          <g transform="translate(15 14)" stroke="var(--accent)" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="2" width="12" height="5" rx="1.2" />
+            <rect x="2" y="9" width="12" height="5" rx="1.2" />
+          </g>
+          <text x="38" y="27">{{ t('Center') }}</text>
+          <text :x="chart.center.w - 16" y="26" text-anchor="end" class="map-center-state">{{ t(signalingOnly ? 'Signaling only' : 'Control plane') }}</text>
         </g>
         <g :transform="`translate(${chart.origin.x} ${chart.origin.y})`" class="map-node focused">
           <title>{{ selected.name }}</title>
-          <rect width="188" height="66" rx="12" />
-          <text x="16" y="19" class="map-ip">{{ t('Selected node') }}</text>
-          <circle cx="20" cy="36" r="4" :class="{ online: selected.online }" />
-          <text x="32" y="40">{{ shortName(selected) }}</text>
-          <text x="32" y="56" class="map-ip">{{ selected.ip || '—' }}</text>
+          <rect :width="chart.origin.w" :height="chart.origin.h" rx="12" />
+          <text x="16" y="21" class="map-ip">{{ t('Selected node') }}</text>
+          <circle cx="20" cy="40" r="4" :class="{ online: selected.online }" />
+          <text x="32" y="44">{{ shortName(selected) }}</text>
+          <text x="32" y="61" class="map-ip">{{ selected.ip || '—' }}</text>
         </g>
         <g
           v-for="row in chart.rows"
@@ -166,13 +303,32 @@ function selectPeer(node, keyboard) {
           @keydown.space.prevent="selectPeer(row.node, true)"
         >
           <title>{{ row.node.name }}</title>
-          <rect width="218" height="48" rx="11" />
-          <circle cx="16" cy="17" r="3.5" :class="{ online: row.node.online }" />
-          <text x="28" y="21">{{ shortName(row.node) }}</text>
-          <text x="28" y="37" class="map-ip">{{ row.node.ip || '—' }}</text>
-          <text v-if="row.rttMs > 0" x="204" y="37" text-anchor="end" class="map-rtt">{{ rtt(row) }}</text>
+          <rect :width="row.w" :height="row.h" rx="12" />
+          <circle cx="16" cy="19" r="3.5" :class="{ online: row.node.online }" />
+          <text x="28" y="23">{{ shortName(row.node) }}</text>
+          <text x="28" y="40" class="map-ip">{{ row.node.ip || '—' }}</text>
+          <text v-if="row.rttMs > 0" :x="row.w - 14" y="40" text-anchor="end" class="map-rtt">{{ rtt(row) }}</text>
+        </g>
+        <g
+          v-if="chart.moreBox"
+          class="map-more"
+          :transform="`translate(${chart.moreBox.x} ${chart.moreBox.y})`"
+          role="button"
+          tabindex="0"
+          @click="focusSearch()"
+          @keydown.enter.prevent="focusSearch()"
+        >
+          <rect :width="chart.moreBox.w" :height="chart.moreBox.h" rx="12" />
+          <text :x="chart.moreBox.w / 2" y="28" text-anchor="middle">{{ t('+{0} more · Search', chart.moreBox.count) }}</text>
         </g>
       </svg>
+        </div>
+        <div class="topo-zoom-bar" role="group" :aria-label="t('Reset zoom')">
+          <button type="button" class="zoom-btn" :title="t('Zoom out')" :aria-label="t('Zoom out')" @click="zoomBy(-0.2)">−</button>
+          <button type="button" class="zoom-btn zoom-pct" :title="t('Reset zoom')" @click="resetView">{{ Math.round(zoom * 100) }}%</button>
+          <button type="button" class="zoom-btn" :title="t('Zoom in')" :aria-label="t('Zoom in')" @click="zoomBy(0.2)">+</button>
+        </div>
+      </div>
       <div class="center-map-list">
         <div class="map-list-card control-center">
           <strong>{{ t('Center') }}</strong>
@@ -256,16 +412,100 @@ function selectPeer(node, keyboard) {
   color: var(--status-ok);
   background: color-mix(in srgb, var(--status-ok) 14%, transparent);
 }
-.topology-controls > .topology-select { inline-size: auto; max-inline-size: min(100%, 18rem); height: 32px; line-height: 30px; }
+.topology-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.topology-search {
+  height: 32px;
+  inline-size: 184px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--text-main);
+  font-size: 0.78rem;
+  outline: none;
+}
+.topology-search:focus { border-color: var(--accent); }
+.topology-actions > .topology-select { inline-size: auto; max-inline-size: min(100%, 16rem); height: 32px; line-height: 30px; }
 .center-map { container-name: center-map; }
-.center-map-svg { display: block; inline-size: 100%; }
-.map-control-edge { fill: none; stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 4 5; stroke-linecap: round; }
+.topo-viewport {
+  position: relative;
+  height: 340px;
+  overflow: hidden;
+  cursor: grab;
+  user-select: none;
+}
+.topo-viewport.dragging { cursor: grabbing; }
+.topo-svg-pan {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transform-origin: center center;
+}
+.center-map-svg { display: block; inline-size: 100%; block-size: 100%; }
+.topo-zoom-bar {
+  position: absolute;
+  inset-inline-end: 10px;
+  inset-block-end: 10px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: color-mix(in srgb, var(--bg-surface) 88%, transparent);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.14);
+}
+.zoom-btn {
+  height: 24px;
+  min-width: 24px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-main);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-grid;
+  place-items: center;
+}
+.zoom-btn:hover { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+.zoom-pct { font-size: 11px; font-weight: 600; min-width: 44px; font-variant-numeric: tabular-nums; }
+.map-more { cursor: pointer; }
+.map-more rect { fill: var(--bg-surface); stroke: var(--border-strong); stroke-dasharray: 5 4; }
+.map-more:hover rect { stroke: var(--accent); }
+.map-more text { fill: var(--accent); font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.map-control-edge { fill: none; stroke: var(--accent); stroke-width: 1.4; stroke-dasharray: 4 5; stroke-linecap: round; opacity: 0.55; }
 .center-link-legend { display: inline-flex; align-items: center; gap: 6px; }
 .center-link-legend::before { content: ''; inline-size: 16px; border-block-start: 2px dashed var(--accent); }
+.map-edge-halo { fill: none; stroke: var(--status-ok); stroke-width: 7; stroke-linecap: round; opacity: 0.14; }
 .map-edge { fill: none; stroke: var(--status-mesh); stroke-width: 1.6; stroke-linecap: round; opacity: 0.4; }
-.map-edge.focused { stroke: var(--status-ok); stroke-width: 2.4; opacity: 0.88; }
+.map-edge.focused { stroke: var(--status-ok); stroke-width: 2.4; opacity: 0.92; }
+.map-port { fill: var(--bg-surface); stroke: var(--status-ok); stroke-width: 2; }
+.map-edge-pill.clickable { cursor: pointer; }
+.map-edge-pill rect {
+  fill: var(--bg-surface);
+  stroke: var(--status-ok);
+  stroke-width: 1.1;
+  filter: drop-shadow(0 2px 6px rgba(15, 23, 42, 0.08));
+}
+.map-edge-pill text { fill: var(--status-ok); font-size: 10.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .map-node rect { fill: var(--bg-surface); stroke: var(--border-strong); }
-.map-node.control-center rect { stroke: var(--accent); }
+.map-node.control-center rect {
+  fill: color-mix(in srgb, var(--accent) 7%, var(--bg-surface));
+  stroke: color-mix(in srgb, var(--accent) 45%, var(--border-strong));
+}
+.map-center-state { fill: var(--accent); font-size: 11px; font-weight: 600; }
 .map-list-card.control-center { justify-self: center; justify-content: center; border-color: var(--accent); }
 .center-map-empty { display: grid; gap: 8px; justify-items: center; padding: 14px; }
 .map-node.focused rect,
@@ -326,7 +566,7 @@ button.map-list-card { cursor: pointer; }
 .center-node-links .link-delivery { flex-basis: 100%; color: var(--text-muted); overflow-wrap: anywhere; }
 .center-node-detail > a { justify-self: start; }
 @container center-map (width < 640px) {
-  .center-map-svg { display: none; }
+  .topo-viewport { display: none; }
   .center-map-list { display: grid; gap: 6px; }
 }
 </style>

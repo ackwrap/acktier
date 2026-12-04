@@ -264,13 +264,15 @@ class CockpitResponsiveGrid extends StatelessWidget {
 class CockpitSearchField extends StatelessWidget {
   const CockpitSearchField({
     super.key,
-    required this.value,
+    this.value = '',
+    this.controller,
     required this.onChanged,
     required this.hint,
     this.width,
   });
 
   final String value;
+  final TextEditingController? controller;
   final ValueChanged<String> onChanged;
   final String hint;
   final double? width;
@@ -290,7 +292,8 @@ class CockpitSearchField extends StatelessWidget {
       borderSide: BorderSide(color: p.teal, width: 1.6),
     );
     final field = TextFormField(
-      initialValue: value,
+      initialValue: controller == null ? value : null,
+      controller: controller,
       onChanged: onChanged,
       textAlignVertical: TextAlignVertical.center,
       style: TextStyle(fontSize: desktop ? 13 : 14, color: p.ink),

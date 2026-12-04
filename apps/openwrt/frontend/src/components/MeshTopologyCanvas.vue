@@ -24,6 +24,7 @@ const emit = defineEmits(['ping', 'set-exit', 'open-lab', 'copy', 'select-peer']
 const selectedName = ref('');
 const pulseTarget = ref('');
 const topoFilter = ref('all');
+const topoQuery = ref('');
 
 const pickerDlg = ref(null);
 const closePicker = useDialogClose(pickerDlg);
@@ -57,9 +58,14 @@ function routeSummary(p) {
   return `${selfName} → ${p.name}`;
 }
 
+const topoSearchTerm = computed(() => topoQuery.value.trim().toLowerCase());
 const filteredTopoPeers = computed(() => {
-  if (topoFilter.value === 'all') return peers.value;
-  return peers.value.filter((p) => pathKind(p) === topoFilter.value);
+  const q = topoSearchTerm.value;
+  return peers.value.filter((p) => {
+    if (topoFilter.value !== 'all' && pathKind(p) !== topoFilter.value) return false;
+    if (!q) return true;
+    return matchesPeerQuery(p, q);
+  });
 });
 
 const filterCounts = computed(() => {
@@ -68,11 +74,11 @@ const filterCounts = computed(() => {
 });
 
 const selectedPeer = computed(() => {
-  if (selectedName.value) {
-    const found = peers.value.find((p) => p.name === selectedName.value);
-    if (found) return found;
-  }
-  return filteredTopoPeers.value.find((p) => p.online) || filteredTopoPeers.value[0] || peers.value[0] || null;
+  const visible = filteredTopoPeers.value;
+  return visible.find((p) => p.name === selectedName.value)
+    || visible.find((p) => p.online)
+    || visible[0]
+    || null;
 });
 
 watch(
@@ -127,15 +133,19 @@ function lossToneClass(p) {
 }
 
 function selectPeer(name) {
-  selectedName.value = name;
   const target = peers.value.find((p) => p.name === name);
-  if (target && topoFilter.value !== 'all' && pathKind(target) !== topoFilter.value) {
+  if (!target) return;
+  if (topoFilter.value !== 'all' && pathKind(target) !== topoFilter.value) {
     topoFilter.value = 'all';
   }
+  if (topoSearchTerm.value && !matchesPeerQuery(target, topoSearchTerm.value)) {
+    topoQuery.value = '';
+  }
+  selectedName.value = name;
 }
 
 function stepPeer(delta) {
-  const list = filteredTopoPeers.value.length ? filteredTopoPeers.value : peers.value;
+  const list = filteredTopoPeers.value;
   if (!list.length) return;
   const idx = list.findIndex((p) => p.name === selectedPeer.value?.name);
   const nextIdx = ((idx < 0 ? 0 : idx) + delta + list.length) % list.length;
@@ -227,8 +237,15 @@ function firePing(peer) {
             </div>
 
             <div class="topo-nav-group">
-              <button type="button" class="step-btn" :title="t.topoPrevPeer" :aria-label="t.topoPrevPeer" @click="stepPeer(-1)">‹</button>
-              <button type="button" class="step-btn" :title="t.topoNextPeer" :aria-label="t.topoNextPeer" @click="stepPeer(1)">›</button>
+              <input
+                v-model.trim="topoQuery"
+                type="search"
+                class="topo-search"
+                :placeholder="t.topoSearchPlaceholder"
+                :aria-label="t.topoSearchPlaceholder"
+              />
+              <button v-if="filteredTopoPeers.length > 2" type="button" class="step-btn" :title="t.topoPrevPeer" :aria-label="t.topoPrevPeer" @click="stepPeer(-1)">‹</button>
+              <button v-if="filteredTopoPeers.length > 2" type="button" class="step-btn" :title="t.topoNextPeer" :aria-label="t.topoNextPeer" @click="stepPeer(1)">›</button>
               <button type="button" class="btn btn-sm num" @click="openPicker()">
                 {{ t.topoSearchBtn }} ({{ peers.length }})
               </button>
@@ -363,6 +380,7 @@ function firePing(peer) {
             </button>
           </div>
         </div>
+        <p v-else-if="peers.length" class="picker-empty">{{ t.topoNoMatch }}</p>
     </template>
   </TopologyPanel>
 
@@ -478,8 +496,24 @@ function firePing(peer) {
 }
 .topo-nav-group {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+}
+.topo-search {
+  height: 32px;
+  width: 172px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--text-main);
+  font-size: 0.78rem;
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+.topo-search:focus {
+  border-color: var(--accent);
 }
 .step-btn {
   width: 28px;

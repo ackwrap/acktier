@@ -7,6 +7,7 @@ import 'package:acktier_app/src/ui/policy_acl_helpers.dart';
 import 'package:acktier_app/src/ui/policy_acl_modals.dart';
 import 'package:acktier_app/src/ui/policy_studio_acl.dart';
 import 'package:acktier_app/src/ui/theme.dart';
+import 'package:acktier_app/src/ui/topology_preview.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -596,8 +597,18 @@ void main() {
           'groups': <String, dynamic>{},
           'hosts': <String, dynamic>{},
           'acls': [
-            {'action': 'drop', 'proto': '58', 'src': ['*'], 'dst': ['*:*']},
-            {'action': 'accept', 'proto': 'icmp', 'src': ['*'], 'dst': ['*:*']},
+            {
+              'action': 'drop',
+              'proto': '58',
+              'src': ['*'],
+              'dst': ['*:*'],
+            },
+            {
+              'action': 'accept',
+              'proto': 'icmp',
+              'src': ['*'],
+              'dst': ['*:*'],
+            },
           ],
         },
       };
@@ -704,7 +715,12 @@ void main() {
               'state': 'Running',
               'networkAuthorized': true,
               'centerRelayConnected': true,
-              'transports': {'udp': true, 'hy2': true, 'anytls': true, 'tcp': true},
+              'transports': {
+                'udp': true,
+                'hy2': true,
+                'anytls': true,
+                'tcp': true,
+              },
               'peers': [
                 {'name': 'yecao-hk', 'ipv4': '10.77.77.2', 'online': true},
               ],
@@ -752,4 +768,151 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'TopologyPreview caps height to 340px, collapses overflow peers, zooms, and searches',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        _wrap(
+          SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: TopologyPreview(
+              {
+                'nodes': [
+                  {
+                    'key': 'self',
+                    'name': 'trusted-node',
+                    'ip': '10.77.77.1',
+                    'online': true,
+                  },
+                  for (var i = 1; i <= 6; i++)
+                    {
+                      'key': 'peer-$i',
+                      'name': 'node-peer-$i',
+                      'ip': '10.77.77.${i + 1}',
+                      'online': true,
+                    },
+                ],
+                'links': [
+                  for (var i = 1; i <= 6; i++)
+                    {
+                      'a': 'self',
+                      'b': 'peer-$i',
+                      'proto': 'hy2',
+                      'rttMs': 10.0 + i,
+                    },
+                ],
+              },
+              desktopCenter: (
+                origin: Uri.parse('https://124.221.167.73:15662'),
+                localNodeKey: 'self',
+                relayConnected: true,
+                signalingOnly: true,
+                relayRttMs: 7.6,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final canvas = find.byKey(const ValueKey('mesh-topology-canvas'));
+      expect(tester.getSize(canvas).height, 340.0);
+      expect(find.text('+3 more nodes · All nodes'), findsOneWidget);
+      expect(find.text('100%'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Zoom in'));
+      await tester.pumpAndSettle();
+      expect(find.text('120%'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Reset zoom'));
+      await tester.pumpAndSettle();
+      expect(find.text('100%'), findsOneWidget);
+
+      await tester.enterText(find.byType(CockpitSearchField), 'node-peer-6');
+      await tester.pumpAndSettle();
+      expect(find.text('node-peer-6'), findsWidgets);
+      expect(find.text('+3 more nodes · All nodes'), findsNothing);
+
+      await tester.tap(find.widgetWithText(OutlinedButton, 'All nodes (7)'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('node-peer-1'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final search = find.descendant(
+        of: find.byType(CockpitSearchField),
+        matching: find.byType(EditableText),
+      );
+      expect(tester.widget<EditableText>(search).controller.text, isEmpty);
+      expect(find.text('+3 more nodes · All nodes'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('narrow desktop topology keeps node selection usable', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(248, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      _wrap(
+        SingleChildScrollView(
+          child: TopologyPreview(
+            {
+              'nodes': [
+                {
+                  'key': 'local',
+                  'name': 'local-node',
+                  'ip': '10.77.0.1',
+                  'online': true,
+                },
+                {
+                  'key': 'peer',
+                  'name': 'remote-node',
+                  'ip': '10.77.0.2',
+                  'online': true,
+                },
+              ],
+              'links': [
+                {'a': 'local', 'b': 'peer', 'proto': 'anytls', 'rttMs': 125.1},
+              ],
+            },
+            desktopCenter: (
+              origin: Uri.parse('https://example.com'),
+              localNodeKey: 'local',
+              relayConnected: true,
+              signalingOnly: true,
+              relayRttMs: 8.0,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final list = find.byKey(const ValueKey('mesh-topology-node-list'));
+    final peer = find.descendant(
+      of: list,
+      matching: find.widgetWithText(ListTile, 'remote-node'),
+    );
+    await tester.ensureVisible(peer);
+    await tester.tap(peer);
+    await tester.pumpAndSettle();
+    final detail = find.byKey(const ValueKey('mesh-topology-detail'));
+    expect(
+      find.descendant(of: detail, matching: find.text('remote-node')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
 }

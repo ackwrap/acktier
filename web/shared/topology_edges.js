@@ -1,12 +1,29 @@
-export function topologyCable(x1, y1, x2, y2, obstacle) {
-  if (obstacle && x1 < obstacle.x && x2 > obstacle.x + obstacle.w) {
-    const { x, y, w, h } = obstacle;
-    const rail = y + h + 16;
-    return `M ${x1} ${y1} C ${x - 10} ${y1} ${x - 10} ${rail} ${x} ${rail}
-      H ${x + w} C ${x + w + 10} ${rail} ${x + w + 10} ${y2} ${x2} ${y2}`;
-  }
+export function topologyCable(x1, y1, x2, y2) {
   const mid = (x1 + x2) / 2;
   return `M ${x1} ${y1} C ${mid} ${y1} ${mid} ${y2} ${x2} ${y2}`;
+}
+
+export function verticalCable(x1, y1, x2, y2) {
+  const midY = (y1 + y2) / 2;
+  return `M ${x1} ${y1} C ${x1} ${midY} ${x2} ${midY} ${x2} ${y2}`;
+}
+
+export function controlSpinePaths(startX, startY, spineX, targetX, targetYs) {
+  if (!targetYs.length) return [];
+  const elbowY = startY + 20;
+  const maxY = Math.max(...targetYs);
+  const spineEndY = Math.max(elbowY, maxY);
+  const paths = [
+    `M ${startX} ${startY} C ${startX} ${elbowY} ${spineX} ${startY} ${spineX} ${elbowY} V ${spineEndY}`,
+  ];
+  for (const ty of targetYs) {
+    paths.push(`M ${spineX} ${ty} H ${targetX}`);
+  }
+  return paths;
+}
+
+export function cableMidpoint(x1, y1, x2, y2) {
+  return { x: (x1 + x2) / 2, y: (y1 + y2) / 2 };
 }
 
 export function formatPathDelivery(delivery) {

@@ -103,11 +103,18 @@ void main() {
       expect(dropdown, findsNothing);
       await tester.ensureVisible(graph);
       await tester.pumpAndSettle();
-      // The business cable runs below the centered signaling card.
-      await tester.tapAt(
-        tester.getRect(graph).bottomCenter - const Offset(0, 16),
+      // The unobstructed data-plane cable and midpoint pill span directly between nodes.
+      final linkPill = find.descendant(
+        of: graph,
+        matching: find.text('TCP · 153.2 ms'),
       );
+      expect(linkPill, findsOneWidget);
+      await tester.tap(linkPill);
       await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: detail, matching: find.text('yecao-hk')),
+        findsWidgets,
+      );
       expect(dropdown, findsNothing);
       expect(
         find.descendant(

@@ -849,4 +849,8 @@ const _zh = {
   'Changed': '变更',
   'Default deny': '默认拒绝',
   'Tags / CIDR (comma-separated)': '标签 / CIDR（逗号分隔）',
+  'Zoom in': '放大',
+  'Zoom out': '缩小',
+  'Reset zoom': '重置视图',
+  'more nodes': '更多节点',
 };

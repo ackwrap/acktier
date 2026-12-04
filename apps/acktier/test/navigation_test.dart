@@ -231,7 +231,13 @@ void main() {
     expect(find.widgetWithText(ListTile, 'build'), findsOneWidget);
     await tester.tap(find.text('All nodes (2)'));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField), '10.77.0.2');
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      ),
+      '10.77.0.2',
+    );
     await tester.pumpAndSettle();
     final match = find.descendant(
       of: find.byType(AlertDialog),

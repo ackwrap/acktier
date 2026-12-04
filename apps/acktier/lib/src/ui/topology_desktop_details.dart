@@ -55,10 +55,12 @@ class _TopologyLineLegend extends StatelessWidget {
             ],
           ),
         ),
-        Text(
-          tr(context, label),
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
+        Flexible(
+          child: Text(
+            tr(context, label),
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
           ),
         ),
       ],
@@ -79,25 +81,44 @@ class _TopologyCenterTile extends StatelessWidget {
     final connected = center.relayConnected == true;
     final state = centerRelayStatusLabel(center);
     final latency = connected ? center.relayRttMs : null;
+    final stateText =
+        '${tr(context, state)}${latency == null ? '' : ' · ${latency.toStringAsFixed(1)} ms'}';
+    final tint = connected
+        ? Color.alphaBlend(color.withValues(alpha: .06), colors.surface)
+        : colors.surface;
     return Tooltip(
       message: center.origin.toString(),
       child: Material(
-        color: colors.surface,
+        color: tint,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(10),
-          side: BorderSide(color: connected ? color : colors.outlineVariant),
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(
+            color: connected
+                ? color.withValues(alpha: .48)
+                : colors.outlineVariant,
+          ),
         ),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 12),
           child: Row(
-            spacing: 8,
+            spacing: 10,
             children: [
-              Icon(Icons.dns_outlined, size: 17, color: color),
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: .12),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(6),
+                  child: Icon(Icons.dns_outlined, size: 15, color: color),
+                ),
+              ),
               Expanded(
+                flex: 5,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisAlignment: MainAxisAlignment.center,
-                  spacing: 2,
+                  spacing: 1,
                   children: [
                     Text(
                       tr(context, 'Center'),
@@ -111,23 +132,356 @@ class _TopologyCenterTile extends StatelessWidget {
                       center.origin.authority,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodySmall?.copyWith(
+                      style: theme.textTheme.labelSmall?.copyWith(
                         color: colors.onSurfaceVariant,
-                      ),
-                    ),
-                    Text(
-                      '${tr(context, state)}${latency == null ? '' : ' · ${latency.toStringAsFixed(1)} ms'}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: connected ? color : colors.onSurfaceVariant,
+                        fontFamily: 'monospace',
                       ),
                     ),
                   ],
                 ),
               ),
+              Flexible(
+                flex: 3,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: connected
+                        ? color.withValues(alpha: .11)
+                        : colors.surfaceContainer,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    child: Text(
+                      stateText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: connected ? color : colors.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TopologyNodeTile extends StatelessWidget {
+  const _TopologyNodeTile({
+    required this.node,
+    required this.selected,
+    required this.local,
+    required this.report,
+    required this.showSummary,
+    required this.onTap,
+  });
+
+  final Json node;
+  final bool selected;
+  final bool local;
+  final Json? report;
+  final bool showSummary;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final online = node['online'] == true;
+    final address = node['ip'] is String ? node['ip'] as String : '';
+    final summary = _linkSummary(report);
+    final highlighted = selected || local;
+    final statusText = !online
+        ? tr(context, 'Offline')
+        : (!local && showSummary && summary.isNotEmpty ? summary : '');
+    return Material(
+      color: highlighted ? colors.surface : colors.surfaceContainerLow,
+      elevation: selected ? 1.5 : 0,
+      shadowColor: colors.shadow.withValues(alpha: .14),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(
+          color: highlighted ? colors.primary : colors.outlineVariant,
+          width: selected ? 1.6 : (local ? 1.3 : 1.0),
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Stack(
+        alignment: AlignmentDirectional.centerStart,
+        children: [
+          if (local)
+            PositionedDirectional(
+              top: 12,
+              bottom: 12,
+              start: 0,
+              width: 3.5,
+              child: ColoredBox(color: colors.primary),
+            ),
+          ListTile(
+            dense: true,
+            visualDensity: const VisualDensity(vertical: -3),
+            selected: selected,
+            selectedColor: colors.onSurface,
+            minVerticalPadding: 0,
+            minTileHeight: 0,
+            minLeadingWidth: 8,
+            horizontalTitleGap: 8,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+            leading: Icon(
+              Icons.circle,
+              size: 9,
+              color: online ? colors.primary : colors.outline,
+            ),
+            title: Row(
+              spacing: 6,
+              children: [
+                Expanded(
+                  flex: 2,
+                  child: Text(
+                    _nodeLabel(node),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: highlighted
+                          ? colors.onSurface
+                          : colors.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+                if (local)
+                  Flexible(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: colors.primary.withValues(alpha: .12),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 1,
+                        ),
+                        child: Text(
+                          tr(context, 'This device'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            color: colors.primary,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            subtitle: address.isNotEmpty || statusText.isNotEmpty
+                ? Row(
+                    spacing: 8,
+                    children: [
+                      if (address.isNotEmpty)
+                        Expanded(
+                          child: Text(
+                            address,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              fontFamily: 'monospace',
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      if (statusText.isNotEmpty)
+                        Flexible(
+                          child: Text(
+                            statusText,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: online ? colors.primary : colors.outline,
+                              fontWeight: FontWeight.w600,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                        ),
+                    ],
+                  )
+                : null,
+            onTap: onTap,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TopologyLinkPill extends StatelessWidget {
+  const _TopologyLinkPill({
+    required this.label,
+    required this.color,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final Color color;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Material(
+      color: colors.surface,
+      elevation: selected ? 2 : 0.5,
+      shadowColor: colors.shadow.withValues(alpha: .16),
+      shape: StadiumBorder(
+        side: BorderSide(
+          color: color.withValues(alpha: selected ? .9 : .45),
+          width: selected ? 1.3 : 1.0,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.labelSmall?.copyWith(
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              color: color,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TopologyMoreTile extends StatelessWidget {
+  const _TopologyMoreTile({required this.count, required this.onTap});
+
+  final int count;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Material(
+      color: colors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: colors.outlineVariant),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Text(
+              '+$count ${tr(context, 'more nodes')} · ${tr(context, 'All nodes')}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: colors.primary,
+                fontWeight: FontWeight.w700,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TopologyZoomControls extends StatelessWidget {
+  const _TopologyZoomControls({
+    required this.scale,
+    required this.onZoomOut,
+    required this.onReset,
+    required this.onZoomIn,
+  });
+
+  final double scale;
+  final VoidCallback onZoomOut;
+  final VoidCallback onReset;
+  final VoidCallback onZoomIn;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final buttonStyle = IconButton.styleFrom(
+      minimumSize: const Size(26, 26),
+      maximumSize: const Size(26, 26),
+      padding: EdgeInsets.zero,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    );
+    return Material(
+      color: colors.surface.withValues(alpha: .92),
+      elevation: 2,
+      shadowColor: colors.shadow.withValues(alpha: .16),
+      shape: StadiumBorder(side: BorderSide(color: colors.outlineVariant)),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.all(2),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            IconButton(
+              tooltip: tr(context, 'Zoom out'),
+              style: buttonStyle,
+              icon: const Icon(Icons.remove_rounded, size: 15),
+              onPressed: onZoomOut,
+            ),
+            Tooltip(
+              message: tr(context, 'Reset zoom'),
+              child: InkWell(
+                onTap: onReset,
+                borderRadius: BorderRadius.circular(999),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  child: Text(
+                    '${(scale * 100).round()}%',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            IconButton(
+              tooltip: tr(context, 'Zoom in'),
+              style: buttonStyle,
+              icon: const Icon(Icons.add_rounded, size: 15),
+              onPressed: onZoomIn,
+            ),
+          ],
         ),
       ),
     );
