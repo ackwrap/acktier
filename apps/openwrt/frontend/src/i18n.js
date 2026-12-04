@@ -1,3 +1,5 @@
+import { policyMessages } from './i18n_policy.js';
+
 export const messages = {
   zh: {
     brandTitle: 'AckTier',
@@ -472,6 +474,7 @@ export const messages = {
     memSaveBtn: '保存成员设置',
     keyJoinCmdLabel: '一键接入命令（在目标设备执行）',
     keyJoinCmdCopy: '复制接入命令',
+    ...policyMessages.zh,
   },
   en: {
     brandTitle: 'AckTier',
@@ -923,5 +926,6 @@ export const messages = {
     memSaveBtn: 'Save member',
     keyJoinCmdLabel: 'One-click onboarding command',
     keyJoinCmdCopy: 'Copy join command',
+    ...policyMessages.en,
   },
 };

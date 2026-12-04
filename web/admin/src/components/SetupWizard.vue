@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
-import AckTierLogo from './AckTierLogo.vue';
+import AckTierLogo from '../../../shared/AckTierLogo.vue';
 import CopyPill from './CopyPill.vue';
 import { api, fmtTime, toast } from '../lib/api.js';
 import { languageRef, setLanguage, t } from '../lib/i18n.js';

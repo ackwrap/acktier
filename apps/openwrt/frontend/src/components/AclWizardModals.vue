@@ -1,7 +1,8 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import AclQuickWizardDialog from '../../../../../web/shared/AclQuickWizardDialog.vue';
 import { attachDialogLightDismiss, closeDialogSmooth } from '../utils/dialog';
-import { buildPresetRules, evaluateAccessMatrix, formatAclToken, memberSelector, usesBusinessPorts } from '../utils/aclPolicy';
+import { evaluateAccessMatrix, memberSelector, usesBusinessPorts } from '../utils/aclPolicy';
 
 const props = defineProps({
   policy: { type: Object, required: true },
@@ -12,17 +13,35 @@ const props = defineProps({
 
 const emit = defineEmits(['apply-preset']);
 
-const quickDialogRef = ref(null);
+const quickDlgRef = ref(null);
 const previewDialogRef = ref(null);
 
-// Quick rule wizard state
-const quick = reactive({
-  kind: 'oneway',
-  target: '',
-  source: '*',
-  allowAccess: true,
-  allowInternet: true,
-});
+const quickLabels = computed(() => ({
+  title: props.t.aclQuickTitle,
+  scenario: props.t.aclQuickScenario,
+  onewayTitle: props.t.aclPresetOneway,
+  onewayDesc: props.t.aclPresetOnewayDesc,
+  exitTitle: props.t.aclPresetExit,
+  exitDesc: props.t.aclPresetExitDesc,
+  meshTitle: props.t.aclPresetMesh,
+  meshDesc: props.t.aclPresetMeshDesc,
+  target: props.t.aclQuickTarget,
+  nodes: props.t.tnPickNodes,
+  tags: props.t.tnTags,
+  groups: props.t.tnGroupsTitle,
+  callers: props.t.aclQuickCallers,
+  any: props.t.filterAll,
+  forward: props.t.aclQuickForward,
+  allowNode: props.t.aclQuickAllowNode,
+  allowExit: props.t.aclQuickAllowExit,
+  preview: props.t.aclQuickPreview,
+  top: props.t.aclQuickTop,
+  deny: props.t.tnActDrop,
+  allow: props.t.tnActAccept,
+  internetShort: props.t.aclInternetShort || 'Internet',
+  cancel: props.t.dlgCancel,
+  submit: props.t.aclQuickAddTable,
+}));
 
 // Full-mesh access preview state
 const sim = reactive({
@@ -32,46 +51,14 @@ const sim = reactive({
   port: '443',
 });
 
-const allTags = computed(() => {
-  const set = new Set();
-  for (const m of props.policy.members || []) {
-    for (const tag of m.tags || []) {
-      if (tag) set.add(tag.startsWith('tag:') ? tag : `tag:${tag}`);
-    }
-  }
-  return [...set].sort();
-});
-
-const allGroups = computed(() => Object.keys(props.policy.acl?.groups || {}).sort());
 const allHosts = computed(() => Object.entries(props.policy.acl?.hosts || {}));
 
 watch(
   () => props.policy.members,
   (list) => {
     if (!sim.srcNodeId && list?.length) sim.srcNodeId = memberSelector(list[0]);
-    if (!quick.target && list?.length) {
-      const exitLike = list.find((m) => (m.routes || []).some((r) => r.endsWith('/0')));
-      quick.target = memberSelector(exitLike || list[0]);
-    }
   },
   { immediate: true, deep: true },
-);
-
-function selectorName(sel) {
-  return formatAclToken(sel, {
-    members: props.policy.members || [],
-    groups: props.policy.acl?.groups || {},
-    internetLabel: props.t.aclInternetShort || 'Internet',
-  });
-}
-
-const quickPlan = computed(() =>
-  buildPresetRules(quick.kind, {
-    target: quick.target,
-    source: quick.source,
-    allowAccess: quick.allowAccess,
-    allowInternet: quick.allowInternet,
-  }),
 );
 
 const simPortDisabled = computed(() => !usesBusinessPorts(sim.proto));
@@ -100,22 +87,7 @@ function applyQuickPort(p) {
 }
 
 function openQuickWizard() {
-  if (!quick.target && props.policy.members?.length) {
-    const exitLike = props.policy.members.find((m) => (m.routes || []).some((r) => r.endsWith('/0')));
-    quick.target = memberSelector(exitLike || props.policy.members[0]);
-  }
-  quickDialogRef.value?.showModal();
-}
-
-async function closeQuickWizard() {
-  await closeDialogSmooth(quickDialogRef.value);
-}
-
-async function submitQuickWizard() {
-  const plan = quickPlan.value;
-  if (!plan.prepend.length && !plan.append.length) return;
-  emit('apply-preset', plan);
-  await closeQuickWizard();
+  quickDlgRef.value?.open();
 }
 
 function openAccessPreview() {
@@ -131,120 +103,28 @@ async function closeAccessPreview() {
 
 defineExpose({ openQuickWizard, openAccessPreview });
 
-let detachQuick = null;
 let detachPreview = null;
 
 onMounted(() => {
-  if (quickDialogRef.value) {
-    detachQuick = attachDialogLightDismiss(quickDialogRef.value, closeQuickWizard);
-    quickDialogRef.value.addEventListener('close', () => { quickDialogRef.value.returnValue = ''; });
-  }
   if (previewDialogRef.value) {
-    detachPreview = attachDialogLightDismiss(previewDialogRef.value, closeAccessPreview);
+    detachPreview = attachDialogLightDismiss(previewDialogRef.value);
     previewDialogRef.value.addEventListener('close', () => { previewDialogRef.value.returnValue = ''; });
   }
 });
 
 onBeforeUnmount(() => {
-  if (detachQuick) detachQuick();
   if (detachPreview) detachPreview();
 });
 </script>
 
 <template>
-  <!-- MODAL 1: SCENARIO-DRIVEN QUICK ACL RULE WIZARD -->
-  <dialog ref="quickDialogRef" class="cockpit-dialog wiz-dlg" closedby="any" aria-labelledby="dlg-quick-acl">
-    <form class="dialog-inner" @submit.prevent="submitQuickWizard">
-      <h1 id="dlg-quick-acl" class="dialog-title">{{ t.aclQuickTitle }}</h1>
-
-      <div class="field-group" style="margin: 0;">
-        <span class="field-label">{{ t.aclQuickScenario }}</span>
-        <div class="scenario-list">
-          <label
-            v-for="sc in [
-              { id: 'oneway', title: t.aclPresetOneway, desc: t.aclPresetOnewayDesc },
-              { id: 'exit', title: t.aclPresetExit, desc: t.aclPresetExitDesc },
-              { id: 'mesh', title: t.aclPresetMesh, desc: t.aclPresetMeshDesc },
-            ]"
-            :key="sc.id"
-            class="scenario-card"
-            :class="{ active: quick.kind === sc.id }"
-          >
-            <input v-model="quick.kind" type="radio" name="acl-preset" :value="sc.id" />
-            <span class="scenario-copy">
-              <strong>{{ sc.title }}</strong>
-              <span>{{ sc.desc }}</span>
-            </span>
-          </label>
-        </div>
-      </div>
-
-      <div v-if="quick.kind === 'oneway'" class="field-group" style="margin: 0;">
-        <label class="field-label" for="wiz-target">{{ t.aclQuickTarget }}</label>
-        <select id="wiz-target" v-model="quick.target" class="field-select" required>
-          <optgroup v-if="policy.members.length" :label="t.tnPickNodes">
-            <option v-for="m in policy.members" :key="memberSelector(m)" :value="memberSelector(m)">{{ m.name }} ({{ memberSelector(m) }} · {{ m.ipv4 }})</option>
-          </optgroup>
-          <optgroup v-if="allTags.length" :label="t.tnTags">
-            <option v-for="tag in allTags" :key="tag" :value="tag">{{ tag }}</option>
-          </optgroup>
-          <optgroup v-if="allGroups.length" :label="t.tnGroupsTitle">
-            <option v-for="g in allGroups" :key="g" :value="g">{{ g }}</option>
-          </optgroup>
-        </select>
-      </div>
-
-      <div v-if="quick.kind === 'oneway' || quick.kind === 'exit'" class="field-group" style="margin: 0;">
-        <label class="field-label" for="wiz-source">{{ t.aclQuickCallers }}</label>
-        <select id="wiz-source" v-model="quick.source" class="field-select">
-          <option value="*">* ({{ t.filterAll }})</option>
-          <optgroup v-if="allGroups.length" :label="t.tnGroupsTitle">
-            <option v-for="g in allGroups" :key="g" :value="g">{{ g }}</option>
-          </optgroup>
-          <optgroup v-if="allTags.length" :label="t.tnTags">
-            <option v-for="tag in allTags" :key="tag" :value="tag">{{ tag }}</option>
-          </optgroup>
-          <optgroup v-if="policy.members.length" :label="t.tnPickNodes">
-            <option v-for="m in policy.members" :key="memberSelector(m)" :value="memberSelector(m)">{{ m.name }} ({{ memberSelector(m) }})</option>
-          </optgroup>
-        </select>
-      </div>
-
-      <div v-if="quick.kind === 'oneway'" class="forward-box">
-        <span class="field-label">{{ t.aclQuickForward }}</span>
-        <label class="check-line">
-          <span>{{ t.aclQuickAllowNode }}</span>
-          <input v-model="quick.allowAccess" type="checkbox" />
-        </label>
-        <label class="check-line">
-          <span>{{ t.aclQuickAllowExit }}</span>
-          <input v-model="quick.allowInternet" type="checkbox" />
-        </label>
-      </div>
-
-      <div class="preview-box num">
-        <span class="field-label">{{ t.aclQuickPreview }}</span>
-        <ul class="preview-list">
-          <li v-for="(r, i) in quickPlan.prepend" :key="`p-${i}`" class="prev-item">
-            <span class="pill err">{{ t.aclQuickTop }}</span>
-            <span class="pill err">{{ t.tnActDrop }}</span>
-            <span>{{ selectorName(r.src[0]) }} → *:*</span>
-          </li>
-          <li v-for="(r, i) in quickPlan.append" :key="`a-${i}`" class="prev-item">
-            <span class="pill ok">{{ t.tnActAccept }}</span>
-            <span>{{ selectorName(r.src[0]) }} → {{ r.dst.map((d) => selectorName(d.replace(/:\*$/, ''))).join(', ') }} (*)</span>
-          </li>
-        </ul>
-      </div>
-
-      <div class="dialog-footer">
-        <button type="button" class="btn-link" @click="closeQuickWizard">{{ t.dlgCancel }}</button>
-        <button type="submit" class="btn btn-primary" :disabled="!quickPlan.prepend.length && !quickPlan.append.length">
-          {{ t.aclQuickAddTable }}
-        </button>
-      </div>
-    </form>
-  </dialog>
+  <AclQuickWizardDialog
+    ref="quickDlgRef"
+    :members="policy.members || []"
+    :groups="policy.acl?.groups || {}"
+    :labels="quickLabels"
+    @apply="(plan) => emit('apply-preset', plan)"
+  />
 
   <!-- MODAL 2: FULL-MESH ACCESS PREVIEW (PUBLISHED vs DRAFT MATRIX) -->
   <dialog ref="previewDialogRef" class="cockpit-dialog matrix-dlg" closedby="any" aria-labelledby="dlg-sim-title">
@@ -343,32 +223,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.wiz-dlg { width: min(620px, calc(100vw - 28px)); }
 .matrix-dlg { width: min(740px, calc(100vw - 28px)); }
-.scenario-list { display: flex; flex-direction: column; gap: 7px; }
-.scenario-card {
-  display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px;
-  border-radius: 10px; border: 1px solid var(--border-hairline); background: var(--bg-panel-alt);
-  cursor: pointer; transition: border-color 0.14s, background 0.14s;
-}
-.scenario-card.active {
-  border-color: var(--status-ok);
-  background: color-mix(in srgb, var(--status-ok) 8%, var(--bg-surface));
-}
-.scenario-card input { margin-top: 3px; accent-color: var(--status-ok); }
-.scenario-copy { display: flex; flex-direction: column; gap: 2px; font-size: 0.8rem; }
-.scenario-copy span { font-size: 0.74rem; color: var(--text-muted); }
-
-.forward-box {
-  padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border-hairline);
-  background: var(--bg-panel-alt); display: flex; flex-direction: column; gap: 4px;
-}
-.preview-box {
-  padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border-hairline);
-  background: var(--bg-subtle); display: flex; flex-direction: column; gap: 6px;
-}
-.preview-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 0.78rem; }
-.prev-item { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 
 .sim-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
 .qport-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }

@@ -19,6 +19,7 @@
     "dev": "vite",
     "build": "vite build",
     "build:embed": "vite build --config vite.embed.config.js",
+    "build:all": "node ../../../web/build-all.mjs",
     "preview": "vite preview"
   },
   "peerDependencies": {

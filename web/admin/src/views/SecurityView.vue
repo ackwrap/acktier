@@ -94,10 +94,44 @@ onMounted(loadDelegation);
 
 <template>
   <div class="sec-studio">
-    <!-- Left Main Column -->
-    <div class="sec-main">
-      <EnrollmentKeysPanel @changed="refreshGlobal" />
+    <!-- Top Unified Center Overview Card -->
+    <section class="sheet pane-block sec-overview-card">
+      <div class="ov-head">
+        <h2 class="sec-heading">{{ t('Center overview') }}</h2>
+        <div class="ov-actions">
+          <div class="seg-control lang-seg" role="group" :aria-label="t('Language')">
+            <button type="button" class="seg-option" :class="{ active: languageRef === 'zh-CN' }" @click="setLanguage('zh-CN')">简体中文</button>
+            <button type="button" class="seg-option" :class="{ active: languageRef === 'en' }" @click="setLanguage('en')">English</button>
+          </div>
+          <button type="button" class="btn btn-sm" @click="handleDownloadTrust">{{ t('Download trust.json') }}</button>
+          <button type="button" class="btn btn-danger btn-sm" @click="emit('logout')">{{ t('Sign out') }}</button>
+        </div>
+      </div>
 
+      <div class="ov-grid num">
+        <div class="ov-tile">
+          <span class="ov-k">{{ t('Signing mode') }}</span>
+          <span class="state-pill ok">
+            {{ session.ownerMode === 'managed' ? t('Managed signing') : t('Trusted node · Read-only') }}
+          </span>
+        </div>
+        <div class="ov-tile">
+          <span class="ov-k">{{ t('Controller API delegation') }}</span>
+          <span class="state-pill" :class="delegation?.enabled ? 'ok' : 'off'">
+            {{ delegation?.enabled ? t('Delegated') : t('Disabled') }}
+          </span>
+        </div>
+        <div class="ov-tile">
+          <span class="ov-k">Argon2id</span>
+          <span class="state-pill ok">{{ t('Active') }}</span>
+        </div>
+      </div>
+    </section>
+
+    <EnrollmentKeysPanel :is-managed="session.ownerMode === 'managed'" @changed="refreshGlobal" />
+
+    <!-- Bottom Equal-Height Split Row -->
+    <div class="sec-bottom-grid">
       <!-- Controller API Delegation -->
       <section class="sheet pane-block sec-card">
         <div class="sec-head-row">
@@ -125,7 +159,7 @@ onMounted(loadDelegation);
           <div class="kv-row"><dt class="kv-key">{{ t('Updated') }}</dt><dd class="kv-val">{{ fmtTime(delegation.updatedAt) }}</dd></div>
         </dl>
 
-        <div class="field-group">
+        <div class="field-group deleg-upload">
           <label class="field-label" for="ctrl-trust-file">
             {{ delegation?.enabled ? t('Rotate the controller key with controller-trust.json') : t('Upload controller-trust.json to enable delegation') }}
           </label>
@@ -159,66 +193,46 @@ onMounted(loadDelegation);
         </form>
       </section>
     </div>
-
-    <!-- Right Rail (OpenWrt ConfigStudio Style) -->
-    <aside class="sec-rail">
-      <section class="sheet rail-card num">
-        <h3 class="sub-heading">{{ t('Center overview') }}</h3>
-        <dl class="kv-list">
-          <div class="kv-row">
-            <dt class="kv-key">{{ t('Signing mode') }}</dt>
-            <dd class="kv-val">
-              <span class="state-pill ok">
-                {{ session.ownerMode === 'managed' ? t('Managed signing') : t('Trusted node · Read-only') }}
-              </span>
-            </dd>
-          </div>
-          <div class="kv-row">
-            <dt class="kv-key">{{ t('Controller API delegation') }}</dt>
-            <dd class="kv-val">{{ delegation?.enabled ? t('Delegated') : t('Disabled') }}</dd>
-          </div>
-          <div class="kv-row">
-            <dt class="kv-key">Argon2id</dt>
-            <dd class="kv-val"><span class="state-pill ok">{{ t('Active') }}</span></dd>
-          </div>
-        </dl>
-      </section>
-
-      <section class="sheet rail-card">
-        <h3 class="sub-heading">{{ t('Language') }}</h3>
-        <div class="seg-control lang-seg" role="group" :aria-label="t('Language')">
-          <button type="button" class="seg-option" :class="{ active: languageRef === 'zh-CN' }" @click="setLanguage('zh-CN')">简体中文</button>
-          <button type="button" class="seg-option" :class="{ active: languageRef === 'en' }" @click="setLanguage('en')">English</button>
-        </div>
-      </section>
-
-      <section class="sheet rail-card">
-        <h3 class="sub-heading">{{ t('Quick actions') }}</h3>
-        <div class="ops-stack">
-          <button type="button" class="btn btn-sm" @click="handleDownloadTrust">{{ t('Download trust.json') }}</button>
-          <button type="button" class="btn btn-danger btn-sm" @click="emit('logout')">{{ t('Sign out') }}</button>
-        </div>
-      </section>
-    </aside>
   </div>
 </template>
 
 <style scoped>
-.sec-studio { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--panel-gap); align-items: start; }
-@container (min-width: 1120px) {
-  .sec-studio { grid-template-columns: minmax(0, 1fr) var(--insights-width); }
+.sec-studio { display: flex; flex-direction: column; gap: var(--panel-gap); min-width: 0; }
+.sec-overview-card { display: flex; flex-direction: column; gap: 12px; }
+.ov-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px 14px; }
+.sec-heading { margin: 0; font-size: var(--text-lead); font-weight: 700; }
+.ov-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ov-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+@container (min-width: 720px) {
+  .ov-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 }
-.sec-main { display: flex; flex-direction: column; gap: var(--panel-gap); min-width: 0; }
-.sec-rail { display: flex; flex-direction: column; gap: var(--panel-gap); }
-.rail-card { padding: 14px var(--panel-inset); display: flex; flex-direction: column; gap: 10px; }
-.sec-card { display: flex; flex-direction: column; gap: 12px; }
+.ov-tile {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--bg-panel-alt);
+  border: 1px solid var(--border-hairline);
+  min-width: 0;
+}
+.ov-k { font-size: 0.78rem; color: var(--text-muted); white-space: nowrap; }
+.sec-bottom-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--panel-gap);
+  align-items: stretch;
+}
+@container (min-width: 980px) {
+  .sec-bottom-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.sec-card { display: flex; flex-direction: column; gap: 12px; height: 100%; }
+.deleg-upload { margin-top: auto; }
 .sec-head-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; }
 .title-row { display: flex; align-items: center; gap: 8px; }
 .sub-heading { margin: 0; font-size: var(--text-body); font-weight: 700; }
-.pw-form { display: flex; flex-direction: column; gap: 12px; }
+.pw-form { flex: 1; display: flex; flex-direction: column; gap: 12px; }
 .two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
-.form-foot { display: flex; justify-content: flex-end; }
-.lang-seg { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.lang-seg .seg-option { justify-content: center; text-align: center; }
-.ops-stack { display: flex; flex-direction: column; gap: 8px; }
+.form-foot { margin-top: auto; display: flex; justify-content: flex-end; }
 </style>

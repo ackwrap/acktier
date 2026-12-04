@@ -229,7 +229,7 @@ function selectPeer(node, keyboard) {
         <select
           v-if="selected"
           ref="nodePicker"
-          class="topology-select"
+          class="field-select topology-select"
           :aria-label="t('Select topology device')"
           :value="selected.key"
           @change="selectedKey = $event.target.value"
@@ -345,11 +345,21 @@ function selectPeer(node, keyboard) {
       </div>
     </div>
     <div v-else class="topo-stage center-map-empty">
-      <div class="map-list-card control-center">
-        <strong>{{ t('Center') }}</strong>
-        <span>{{ t(signalingOnly ? 'Signaling only' : 'Control plane') }}</span>
+      <svg class="empty-backdrop" viewBox="0 0 768 300" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+        <TopologyBackdrop :width="768" :height="300" />
+      </svg>
+      <div class="empty-overlay">
+        <div class="empty-hub-pill">
+          <span class="dot ok" aria-hidden="true"></span>
+          <strong>{{ t('Center') }}</strong>
+          <span class="empty-hub-sub">{{ t(signalingOnly ? 'Signaling only' : 'Control plane') }}</span>
+        </div>
+        <p class="sec-desc empty-msg">{{ t(nodes.length ? 'No nodes match this filter.' : 'No signed devices yet.') }}</p>
+        <div v-if="!readOnly && !nodes.length" class="empty-acts">
+          <a class="btn btn-primary btn-sm" href="#security">{{ t('Create enrollment key') }}</a>
+          <a class="btn btn-sm" href="#requests">{{ t('Pending join requests') }}</a>
+        </div>
       </div>
-      <p class="sec-desc">{{ t(nodes.length ? 'No nodes match this filter.' : 'No signed devices yet.') }}</p>
     </div>
     <p v-if="chart && filteredNodes.length > chart.rows.length + 1" class="sec-desc">
       {{ t('Showing {0} of {1} nodes. Use the node selector to see the rest.', chart.rows.length + 1, filteredNodes.length) }}
@@ -430,7 +440,20 @@ function selectPeer(node, keyboard) {
   outline: none;
 }
 .topology-search:focus { border-color: var(--accent); }
-.topology-actions > .topology-select { inline-size: auto; max-inline-size: min(100%, 16rem); height: 32px; line-height: 30px; }
+.topology-actions > .topology-select {
+  inline-size: auto;
+  min-inline-size: 148px;
+  max-inline-size: min(100%, 16rem);
+  height: 32px;
+  line-height: 30px;
+  padding-block: 0;
+  padding-inline: 12px 28px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  background-color: var(--bg-subtle);
+  border-color: var(--border-strong);
+  color: var(--text-main);
+}
 .center-map { container-name: center-map; }
 .topo-viewport {
   position: relative;
@@ -507,7 +530,55 @@ function selectPeer(node, keyboard) {
 }
 .map-center-state { fill: var(--accent); font-size: 11px; font-weight: 600; }
 .map-list-card.control-center { justify-self: center; justify-content: center; border-color: var(--accent); }
-.center-map-empty { display: grid; gap: 8px; justify-items: center; padding: 14px; }
+.center-map-empty {
+  position: relative;
+  overflow: hidden;
+  min-block-size: 280px;
+  display: grid;
+  place-items: center;
+}
+.empty-backdrop {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.empty-overlay {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 24px;
+  text-align: center;
+}
+.empty-hub-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border-strong));
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg-surface));
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.07);
+  font-size: 0.84rem;
+}
+.empty-hub-sub {
+  color: var(--accent);
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+.empty-msg {
+  margin: 0;
+}
+.empty-acts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
 .map-node.focused rect,
 .map-peer:is(:hover, :focus-visible) rect { stroke: var(--status-ok); stroke-width: 1.6; }
 .map-node.focused rect { filter: drop-shadow(0 5px 14px color-mix(in srgb, var(--status-ok) 16%, transparent)); }

@@ -1,0 +1,1 @@
+function e(e){return typeof e==`string`&&/^(0|[1-9][0-9]{0,19})$/.test(e)?e:Number.isSafeInteger(e)&&e>=0?String(e):``}export{e as t};

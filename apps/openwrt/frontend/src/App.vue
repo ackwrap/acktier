@@ -4,7 +4,7 @@ import { messages } from './i18n.js';
 import { canShowPolicy, configGroups, hasMethod } from './api/capabilities.js';
 import { formatPeerRtt, summarizePeers } from './utils/peers.js';
 import { useDialogClose } from './utils/useDialog.js';
-import AckTierLogo from './components/AckTierLogo.vue';
+import AckTierLogo from '../../../../web/shared/AckTierLogo.vue';
 import OverviewKpiRow from './components/OverviewKpiRow.vue';
 import OverviewAnalyticsRow from './components/OverviewAnalyticsRow.vue';
 import MeshTopologyCanvas from './components/MeshTopologyCanvas.vue';

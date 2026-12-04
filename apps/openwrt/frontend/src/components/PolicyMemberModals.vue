@@ -1,5 +1,6 @@
 <script setup>
-import { reactive, ref } from 'vue';
+import { computed, reactive, ref } from 'vue';
+import PolicyMemberEditDialog from '../../../../../web/shared/PolicyMemberEditDialog.vue';
 import { useDialogClose } from '../utils/useDialog.js';
 
 const props = defineProps({
@@ -14,8 +15,24 @@ const editDialogRef = ref(null);
 const diffDialogRef = ref(null);
 
 const closeApprove = useDialogClose(approveDialogRef);
-const closeEdit = useDialogClose(editDialogRef);
 const closeDiff = useDialogClose(diffDialogRef);
+
+const memberEditLabels = computed(() => ({
+  titlePrefix: props.t.memEditTitle,
+  copyKeyLabel: props.t.nodeKey,
+  dnsName: props.t.memDnsName,
+  overlayV4: props.t.memOverlayV4,
+  overlayV6: props.t.memOverlayV6,
+  tags: props.t.tnTags,
+  routes: props.t.memExtraRoutes,
+  addExitRoute: props.t.memAddExitRoute,
+  errName: props.t.memErrName,
+  errTag: props.t.memErrTag,
+  cancel: props.t.dlgCancel,
+  save: props.t.memSaveBtn,
+  copy: props.t.keyCopyText,
+  copied: props.t.keyCopiedText,
+}));
 
 function parseCsv(text) {
   return String(text || '').split(',').map((s) => s.trim()).filter(Boolean);
@@ -88,55 +105,9 @@ async function submitApprove() {
   await closeApprove();
 }
 
-// 2. Edit Authorized Member Modal
-const memForm = reactive({
-  idx: -1,
-  id: 0,
-  nodeKey: '',
-  name: '',
-  ipv4: '',
-  ipv6: '',
-  tags: '',
-  routes: '',
-  err: '',
-});
-
+// 2. Edit Authorized Member Modal (shared component)
 function openEditMember(member, idx) {
-  memForm.idx = idx;
-  memForm.id = member.id;
-  memForm.nodeKey = member.nodeKey || '';
-  memForm.name = member.name || '';
-  memForm.ipv4 = member.ipv4 || '';
-  memForm.ipv6 = member.ipv6 || '';
-  memForm.tags = (member.tags || []).join(', ');
-  memForm.routes = (member.routes || []).join(', ');
-  memForm.err = '';
-  editDialogRef.value?.showModal();
-}
-
-function addExitToMember() {
-  const parts = parseCsv(memForm.routes);
-  if (!parts.includes('0.0.0.0/0')) {
-    parts.push('0.0.0.0/0');
-    memForm.routes = parts.join(', ');
-  }
-}
-
-async function submitEditMember() {
-  const check = validateMemberInput(memForm.name, memForm.tags);
-  if (check.err) {
-    memForm.err = check.err;
-    return;
-  }
-  emit('save-member', {
-    idx: memForm.idx,
-    name: check.cleanName,
-    ipv4: memForm.ipv4.trim(),
-    ipv6: memForm.ipv6.trim(),
-    tags: check.tags,
-    routes: [...new Set(parseCsv(memForm.routes))],
-  });
-  await closeEdit();
+  editDialogRef.value?.open(member, idx);
 }
 
 // 3. Publish Diff Confirmation Modal
@@ -227,55 +198,13 @@ defineExpose({ openApprove, openEditMember, openPublishDiff });
   </dialog>
 
   <!-- MODAL 2: EDIT AUTHORIZED MEMBER -->
-  <dialog ref="editDialogRef" class="cockpit-dialog mod-dlg" closedby="any" aria-labelledby="dlg-mem-title">
-    <form class="dialog-inner num" @submit.prevent="submitEditMember">
-      <div class="mod-head">
-        <h1 id="dlg-mem-title" class="dialog-title">{{ t.memEditTitle }} #{{ memForm.id }}</h1>
-      </div>
-
-      <div class="key-box">
-        <code class="mono">{{ memForm.nodeKey }}</code>
-        <button type="button" class="btn-link accent" @click="emit('copy', memForm.nodeKey)">{{ t.logsCopy }}</button>
-      </div>
-
-      <div class="two-col">
-        <div class="field-group" style="margin: 0;">
-          <label class="field-label" for="mem-name">{{ t.memDnsName }}</label>
-          <input id="mem-name" v-model="memForm.name" type="text" class="field-input" required />
-        </div>
-        <div class="field-group" style="margin: 0;">
-          <label class="field-label" for="mem-v4">{{ t.memOverlayV4 }}</label>
-          <input id="mem-v4" v-model="memForm.ipv4" type="text" class="field-input" required />
-        </div>
-      </div>
-
-      <div class="two-col">
-        <div class="field-group" style="margin: 0;">
-          <label class="field-label" for="mem-v6">{{ t.memOverlayV6 }}</label>
-          <input id="mem-v6" v-model="memForm.ipv6" type="text" class="field-input" placeholder="fd7a:115c:a1e0::1" />
-        </div>
-        <div class="field-group" style="margin: 0;">
-          <label class="field-label" for="mem-tags">{{ t.tnTags }}</label>
-          <input id="mem-tags" v-model="memForm.tags" type="text" class="field-input" placeholder="tag:router, tag:exit" />
-        </div>
-      </div>
-
-      <div class="field-group" style="margin: 0;">
-        <div class="lbl-row">
-          <label class="field-label" for="mem-routes">{{ t.memExtraRoutes }}</label>
-          <button type="button" class="btn-link accent" @click="addExitToMember">{{ t.memAddExitRoute }}</button>
-        </div>
-        <input id="mem-routes" v-model="memForm.routes" type="text" class="field-input" placeholder="0.0.0.0/0, 192.168.1.0/24" />
-      </div>
-
-      <p v-if="memForm.err" class="err-msg">{{ memForm.err }}</p>
-
-      <div class="dialog-footer">
-        <button type="button" class="btn-link" @click="closeEdit">{{ t.dlgCancel }}</button>
-        <button type="submit" class="btn btn-primary">{{ t.memSaveBtn }}</button>
-      </div>
-    </form>
-  </dialog>
+  <PolicyMemberEditDialog
+    ref="editDialogRef"
+    :labels="memberEditLabels"
+    :auto-close="true"
+    @save="(payload) => emit('save-member', payload)"
+    @copy="(val) => emit('copy', val)"
+  />
 
   <!-- MODAL 3: PRE-PUBLISH DIFF CONFIRMATION -->
   <dialog ref="diffDialogRef" class="cockpit-dialog mod-dlg" closedby="any" aria-labelledby="dlg-diff-title">

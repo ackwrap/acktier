@@ -1,6 +1,6 @@
 <script setup>
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue';
-import AckTierLogo from './components/AckTierLogo.vue';
+import AckTierLogo from '../../shared/AckTierLogo.vue';
 import AuthShell from './components/AuthShell.vue';
 import ConfirmModal from './components/ConfirmModal.vue';
 import SetupWizard from './components/SetupWizard.vue';

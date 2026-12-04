@@ -1,6 +1,8 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import PolicyExitDialog from '../../../shared/PolicyExitDialog.vue';
+import PolicyMemberEditDialog from '../../../shared/PolicyMemberEditDialog.vue';
+import PolicyMembersTable from '../../../shared/PolicyMembersTable.vue';
 import { policyWithIPv4Exit } from '../../../shared/exit_policy.js';
 import CopyPill from './CopyPill.vue';
 import NodeActionModals from './NodeActionModals.vue';
@@ -17,12 +19,41 @@ const emit = defineEmits(['saved', 'nav']);
 const modalsRef = ref(null);
 const editDlg = ref(null);
 const exitDlg = ref(null);
+const savingMember = ref(false);
 const exitLabels = computed(() => ({
   title: t('Set up IPv4 exit'),
   hint: t('Adds public Internet access through approved exits and DNS for this device. Existing ACL rules still apply.'),
   sources: t('Devices to grant access'),
   cancel: t('Cancel'),
   add: t('Add to draft'),
+}));
+const memberTableLabels = computed(() => ({
+  title: t('Authorized members'),
+  colNode: t('Node'),
+  colOverlay: t('Overlay IPv4'),
+  colTags: t('Authorized ACL tags'),
+  colRoutes: t('Routes'),
+  colActions: t('Actions'),
+  setupExit: exitLabels.value.title,
+  edit: t('Edit'),
+  remove: t('Remove'),
+  empty: t('No members in this draft yet.'),
+}));
+const memberEditLabels = computed(() => ({
+  titlePrefix: t('Authorized members'),
+  copyKeyLabel: t('Copy member public key'),
+  dnsName: t('Unique DNS name'),
+  overlayV4: t('Overlay IPv4'),
+  overlayV6: t('Overlay IPv6 (optional)'),
+  tags: t('Authorized ACL tags'),
+  routes: t('Approved subnets and exit routes'),
+  addExitRoute: t('＋ Add default exit route 0.0.0.0/0'),
+  errName: t('Use lowercase letters, digits, and hyphens. The name must start and end with a letter or digit.'),
+  errTag: t('Start each tag with tag:, for example tag:dev.'),
+  cancel: t('Cancel'),
+  save: t('Save member changes'),
+  copy: t('Copy'),
+  copied: t('Copied'),
 }));
 
 // Pending Join Requests
@@ -54,38 +85,8 @@ async function loadRequests() {
 watch(reqPage, loadRequests);
 onMounted(loadRequests);
 
-// Draft Member Edit Modal
-const memForm = reactive({
-  nodeKey: '',
-  id: 0,
-  name: '',
-  ipv4: '',
-  ipv6: '',
-  tags: '',
-  routes: '',
-  busy: false,
-  err: '',
-});
-
 function openEditMember(member) {
-  memForm.nodeKey = member.nodeKey;
-  memForm.id = member.id;
-  memForm.name = member.name || '';
-  memForm.ipv4 = member.ipv4 || '';
-  memForm.ipv6 = member.ipv6 || '';
-  memForm.tags = (member.tags || []).join(', ');
-  memForm.routes = (member.routes || []).join(', ');
-  memForm.err = '';
-  memForm.busy = false;
-  editDlg.value?.showModal();
-}
-
-function addExitToMember() {
-  const parts = memForm.routes.split(',').map((s) => s.trim()).filter(Boolean);
-  if (!parts.includes('0.0.0.0/0')) {
-    parts.push('0.0.0.0/0');
-    memForm.routes = parts.join(', ');
-  }
+  editDlg.value?.open(member);
 }
 
 function openExitSetup(member) {
@@ -103,40 +104,28 @@ function openExitSetup(member) {
   });
 }
 
-async function submitEditMember() {
-  if (!props.draft || memForm.busy) return;
-  memForm.err = '';
-  const name = memForm.name.trim().toLowerCase();
-  if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(name)) {
-    memForm.err = t('Use lowercase letters, digits, and hyphens. The name must start and end with a letter or digit.');
-    return;
-  }
-  const tags = memForm.tags.split(',').map((s) => s.trim()).filter(Boolean);
-  if (tags.some((tg) => !/^tag:[a-zA-Z0-9_-]+$/.test(tg))) {
-    memForm.err = t('Start each tag with tag:, for example tag:dev.');
-    return;
-  }
-  const routes = [...new Set(memForm.routes.split(',').map((s) => s.trim()).filter(Boolean))];
-  memForm.busy = true;
+async function submitEditMember({ nodeKey, name, ipv4, ipv6, tags, routes }) {
+  if (!props.draft || savingMember.value) return;
+  savingMember.value = true;
   try {
     const nextPol = JSON.parse(JSON.stringify(props.draft.policy));
-    const idx = (nextPol.members || []).findIndex((m) => m.nodeKey === memForm.nodeKey);
+    const idx = (nextPol.members || []).findIndex((m) => m.nodeKey === nodeKey);
     if (idx < 0) throw new Error(t('This member was not found in the draft.'));
-    const updated = { ...nextPol.members[idx], name, ipv4: memForm.ipv4.trim(), tags, routes };
-    if (memForm.ipv6.trim()) updated.ipv6 = memForm.ipv6.trim();
+    const updated = { ...nextPol.members[idx], name, ipv4, tags, routes };
+    if (ipv6) updated.ipv6 = ipv6;
     else delete updated.ipv6;
     nextPol.members[idx] = updated;
     const saved = await api(draftRevisionPath(props.draft), {
       method: 'PUT',
       body: { policy: nextPol, note: props.draft.note || '', requireValid: true },
     });
-    editDlg.value?.close();
+    await editDlg.value?.close();
     toast(t('Updated draft member {0}', name));
     emit('saved', saved);
   } catch (err) {
-    memForm.err = err.message;
+    editDlg.value?.setError(err.message);
   } finally {
-    memForm.busy = false;
+    savingMember.value = false;
   }
 }
 
@@ -216,82 +205,25 @@ async function removeDraftMember(member) {
     </section>
 
     <!-- Draft Authorized Members -->
-    <section v-if="!requestsOnly && draft" class="sheet pane-block">
-      <h3 class="sub-heading">{{ t('Authorized members') }} ({{ draft.policy?.members?.length || 0 }})</h3>
-      <div v-if="draft.policy?.members?.length" class="table-wrapper mem-tbl" tabindex="0">
-        <table class="mesh-table num">
-          <thead>
-            <tr>
-              <th scope="col">{{ t('Node') }}</th>
-              <th scope="col">{{ t('Overlay IPv4') }}</th>
-              <th scope="col">{{ t('Authorized ACL tags') }}</th>
-              <th scope="col">{{ t('Routes') }}</th>
-              <th scope="col">{{ t('Actions') }}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="m in draft.policy.members" :key="m.nodeKey">
-              <th scope="row">
-                <div>{{ m.name }} (#{{ m.id }})</div>
-                  <code class="mono sec-desc">{{ String(m.nodeKey || '').slice(0, 22) }}…</code>
-                  <div v-if="m.ipv4 && draft.policy.members.length > 1">
-                    <button type="button" class="btn-link accent" @click="openExitSetup(m)">{{ exitLabels.title }}</button>
-                  </div>
-              </th>
-              <td>
-                <div>{{ m.ipv4 }}</div>
-                <div v-if="m.ipv6" class="sec-desc">{{ m.ipv6 }}</div>
-              </td>
-              <td>
-                <div v-if="m.tags?.length" class="chip-row"><code v-for="tg in m.tags" :key="tg" class="mini-chip">{{ tg }}</code></div>
-                <span v-else class="sec-desc">—</span>
-              </td>
-              <td>
-                <div v-if="m.routes?.length" class="chip-row"><code v-for="rt in m.routes" :key="rt" class="mini-chip">{{ rt }}</code></div>
-                <span v-else class="sec-desc">—</span>
-              </td>
-              <td>
-                <div class="bar-acts">
-                  <button type="button" class="btn-link accent" @click="openEditMember(m)">{{ t('Edit') }}</button>
-                  <button type="button" class="btn-link danger" @click="removeDraftMember(m)">{{ t('Remove') }}</button>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <p v-else class="sec-desc empty-note">{{ t('No members in this draft yet.') }}</p>
-    </section>
+    <PolicyMembersTable
+      v-if="!requestsOnly && draft"
+      :members="draft.policy?.members || []"
+      :labels="memberTableLabels"
+      :framed="true"
+      @edit="openEditMember"
+      @remove="removeDraftMember"
+      @setup-exit="openExitSetup"
+    />
 
     <!-- EDIT DRAFT MEMBER DIALOG -->
-    <dialog ref="editDlg" class="cockpit-dialog mod-dlg" closedby="any">
-      <form class="dialog-inner num" @submit.prevent="submitEditMember">
-        <h1 class="dialog-title">{{ t('Edit draft member {0}', memForm.name) }}</h1>
-        <CopyPill v-if="memForm.nodeKey" :text="memForm.nodeKey" :label="t('Copy member public key')" />
-
-        <div class="two-col">
-          <div class="field-group"><label class="field-label">{{ t('Unique DNS name') }}</label><input v-model="memForm.name" type="text" class="field-input" required /></div>
-          <div class="field-group"><label class="field-label">{{ t('Overlay IPv4') }}</label><input v-model="memForm.ipv4" type="text" class="field-input" required /></div>
-        </div>
-        <div class="two-col">
-          <div class="field-group"><label class="field-label">{{ t('Overlay IPv6 (optional)') }}</label><input v-model="memForm.ipv6" type="text" class="field-input" placeholder="fd7a:115c:a1e0::11" /></div>
-          <div class="field-group"><label class="field-label">{{ t('Authorized ACL tags') }}</label><input v-model="memForm.tags" type="text" class="field-input" placeholder="tag:dev, tag:server" /></div>
-        </div>
-        <div class="field-group">
-          <div class="sec-head-row">
-            <label class="field-label">{{ t('Approved subnets and exit routes') }}</label>
-            <button type="button" class="btn-link accent" @click="addExitToMember">{{ t('＋ Add default exit route 0.0.0.0/0') }}</button>
-          </div>
-          <input v-model="memForm.routes" type="text" class="field-input" placeholder="192.168.10.0/24, 0.0.0.0/0" />
-        </div>
-
-        <div v-if="memForm.err" class="callout-banner err">{{ memForm.err }}</div>
-        <div class="dialog-footer">
-          <button type="button" class="btn-link" @click="editDlg?.close()">{{ t('Cancel') }}</button>
-          <button type="submit" class="btn btn-primary" :disabled="memForm.busy">{{ t('Save member changes') }}</button>
-        </div>
-      </form>
-    </dialog>
+    <PolicyMemberEditDialog
+      ref="editDlg"
+      :labels="memberEditLabels"
+      :busy="savingMember"
+      @save="submitEditMember"
+      @copy="(_txt, lbl) => toast(lbl ? t('{0} copied', lbl) : t('Copied'))"
+      @copy-error="() => toast(t('Copy failed'), true)"
+    />
 
     <PolicyExitDialog ref="exitDlg" :labels="exitLabels" />
     <NodeActionModals ref="modalsRef" @nav="(r) => emit('nav', r)" @saved="loadRequests(); emit('saved')" />
@@ -310,9 +242,6 @@ async function removeDraftMember(member) {
 .req-info { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .req-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
 .chip-row { display: flex; flex-wrap: wrap; gap: 4px; }
-.mem-tbl { margin-top: 12px; }
 .empty-note { margin-top: 10px; }
 .pager-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 12px; }
-.mod-dlg { width: min(580px, calc(100vw - 28px)); }
-.two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
 </style>

@@ -304,7 +304,7 @@ onMounted(loadAll);
         @nav="navTo"
       />
 
-      <EnrollmentKeysPanel v-else-if="subTab === 'keys'" @changed="refreshGlobal" />
+      <EnrollmentKeysPanel v-else-if="subTab === 'keys'" :is-managed="isManaged" @changed="refreshGlobal" />
 
       <PolicyDnsSection
         v-else-if="subTab === 'dns'"

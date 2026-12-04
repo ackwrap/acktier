@@ -1,5 +1,6 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue';
+import PolicyDnsForm from '../../../shared/PolicyDnsForm.vue';
 import { api, draftRevisionPath, toast } from '../lib/api.js';
 import { t } from '../lib/i18n.js';
 
@@ -10,6 +11,14 @@ const props = defineProps({
 });
 
 const emit = defineEmits(['saved', 'dirty-change']);
+
+const dnsLabels = computed(() => ({
+  enableMagicDNS: t('Enable MagicDNS'),
+  magicDNSSuffix: t('MagicDNS suffix'),
+  upstreamDns: t('Upstream DNS servers'),
+  primaryStun: t('Primary STUN (literal IP:port)'),
+  secondaryStun: t('Secondary STUN (literal IP:port)'),
+}));
 
 const form = reactive({
   enableMagicDNS: true,
@@ -130,32 +139,14 @@ async function submitDns() {
         <span class="mini-chip">{{ t('Unsigned draft') }}</span>
       </div>
 
-      <label class="check-line">
-        <span>{{ t('Enable MagicDNS') }}</span>
-        <input v-model="form.enableMagicDNS" type="checkbox" class="toggle-switch" />
-      </label>
-
-      <div class="two-col">
-        <div class="field-group">
-          <label class="field-label" for="dns-sfx">{{ t('MagicDNS suffix') }}</label>
-          <input id="dns-sfx" v-model="form.magicDNSSuffix" type="text" class="field-input" placeholder="ack.internal" />
-        </div>
-        <div class="field-group">
-          <label class="field-label" for="dns-ns">{{ t('Upstream DNS servers') }}</label>
-          <textarea id="dns-ns" v-model="form.nameserversText" rows="3" class="field-textarea mono" placeholder="1.1.1.1&#10;223.5.5.5"></textarea>
-        </div>
-      </div>
-
-      <div class="two-col num">
-        <div class="field-group">
-          <label class="field-label" for="dns-stun1">{{ t('Primary STUN (literal IP:port)') }}</label>
-          <input id="dns-stun1" v-model="form.stunAddr" type="text" class="field-input" placeholder="203.0.113.10:3478" />
-        </div>
-        <div class="field-group">
-          <label class="field-label" for="dns-stun2">{{ t('Secondary STUN (literal IP:port)') }}</label>
-          <input id="dns-stun2" v-model="form.stunAltAddr" type="text" class="field-input" placeholder="203.0.113.10:3479" />
-        </div>
-      </div>
+      <PolicyDnsForm
+        v-model:enable-magic-d-n-s="form.enableMagicDNS"
+        v-model:magic-d-n-s-suffix="form.magicDNSSuffix"
+        v-model:nameservers-text="form.nameserversText"
+        v-model:stun-addr="form.stunAddr"
+        v-model:stun-alt-addr="form.stunAltAddr"
+        :labels="dnsLabels"
+      />
 
       <div v-if="errMsg" class="callout-banner err" role="alert">{{ errMsg }}</div>
 
@@ -176,7 +167,6 @@ async function submitDns() {
 .sub-heading { margin: 0; font-size: var(--text-body); font-weight: 700; }
 .empty-note { margin-top: 8px; }
 .dns-form { display: flex; flex-direction: column; gap: 14px; }
-.two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
 .save-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; padding-top: 10px; border-top: 1px solid var(--border-hairline); }
 .bar-acts { display: flex; gap: 8px; align-items: center; }
 </style>

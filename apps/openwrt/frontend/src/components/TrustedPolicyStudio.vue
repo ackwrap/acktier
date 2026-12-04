@@ -1,15 +1,17 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue';
+import AclGroupHostDialogs from '../../../../../web/shared/AclGroupHostDialogs.vue';
+import EnrollmentKeysPanel from '../../../../../web/shared/EnrollmentKeysPanel.vue';
+import PolicyDnsForm from '../../../../../web/shared/PolicyDnsForm.vue';
 import PolicyExitDialog from '../../../../../web/shared/PolicyExitDialog.vue';
+import PolicyMembersTable from '../../../../../web/shared/PolicyMembersTable.vue';
 import { policyWithIPv4Exit } from '../../../../../web/shared/exit_policy.js';
 import { policyVersionText } from '../../../../../web/shared/policy_version.js';
 import AclSmartEditor from './AclSmartEditor.vue';
 import PolicyMemberModals from './PolicyMemberModals.vue';
-import PolicyMembersTable from './PolicyMembersTable.vue';
 import PolicyTopKpis from './PolicyTopKpis.vue';
-import { computePolicyDiff, memberSelector, mergeGroupMembers, splitGroupMembers } from '../utils/aclPolicy.js';
+import { computePolicyDiff } from '../utils/aclPolicy.js';
 import { downloadText } from '../utils/download.js';
-import { useDialogClose } from '../utils/useDialog.js';
 
 const props = defineProps({
   bridge: { type: Object, required: true },
@@ -55,21 +57,96 @@ const exitDialogRef = ref(null);
 let reviewedPublish;
 
 const importFileRef = ref(null);
-const groupDialogRef = ref(null);
-const hostDialogRef = ref(null);
-const keyDialogRef = ref(null);
-const closeGroupModal = useDialogClose(groupDialogRef);
-const closeHostModal = useDialogClose(hostDialogRef);
-const closeKeyModal = useDialogClose(keyDialogRef);
+const aliasDialogRef = ref(null);
 
-const groupForm = reactive({ name: '', selectedNodes: [], extraSelectors: '', originalByCanonical: {} });
-const hostForm = reactive({ name: '', cidr: '' });
-const keyForm = reactive({ label: '', reusable: false, ttlHours: 24 });
+const aliasLabels = computed(() => ({
+  groupTitle: props.t.tnAddGroup,
+  groupName: props.t.tnGroupsTitle,
+  nodes: props.t.tnPickNodes,
+  extraSelectors: `${props.t.tnTags} / CIDR`,
+  hostTitle: props.t.tnAddHost,
+  hostName: props.t.tnHostsTitle,
+  cidr: 'IP / CIDR',
+  cancel: props.t.dlgCancel,
+  save: props.t.tnSaveRule,
+}));
+
+const memberTableLabels = computed(() => ({
+  title: props.t.tnApprovedMembers,
+  colNode: props.t.colNode,
+  colOverlay: props.t.colOverlay,
+  colTags: props.t.tnTags,
+  colRoutes: props.t.tnRoutes,
+  colActions: props.t.colActions,
+  setupExit: props.t.exitSetup.title,
+  edit: props.t.tnEdit,
+  remove: props.t.tnRevoke,
+  empty: props.t.memEmptyList,
+}));
+
+const dnsLabels = computed(() => ({
+  enableMagicDNS: props.t.tnDnsEnable,
+  magicDNSSuffix: props.t.tnDnsSuffix,
+  upstreamDns: props.t.tnDnsServers,
+  primaryStun: props.t.tnStunPrimary,
+  secondaryStun: props.t.tnStunAlt,
+}));
+
+const keysLabels = computed(() => ({
+  title: props.t.tnKeyCreateTitle,
+  subtitle: props.t.keySubtitle,
+  createBtn: props.t.tnKeyIssue,
+  searchPlaceholder: props.t.keySearchPlaceholder,
+  searchAria: props.t.keySearchPlaceholder,
+  filterAria: props.t.keyFilterAria,
+  allStatuses: props.t.keyAllStatuses,
+  stateActive: props.t.keyStateActive,
+  stateUsed: props.t.keyStateUsed,
+  stateExpired: props.t.keyStateExpired,
+  stateRevoked: props.t.keyStateRevoked,
+  loading: '...',
+  colNoteId: props.t.keyColNoteId,
+  colStatus: props.t.keyColStatus,
+  colTypeUses: props.t.keyColTypeUses,
+  colExpires: props.t.keyColExpires,
+  colActions: props.t.colActions,
+  notProvided: props.t.diffNone,
+  typeDirect: props.t.keyTypeSingle,
+  typeReusable: props.t.keyTypeReusable,
+  typeSingle: props.t.keyTypeSingle,
+  usesTemplate: props.t.keyUsesTpl,
+  revoke: props.t.tnKeyRevoke,
+  emptyNoMatch: props.t.keyEmptyNoMatch,
+  emptyDefault: props.t.keyEmptyDefault,
+  createTitle: props.t.tnKeyCreateTitle,
+  noteLabel: props.t.tnKeyLabel,
+  notePlaceholder: props.t.keyNotePlaceholder,
+  ttlDirectLabel: props.t.keyTtlDirectLabel,
+  ttlNormalLabel: props.t.tnKeyTtl,
+  preset1h: props.t.keyPreset1h,
+  preset24h: props.t.keyPreset24h,
+  preset7d: props.t.keyPreset7d,
+  preset30d: props.t.keyPreset30d,
+  reusableLabel: props.t.tnKeyReusable,
+  cancel: props.t.dlgCancel,
+  generateBtn: props.t.tnKeyIssue,
+  revealTitle: props.t.tnKeyCreateTitle,
+  revealWarn: props.t.keyRevealWarn,
+  keyLabel: props.t.keyLabelText,
+  copyKeyLabel: props.t.keyLabelText,
+  joinCmdLabel: props.t.keyJoinCmdLabel,
+  copyJoinCmdLabel: props.t.keyJoinCmdCopy,
+  trustActionLabel: props.t.tnExportTrust,
+  close: props.t.keyCloseBtn,
+  copy: props.t.keyCopyText,
+  copied: props.t.keyCopiedText,
+  copyFailed: props.t.keyCopyFailed,
+}));
 
 const requests = ref([]);
 const keys = ref([]);
 const loadingReq = ref(false);
-const newlyCreatedKey = ref('');
+let keyListRequest = 0;
 
 const groupEntries = computed(() => Object.entries(policy.acl.groups || {}));
 const hostEntries = computed(() => Object.entries(policy.acl.hosts || {}));
@@ -79,9 +156,9 @@ const totalPolicyHits = computed(() => Number(props.status?.gatewayProxiedPkts |
 const dropPolicyHits = computed(() => Number(props.status?.aclDroppedIn || 0) + Number(props.status?.aclDroppedOut || 0));
 
 const nameserversText = computed({
-  get: () => (policy.dns.nameservers || []).join(', '),
+  get: () => (policy.dns.nameservers || []).join('\n'),
   set: (v) => {
-    policy.dns.nameservers = parseCsv(v);
+    policy.dns.nameservers = String(v || '').split(/[\n,]/).map((s) => s.trim()).filter(Boolean);
     dirty.value = true;
   },
 });
@@ -201,9 +278,10 @@ async function loadRequests() {
 }
 
 async function loadKeys() {
+  const request = ++keyListRequest;
   try {
     const res = await props.bridge.trustedKeys(pairServer.value || props.serverUrl);
-    if (res?.ok && Array.isArray(res.items)) keys.value = res.items;
+    if (request === keyListRequest && res?.ok && Array.isArray(res.items)) keys.value = res.items;
   } catch {
     // ignore
   }
@@ -225,30 +303,14 @@ async function handlePair() {
   }
 }
 
-// Group modal
+// Group & Host modals
 function openGroupModal(existingName = '') {
-  if (existingName && policy.acl.groups[existingName]) {
-    const { selectedNodes, extra, originalByCanonical } = splitGroupMembers(policy.acl.groups[existingName], policy.members || []);
-    groupForm.name = existingName;
-    groupForm.selectedNodes = selectedNodes;
-    groupForm.extraSelectors = extra.join(', ');
-    groupForm.originalByCanonical = originalByCanonical;
-  } else {
-    groupForm.name = '';
-    groupForm.selectedNodes = [];
-    groupForm.extraSelectors = '';
-    groupForm.originalByCanonical = {};
-  }
-  groupDialogRef.value?.showModal();
+  aliasDialogRef.value?.openGroup(existingName);
 }
 
-async function saveGroupModal() {
-  const raw = groupForm.name.trim();
-  if (!raw) return;
-  const key = raw.startsWith('group:') ? raw : `group:${raw}`;
-  policy.acl.groups[key] = mergeGroupMembers(groupForm.selectedNodes, parseCsv(groupForm.extraSelectors), groupForm.originalByCanonical);
+function saveGroupModal(key, values) {
+  policy.acl.groups[key] = values;
   dirty.value = true;
-  await closeGroupModal();
 }
 
 function deleteGroup(name) {
@@ -256,20 +318,13 @@ function deleteGroup(name) {
   dirty.value = true;
 }
 
-// Host modal
 function openHostModal(existingName = '') {
-  hostForm.name = existingName || '';
-  hostForm.cidr = existingName ? policy.acl.hosts[existingName] || '' : '';
-  hostDialogRef.value?.showModal();
+  aliasDialogRef.value?.openHost(existingName);
 }
 
-async function saveHostModal() {
-  const name = hostForm.name.trim();
-  const cidr = hostForm.cidr.trim();
-  if (!name || !cidr) return;
+function saveHostModal(name, cidr) {
   policy.acl.hosts[name] = cidr;
   dirty.value = true;
-  await closeHostModal();
 }
 
 function deleteHost(name) {
@@ -277,32 +332,22 @@ function deleteHost(name) {
   dirty.value = true;
 }
 
-// Key modal
-function openKeyModal() {
-  keyForm.label = '';
-  keyForm.reusable = false;
-  keyForm.ttlHours = 24;
-  keyDialogRef.value?.showModal();
-}
-
-async function submitKeyModal() {
+// Keys handlers
+async function createEnrollmentKey({ label, reusable, ttlHours }) {
   const res = await props.bridge.trustedKeyCreate(
-    keyForm.label || 'device',
-    keyForm.reusable,
-    keyForm.ttlHours,
+    label || 'device',
+    reusable,
+    ttlHours,
     pairServer.value || props.serverUrl,
   );
   if (!res?.ok) {
-    emit('notify', { text: res?.error || 'Key creation failed', err: true });
-    return;
+    throw new Error(res?.error || 'Key creation failed');
   }
-  newlyCreatedKey.value = res.key?.key || res.key?.secret || JSON.stringify(res.key);
-  await closeKeyModal();
-  await loadKeys();
+  return res.key?.key || res.key?.secret || JSON.stringify(res.key);
 }
 
-async function handleRevokeKey(id) {
-  const res = await props.bridge.trustedKeyRevoke(id, pairServer.value || props.serverUrl);
+async function handleRevokeKey(k) {
+  const res = await props.bridge.trustedKeyRevoke(k.id, pairServer.value || props.serverUrl);
   if (!res?.ok) {
     emit('notify', { text: res?.error || 'Revoke failed', err: true });
     return;
@@ -363,7 +408,7 @@ function applyEditedMember({ idx, name, ipv4, ipv6, tags, routes }) {
   dirty.value = true;
 }
 
-function removeMember(idx) {
+function removeMember(_member, idx) {
   policy.members.splice(idx, 1);
   dirty.value = true;
 }
@@ -373,12 +418,6 @@ function discardChanges() {
   hydratePolicy(publishedBaseline.value);
   emit('notify', { text: props.t.polDiscarded });
 }
-
-const joinCommandSnippet = computed(() => {
-  if (!newlyCreatedKey.value) return '';
-  const srv = pairServer.value || props.serverUrl || 'https://ctrl.acktier.net:443';
-  return `acktierd up --server ${srv} --auth-key ${newlyCreatedKey.value}`;
-});
 
 function handlePublish() {
   if (!hasSignedVersion.value) return;
@@ -612,76 +651,42 @@ onMounted(loadTrustedState);
 
         <PolicyMembersTable
           :members="policy.members"
-          :t="t"
+          :labels="memberTableLabels"
           @edit="openEditMemberModal"
-          @revoke="removeMember"
+          @remove="removeMember"
           @setup-exit="openExitSetup"
         />
       </template>
 
-      <!-- SUB-TAB 3: ENROLLMENT KEYS (CLEAN LIST + MODAL CREATE) -->
-      <template v-else-if="subTab === 'keys'">
-        <section class="pane-block">
-          <div class="section-bar">
-            <h3 class="sub-heading">{{ t.tnKeyCreateTitle }}</h3>
-            <button type="button" class="btn btn-primary btn-sm" @click="openKeyModal">{{ t.tnKeyIssue }}</button>
-          </div>
+      <!-- SUB-TAB 3: SHARED ENROLLMENT KEYS PANEL -->
+      <EnrollmentKeysPanel
+        v-else-if="subTab === 'keys'"
+        :keys="keys"
+        :loading="loading"
+        :framed="false"
+        :allow-direct-invite="false"
+        :show-trust-action="Boolean(trustObj)"
+        :server-url="pairServer || serverUrl || 'https://ctrl.acktier.net:443'"
+        :create-key="createEnrollmentKey"
+        :revoke-key="handleRevokeKey"
+        :labels="keysLabels"
+        @created="loadKeys"
+        @copy="emit('notify', { text: t.copyOk })"
+        @trust-action="copyTrustJson"
+      />
 
-          <div v-if="newlyCreatedKey" class="secret-banner">
-            <span>{{ t.tnKeyCreatedNote }}</span>
-            <div class="secret-row">
-              <code class="mono">{{ newlyCreatedKey }}</code>
-              <button type="button" class="btn-link accent" @click="emit('copy', newlyCreatedKey)">{{ t.logsCopy }}</button>
-            </div>
-            <div class="join-cmd-box">
-              <span class="sub-muted">{{ t.keyJoinCmdLabel }}</span>
-              <div class="secret-row">
-                <code class="mono">{{ joinCommandSnippet }}</code>
-                <button type="button" class="btn-link accent" @click="emit('copy', joinCommandSnippet)">{{ t.keyJoinCmdCopy }}</button>
-              </div>
-            </div>
-          </div>
-
-          <dl class="kv-list num" style="margin-top: 14px;">
-            <div v-for="k in keys" :key="k.id" class="kv-row">
-              <dt class="kv-key">
-                <strong>{{ k.label || k.id }}</strong> · {{ k.reusable ? 'Reusable' : 'One-time' }} · Used {{ k.usedCount || 0 }}
-              </dt>
-              <dd class="kv-val alias-val">
-                <span>{{ (k.expiresAt || '').slice(0, 16).replace('T', ' ') }}</span>
-                <span v-if="k.revoked" class="sub-muted">{{ t.tnKeyRevoked }}</span>
-                <button v-else type="button" class="btn-link danger" style="padding: 0 4px;" @click="handleRevokeKey(k.id)">
-                  {{ t.tnKeyRevoke }}
-                </button>
-              </dd>
-            </div>
-          </dl>
-        </section>
-      </template>
-
-      <!-- SUB-TAB 4: DNS & STUN -->
+      <!-- SUB-TAB 4: SHARED DNS & STUN FORM -->
       <template v-else-if="subTab === 'dns'">
-        <section class="pane-block" style="max-width: 620px;">
-          <label class="check-line">
-            <span>{{ t.tnDnsEnable }}</span>
-            <input v-model="policy.dns.enableMagicDNS" type="checkbox" @change="dirty = true" />
-          </label>
-          <div class="field-group" style="margin-top: 14px;">
-            <label class="field-label" for="tn-dns-suffix">{{ t.tnDnsSuffix }}</label>
-            <input id="tn-dns-suffix" v-model="policy.dns.magicDNSSuffix" type="text" class="field-input" @input="dirty = true" />
-          </div>
-          <div class="field-group">
-            <label class="field-label" for="tn-dns-ns">{{ t.tnDnsServers }}</label>
-            <input id="tn-dns-ns" v-model="nameserversText" type="text" class="field-input num" placeholder="1.1.1.1, 223.5.5.5" />
-          </div>
-          <div class="field-group">
-            <label class="field-label" for="tn-stun">{{ t.tnStunPrimary }}</label>
-            <input id="tn-stun" v-model="policy.stunAddr" type="text" class="field-input num" placeholder="203.0.113.10:3478" @input="dirty = true" />
-          </div>
-          <div class="field-group">
-            <label class="field-label" for="tn-stun-alt">{{ t.tnStunAlt }}</label>
-            <input id="tn-stun-alt" v-model="policy.stunAltAddr" type="text" class="field-input num" placeholder="203.0.113.10:3479" @input="dirty = true" />
-          </div>
+        <section class="pane-block">
+          <PolicyDnsForm
+            v-model:enable-magic-d-n-s="policy.dns.enableMagicDNS"
+            v-model:magic-d-n-s-suffix="policy.dns.magicDNSSuffix"
+            v-model:nameservers-text="nameserversText"
+            v-model:stun-addr="policy.stunAddr"
+            v-model:stun-alt-addr="policy.stunAltAddr"
+            :labels="dnsLabels"
+            @change="dirty = true"
+          />
         </section>
       </template>
 
@@ -761,77 +766,17 @@ onMounted(loadTrustedState);
       </div>
     </template>
 
-    <!-- MODAL: ADD / EDIT GROUP -->
-    <dialog ref="groupDialogRef" class="cockpit-dialog" closedby="any" aria-labelledby="dlg-grp-title">
-      <form class="dialog-inner" @submit.prevent="saveGroupModal">
-        <h1 id="dlg-grp-title" class="dialog-title">{{ t.tnAddGroup }}</h1>
-        <div class="field-group" style="margin: 0;">
-          <label class="field-label" for="grp-name">{{ t.tnGroupsTitle }}</label>
-          <input id="grp-name" v-model="groupForm.name" type="text" class="field-input" autofocus required placeholder="group:ops" />
-        </div>
-        <div class="field-group" style="margin: 0;">
-          <span class="field-label">{{ t.tnPickNodes }}</span>
-          <div class="node-checks num">
-            <template v-for="m in policy.members" :key="memberSelector(m) || m.name">
-              <label v-if="memberSelector(m)" class="check-line">
-                <span>{{ m.name }} ({{ memberSelector(m) }} · {{ m.ipv4 }})</span>
-                <input v-model="groupForm.selectedNodes" type="checkbox" :value="memberSelector(m)" />
-              </label>
-            </template>
-          </div>
-        </div>
-        <div class="field-group" style="margin: 0;">
-          <label class="field-label" for="grp-extra">{{ t.tnTags }} / CIDR</label>
-          <input id="grp-extra" v-model="groupForm.extraSelectors" type="text" class="field-input" placeholder="tag:admin, 10.77.0.0/24" />
-        </div>
-        <div class="dialog-footer">
-          <button type="button" class="btn-link" @click="closeGroupModal">{{ t.dlgCancel }}</button>
-          <button type="submit" class="btn btn-primary">{{ t.tnSaveRule }}</button>
-        </div>
-      </form>
-    </dialog>
+    <!-- MODAL: ADD / EDIT GROUP & HOST ALIAS -->
+    <AclGroupHostDialogs
+      ref="aliasDialogRef"
+      :members="policy.members || []"
+      :groups="policy.acl?.groups || {}"
+      :hosts="policy.acl?.hosts || {}"
+      :labels="aliasLabels"
+      @save-group="saveGroupModal"
+      @save-host="saveHostModal"
+    />
 
-    <!-- MODAL: ADD / EDIT HOST ALIAS -->
-    <dialog ref="hostDialogRef" class="cockpit-dialog" closedby="any" aria-labelledby="dlg-host-title">
-      <form class="dialog-inner" @submit.prevent="saveHostModal">
-        <h1 id="dlg-host-title" class="dialog-title">{{ t.tnAddHost }}</h1>
-        <div class="field-group" style="margin: 0;">
-          <label class="field-label" for="host-name">{{ t.tnHostsTitle }}</label>
-          <input id="host-name" v-model="hostForm.name" type="text" class="field-input" autofocus required placeholder="home-lan" />
-        </div>
-        <div class="field-group" style="margin: 0;">
-          <label class="field-label" for="host-cidr">IP / CIDR</label>
-          <input id="host-cidr" v-model="hostForm.cidr" type="text" class="field-input num" required placeholder="192.168.10.0/24" />
-        </div>
-        <div class="dialog-footer">
-          <button type="button" class="btn-link" @click="closeHostModal">{{ t.dlgCancel }}</button>
-          <button type="submit" class="btn btn-primary">{{ t.tnSaveRule }}</button>
-        </div>
-      </form>
-    </dialog>
-
-    <!-- MODAL: CREATE ENROLLMENT KEY -->
-    <dialog ref="keyDialogRef" class="cockpit-dialog" closedby="any" aria-labelledby="dlg-key-title">
-      <form class="dialog-inner" @submit.prevent="submitKeyModal">
-        <h1 id="dlg-key-title" class="dialog-title">{{ t.tnKeyCreateTitle }}</h1>
-        <div class="field-group" style="margin: 0;">
-          <label class="field-label" for="key-lbl">{{ t.tnKeyLabel }}</label>
-          <input id="key-lbl" v-model="keyForm.label" type="text" class="field-input" autofocus required placeholder="openwrt-branch" />
-        </div>
-        <div class="field-group" style="margin: 0;">
-          <label class="field-label" for="key-ttl">{{ t.tnKeyTtl }}</label>
-          <input id="key-ttl" v-model.number="keyForm.ttlHours" type="number" min="1" max="8760" class="field-input num" />
-        </div>
-        <label class="check-line">
-          <span>{{ t.tnKeyReusable }}</span>
-          <input v-model="keyForm.reusable" type="checkbox" />
-        </label>
-        <div class="dialog-footer">
-          <button type="button" class="btn-link" @click="closeKeyModal">{{ t.dlgCancel }}</button>
-          <button type="submit" class="btn btn-primary">{{ t.tnKeyIssue }}</button>
-        </div>
-      </form>
-    </dialog>
     <PolicyMemberModals
       ref="memberModalsRef"
       :t="t"
@@ -952,36 +897,10 @@ onMounted(loadTrustedState);
   font-size: var(--text-sm);
   font-weight: 400;
 }
-.secret-banner {
-  margin-top: 14px;
-  padding: 12px 14px;
-  border-left: 3px solid var(--accent);
-  background: var(--accent-tint);
-  font-size: var(--text-sm);
-}
-.secret-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 6px;
-  word-break: break-all;
-}
-.node-checks {
-  max-height: 200px;
-  overflow: auto;
-  border: 1px solid var(--border-hairline);
-  border-radius: 7px;
-  padding: 0 12px;
-}
 .chip-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .mini-chip {
   display: inline-block; padding: 1px 7px; border-radius: 5px; font-size: 0.72rem;
   background: var(--bg-subtle); border: 1px solid var(--border-hairline); color: var(--text-main);
-}
-.join-cmd-box {
-  margin-top: 10px; padding-top: 10px;
-  border-top: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
 }
 dd { margin: 0; }
 </style>

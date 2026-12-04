@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref } from 'vue';
-import AckTierLogo from './AckTierLogo.vue';
+import AckTierLogo from '../../../shared/AckTierLogo.vue';
 import { api } from '../lib/api.js';
 import { languageRef, setLanguage, t } from '../lib/i18n.js';
 

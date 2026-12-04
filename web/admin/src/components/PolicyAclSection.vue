@@ -1,16 +1,11 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue';
+import AclGroupHostDialogs from '../../../shared/AclGroupHostDialogs.vue';
+import AclQuickWizardDialog from '../../../shared/AclQuickWizardDialog.vue';
 import AclRuleDialog from '../../../shared/AclRuleDialog.vue';
+import AclRuleTable from '../../../shared/AclRuleTable.vue';
 import { api, draftRevisionPath, toast } from '../lib/api.js';
-import {
-  buildPresetRules,
-  computeRuleReach,
-  formatAclToken,
-  memberSelector,
-  mergeGroupMembers,
-  splitGroupMembers,
-  validateAclRule,
-} from '../lib/aclPolicy.js';
+import { formatAclToken } from '../lib/aclPolicy.js';
 import { parseACLSource } from '../lib/artifacts.js';
 import { t } from '../lib/i18n.js';
 
@@ -31,7 +26,6 @@ const savedSnapshot = ref('');
 const rawAclJson = ref('');
 const saving = ref(false);
 const saveErr = ref('');
-const searchQuery = ref('');
 
 function hydrateFromDraft() {
   const acl = props.draft?.policy?.acl || {};
@@ -70,14 +64,6 @@ const dirty = computed(() => currentText.value !== savedSnapshot.value);
 watch(dirty, (v) => emit('dirty-change', v), { immediate: true });
 
 const members = computed(() => props.draft?.policy?.members || []);
-const allTags = computed(() => {
-  const set = new Set();
-  for (const m of members.value) {
-    for (const tg of m.tags || []) if (tg) set.add(tg.startsWith('tag:') ? tg : `tag:${tg}`);
-  }
-  return [...set].sort();
-});
-const allGroups = computed(() => Object.keys(working.groups).sort());
 const groupEntries = computed(() => Object.entries(working.groups));
 const hostEntries = computed(() => Object.entries(working.hosts));
 
@@ -89,29 +75,25 @@ function formatToken(token) {
   });
 }
 
-function ruleWarnings(rule) {
-  return validateAclRule(rule, { hosts: working.hosts, groups: working.groups });
-}
-
-function ruleReach(rule) {
-  return computeRuleReach(rule, { members: members.value, acl: working });
-}
-
-const isSearching = computed(() => searchQuery.value.trim().length > 0);
-const visibleRules = computed(() => {
-  const terms = searchQuery.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  return working.acls
-    .map((rule, idx) => ({ rule, idx }))
-    .filter(({ rule, idx }) => {
-      if (!terms.length) return true;
-      const hay = [
-        `#${idx + 1}`, rule.action, rule.proto,
-        ...(rule.src || []), ...(rule.src || []).map(formatToken),
-        ...(rule.dst || []), ...(rule.dst || []).map(formatToken),
-      ].join(' ').toLowerCase();
-      return terms.every((term) => hay.includes(term));
-    });
-});
+const ruleTableLabels = computed(() => ({
+  searchPlaceholder: t('Search by source, destination, port, or protocol…'),
+  searchAria: t('Search access rules'),
+  orderHint: t('Clear the search to change rule order.'),
+  tableAria: t('Access rules'),
+  colRule: t('Rule'),
+  colProto: t('Protocol'),
+  colSrc: t('Source'),
+  colDst: t('Destination / port'),
+  colScope: t('Scope'),
+  colActions: t('Actions'),
+  allow: t('Allow'),
+  deny: t('Deny'),
+  edit: t('Edit'),
+  remove: t('Delete'),
+  emptyNoMatch: t('No matching rules'),
+  emptyDefault: t('An empty ACL denies traffic between members by default. Select Add rule to begin.'),
+  internetShort: t('Internet'),
+}));
 
 function moveRule(idx, delta) {
   const next = idx + delta;
@@ -179,50 +161,64 @@ function onSaveRule(entry, idx) {
 
 // --- Quick Rule Scenario Wizard ---
 const quickDlg = ref(null);
-const quick = reactive({ kind: 'oneway', target: '', source: '*', allowAccess: true, allowInternet: true });
-const quickPlan = computed(() => buildPresetRules(quick.kind, quick));
+const quickLabels = computed(() => ({
+  title: t('Quick ACL rule'),
+  scenario: t('Select scenario'),
+  onewayTitle: t('One-way isolate node / exit'),
+  onewayDesc: t('Others can access it (and use it as an exit); it cannot initiate connections to other nodes.'),
+  exitTitle: t('Allow internet via exit'),
+  exitDesc: t('Allow selected members to reach the internet through an approved exit node.'),
+  meshTitle: t('Allow full mesh'),
+  meshDesc: t('Allow all members to reach all members on all ports.'),
+  target: t('Isolated node / exit'),
+  nodes: t('Select nodes'),
+  tags: t('Tags'),
+  groups: t('Groups'),
+  callers: t('Allowed callers'),
+  any: t('Any'),
+  forward: '',
+  allowNode: t('Allow callers to access this node'),
+  allowExit: t('Allow callers to reach the internet via exit'),
+  preview: t('Rules to be added'),
+  top: t('Top'),
+  deny: t('Deny'),
+  allow: t('Allow'),
+  internetShort: t('Internet'),
+  cancel: t('Cancel'),
+  submit: t('Add to rule table'),
+}));
 
 function openQuickModal() {
-  if (!quick.target && members.value.length) {
-    const ex = members.value.find((m) => (m.routes || []).some((r) => r.endsWith('/0')));
-    quick.target = memberSelector(ex || members.value[0]);
-  }
-  quickDlg.value?.showModal();
+  quickDlg.value?.open();
 }
 
-function submitQuickModal() {
-  const plan = quickPlan.value;
-  if (!plan.prepend.length && !plan.append.length) return;
-  if (plan.prepend.length) working.acls.unshift(...plan.prepend);
-  if (plan.append.length) working.acls.push(...plan.append);
+function applyQuickPlan(plan) {
+  if (plan.prepend?.length) working.acls.unshift(...plan.prepend);
+  if (plan.append?.length) working.acls.push(...plan.append);
   rawAclJson.value = currentText.value;
-  quickDlg.value?.close();
 }
 
 // --- Groups & Hosts Modals ---
-const grpDlg = ref(null);
-const hostDlg = ref(null);
-const grpForm = reactive({ name: '', selectedNodes: [], extra: '', originalByCanonical: {} });
-const hostForm = reactive({ name: '', cidr: '' });
+const aliasDlg = ref(null);
+const aliasLabels = computed(() => ({
+  groupTitle: t('Groups'),
+  groupName: 'Group',
+  nodes: t('Select nodes'),
+  extraSelectors: 'Tags / CIDR',
+  hostTitle: t('Host aliases'),
+  hostName: t('Name'),
+  cidr: 'IP / CIDR',
+  cancel: t('Cancel'),
+  save: t('Save'),
+}));
 
 function openGroupModal(existing = '') {
-  const items = existing ? working.groups[existing] || [] : [];
-  const { selectedNodes, extra, originalByCanonical } = splitGroupMembers(items, members.value);
-  grpForm.name = existing;
-  grpForm.selectedNodes = selectedNodes;
-  grpForm.extra = extra.join(', ');
-  grpForm.originalByCanonical = originalByCanonical;
-  grpDlg.value?.showModal();
+  aliasDlg.value?.openGroup(existing);
 }
 
-function saveGroup() {
-  const raw = grpForm.name.trim();
-  if (!raw) return;
-  const key = raw.startsWith('group:') ? raw : `group:${raw}`;
-  const extras = grpForm.extra.split(',').map((s) => s.trim()).filter(Boolean);
-  working.groups[key] = mergeGroupMembers(grpForm.selectedNodes, extras, grpForm.originalByCanonical);
+function saveGroup(key, values) {
+  working.groups[key] = values;
   rawAclJson.value = currentText.value;
-  grpDlg.value?.close();
 }
 
 function deleteGroup(name) {
@@ -231,18 +227,12 @@ function deleteGroup(name) {
 }
 
 function openHostModal(existing = '') {
-  hostForm.name = existing;
-  hostForm.cidr = existing ? working.hosts[existing] || '' : '';
-  hostDlg.value?.showModal();
+  aliasDlg.value?.openHost(existing);
 }
 
-function saveHost() {
-  const name = hostForm.name.trim();
-  const cidr = hostForm.cidr.trim();
-  if (!name || !cidr) return;
+function saveHost(name, cidr) {
   working.hosts[name] = cidr;
   rawAclJson.value = currentText.value;
-  hostDlg.value?.close();
 }
 
 function deleteHost(name) {
@@ -303,62 +293,16 @@ async function saveAclDraft() {
         </div>
       </div>
 
-      <div v-if="working.acls.length" class="search-row">
-        <input
-          v-model="searchQuery"
-          type="search"
-          class="field-input acl-search"
-          :placeholder="t('Search by source, destination, port, or protocol…')"
-          :aria-label="t('Search access rules')"
-        />
-        <span v-if="isSearching" class="warn-hint">{{ t('Clear the search to change rule order.') }}</span>
-      </div>
-
-      <div v-if="visibleRules.length" class="table-wrapper acl-tbl-wrap" tabindex="0">
-        <table class="mesh-table acl-tbl num">
-          <thead>
-            <tr>
-              <th scope="col">{{ t('Rule') }}</th>
-              <th scope="col">{{ t('Protocol') }}</th>
-              <th scope="col">{{ t('Source') }}</th>
-              <th scope="col">{{ t('Destination / port') }}</th>
-              <th scope="col">{{ t('Scope') }}</th>
-              <th scope="col">{{ t('Actions') }}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="{ rule, idx } in visibleRules" :key="idx">
-              <th scope="row">
-                <span class="act-cell">
-                  <span class="rule-idx">#{{ idx + 1 }}</span>
-                  <span class="dot" :class="rule.action === 'drop' ? 'err' : 'ok'"></span>
-                  <span :class="rule.action === 'drop' ? 'act-drop' : 'act-ok'">
-                    {{ rule.action === 'drop' ? t('Deny') : t('Allow') }}
-                  </span>
-                </span>
-              </th>
-              <td><code class="mini-chip">{{ (rule.proto || '*').toUpperCase() }}</code></td>
-              <td class="wrap-cell">
-                {{ (rule.src || []).map(formatToken).join(', ') }}
-                <div v-if="ruleWarnings(rule).length" class="row-err">{{ ruleWarnings(rule)[0] }}</div>
-              </td>
-              <td class="wrap-cell">{{ (rule.dst || []).map(formatToken).join(', ') }}</td>
-              <td class="sec-desc">{{ ruleReach(rule) }}</td>
-              <td>
-                <div class="row-ops">
-                  <button type="button" class="btn-link accent" @click="openRuleModal(idx)">{{ t('Edit') }}</button>
-                  <button type="button" class="btn-link" :disabled="isSearching || idx === 0" @click="moveRule(idx, -1)">↑</button>
-                  <button type="button" class="btn-link" :disabled="isSearching || idx === working.acls.length - 1" @click="moveRule(idx, 1)">↓</button>
-                  <button type="button" class="btn-link danger" @click="removeRule(idx)">{{ t('Delete') }}</button>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <p v-else class="sec-desc empty-note">
-        {{ isSearching ? t('No matching rules') : t('An empty ACL denies traffic between members by default. Select Add rule to begin.') }}
-      </p>
+      <AclRuleTable
+        :rules="working.acls"
+        :members="members"
+        :groups="working.groups"
+        :hosts="working.hosts"
+        :labels="ruleTableLabels"
+        @edit="openRuleModal"
+        @move="moveRule"
+        @remove="removeRule"
+      />
 
       <div class="save-bar">
         <span class="sec-desc" role="status">
@@ -434,90 +378,24 @@ async function saveAclDraft() {
     />
 
     <!-- MODAL: QUICK RULE WIZARD -->
-    <dialog ref="quickDlg" class="cockpit-dialog mod-dlg" closedby="any">
-      <form class="dialog-inner num" @submit.prevent="submitQuickModal">
-        <h1 class="dialog-title">{{ t('Quick ACL rule') }}</h1>
-        <div class="scenario-list">
-          <label
-            v-for="sc in [
-              { id: 'oneway', title: t('One-way isolate node / exit'), desc: t('Others can access it (and use it as an exit); it cannot initiate connections to other nodes.') },
-              { id: 'exit', title: t('Allow internet via exit'), desc: t('Allow selected members to reach the internet through an approved exit node.') },
-              { id: 'mesh', title: t('Allow full mesh'), desc: t('Allow all members to reach all members on all ports.') },
-            ]"
-            :key="sc.id"
-            class="scenario-card"
-            :class="{ active: quick.kind === sc.id }"
-          >
-            <input v-model="quick.kind" type="radio" name="preset" :value="sc.id" />
-            <span class="scenario-copy"><strong>{{ sc.title }}</strong><span class="sec-desc">{{ sc.desc }}</span></span>
-          </label>
-        </div>
-
-        <div v-if="quick.kind === 'oneway'" class="field-group">
-          <label class="field-label">{{ t('Isolated node / exit') }}</label>
-          <select v-model="quick.target" class="field-select" required>
-            <option v-for="m in members" :key="memberSelector(m)" :value="memberSelector(m)">{{ m.name }} ({{ memberSelector(m) }})</option>
-            <option v-for="tg in allTags" :key="tg" :value="tg">{{ tg }}</option>
-          </select>
-        </div>
-
-        <div v-if="quick.kind === 'oneway' || quick.kind === 'exit'" class="field-group">
-          <label class="field-label">{{ t('Allowed callers') }}</label>
-          <select v-model="quick.source" class="field-select">
-            <option value="*">* ({{ t('Any') }})</option>
-            <option v-for="g in allGroups" :key="g" :value="g">{{ g }}</option>
-            <option v-for="tg in allTags" :key="tg" :value="tg">{{ tg }}</option>
-            <option v-for="m in members" :key="memberSelector(m)" :value="memberSelector(m)">{{ m.name }} ({{ memberSelector(m) }})</option>
-          </select>
-        </div>
-
-        <div v-if="quick.kind === 'oneway'" class="check-box">
-          <label class="check-line"><span>{{ t('Allow callers to access this node') }}</span><input v-model="quick.allowAccess" type="checkbox" /></label>
-          <label class="check-line"><span>{{ t('Allow callers to reach the internet via exit') }}</span><input v-model="quick.allowInternet" type="checkbox" /></label>
-        </div>
-
-        <div class="prev-box">
-          <span class="field-label">{{ t('Rules to be added') }}</span>
-          <div v-for="(r, i) in quickPlan.prepend" :key="`p-${i}`" class="prev-row">
-            <span class="state-pill err">{{ t('Top') }}</span><span class="state-pill err">{{ t('Deny') }}</span>
-            <span>{{ formatToken(r.src[0]) }} → *:*</span>
-          </div>
-          <div v-for="(r, i) in quickPlan.append" :key="`a-${i}`" class="prev-row">
-            <span class="state-pill ok">{{ t('Allow') }}</span>
-            <span>{{ formatToken(r.src[0]) }} → {{ r.dst.map(formatToken).join(', ') }}</span>
-          </div>
-        </div>
-
-        <div class="dialog-footer">
-          <button type="button" class="btn-link" @click="quickDlg?.close()">{{ t('Cancel') }}</button>
-          <button type="submit" class="btn btn-primary">{{ t('Add to rule table') }}</button>
-        </div>
-      </form>
-    </dialog>
+    <AclQuickWizardDialog
+      ref="quickDlg"
+      :members="members"
+      :groups="working.groups"
+      :labels="quickLabels"
+      @apply="applyQuickPlan"
+    />
 
     <!-- MODAL: GROUP & HOST -->
-    <dialog ref="grpDlg" class="cockpit-dialog mod-dlg" closedby="any">
-      <form class="dialog-inner" @submit.prevent="saveGroup">
-        <h1 class="dialog-title">{{ t('Groups') }}</h1>
-        <div class="field-group"><label class="field-label">Group</label><input v-model="grpForm.name" type="text" class="field-input" required placeholder="group:ops" /></div>
-        <div class="node-checks">
-          <template v-for="m in members" :key="memberSelector(m) || m.name">
-            <label v-if="memberSelector(m)" class="check-line"><span>{{ m.name }} ({{ memberSelector(m) }})</span><input v-model="grpForm.selectedNodes" type="checkbox" :value="memberSelector(m)" /></label>
-          </template>
-        </div>
-        <div class="field-group"><label class="field-label">Tags / CIDR</label><input v-model="grpForm.extra" type="text" class="field-input" placeholder="tag:admin" /></div>
-        <div class="dialog-footer"><button type="button" class="btn-link" @click="grpDlg?.close()">{{ t('Cancel') }}</button><button type="submit" class="btn btn-primary">{{ t('Save') }}</button></div>
-      </form>
-    </dialog>
-
-    <dialog ref="hostDlg" class="cockpit-dialog mod-dlg" closedby="any">
-      <form class="dialog-inner num" @submit.prevent="saveHost">
-        <h1 class="dialog-title">{{ t('Host aliases') }}</h1>
-        <div class="field-group"><label class="field-label">Name</label><input v-model="hostForm.name" type="text" class="field-input" required placeholder="home-lan" /></div>
-        <div class="field-group"><label class="field-label">IP / CIDR</label><input v-model="hostForm.cidr" type="text" class="field-input" required placeholder="192.168.10.0/24" /></div>
-        <div class="dialog-footer"><button type="button" class="btn-link" @click="hostDlg?.close()">{{ t('Cancel') }}</button><button type="submit" class="btn btn-primary">{{ t('Save') }}</button></div>
-      </form>
-    </dialog>
+    <AclGroupHostDialogs
+      ref="aliasDlg"
+      :members="members"
+      :groups="working.groups"
+      :hosts="working.hosts"
+      :labels="aliasLabels"
+      @save-group="saveGroup"
+      @save-host="saveHost"
+    />
   </div>
 </template>
 
@@ -526,18 +404,6 @@ async function saveAclDraft() {
 .sec-head-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; }
 .sub-heading { margin: 0; font-size: var(--text-body); font-weight: 700; }
 .bar-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.search-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 10px; }
-.acl-search { max-width: 340px; height: 32px; font-size: 0.8rem; }
-.warn-hint { font-size: 0.74rem; color: var(--status-warn); font-weight: 600; }
-.acl-tbl-wrap { margin-top: 10px; }
-.acl-tbl th, .acl-tbl td { padding: 9px 10px; font-size: 0.8rem; }
-.act-cell { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-.rule-idx { color: var(--text-dim); min-width: 20px; }
-.act-ok { color: var(--status-ok); font-weight: 700; }
-.act-drop { color: var(--status-err); font-weight: 700; }
-.wrap-cell { white-space: normal; word-break: break-word; min-width: 110px; }
-.row-err { color: var(--status-err); font-size: 0.74rem; margin-top: 3px; }
-.row-ops { display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
 .empty-note { margin-top: 10px; }
 .save-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border-hairline); }
 .adv-json { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border-hairline); }
@@ -551,21 +417,4 @@ async function saveAclDraft() {
   .alias-col + .alias-col { border-block-start: 0; border-inline-start: 1px solid var(--border-hairline); }
 }
 .alias-val { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
-.wide-dlg { width: min(680px, calc(100vw - 28px)); }
-.mod-dlg { width: min(580px, calc(100vw - 28px)); }
-.two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
-.dlg-sec { display: flex; flex-direction: column; gap: 8px; padding-top: 10px; border-top: 1px solid var(--border-faint); }
-.chip-wrap { display: flex; flex-wrap: wrap; gap: 6px; min-height: 26px; }
-.sel-chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 6px; background: var(--bg-subtle); border: 1px solid var(--border-hairline); font-size: 0.78rem; }
-.chip-x { border: none; background: transparent; cursor: pointer; color: var(--text-muted); }
-.add-row { display: grid; grid-template-columns: 1.4fr 1fr auto; gap: 8px; }
-.add-row.dst-row { grid-template-columns: 1.3fr 0.7fr 0.9fr auto; }
-.scenario-list { display: flex; flex-direction: column; gap: 8px; }
-.scenario-card { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border-hairline); background: var(--bg-panel-alt); cursor: pointer; }
-.scenario-card.active { border-color: var(--status-ok); background: color-mix(in srgb, var(--status-ok) 8%, var(--bg-surface)); }
-.scenario-copy { display: flex; flex-direction: column; gap: 2px; font-size: 0.82rem; }
-.check-box { padding: 8px 12px; border-radius: 9px; background: var(--bg-panel-alt); border: 1px solid var(--border-hairline); }
-.prev-box { padding: 10px 12px; border-radius: 9px; background: var(--bg-subtle); display: flex; flex-direction: column; gap: 6px; font-size: 0.78rem; }
-.prev-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.node-checks { max-height: 180px; overflow: auto; border: 1px solid var(--border-hairline); border-radius: 8px; padding: 4px 10px; }
 </style>
