@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net"
@@ -33,6 +34,7 @@ type listenerBinder struct {
 	listen       func(string, string) (net.Listener, error)
 	listenPacket func(string, string) (net.PacketConn, error)
 	streamDial   transport.StreamDialFunc
+	hostDial     transport.StreamDialFunc
 	customUDP    net.PacketConn
 	disableUDP   bool
 	applied      *TransportListeners
@@ -83,7 +85,7 @@ func (b *listenerBinder) bind(protocol types.TransportProto, addr string) error 
 			b.engine.RegisterUDPConn(conn)
 			return nil
 		}
-		driver, err := transport.NewHY2Driver(conn, b.streamDial, b.engine.OnTransportPacket)
+		driver, err := transport.NewHY2Driver(conn, b.dialFor(protocol), b.engine.OnTransportPacket)
 		if err != nil {
 			_ = conn.Close()
 			return err
@@ -97,14 +99,34 @@ func (b *listenerBinder) bind(protocol types.TransportProto, addr string) error 
 		return err
 	}
 	if protocol == types.ProtoTCP {
-		b.hub.Register(transport.NewTCPDriver(listener, b.streamDial, b.engine.OnTransportPacket))
+		b.hub.Register(transport.NewTCPDriver(listener, b.dialFor(protocol), b.engine.OnTransportPacket))
 		return nil
 	}
-	driver, err := transport.NewAnyTLSDriver(listener, b.streamDial, b.engine.OnTransportPacket)
+	driver, err := transport.NewAnyTLSDriver(listener, b.dialFor(protocol), b.engine.OnTransportPacket)
 	if err != nil {
 		_ = listener.Close()
 		return err
 	}
 	b.hub.Register(driver)
 	return nil
+}
+
+func (b *listenerBinder) dialFor(protocol types.TransportProto) transport.StreamDialFunc {
+	if b.hostDial == nil {
+		return b.streamDial
+	}
+	return peerDialWithProtocol(protocol, b.hostDial)
+}
+
+func peerDialWithProtocol(protocol types.TransportProto, dial transport.StreamDialFunc) transport.StreamDialFunc {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			if conn != nil {
+				_ = conn.Close()
+			}
+			return nil, fmt.Errorf("%s dial %s: %w", protocol, address, err)
+		}
+		return conn, nil
+	}
 }

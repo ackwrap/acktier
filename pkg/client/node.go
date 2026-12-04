@@ -85,6 +85,18 @@ type NodeConfig struct {
 	// changes for the next Up. Embedded hosts normally own these settings.
 	UseSavedTransportListeners bool
 
+	// Optional socket hooks for direct peer transports. Each nil hook keeps
+	// the default socket behavior. The node closes the sockets returned by
+	// the hooks. AckTier's system exit capture requires its managed sockets.
+	//
+	// Listen opens TCP and AnyTLS listeners using network "tcp".
+	// ListenPacket opens UDP and HY2 listeners using network "udp".
+	// DialContext opens TCP connections for TCP and AnyTLS, and connected
+	// UDP sockets for HY2. Ordinary UDP sends from its listening socket.
+	Listen       func(network, address string) (net.Listener, error)
+	ListenPacket func(network, address string) (net.PacketConn, error)
+	DialContext  func(ctx context.Context, network, address string) (net.Conn, error)
+
 	EnableUPnP             bool
 	EnableLANDiscovery     bool
 	EnableNetMonitor       bool
@@ -104,7 +116,7 @@ type NodeConfig struct {
 	KernelForwarding       bool          // Force native forwarding for this Linux gateway.
 
 	// Optional custom dialers/transports for custom host environments or sandboxed testing.
-	CustomUDPConn  net.PacketConn
+	CustomUDPConn  net.PacketConn // Takes precedence over ListenPacket for ordinary UDP.
 	HTTPClient     *http.Client
 	RelayDial      func(ctx context.Context, network, address string) (net.Conn, error)
 	GatewayTCPDial func(ctx context.Context, network, address string) (net.Conn, error)
@@ -136,6 +148,7 @@ type Node struct {
 	tunDev   tun.Device
 	hub      *transport.Hub
 	underlay *underlay.Network
+	hostDial transport.StreamDialFunc
 
 	subMu       sync.RWMutex
 	subscribers map[uint64]func(Event)
@@ -203,6 +216,12 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 		}
 		streamDial = physical.DialContext
 	}
+	if cfg.Listen != nil {
+		listen = cfg.Listen
+	}
+	if cfg.ListenPacket != nil {
+		listenPacket = cfg.ListenPacket
+	}
 	eng, err := engine.New(engine.Options{
 		State:                  stMgr,
 		TUN:                    tunDev,
@@ -227,7 +246,7 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 		RequireOwner:           cfg.RequireOwner,
 		DeferOwnerCheckUntilUp: cfg.DeferOwnerCheckUntilUp,
 		Underlay:               physical,
-		UnmanagedUnderlay:      cfg.CustomUDPConn != nil,
+		UnmanagedUnderlay:      cfg.CustomUDPConn != nil || cfg.Listen != nil || cfg.ListenPacket != nil || cfg.DialContext != nil,
 		ExitForwarding:         kernelforward.Mode(cfg.ExitForwarding),
 		KernelForwarding:       cfg.KernelForwarding,
 	})
@@ -238,7 +257,7 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 
 	binder := &listenerBinder{
 		engine: eng, hub: hub, listen: listen, listenPacket: listenPacket,
-		streamDial: streamDial, customUDP: cfg.CustomUDPConn, disableUDP: cfg.DisableUDP,
+		streamDial: streamDial, hostDial: cfg.DialContext, customUDP: cfg.CustomUDPConn, disableUDP: cfg.DisableUDP,
 	}
 	eng.SetListenerBackend(TransportListeners{
 		UDP: cfg.UDPListenAddr, HY2: cfg.HY2ListenAddr, AnyTLS: cfg.AnyTLSListenAddr, TCP: cfg.TCPListenAddr,
@@ -251,6 +270,7 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 		tunDev:      tunDev,
 		hub:         hub,
 		underlay:    physical,
+		hostDial:    cfg.DialContext,
 		subscribers: make(map[uint64]func(Event)),
 	}, nil
 }
@@ -270,8 +290,13 @@ func (n *Node) AttachUDPConn(conn net.PacketConn) {
 	}
 }
 
-// AttachTCPListener registers an existing net.Listener and optional dialer as the TCP direct transport on this Node.
+// AttachTCPListener registers an existing net.Listener and optional dialer as
+// the TCP direct transport. A nil dialer uses NodeConfig.DialContext or the
+// normal socket behavior when the host did not provide one.
 func (n *Node) AttachTCPListener(ln net.Listener, dial func(ctx context.Context, network, addr string) (net.Conn, error)) {
+	if dial == nil && n.hostDial != nil {
+		dial = peerDialWithProtocol(types.ProtoTCP, n.hostDial)
+	}
 	if n.underlay != nil {
 		if dial != nil && !n.eng.AllowUnmanagedUnderlay() {
 			return
