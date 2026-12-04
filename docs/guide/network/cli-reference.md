@@ -74,7 +74,7 @@
 | `acktierd exit-node [--allow-lan-access] <节点名\|none>` | 切换或取消全局出口节点 |
 | `acktierd service install\|uninstall\|start\|stop\|restart\|status` | 跨平台系统服务安装与启停管理 |
 | `acktierd node-key [--state <路径>]` | 打印本机节点公钥，用于入网前人工核验 |
-| `acktierd trusted-node <子命令>` | 可信节点模式全套管理（`pair`、`join-local`、`requests`、`nodes`、`prepare-member`、`apply`、`renew`、`key-create`、`key-list`、`key-revoke`） |
+| `acktierd trusted-node <子命令>` | 可信节点模式全套管理（`pair`、`join-local`、`requests`、`nodes`、`prepare-member`、`apply`、`renew`、`watch`、`key-create`、`key-list`、`key-revoke`）；`watch` 常驻并提前自动续签 |
 | `acktierd trust-import` / `join` / `key` / `route` / `acl` | 信任导入、手动入网及委托控制面管理命令 |
 
 ## 4. 环境变量

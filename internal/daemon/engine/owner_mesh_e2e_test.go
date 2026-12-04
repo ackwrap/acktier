@@ -20,8 +20,10 @@ import (
 	"github.com/ackwrap/acktier/internal/daemon/engine"
 	"github.com/ackwrap/acktier/internal/daemon/pktutil"
 	"github.com/ackwrap/acktier/internal/daemon/state"
+	"github.com/ackwrap/acktier/internal/daemon/trustednode"
 	"github.com/ackwrap/acktier/internal/daemon/tun"
 	"github.com/ackwrap/acktier/internal/owner"
+	"github.com/ackwrap/acktier/internal/secfile"
 	"github.com/ackwrap/acktier/internal/server/control"
 	"github.com/ackwrap/acktier/internal/server/store"
 	"github.com/ackwrap/acktier/pkg/client"
@@ -158,12 +160,75 @@ func TestTrustedNodeEnrollmentAndSignedRevocation(t *testing.T) {
 		t.Fatal("authorized packet did not arrive")
 	}
 
-	snapshot.Version++
+	signingDir := filepath.Join(temp, "trusted-node")
+	if err := secfile.EnsurePrivateDir(signingDir); err != nil {
+		t.Fatal(err)
+	}
+	signer := trustednode.LocalSigner{Seed: key.Seed(), LastVersion: snapshot.Version, Overlay: snapshot.Overlay}
+	for name, document := range map[string]any{
+		trustednode.SignerFile:      signer,
+		trustednode.TrustFile:       trustednode.SignerTrust(signer, snapshot.Version),
+		trustednode.PublicationFile: first,
+	} {
+		raw, err := json.Marshal(document)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := secfile.WritePrivate(filepath.Join(signingDir, name), raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := trustednode.SaveConnection(signingDir, wire.URL); err != nil {
+		t.Fatal(err)
+	}
+	renewCtx, stopRenewal := context.WithCancel(ctx)
+	renewDone := make(chan struct{})
+	go func() {
+		defer close(renewDone)
+		trustednode.WatchRenewal(renewCtx, signingDir, "", "")
+	}()
+	defer func() {
+		stopRenewal()
+		<-renewDone
+	}()
+	receivedVersion := func(name string) uint64 {
+		t.Helper()
+		mgr, err := state.LoadOrCreate(filepath.Join(temp, name+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if signed := mgr.Get().Owner; signed != nil {
+			return signed.Checkpoint.Version
+		}
+		return 0
+	}
+	tick := time.NewTicker(15 * time.Millisecond)
+	defer tick.Stop()
+	for receivedVersion("request-a") != 3 || receivedVersion("request-b") != 3 {
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			t.Fatal("automatic renewal did not reach both nodes")
+		}
+	}
+	stopRenewal()
+	<-renewDone
+	if err := tunA.InjectOutbound(pkt); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-tunB.ReceiveInbound():
+		if !bytes.Equal(got, pkt) {
+			t.Fatal("unexpected packet after authorization renewal")
+		}
+	case <-ctx.Done():
+		t.Fatal("signed renewal interrupted forwarding")
+	}
+
+	snapshot.Version = 4
 	snapshot.Members = snapshot.Members[:1]
 	snapshot.PacketFilter = []types.FilterRule{owner.DenyAll()}
 	approve(snapshot)
-	tick := time.NewTicker(15 * time.Millisecond)
-	defer tick.Stop()
 	for b.Status().State != "WaitingForControl" || len(a.Status().Peers) != 0 {
 		select {
 		case <-tick.C:

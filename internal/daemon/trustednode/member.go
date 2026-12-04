@@ -46,6 +46,9 @@ func JoinLocal(
 		return err
 	}
 	defer signerLock.Close()
+	if err := requireNoPendingRenewal(dir); err != nil {
+		return err
+	}
 
 	signer, trust, err := LoadSigner(dir)
 	if err != nil {

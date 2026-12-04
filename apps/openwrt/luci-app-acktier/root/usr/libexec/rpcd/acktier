@@ -287,7 +287,7 @@ handle_service() {
 		disable)
 			uci set "${UCI_PKG}.main.enabled=0"
 			uci commit "$UCI_PKG"
-			/etc/init.d/acktier stop >/dev/null 2>&1
+			/etc/init.d/acktier reload >/dev/null 2>&1
 			;;
 		*)
 			printf '{"ok":false,"error":"unsupported service action"}'
@@ -430,6 +430,9 @@ handle_trusted_pair() {
 			cp "${dir}/trust.json" "$trust_dest"
 			chmod 600 "$trust_dest"
 		fi
+		/etc/init.d/acktier enable >/dev/null 2>&1 &&
+			/etc/init.d/acktier reload >/dev/null 2>&1 ||
+			logger -t acktier "Could not start automatic renewal after pairing"
 		json_init
 		json_add_boolean "ok" 1
 		json_add_string "message" "$out"

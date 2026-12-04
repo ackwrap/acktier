@@ -42,7 +42,7 @@ func TestLocalTrustedNodeSigningWorkflow(t *testing.T) {
 		t.Fatal(err)
 	}
 	for want := uint64(1); want <= 2; want++ {
-		signer, _, err = trustednode.IssuePolicy(dir, signer, pin, policy, nil, time.Hour, want > 1)
+		signer, _, err = trustednode.IssuePolicy(dir, signer, pin, policy, nil, time.Hour)
 		if err != nil || signer.LastVersion != want {
 			t.Fatalf("signing version: got %d, want %d (%v)", signer.LastVersion, want, err)
 		}

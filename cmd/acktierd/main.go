@@ -122,7 +122,7 @@ Usage:
 
   Trusted node & center administration commands:
     acktierd node-key [--state <path>]
-    acktierd trusted-node pair|join-local|requests|nodes|prepare-member|apply|renew|key-create|key-list|key-revoke [flags]
+    acktierd trusted-node pair|join-local|requests|nodes|prepare-member|apply|renew|watch|key-create|key-list|key-revoke [flags]
     acktierd key create --server <https-url> --admin-token <token> [--tls-ca <ca.pem>] [--reusable] [--label <name>]
     acktierd route approve --server <https-url> --admin-token <token> [--tls-ca <ca.pem>] --node <id> --routes <cidr,...>
     acktierd acl set --server <https-url> --admin-token <token> [--tls-ca <ca.pem>] --file <policy.json>

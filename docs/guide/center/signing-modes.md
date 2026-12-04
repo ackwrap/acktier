@@ -11,7 +11,7 @@ AckTier 的核心安全特性是**所有权独立验签**：中心可以协调�
 | **签名私钥存放位置** | 中心本机私密文件 `managed-signer.json`（`0600`） | 仅存放在配对成功的**唯一在线可信节点**本机 |
 | **Web 控制台 `/admin/` 权限** | 完整编辑、签发、续期与审计 | **只读观察**（服务器拒绝任何网络变更写请求） |
 | **入网码特点** | 新版托管入网码已内嵌 Owner 公钥与最低版本，可省略单独传输 `trust.json` | 需从可信节点通过可信渠道分发 `trust.json` 给新设备 |
-| **策略自动续期** | 中心在到期前自动续签 | 由可信节点使用 `acktierd trusted-node renew` 或 App 续签 |
+| **策略自动续期** | 中心在到期前自动续签 | 由可信节点后台提前 48 小时续签，中心验签后推送 |
 | **适用场景** | 个人或团队完全信任自建 VPS，追求最佳便利性 | 极高安全要求，将中心视为不可信公网中转基础设施 |
 
 ## 1. 中心托管模式（默认）
@@ -58,9 +58,11 @@ acktierd trusted-node requests --server https://mesh.example.com:15662
 # 3. 编辑本地 ./data/trusted-node/policy.json 后，一键编译、签名并提交
 acktierd trusted-node apply --server https://mesh.example.com:15662
 
-# 4. 策略即将到期前（默认有效期 7 天）执行续签，不断开现有会话
+# 4. 需要立即续签时，可手动触发（平时由后台执行）
 acktierd trusted-node renew --server https://mesh.example.com:15662
 ```
+
+签名进程启动时和此后每 10 分钟检查一次。续签只延长有效期并递增版本，成员、ACL、DNS 和路由保持不变；在线设备收到连续新版本时保留会话，离线设备重连后取得最新快照。OpenWrt 在 LuCI 配对后启动常驻签名进程。独立签名主机可用 `acktierd trusted-node watch --dir <签名目录>` 常驻运行；与 `acktierd` 同机且同账户时，守护进程可直接接管同一目录。无需另配 cron。
 
 > [!WARNING]
 > **重要备份提示**

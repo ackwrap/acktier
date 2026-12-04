@@ -19,6 +19,7 @@ import (
 
 	"github.com/ackwrap/acktier/internal/daemon/localapi"
 	"github.com/ackwrap/acktier/internal/daemon/service"
+	"github.com/ackwrap/acktier/internal/daemon/trustednode"
 	"github.com/ackwrap/acktier/internal/daemon/tun"
 	"github.com/ackwrap/acktier/internal/owner"
 	"github.com/ackwrap/acktier/pkg/client"
@@ -52,6 +53,7 @@ type daemonFlags struct {
 	allowInsecureHTTP bool
 	controlLeaseTTL   time.Duration
 	ownerTrust        string
+	trustedDir        string
 }
 
 func newDaemonFlagSet() (*flag.FlagSet, *daemonFlags) {
@@ -82,6 +84,11 @@ func newDaemonFlagSet() (*flag.FlagSet, *daemonFlags) {
 	fs.BoolVar(&opts.allowInsecureHTTP, "insecure-http", false, "Allow plaintext HTTP/Relay to non-loopback server (lab testing only)")
 	fs.DurationVar(&opts.controlLeaseTTL, "control-lease-ttl", client.DefaultControlLeaseTTL, "How long to keep the last authorized NetMap without control updates (minimum 1m)")
 	fs.StringVar(&opts.ownerTrust, "owner-trust", "", "Owner trust.json received from the selected owner (required unless already pinned)")
+	trustedDir := strings.TrimSpace(os.Getenv("ACKTIER_TRUSTED_DIR"))
+	if trustedDir == "" {
+		trustedDir = "auto"
+	}
+	fs.StringVar(&opts.trustedDir, "trusted-dir", trustedDir, "Signing directory for automatic renewal (auto: trusted-node next to persistent state; empty: disabled)")
 	return fs, opts
 }
 
@@ -261,6 +268,29 @@ func serveDaemon(runCtx context.Context, opts *daemonFlags, asService bool) erro
 	}
 
 	st := node.Status()
+	trustedDir := opts.trustedDir
+	if trustedDir == "auto" {
+		trustedDir = ""
+		if opts.statePath != "" {
+			trustedDir = filepath.Join(filepath.Dir(opts.statePath), "trusted-node")
+		}
+	}
+	if trustedDir != "" {
+		renewCtx, stopRenewal := context.WithCancel(runCtx)
+		renewDone := make(chan struct{})
+		server := opts.serverURL
+		if server == "" {
+			server = st.ServerURL
+		}
+		go func() {
+			defer close(renewDone)
+			trustednode.WatchRenewal(renewCtx, trustedDir, server, opts.tlsCAFile)
+		}()
+		defer func() {
+			stopRenewal()
+			<-renewDone
+		}()
+	}
 	log.Printf("[acktierd] initialized node %s (TUN=%s, IPC=%s, TCP=%s)", st.SelfNodeKey, st.TUNName, ipcURI, opts.apiAddr)
 	if !asService {
 		fmt.Println("============================================================")

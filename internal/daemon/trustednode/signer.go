@@ -252,7 +252,7 @@ func Pair(ctx context.Context, cc *client.ControllerClient, dir, code string) (u
 				source = raw
 			}
 		}
-		next, env, err := IssuePolicy(dir, signer, trust, path, source, DefaultSignedTTL, false)
+		next, env, err := IssuePolicy(dir, signer, trust, path, source, DefaultSignedTTL)
 		signer = next
 		return env, err
 	})
@@ -312,11 +312,17 @@ func Publish(
 	renew bool,
 	expectedVersion uint64,
 ) (uint64, error) {
+	if renew {
+		return renewAuthorization(ctx, cc, dir, ttl, true)
+	}
 	lock, err := LockSigner(dir)
 	if err != nil {
 		return 0, err
 	}
 	defer lock.Close()
+	if err := requireNoPendingRenewal(dir); err != nil {
+		return 0, err
+	}
 	signer, trust, err := LoadSigner(dir)
 	if err != nil {
 		return 0, err
@@ -330,7 +336,7 @@ func Publish(
 			return 0, errors.New("active policy changed; reload the draft before publishing")
 		}
 	}
-	next, env, err := IssuePolicy(dir, signer, trust, path, inlineSource, ttl, renew)
+	next, env, err := IssuePolicy(dir, signer, trust, path, inlineSource, ttl)
 	if err != nil {
 		return 0, err
 	}
@@ -372,43 +378,26 @@ func IssuePolicy(
 	path string,
 	inlineSource []byte,
 	ttl time.Duration,
-	renew bool,
 ) (LocalSigner, types.OwnerAuthorization, error) {
 	version := signer.LastVersion + 1
 	if version < trust.MinimumVersion || ttl <= 0 {
 		return signer, types.OwnerAuthorization{}, errors.New("invalid authorization version or lifetime")
 	}
 	now := time.Now().UTC()
-	expiry := now.Add(ttl)
-	var snap owner.Snapshot
-	if renew {
-		var env types.OwnerAuthorization
-		if err := owner.ReadJSON(filepath.Join(dir, PublicationFile), owner.MaxEnvelope, &env); err != nil {
-			return signer, env, err
-		}
-		current, err := owner.Verify(trust, env)
-		if err != nil || current.Checkpoint.Version != signer.LastVersion {
-			return signer, env, errors.New("the latest local authorization is missing or invalid; apply a reviewed policy")
-		}
-		snap = current.Snapshot
-		snap.Version, snap.ExpiresAt = version, expiry
-	} else {
-		var pol owner.Policy
-		if err := decodePolicySource(path, inlineSource, &pol); err != nil {
+	var pol owner.Policy
+	if err := decodePolicySource(path, inlineSource, &pol); err != nil {
+		return signer, types.OwnerAuthorization{}, err
+	}
+	if pol.Overlay == (types.Overlay{}) {
+		pol.Overlay = signer.Overlay
+	}
+	snap, err := pol.Snapshot(version, now.Add(ttl))
+	if err != nil {
+		return signer, types.OwnerAuthorization{}, err
+	}
+	if path == "-" || inlineSource != nil {
+		if err := writeOwnerFile(dir, PolicyFile, pol); err != nil {
 			return signer, types.OwnerAuthorization{}, err
-		}
-		if pol.Overlay == (types.Overlay{}) {
-			pol.Overlay = signer.Overlay
-		}
-		var err error
-		snap, err = pol.Snapshot(version, expiry)
-		if err != nil {
-			return signer, types.OwnerAuthorization{}, err
-		}
-		if path == "-" || inlineSource != nil {
-			if err := writeOwnerFile(dir, PolicyFile, pol); err != nil {
-				return signer, types.OwnerAuthorization{}, err
-			}
 		}
 	}
 	return saveSnapshot(dir, signer, snap, now)

@@ -52,7 +52,6 @@ func TestMobileControllerNodeKeyTrustPreferencesAndTrustedStatus(t *testing.T) {
 		filepath.Join(ctrl.TrustedDir(), trustednode.PolicyFile),
 		nil,
 		24*time.Hour,
-		false,
 	); err != nil {
 		t.Fatal(err)
 	}

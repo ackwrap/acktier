@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ackwrap/acktier/internal/daemon/state"
@@ -40,12 +42,16 @@ func runNodeKey(args []string) {
 
 func runTrustedNode(args []string) {
 	if len(args) == 0 {
-		fatalf("usage: acktierd trusted-node status|pair|connect|join-local|requests|nodes|prepare-member|apply|renew|key-create|key-list|key-revoke [flags]")
+		fatalf("usage: acktierd trusted-node status|pair|connect|join-local|requests|nodes|prepare-member|apply|renew|watch|key-create|key-list|key-revoke [flags]")
 	}
 	command := args[0]
 	fs := flag.NewFlagSet("trusted-node "+command, flag.ExitOnError)
 	dir := fs.String("dir", defaultTrustedDir, "Local trusted-node state directory")
-	server := fs.String("server", "http://127.0.0.1:8080", "Center control URL")
+	defaultServer := "http://127.0.0.1:8080"
+	if command == "watch" {
+		defaultServer = ""
+	}
+	server := fs.String("server", defaultServer, "Center control URL (watch prefers the saved pairing URL)")
 	tlsCA := fs.String("tls-ca", os.Getenv("ACKTIER_TLS_CA"), "Optional TLS CA PEM file")
 	var policy, label, id *string
 	var reusable *bool
@@ -54,7 +60,7 @@ func runTrustedNode(args []string) {
 	var expectedVersion uint64
 	ttl := trustednode.DefaultSignedTTL
 	switch command {
-	case "status", "pair", "connect", "requests", "nodes", "key-list", "prepare-member":
+	case "status", "pair", "connect", "requests", "nodes", "key-list", "prepare-member", "watch":
 	case "join-local":
 		fs.StringVar(&nodeState, "state", "", "Persistent state of this device's local daemon")
 	case "apply":
@@ -75,6 +81,12 @@ func runTrustedNode(args []string) {
 	parseTrustedFlags(fs, args[1:])
 	if *dir == "" {
 		fatalf("trusted node requires a non-empty --dir")
+	}
+	if command == "watch" {
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		trustednode.WatchRenewal(ctx, filepath.Clean(*dir), *server, *tlsCA)
+		return
 	}
 	if err := executeTrustedNode(command, filepath.Clean(*dir), *server, *tlsCA, ttl, policy, label, id, reusable, hours, nodeState, expectedVersion); err != nil {
 		fatalf("trusted node %s: %v", command, err)

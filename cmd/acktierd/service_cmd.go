@@ -27,6 +27,7 @@ func runServiceCmd(args []string) {
 		serverURL := fs.String("server", "", "Optional Control Server URL for automatic mesh connection on boot")
 		authKey := fs.String("auth-key", "", "Optional PreAuthKey for unattended registration")
 		ownerTrust := fs.String("owner-trust", "", "Optional owner trust.json path")
+		trustedDir := fs.String("trusted-dir", "auto", "Signing directory (auto: next to daemon state; empty: disabled)")
 		tunMode := fs.String("tun", "auto", "TUN device mode: auto | os | memory")
 		requireJoined := fs.Bool("require-joined", false, "Require verified center enrollment before installing and starting")
 		importEnrollment := fs.String("import-enrollment", "", "Use enrolled node state to initialize an absent system profile")
@@ -59,6 +60,11 @@ func runServiceCmd(args []string) {
 		if *ownerTrust != "" {
 			extra = append(extra, "-owner-trust", *ownerTrust)
 		}
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "trusted-dir" {
+				extra = append(extra, "-trusted-dir="+*trustedDir)
+			}
+		})
 		extra = append(extra, fs.Args()...)
 		if *requireJoined {
 			extra = append(extra, "-require-joined")
@@ -186,7 +192,7 @@ func joinInstalledService(args []string) {
 
 func printServiceUsage() {
 	fmt.Fprintln(os.Stderr, `Usage:
-  acktierd service install [--state <path>] [--ipc <endpoint>] [--server <url>] [--auth-key <key>] [--owner-trust <trust.json>] [--require-joined] [--import-enrollment <path>]
+  acktierd service install [--state <path>] [--ipc <endpoint>] [--server <url>] [--auth-key <key>] [--owner-trust <trust.json>] [--trusted-dir <dir>] [--require-joined] [--import-enrollment <path>]
   acktierd service uninstall
   acktierd service join [--request-file <path>]
   acktierd service start [--require-joined]

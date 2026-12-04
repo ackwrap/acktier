@@ -41,10 +41,18 @@ Keep a persistent `-data` path in production. Running with `-data=` uses memory 
 
 1. In `/admin/`, choose **Trusted node (Read-only center)** and generate a pairing code. The center waits for one trusted node, and ordinary device registration remains closed. Until a signer is bound, **Cancel pairing and choose again** invalidates the pending code and returns to signing mode selection.
 2. On the selected node, run `acktierd trusted-node pair --server https://mesh.example.com:8443` using the normal center control URL. Paste the one-time code at its prompt. The node creates a local key, proves possession in response to a fresh challenge, and submits an initial signed deny-all policy. Pairing completes once; generating a new code while waiting invalidates the old code.
-3. The console switches to a read-only view. On the trusted node, use `trusted-node key-create` to issue enrollment keys and `trusted-node requests` to inspect pending devices. Verify each device's public key independently. Edit `./data/trusted-node/policy.json` and run `trusted-node apply` to compile, sign and submit it directly. Use `trusted-node renew` to extend the latest local signed policy before expiry. Supply `--server` to each command if using a non-default address, `--tls-ca` for a private CA, and `--dir` if you chose a custom local directory.
+3. The console switches to a read-only view. On the trusted node, use `trusted-node key-create` to issue enrollment keys and `trusted-node requests` to inspect pending devices. Verify each device's public key independently. Edit `./data/trusted-node/policy.json` and run `trusted-node apply` to compile, sign and submit it directly. Supply `--server` to administrative commands if using a non-default address, `--tls-ca` for a private CA, and `--dir` if you chose a custom local directory.
 4. Give new devices `trust.json` **directly from the trusted node** over an independent trusted channel. Back up the trusted node's private directory, including its signer and signing version. The center cannot replace the signer.
 
 The desktop follows pairing with `acktierd trusted-node join-local`, using the same signer and center and the local daemon's state file. It adds the local device's separate transport public key to the signed membership, verifies enrollment, and only then starts the daemon. The standalone `pair` command can still provision a signing-only host.
+
+### Automatic renewal
+
+The signing process checks at startup and every 10 minutes. When the active authorization has at most 48 hours left, it signs the same policy with a new version and the default seven-day lifetime. The center verifies it and pushes a full signed snapshot over the normal NetMap stream. A node that reconnects receives the latest snapshot. A live, consecutive renewal preserves established sessions.
+
+- On OpenWrt, LuCI pairing starts the built-in signer under procd, even if VPN forwarding is disabled.
+- `acktierd daemon` looks for `trusted-node` next to its state file, or accepts `--trusted-dir`. Run it under the account that owns the signing directory. On a signing-only host or when the VPN daemon runs under another account, run `acktierd trusted-node watch --dir PATH` as the signer. It uses the saved pairing URL; `--server` is a fallback for older signing directories. Pass `--tls-ca` for a private CA. The running process handles the timing and retry; no cron job is needed.
+- A temporary upload failure leaves a pending renewal on disk so the signer can safely retry. `trusted-node renew` is available for immediate renewal or to retry a pending upload without waiting for the next scheduled check. If the signer stays offline past expiry, renewing later restores authorization but cannot avoid the outage.
 
 ### Submit a join request
 
@@ -114,7 +122,7 @@ You can change the password while signed in. If it is forgotten, stop the center
 
 ## Outages, compromise, and recovery
 
-- **Trusted node offline.** Existing authorizations remain valid until their expiry and control lease permit. Only the trusted node can issue changes or renew them. The default signing lifetime is seven days.
+- **Trusted node offline.** Existing authorizations remain valid until their expiry and control lease permit. Only the trusted node can issue changes or renew them, and its renewal process must run to distribute a new authorization. The default signing lifetime is seven days.
 - **Center unavailable.** Existing reachable peer links continue until the control lease expires (four hours by default) or the signed authorization expires, whichever is earlier. Heartbeats cannot extend the signature expiry. A center `401` or `403` denies coordination only. Signed policy governs revocation.
 - **Center compromised.** The center can block connections, withhold updates, and observe network metadata. Key replacement and ACL grants require the owner's signature. A received signed revocation applies immediately. An authorization withheld by the center expires at its signed deadline. Protect sensitive services with independent application authentication.
 - **Recovery.** A lost signer that cannot be recovered requires a new network trust root and reprovisioning devices. There is no center-side signer replacement in trusted-node mode.
