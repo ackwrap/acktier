@@ -419,7 +419,10 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
         !_busy && (node != null || widget.onPublishOverride != null);
     final canRenew = !_busy && (node != null || widget.onRenewOverride != null);
     final rules = readAclRules(_working);
-    final allowCount = rules.where((r) => r['action'] != 'deny').length;
+    final allowCount = rules.where((r) {
+      final a = '${r['action'] ?? 'accept'}'.trim().toLowerCase();
+      return a != 'drop' && a != 'deny';
+    }).length;
     final denyCount = rules.length - allowCount;
     final groups = readAclGroups(_working);
     final hosts = readAclHosts(_working);
