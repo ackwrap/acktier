@@ -29,8 +29,22 @@ const deleteDialog = ref(null);
 const closeDeleteDialog = useDialogClose(deleteDialog);
 const fields = computed(() => props.groups.flatMap((group) => group.fields));
 const summary = computed(() => fields.value.filter((field) => field.summary && field.type !== 'password'));
+const allToggleFields = computed(() => fields.value.filter((field) => field.type === 'checkbox'));
+const inputGroups = computed(() =>
+  props.groups
+    .map((group) => ({
+      ...group,
+      inputFields: (group.fields || []).filter((f) => f.type !== 'checkbox'),
+    }))
+    .filter((group) => group.inputFields.length > 0),
+);
+const topInputGroups = computed(() => inputGroups.value.slice(0, 2));
+const bottomInputGroups = computed(() => inputGroups.value.slice(2));
 const editable = computed(() => props.canSave && props.config !== null && !props.saving);
 const canBackup = computed(() => props.schema.backup && props.config !== null);
+const hasOpsCard = computed(() =>
+  Boolean(props.canImportTrust || props.canPair || canBackup.value || props.deleteEnrollment),
+);
 
 function label(item) {
   return item.label ?? props.t[item.labelKey] ?? item.key ?? '';
@@ -90,95 +104,138 @@ async function importConfig(event) {
 
 <template>
   <form class="cfg-studio" @submit.prevent="submit">
-    <div class="cfg-main">
-      <section class="sheet pane-block">
-        <div class="cfg-head">
-          <h2 class="sec-heading">{{ schema.title ?? t[schema.titleKey] ?? t.navConfig }}</h2>
-          <span class="run-pill" :class="{ off: !daemonRunning }">
-            <span class="dot" :class="{ ok: daemonRunning }"></span>
-            {{ daemonRunning ? t.cfgRunning : t.stateStopped }}
-          </span>
-          <div class="cfg-actions">
-            <button v-if="canRestart" type="button" class="btn btn-sm" :disabled="saving" @click="emit('restart')">{{ t.btnRestart }}</button>
-            <button v-if="canSave" type="submit" class="btn btn-primary btn-sm" :disabled="!editable">
-              {{ saving ? t.configSaving : schema.saveAndRestart ? t.configSaveApply : t.configSave }}
-            </button>
+    <section class="sheet pane-block">
+      <div class="cfg-head">
+        <div class="cfg-title-block">
+          <div class="cfg-title-row">
+            <h2 class="sec-heading">{{ schema.title ?? t[schema.titleKey] ?? t.navConfig }}</h2>
+            <span class="run-pill" :class="{ off: !daemonRunning }">
+              <span class="dot" :class="{ ok: daemonRunning }"></span>
+              {{ daemonRunning ? t.cfgRunning : t.stateStopped }}
+            </span>
+          </div>
+          <div class="cfg-status num">
+            <span v-if="schema.source">{{ schema.source }}</span>
+            <span v-if="status?.ipv4">{{ status.ipv4 }}</span>
+            <span v-if="status?.revision != null">NetMap #{{ status.revision }}</span>
           </div>
         </div>
-        <div class="cfg-status num">
-          <span v-if="schema.source">{{ schema.source }}</span>
-          <span v-if="status?.ipv4">{{ status.ipv4 }}</span>
-          <span v-if="status?.revision != null">NetMap #{{ status.revision }}</span>
+        <div class="cfg-actions">
+          <div class="seg-control lang-seg" role="group" :aria-label="t.cfgLanguage">
+            <button type="button" class="seg-option" :class="{ active: locale === 'zh' }" @click="emit('set-locale', 'zh')">简体中文</button>
+            <button type="button" class="seg-option" :class="{ active: locale === 'en' }" @click="emit('set-locale', 'en')">English</button>
+          </div>
+          <button v-if="canRestart" type="button" class="btn btn-sm" :disabled="saving" @click="emit('restart')">{{ t.btnRestart }}</button>
+          <button v-if="canSave" type="submit" class="btn btn-primary btn-sm" :disabled="!editable">
+            {{ saving ? t.configSaving : schema.saveAndRestart ? t.configSaveApply : t.configSave }}
+          </button>
+        </div>
+      </div>
+
+      <dl v-if="summary.length" class="cfg-overview-grid num" :aria-label="t.cfgOverview">
+        <div v-for="field in summary" :key="field.key" class="cfg-ov-item">
+          <dt class="cfg-ov-key" :title="label(field)">{{ label(field) }}</dt>
+          <dd
+            class="cfg-ov-val"
+            :class="{
+              on: field.type === 'checkbox' && form[field.key],
+              off: field.type === 'checkbox' && !form[field.key],
+            }"
+          >
+            {{ field.type === 'checkbox' ? (form[field.key] ? t.cfgEnabledOn : t.cfgEnabledOff) : form[field.key] }}
+          </dd>
+        </div>
+      </dl>
+    </section>
+
+    <TransportListenersPanel v-if="transportListeners" :configuration="transportListeners" :status="status" :t="t" />
+
+    <div v-if="topInputGroups.length" class="cfg-groups">
+      <section v-for="(group, index) in topInputGroups" :key="`top-${index}`" class="sheet pane-block cfg-card">
+        <h3 v-if="label(group)" class="group-heading">{{ label(group) }}</h3>
+        <div class="cfg-fields">
+          <div v-for="field in group.inputFields" :key="field.key" class="field-group">
+            <label class="field-label" :for="`${uid}-${field.key}`">{{ label(field) }}</label>
+            <select
+              v-if="field.type === 'select'"
+              :id="`${uid}-${field.key}`"
+              v-model="form[field.key]"
+              class="field-select"
+              :disabled="!editable"
+            >
+              <option v-for="option in field.options" :key="option.value ?? option" :value="option.value ?? option">
+                {{ option.label ?? option.value ?? option }}
+              </option>
+            </select>
+            <input
+              v-else
+              :id="`${uid}-${field.key}`"
+              v-model="form[field.key]"
+              :type="field.type || 'text'"
+              class="field-input"
+              :placeholder="field.placeholder"
+              :min="field.min"
+              :max="field.max"
+              :required="field.required"
+              :autocomplete="field.type === 'password' ? 'off' : undefined"
+              :disabled="!editable"
+            />
+          </div>
         </div>
       </section>
-
-      <div class="cfg-groups">
-        <TransportListenersPanel v-if="transportListeners" :configuration="transportListeners" :status="status" :t="t" />
-        <section v-for="(group, index) in groups" :key="index" class="sheet pane-block">
-          <h3 v-if="label(group)" class="group-heading">{{ label(group) }}</h3>
-          <div class="cfg-fields">
-            <template v-for="field in group.fields" :key="field.key">
-              <label v-if="field.type === 'checkbox'" class="check-line cfg-check">
-                <span>{{ label(field) }}</span>
-                <input v-model="form[field.key]" type="checkbox" class="toggle-switch" :disabled="!editable" />
-              </label>
-              <div v-else class="field-group">
-                <label class="field-label" :for="`${uid}-${field.key}`">{{ label(field) }}</label>
-                <select
-                  v-if="field.type === 'select'"
-                  :id="`${uid}-${field.key}`"
-                  v-model="form[field.key]"
-                  class="field-select"
-                  :disabled="!editable"
-                >
-                  <option v-for="option in field.options" :key="option.value ?? option" :value="option.value ?? option">
-                    {{ option.label ?? option.value ?? option }}
-                  </option>
-                </select>
-                <input
-                  v-else
-                  :id="`${uid}-${field.key}`"
-                  v-model="form[field.key]"
-                  :type="field.type || 'text'"
-                  class="field-input"
-                  :placeholder="field.placeholder"
-                  :min="field.min"
-                  :max="field.max"
-                  :required="field.required"
-                  :autocomplete="field.type === 'password' ? 'off' : undefined"
-                  :disabled="!editable"
-                />
-              </div>
-            </template>
-          </div>
-        </section>
-      </div>
     </div>
 
-    <aside class="cfg-rail">
-      <section v-if="summary.length" class="sheet pane-block num">
-        <h3 class="group-heading">{{ t.cfgOverview }}</h3>
-        <dl class="kv-list">
-          <div v-for="field in summary" :key="field.key" class="kv-row">
-            <dt class="kv-key">{{ label(field) }}</dt>
-            <dd class="kv-val">
-              {{ field.type === 'checkbox' ? (form[field.key] ? t.cfgEnabledOn : t.cfgEnabledOff) : form[field.key] }}
-            </dd>
-          </div>
-        </dl>
-      </section>
+    <section v-if="allToggleFields.length" class="sheet pane-block">
+      <h3 class="group-heading">{{ t.secToggles }}</h3>
+      <div class="cfg-toggles-grid">
+        <label v-for="field in allToggleFields" :key="field.key" class="check-line cfg-toggle-row">
+          <span :title="label(field)">{{ label(field) }}</span>
+          <input v-model="form[field.key]" type="checkbox" class="toggle-switch" :disabled="!editable" />
+        </label>
+      </div>
+    </section>
 
-      <section class="sheet pane-block">
-        <h3 class="group-heading">{{ t.cfgLanguage }}</h3>
-        <div class="seg-control lang-seg" role="group" :aria-label="t.cfgLanguage">
-          <button type="button" class="seg-option" :class="{ active: locale === 'zh' }" @click="emit('set-locale', 'zh')">简体中文</button>
-          <button type="button" class="seg-option" :class="{ active: locale === 'en' }" @click="emit('set-locale', 'en')">English</button>
+    <div
+      v-if="bottomInputGroups.length || hasOpsCard"
+      class="cfg-groups"
+      :class="{ single: bottomInputGroups.length === 0 || !hasOpsCard }"
+    >
+      <section v-for="(group, index) in bottomInputGroups" :key="`bot-${index}`" class="sheet pane-block cfg-card">
+        <h3 v-if="label(group)" class="group-heading">{{ label(group) }}</h3>
+        <div class="cfg-fields" :class="{ 'compact-3': group.inputFields.length === 3 }">
+          <div v-for="field in group.inputFields" :key="field.key" class="field-group">
+            <label class="field-label" :for="`${uid}-${field.key}`">{{ label(field) }}</label>
+            <select
+              v-if="field.type === 'select'"
+              :id="`${uid}-${field.key}`"
+              v-model="form[field.key]"
+              class="field-select"
+              :disabled="!editable"
+            >
+              <option v-for="option in field.options" :key="option.value ?? option" :value="option.value ?? option">
+                {{ option.label ?? option.value ?? option }}
+              </option>
+            </select>
+            <input
+              v-else
+              :id="`${uid}-${field.key}`"
+              v-model="form[field.key]"
+              :type="field.type || 'text'"
+              class="field-input"
+              :placeholder="field.placeholder"
+              :min="field.min"
+              :max="field.max"
+              :required="field.required"
+              :autocomplete="field.type === 'password' ? 'off' : undefined"
+              :disabled="!editable"
+            />
+          </div>
         </div>
       </section>
 
-      <section v-if="canImportTrust || canPair || canBackup || deleteEnrollment" class="sheet pane-block">
+      <section v-if="hasOpsCard" class="sheet pane-block cfg-card">
         <h3 class="group-heading">{{ t.cfgOps }}</h3>
-        <div class="cfg-ops">
+        <div class="cfg-ops-row">
           <button v-if="canImportTrust" type="button" class="btn btn-sm" @click="emit('open-trust')">{{ t.btnTrust }}</button>
           <button v-if="canPair" type="button" class="btn btn-sm" @click="emit('open-pair')">{{ t.tnPairOpen }}</button>
           <button v-if="canBackup" type="button" class="btn btn-sm" @click="exportConfig">{{ t.cfgBackup }}</button>
@@ -186,12 +243,18 @@ async function importConfig(event) {
             <button type="button" class="btn btn-sm" :disabled="!editable" @click="importInput?.click()">{{ t.cfgRestore }}</button>
             <input ref="importInput" type="file" accept="application/json,.json" hidden @change="importConfig" />
           </template>
-          <button v-if="deleteEnrollment" type="button" class="btn btn-danger btn-sm" :disabled="saving" @click="deleteDialog?.showModal()">
+          <button
+            v-if="deleteEnrollment"
+            type="button"
+            class="btn btn-danger btn-sm cfg-danger-btn"
+            :disabled="saving"
+            @click="deleteDialog?.showModal()"
+          >
             {{ t.deleteEnrollment }}
           </button>
         </div>
       </section>
-    </aside>
+    </div>
   </form>
   <dialog v-if="deleteEnrollment" ref="deleteDialog" class="cockpit-dialog" :aria-labelledby="`${uid}-delete-enrollment`">
     <form class="dialog-inner" @submit.prevent="confirmDeleteEnrollment">
@@ -206,21 +269,21 @@ async function importConfig(event) {
 </template>
 
 <style scoped>
-.cfg-studio, .cfg-main, .cfg-groups, .cfg-rail {
+.cfg-studio, .cfg-groups {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--panel-gap);
   align-content: start;
 }
-@container (min-width: 1120px) {
-  .cfg-studio { grid-template-columns: minmax(0, 1fr) var(--insights-width); }
-}
-@container (min-width: 800px) {
+@container (min-width: 900px) {
   .cfg-groups { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cfg-groups.single { grid-template-columns: minmax(0, 1fr); }
 }
-.cfg-head, .cfg-status, .cfg-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.cfg-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px 16px; }
+.cfg-title-block { display: grid; gap: 4px; min-width: 0; }
+.cfg-title-row, .cfg-status, .cfg-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .cfg-actions { margin-inline-start: auto; }
-.cfg-status { margin-block-start: 6px; color: var(--text-muted); font-size: var(--text-sm); }
+.cfg-status { color: var(--text-muted); font-size: var(--text-sm); }
 .run-pill {
   display: inline-flex; align-items: center; gap: 5px;
   padding: 2px 9px; border-radius: 999px;
@@ -228,14 +291,77 @@ async function importConfig(event) {
   font-size: var(--text-sm); font-weight: 700;
 }
 .run-pill.off { background: var(--bg-subtle); color: var(--text-muted); }
-.cfg-groups > .sheet { container-type: inline-size; }
-.cfg-fields, .cfg-ops { display: grid; gap: 8px; }
-@container (min-width: 340px) {
+.cfg-card {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+}
+.cfg-fields { display: grid; gap: 10px 12px; }
+@container (min-width: 420px) {
   .cfg-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cfg-fields > .field-group:last-child:nth-child(odd) { grid-column: 1 / -1; }
+}
+@container (min-width: 480px) {
+  .cfg-fields.compact-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .cfg-fields.compact-3 > .field-group:last-child:nth-child(odd) { grid-column: auto; }
 }
 .cfg-fields .field-group { margin: 0; }
-.cfg-check { align-self: end; }
+.cfg-toggles-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 8px 12px;
+}
+.cfg-toggle-row {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-faint);
+}
+.cfg-ops-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.cfg-danger-btn { margin-inline-start: auto; }
 .group-heading { margin: 0 0 10px; font-size: var(--text-sm); font-weight: 700; }
-.lang-seg { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.lang-seg .seg-option { justify-content: center; text-align: center; }
+.cfg-overview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 8px 12px;
+  margin: 12px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-faint);
+}
+.cfg-ov-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 11px;
+  border-radius: 9px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-faint);
+  min-width: 0;
+}
+.cfg-ov-key {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cfg-ov-val {
+  margin: 0;
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: var(--text-sm);
+  font-weight: 700;
+  color: var(--text-main);
+}
+.cfg-ov-val.on { color: var(--status-ok); }
+.cfg-ov-val.off { color: var(--text-muted); font-weight: 500; }
 </style>

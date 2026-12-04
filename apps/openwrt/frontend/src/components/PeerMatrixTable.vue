@@ -24,6 +24,31 @@ function canLockDirectLink(peer) {
     peer.nodePublicKey && peer.peerTransport && !['peer-relay', 'relay'].includes(peer.activePath);
 }
 
+const showTransportLockCol = computed(() =>
+  Boolean(props.canSetPeerTransport && props.status?.networkAuthorized),
+);
+
+function isTransportLocked(peer) {
+  return props.transports.some((tr) => tr.key === peer.peerTransport);
+}
+
+const tableLabels = computed(() => (showTransportLockCol.value
+  ? {
+      '--label-2': JSON.stringify(props.t.colOverlay),
+      '--label-3': JSON.stringify(props.t.colPath),
+      '--label-4': JSON.stringify(props.t.peerTransport),
+      '--label-5': JSON.stringify(props.t.colRtt),
+      '--label-6': JSON.stringify(props.t.colTraffic),
+      '--label-7': JSON.stringify(props.t.colActions),
+    }
+  : {
+      '--label-2': JSON.stringify(props.t.colOverlay),
+      '--label-3': JSON.stringify(props.t.colPath),
+      '--label-4': JSON.stringify(props.t.colRtt),
+      '--label-5': JSON.stringify(props.t.colTraffic),
+      '--label-6': JSON.stringify(props.t.colActions),
+    }));
+
 function changePeerTransport(peer, event) {
   const protocol = event.target.value;
   event.target.value = peer.peerTransport;
@@ -252,13 +277,7 @@ function rttToneClass(rtt) {
       <div tabindex="0" role="region" aria-labelledby="acktier-peers-caption" class="table-wrapper peers-table">
         <table
           class="mesh-table num"
-          :style="{
-            '--label-2': JSON.stringify(t.colOverlay),
-            '--label-3': JSON.stringify(t.colPath),
-            '--label-4': JSON.stringify(t.colRtt),
-            '--label-5': JSON.stringify(t.colTraffic),
-            '--label-6': JSON.stringify(t.colActions),
-          }"
+          :style="tableLabels"
         >
           <caption id="acktier-peers-caption">{{ t.peersTitle }} ({{ filteredPeers.length }})</caption>
           <thead>
@@ -266,6 +285,7 @@ function rttToneClass(rtt) {
               <th scope="col">{{ t.colNode }}</th>
               <th scope="col">{{ t.colOverlay }}</th>
               <th scope="col">{{ t.colPath }}</th>
+              <th v-if="showTransportLockCol" scope="col" :title="t.peerTransportHint">{{ t.peerTransport }}</th>
               <th scope="col">{{ t.colRtt }}</th>
               <th scope="col">{{ t.colTraffic }}</th>
               <th scope="col">{{ t.colActions }}</th>
@@ -294,31 +314,41 @@ function rttToneClass(rtt) {
               </th>
               <td>{{ p.ipv4 }}</td>
               <td>
-                <span class="path-cell">
-                  <span class="dot" :class="pathTone(pathKind(p))"></span>
-                  <span class="path-pill" :class="`tone-${pathTone(pathKind(p))}`">
-                    {{ p.online ? (unavailableTransport(p, t) || p.activePath) : t.filterOffline }}
+                <div class="path-stack">
+                  <span class="path-cell">
+                    <span class="dot" :class="pathTone(pathKind(p))"></span>
+                    <span class="path-pill" :class="`tone-${pathTone(pathKind(p))}`">
+                      {{ p.online ? (unavailableTransport(p, t) || p.activePath) : t.filterOffline }}
+                    </span>
                   </span>
+                  <span v-if="p.directAddr" class="sub-line path-meta" :title="p.directAddr">{{ p.directAddr }}</span>
+                  <span
+                    v-else-if="p.meshHops"
+                    class="sub-line path-meta"
+                    :title="p.meshHops.replace(/->/g, ' → ')"
+                  >{{ p.meshHops.replace(/->/g, ' → ') }}</span>
+                </div>
+              </td>
+              <td v-if="showTransportLockCol" class="lock-cell">
+                <select
+                  v-if="canLockDirectLink(p)"
+                  :value="p.peerTransport"
+                  class="field-select lock-select"
+                  :class="{ 'is-locked': isTransportLocked(p) }"
+                  :aria-label="`${t.peerTransport}: ${p.name}`"
+                  :disabled="transportBusy"
+                  :title="t.peerTransportHint"
+                  @change="changePeerTransport(p, $event)"
+                >
+                  <option v-if="!isTransportLocked(p)" :value="p.peerTransport" disabled>
+                    {{ p.peerTransport === 'auto' ? t.peerTransportAuto : t.peerTransportFirst }}
+                  </option>
+                  <option v-for="tr in transports" :key="tr.key" :value="tr.key" :disabled="!tr.addr">{{ tr.label }}</option>
+                </select>
+                <span v-else-if="p.activePath === 'peer-relay'" class="lock-badge" :title="t.peerTransportHops">
+                  {{ t.peerTransportPerHop }}
                 </span>
-                <div v-if="p.directAddr" class="sub-line">{{ p.directAddr }}</div>
-                <div v-else-if="p.meshHops" class="sub-line">{{ p.meshHops.replace(/->/g, '→') }}</div>
-                <div v-if="p.activePath === 'peer-relay'" class="sub-line">{{ t.peerTransportHops }}</div>
-                <label v-if="canLockDirectLink(p)" class="link-lock">
-                  <span>{{ t.peerTransport }}</span>
-                  <select
-                    :value="p.peerTransport"
-                    class="field-select"
-                    :aria-label="`${t.peerTransport}: ${p.name}`"
-                    :disabled="transportBusy"
-                    :title="t.peerTransportHint"
-                    @change="changePeerTransport(p, $event)"
-                  >
-                    <option v-if="!transports.some(tr => tr.key === p.peerTransport)" :value="p.peerTransport" disabled>
-                      {{ p.peerTransport === 'auto' ? t.peerTransportAuto : t.peerTransportFirst }}
-                    </option>
-                    <option v-for="tr in transports" :key="tr.key" :value="tr.key" :disabled="!tr.addr">{{ tr.label }}</option>
-                  </select>
-                </label>
+                <span v-else class="lock-na" aria-hidden="true">—</span>
               </td>
               <td>
                 <span v-if="p.online">{{ formatPeerRtt(p, 1) }} / {{ ((p.lossRate || 0) * 100).toFixed(1) }}%</span>
@@ -435,20 +465,66 @@ function rttToneClass(rtt) {
 </template>
 
 <style scoped>
-.link-lock {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 8px;
-  margin-block-start: 6px;
-  font-size: var(--text-sm);
-  color: var(--text-muted);
+.peers-table tbody th,
+.peers-table tbody td {
+  vertical-align: middle;
+  padding-block: 10px;
 }
-.link-lock .field-select {
+.path-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 0;
+}
+.path-meta {
+  margin-top: 0;
+  max-inline-size: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lock-cell {
+  white-space: nowrap;
+}
+.lock-select {
   inline-size: auto;
-  max-inline-size: 100%;
-  block-size: 32px;
-  line-height: 30px;
+  min-inline-size: 96px;
+  max-inline-size: 136px;
+  block-size: 28px;
+  line-height: 26px;
+  padding-block: 0;
+  padding-inline: 10px 26px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  background-color: var(--bg-subtle);
+  color: var(--text-muted);
+  border-color: var(--border-hairline);
+}
+.lock-select:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  color: var(--text-main);
+}
+.lock-select.is-locked {
+  border-color: color-mix(in srgb, var(--status-ok) 38%, transparent);
+  background-color: color-mix(in srgb, var(--status-ok) 10%, var(--bg-surface));
+  color: var(--status-ok);
+  font-weight: 600;
+}
+.lock-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--status-mesh) 10%, transparent);
+  color: var(--status-mesh);
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: help;
+}
+.lock-na {
+  color: var(--text-dim);
+  font-size: 0.8rem;
 }
 .peers-page {
   --peers-row-inset: 12px;
@@ -670,5 +746,17 @@ function rttToneClass(rtt) {
   .pk-spark, .pk-bars { display: none; }
   .search-box { width: 100%; }
   .route-row { grid-template-columns: 1fr; gap: 8px; }
+}
+
+@container (width < 680px) {
+  .mesh-table td:nth-child(7)::before {
+    content: var(--label-7) ": ";
+    color: var(--text-muted);
+    font-weight: 500;
+  }
+  .path-stack {
+    align-items: flex-end;
+    text-align: right;
+  }
 }
 </style>
