@@ -24,6 +24,7 @@
 					"ping",
 					"up",
 					"down",
+					"delete_enrollment",
 					"set_exit_node",
 					"set_peer_transport",
 					"network_change",

@@ -356,7 +356,7 @@ async function handleTriggerRoam() {
 }
 
 async function handleSaveConfig(nextCfg) {
-  if (!canSaveConfig.value || savingConfig.value) return;
+  if (!canSaveConfig.value || savingConfig.value || busyAction.value) return;
   savingConfig.value = true;
   try {
     const res = await bridge.configuration.save(nextCfg);
@@ -368,6 +368,31 @@ async function handleSaveConfig(nextCfg) {
     notify(String(err?.message || err), true);
   } finally {
     savingConfig.value = false;
+  }
+}
+
+async function handleDeleteEnrollment() {
+  if (!supports('deleteEnrollment') || busyAction.value || savingConfig.value) return false;
+  busyAction.value = true;
+  try {
+    const res = await bridge.deleteEnrollment();
+    if (res?.ok !== true) throw new Error(res?.error || t.value.deleteEnrollmentFailed);
+    selectedExit.value = '';
+    exitBypass.value = '';
+    allowLan.value = true;
+    selectedOverviewPeer.value = null;
+    lastPing.value = null;
+    for (const key of Object.keys(pingMap)) delete pingMap[key];
+    config.value = null;
+    await Promise.all([refreshConfig(), refreshOverviewAfterAction()]);
+    notify(t.value.deleteEnrollmentDone);
+    return true;
+  } catch (err) {
+    notify(String(err?.message || err), true);
+    await Promise.all([refreshConfig(), refreshOverviewAfterAction()]);
+    return false;
+  } finally {
+    busyAction.value = false;
   }
 }
 
@@ -533,7 +558,7 @@ onBeforeUnmount(() => {
             <span>{{ theme === 'dark' ? t.themeLight : t.themeDark }}</span>
           </button>
 
-          <button v-if="supports('join', 'up')" type="button" class="btn btn-sm" @click="openJoinModal">
+          <button v-if="supports('join', 'up')" type="button" class="btn btn-sm" :disabled="busyAction || savingConfig" @click="openJoinModal">
             {{ t.btnQuickJoin }}
           </button>
         </div>
@@ -743,11 +768,12 @@ onBeforeUnmount(() => {
         :status="status"
         :t="t"
         :locale="locale"
-        :saving="savingConfig"
+        :saving="savingConfig || busyAction"
         :can-save="canSaveConfig"
         :can-restart="supports('restart')"
         :can-import-trust="supports('saveTrust')"
         :can-pair="supports('trustedPair') && !isTrustedNode"
+        :delete-enrollment="supports('deleteEnrollment') ? handleDeleteEnrollment : null"
         @save="handleSaveConfig"
         @restart="handleRestart"
         @notify="notify($event.text, $event.err)"

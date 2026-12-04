@@ -19,6 +19,7 @@ const rpcCall = {
 		params: ['serverUrl', 'authKey', 'hostname', 'exitNode', 'allowLanAccess', 'relayMode', 'maxRelayMbps', 'canRelay', 'allowInsecureHttp']
 	}),
 	down: rpc.declare({ object: 'acktier', method: 'down' }),
+	deleteEnrollment: rpc.declare({ object: 'acktier', method: 'delete_enrollment', params: ['confirm'] }),
 	setExitNode: rpc.declare({ object: 'acktier', method: 'set_exit_node', params: ['exitNode', 'allowLanAccess', 'exitBypass'] }),
 	setPeerTransport: rpc.declare({ object: 'acktier', method: 'set_peer_transport', params: ['peer', 'peerTransport'] }),
 	networkChange: rpc.declare({ object: 'acktier', method: 'network_change' }),
@@ -63,7 +64,7 @@ return view.extend({
 		});
 
 		const shadow = host.attachShadow({ mode: 'open' });
-		const assetVer = '0.1.2';
+		const assetVer = '0.1.3';
 
 		const cssLink = document.createElement('link');
 		cssLink.rel = 'stylesheet';
@@ -94,6 +95,7 @@ return view.extend({
 				Boolean(req.allowInsecureHttp)
 			),
 			down: () => rpcCall.down(),
+			deleteEnrollment: () => rpcCall.deleteEnrollment(true),
 			setExitNode: (exitNode, allowLanAccess, exitBypass) => rpcCall.setExitNode(exitNode || '', allowLanAccess !== false, exitBypass ?? null),
 			setPeerTransport: (peer, peerTransport) => rpcCall.setPeerTransport(peer, peerTransport),
 			networkChange: () => rpcCall.networkChange(),

@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref, useId, watch } from 'vue';
 import { downloadText } from '../utils/download.js';
+import { useDialogClose } from '../utils/useDialog.js';
 import TransportListenersPanel from './TransportListenersPanel.vue';
 
 const props = defineProps({
@@ -17,12 +18,15 @@ const props = defineProps({
   canRestart: Boolean,
   canImportTrust: Boolean,
   canPair: Boolean,
+  deleteEnrollment: { type: Function, default: null },
 });
 
 const emit = defineEmits(['save', 'restart', 'notify', 'open-trust', 'open-pair', 'set-locale']);
 const uid = useId();
 const form = ref({});
 const importInput = ref(null);
+const deleteDialog = ref(null);
+const closeDeleteDialog = useDialogClose(deleteDialog);
 const fields = computed(() => props.groups.flatMap((group) => group.fields));
 const summary = computed(() => fields.value.filter((field) => field.summary && field.type !== 'password'));
 const editable = computed(() => props.canSave && props.config !== null && !props.saving);
@@ -56,6 +60,10 @@ watch([() => props.config, fields], ([config], [previous]) => {
 
 function submit() {
   if (editable.value) emit('save', readFields(form.value));
+}
+
+async function confirmDeleteEnrollment() {
+  if (!props.saving && await props.deleteEnrollment()) await closeDeleteDialog();
 }
 
 function exportConfig() {
@@ -168,7 +176,7 @@ async function importConfig(event) {
         </div>
       </section>
 
-      <section v-if="canImportTrust || canPair || canBackup" class="sheet pane-block">
+      <section v-if="canImportTrust || canPair || canBackup || deleteEnrollment" class="sheet pane-block">
         <h3 class="group-heading">{{ t.cfgOps }}</h3>
         <div class="cfg-ops">
           <button v-if="canImportTrust" type="button" class="btn btn-sm" @click="emit('open-trust')">{{ t.btnTrust }}</button>
@@ -178,10 +186,23 @@ async function importConfig(event) {
             <button type="button" class="btn btn-sm" :disabled="!editable" @click="importInput?.click()">{{ t.cfgRestore }}</button>
             <input ref="importInput" type="file" accept="application/json,.json" hidden @change="importConfig" />
           </template>
+          <button v-if="deleteEnrollment" type="button" class="btn btn-danger btn-sm" :disabled="saving" @click="deleteDialog?.showModal()">
+            {{ t.deleteEnrollment }}
+          </button>
         </div>
       </section>
     </aside>
   </form>
+  <dialog v-if="deleteEnrollment" ref="deleteDialog" class="cockpit-dialog" :aria-labelledby="`${uid}-delete-enrollment`">
+    <form class="dialog-inner" @submit.prevent="confirmDeleteEnrollment">
+      <h2 :id="`${uid}-delete-enrollment`" class="dialog-title">{{ t.deleteEnrollment }}</h2>
+      <p class="sec-desc">{{ t.deleteEnrollmentDescription }}</p>
+      <div class="dialog-footer">
+        <button type="button" class="btn-link" autofocus @click="closeDeleteDialog">{{ t.dlgCancel }}</button>
+        <button type="submit" class="btn btn-danger" :disabled="saving">{{ t.deleteEnrollmentConfirm }}</button>
+      </div>
+    </form>
+  </dialog>
 </template>
 
 <style scoped>

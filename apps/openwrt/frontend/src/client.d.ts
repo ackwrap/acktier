@@ -105,6 +105,7 @@ export interface ClientCapabilities {
   saveConfig?: boolean;
   advertiseRoutes?: boolean;
   join?: boolean;
+  deleteEnrollment?: boolean;
   saveTrust?: boolean;
   trustedPair?: boolean;
   restart?: boolean;
@@ -174,6 +175,8 @@ export interface AckTierBridge {
   setExitNode?(nodeName: string, allowLanAccess: boolean, exitBypass?: string[]): Awaitable<ActionResult>;
   setPeerTransport?(peerKey: string, protocol: Transport): Awaitable<ActionResult>;
   up?(options: JoinOptions): Awaitable<ActionResult>;
+  /** Forget this node's saved enrollment without contacting its center. */
+  deleteEnrollment?(): Awaitable<{ ok: true } | ErrorResult>;
   joinDefaults?(values: ConfigValues | null): { serverUrl?: string; hostname?: string };
   configuration?: ClientConfiguration;
   transportListeners?: TransportListenerConfiguration;

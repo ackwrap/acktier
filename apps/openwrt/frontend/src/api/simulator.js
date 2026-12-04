@@ -522,7 +522,9 @@ export function createSimulatorBridge() {
       return { fqdn: `${p.name}.acktier.internal`, ipv4: p.ipv4, ipv6: p.ipv6 };
     },
     async up(req) {
+      if (!config.server_url && !req?.serverUrl) return { ok: false, error: 'server URL is required' };
       if (!daemonRunning || state !== 'Running') activeListeners = configuredListeners();
+      config.enabled = true;
       daemonRunning = true;
       state = 'Running';
       if (req?.serverUrl) config.server_url = req.serverUrl;
@@ -536,6 +538,28 @@ export function createSimulatorBridge() {
       state = 'Stopped';
       pushLog('WARN', 'acktierd: tunnel brought DOWN by operator');
       return { state: 'Stopped' };
+    },
+    async deleteEnrollment() {
+      daemonRunning = false;
+      state = 'Stopped';
+      activeListeners = {};
+      exitNode = '';
+      exitBypass = [];
+      allowLanAccess = true;
+      peerTransports.clear();
+      Object.assign(config, {
+        enabled: false,
+        server_url: '',
+        auth_key: '',
+        hostname: '',
+        owner_trust: '/etc/acktier/owner-trust.json',
+        trustPresent: false,
+        tls_ca: '',
+        insecure_http: false,
+        exit_node: '',
+        advertised_routes: '',
+      });
+      return { ok: true, daemonRunning };
     },
     async setExitNode(node, allowLan, bypass) {
       exitNode = node || '';

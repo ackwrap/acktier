@@ -8,6 +8,8 @@
 
 UCI_PKG="acktier"
 TOKEN_ROOT="/var/run/acktier/acktier"
+DEFAULT_STATE="/etc/acktier/acktierd-state.json"
+DEFAULT_TRUST="/etc/acktier/owner-trust.json"
 
 uci_get() {
 	uci -q get "${UCI_PKG}.main.$1" 2>/dev/null
@@ -43,8 +45,27 @@ get_token() {
 	[ -r "$tf" ] && tr -d '\r\n' < "$tf"
 }
 
+daemon_pid() {
+	local instances pid
+	instances="$(ubus call service list '{"name":"acktier"}')" || return 1
+	pid="$(printf '%s' "$instances" | jsonfilter -e '@.acktier.instances.acktierd.pid')"
+	case "$pid" in
+		''|0) return 0 ;;
+		*[!0-9]*) return 1 ;;
+		*) printf '%s\n' "$pid" ;;
+	esac
+}
+
 is_daemon_running() {
-	pidof acktierd >/dev/null 2>&1
+	local pid
+	pid="$(daemon_pid)" && [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+rpc_error() {
+	json_init
+	json_add_boolean "ok" 0
+	json_add_string "error" "$1"
+	json_dump
 }
 
 localapi_call() {
@@ -68,11 +89,12 @@ localapi_call() {
 	fi
 
 	if [ "$method" = "POST" ]; then
+		[ -n "$body" ] || body='{}'
 		resp="$(curl -sS --max-time 16 -w '\n%{http_code}' \
 			-X POST \
 			-H "Authorization: Bearer ${token}" \
 			-H "Content-Type: application/json" \
-			--data "${body:-{}}" \
+			--data "$body" \
 			"$url" 2>&1)"
 	else
 		resp="$(curl -sS --max-time 6 -w '\n%{http_code}' \
@@ -85,7 +107,8 @@ localapi_call() {
 
 	case "$code" in
 		2*)
-			printf '%s' "${body:-{}}"
+			[ -n "$body" ] || body='{}'
+			printf '%s' "$body"
 			;;
 		*)
 			json_init
@@ -119,6 +142,7 @@ json_list_methods() {
 		"allowInsecureHttp": false
 	},
 	"down": {},
+	"delete_enrollment": { "confirm": false },
 	"set_exit_node": { "exitNode": "str", "allowLanAccess": true, "exitBypass": [] },
 	"set_peer_transport": { "peer": "str", "peerTransport": "str" },
 	"network_change": {},
@@ -168,7 +192,7 @@ EOF
 handle_get_config() {
 	local trust_path trust_present="0"
 	trust_path="$(uci_get owner_trust)"
-	trust_path="${trust_path:-/etc/acktier/owner-trust.json}"
+	trust_path="${trust_path:-$DEFAULT_TRUST}"
 	[ -f "$trust_path" ] && trust_present="1"
 
 	json_init
@@ -177,7 +201,7 @@ handle_get_config() {
 	json_add_boolean "trustPresent" "$trust_present"
 	json_add_boolean "enabled" "$([ "$(uci_get enabled)" = "1" ] && echo 1 || echo 0)"
 	json_add_string "binary" "$(uci_get binary || echo /usr/bin/acktierd)"
-	json_add_string "state_path" "$(uci_get state_path || echo /etc/acktier/acktierd-state.json)"
+	json_add_string "state_path" "$(uci_get state_path || echo "$DEFAULT_STATE")"
 	json_add_string "api_addr" "$(get_api_addr)"
 	json_add_string "server_url" "$(uci_get server_url)"
 	json_add_string "auth_key" "$(uci_get auth_key)"
@@ -251,8 +275,30 @@ set ${UCI_PKG}.main.${protocol}_addr=${value:-off}"
 }
 
 handle_up() {
-	local protocol value
+	local protocol value server token attempt=0
 	json_load "$1" || return 1
+	json_get_var server serverUrl
+	if [ -n "$server" ] && ! is_daemon_running; then
+		if ! uci -q set "${UCI_PKG}.main.enabled=1" || ! uci -q commit "$UCI_PKG" ||
+			! /etc/init.d/acktier enable >/dev/null 2>&1 ||
+			! /etc/init.d/acktier reload >/dev/null 2>&1; then
+			rpc_error "could not start acktierd"
+			return
+		fi
+		while [ "$attempt" -lt 5 ]; do
+			token="$(get_token)"
+			if [ -n "$token" ] && curl -fsS --max-time 1 \
+				-H "Authorization: Bearer $token" "http://$(get_api_addr)/local/v1/status" >/dev/null 2>&1; then
+				break
+			fi
+			attempt=$((attempt + 1))
+			sleep 1
+		done
+		if [ "$attempt" -eq 5 ]; then
+			rpc_error "acktierd did not become ready for enrollment"
+			return
+		fi
+	fi
 	json_add_object "transportListeners"
 	for protocol in udp hy2 anytls tcp; do
 		value="$(uci_get "${protocol}_addr" || echo '0.0.0.0:0')"
@@ -262,6 +308,59 @@ handle_up() {
 	done
 	json_close_object
 	localapi_call POST /local/v1/up "$(json_dump)"
+}
+
+handle_delete_enrollment() {
+	local confirm pid state_path trusted_dir key attempts=0
+	if json_load "$1" && json_is_a confirm boolean; then
+		json_get_var confirm confirm
+	fi
+	if [ "$confirm" != "1" ]; then
+		rpc_error "deleting local enrollment requires confirmation"
+		return
+	fi
+
+	state_path="$(uci_get state_path)"
+	state_path="${state_path:-$DEFAULT_STATE}"
+	trusted_dir="$(get_trusted_dir)"
+	if [ "$state_path" -ef "$trusted_dir/signer.json" ]; then
+		rpc_error "node state path refers to the trusted signer file"
+		return
+	fi
+	if ! pid="$(daemon_pid)" || ! uci -q set "${UCI_PKG}.main.enabled=0" ||
+		! uci -q commit "$UCI_PKG" || ! /etc/init.d/acktier reload >/dev/null 2>&1; then
+		rpc_error "could not stop acktierd to delete local enrollment"
+		return
+	fi
+	# procd reload returns before the old node has finished shutting down.
+	while [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && [ "$attempts" -lt 8 ]; do
+		sleep 1
+		attempts=$((attempts + 1))
+	done
+	if { [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; } ||
+		! pid="$(daemon_pid)" || [ -n "$pid" ]; then
+		rpc_error "acktierd is still running; retry deleting local enrollment"
+		return
+	fi
+
+	# Only remove the package's managed trust copy. External trust/CA files
+	# and the trusted signer's independent state are left in place.
+	if ! rm -f -- "$state_path" "$DEFAULT_TRUST" "$(get_token_file)"; then
+		rpc_error "could not remove local enrollment files"
+		return
+	fi
+	for key in server_url auth_key hostname tls_ca exit_node advertised_routes; do
+		if ! uci -q set "${UCI_PKG}.main.${key}="; then
+			rpc_error "could not clear saved enrollment settings"
+			return
+		fi
+	done
+	if ! uci -q set "${UCI_PKG}.main.owner_trust=$DEFAULT_TRUST" ||
+		! uci -q set "${UCI_PKG}.main.insecure_http=0" || ! uci -q commit "$UCI_PKG"; then
+		rpc_error "could not clear saved enrollment settings"
+		return
+	fi
+	printf '{"ok":true,"daemonRunning":false}'
 }
 
 handle_set_config() {
@@ -303,7 +402,7 @@ handle_save_trust() {
 	json_load "$input"
 	json_get_var content content
 	trust_path="$(uci_get owner_trust)"
-	trust_path="${trust_path:-/etc/acktier/owner-trust.json}"
+	trust_path="${trust_path:-$DEFAULT_TRUST}"
 
 	if [ -z "$content" ]; then
 		printf '{"ok":false,"error":"empty trust.json content"}'
@@ -477,7 +576,7 @@ handle_trusted_pair() {
 	chmod 700 "$dir"
 	if out="$(printf '%s\n' "$code" | run_trusted_cli pair "$srv" 2>&1)"; then
 		trust_dest="$(uci_get owner_trust)"
-		trust_dest="${trust_dest:-/etc/acktier/owner-trust.json}"
+		trust_dest="${trust_dest:-$DEFAULT_TRUST}"
 		if [ -f "${dir}/trust.json" ]; then
 			mkdir -p "$(dirname "$trust_dest")"
 			cp "${dir}/trust.json" "$trust_dest"
@@ -628,6 +727,15 @@ case "$1" in
 	call)
 		read -r input
 		case "$2" in
+			up|down|delete_enrollment|service|set_config|set_transport_listeners|save_trust|trusted_pair)
+				exec 9>/var/lock/acktier-rpcd.lock
+				if ! flock -n 9; then
+					rpc_error "another AckTier configuration change is running; retry shortly"
+					exit 0
+				fi
+				;;
+		esac
+		case "$2" in
 			overview) handle_overview ;;
 			status) localapi_call GET /local/v1/status ;;
 			mesh) localapi_call GET /local/v1/mesh ;;
@@ -640,6 +748,7 @@ case "$1" in
 				;;
 			up) handle_up "$input" ;;
 			down) localapi_call POST /local/v1/down "{}" ;;
+			delete_enrollment) handle_delete_enrollment "$input" ;;
 			set_exit_node) localapi_call POST /local/v1/exit-node "$input" ;;
 			set_peer_transport) localapi_call POST /local/v1/transport "$input" ;;
 			network_change) localapi_call POST /local/v1/network-change "{}" ;;
