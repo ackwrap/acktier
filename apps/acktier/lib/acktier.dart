@@ -1,0 +1,38 @@
+/// Embeddable AckTier workbenches and their individual pages.
+library;
+
+export 'src/services/center.dart' show AppFailure, Json;
+export 'src/services/daemon_service.dart'
+    show DaemonAction, DaemonServiceStatus, SavedEnrollment;
+export 'src/services/enrollment_trust.dart' show EnrollmentTrustStore;
+export 'src/services/local_node.dart'
+    show TrustedNodeIdentity, hasCenterAuthorization;
+export 'src/services/local_node_runtime.dart'
+    show LocalNodeRuntime, LocalNodeRuntimeStatus;
+export 'src/services/node_backend.dart'
+    show
+        LocalNodeBackend,
+        MobileNodeBackend,
+        MobileNodeReply,
+        MobileVpnControl,
+        NodeCapability;
+export 'src/services/trusted_backend.dart'
+    show TrustedNodeDriver, TrustedSignerSnapshot;
+export 'src/ui/cockpit_widgets.dart' show PillTone;
+export 'src/ui/local_node_console.dart'
+    show DesktopNodeControls, LocalNodeConsole, NodeTabBuilder;
+export 'src/ui/local_node_lab_view.dart' show LocalNodeDiagnosticsTab;
+export 'src/ui/local_node_logs_view.dart' show LocalNodeLogsTab;
+export 'src/ui/local_node_overview.dart'
+    show LocalNodeOverview, localNodeTopology, localTopologyCenter;
+export 'src/ui/local_node_pages.dart' show LocalNodeConfigTab;
+export 'src/ui/local_node_peers_view.dart' show LocalNodePeersTab;
+export 'src/ui/local_node_telemetry.dart' show LogEntryRecord;
+export 'src/ui/mobile_node.dart' show MobileNodePage;
+export 'src/ui/mobile_node_overview.dart' show MobileNodeOverview;
+export 'src/ui/mobile_node_tabs.dart'
+    show MobileConfigTab, MobileDiagnosticsTab, MobilePeersTab;
+export 'src/ui/policy_studio_acl.dart' show StudioAclTab;
+export 'src/ui/policy_studio_tabs.dart' show PolicyMutator;
+export 'src/ui/topology_preview.dart' show TopologyCenter, TopologyPreview;
+export 'src/ui/trusted_acl_studio.dart' show TrustedAclStudio;

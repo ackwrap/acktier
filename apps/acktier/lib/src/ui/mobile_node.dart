@@ -10,21 +10,42 @@ import '../services/center.dart';
 import '../services/enrollment_trust.dart';
 import '../services/invite_bundle.dart';
 import '../services/local_node.dart';
+import '../services/node_backend.dart';
 import '../services/trusted_backend.dart';
 import 'cockpit_controls.dart';
 import 'cockpit_widgets.dart';
 import 'connection.dart';
 import 'desktop_pages.dart';
 import 'local_node_enrollment.dart';
+import 'mobile_node_overview.dart';
 import 'mobile_node_tabs.dart';
-import 'local_node_overview.dart';
-import 'nat_labels.dart';
 import 'shared.dart';
 import 'theme.dart';
 import 'trusted_acl_studio.dart';
 
 class MobileNodePage extends StatefulWidget {
-  const MobileNodePage({super.key});
+  const MobileNodePage({
+    super.key,
+    required this.backend,
+    this.vpn,
+    this.capabilities = const {NodeCapability.nodes},
+    this.topologyBuilder,
+    this.policyBuilder,
+    this.configBuilder,
+    this.logsBuilder,
+    this.showAppPreferences = false,
+    this.showCenterAdministration = false,
+  });
+
+  final MobileNodeBackend backend;
+  final MobileVpnControl? vpn;
+  final Set<NodeCapability> capabilities;
+  final Widget Function(BuildContext context, Json? status)? topologyBuilder;
+  final Widget Function(BuildContext context, Json? status)? policyBuilder;
+  final Widget Function(BuildContext context, Json? status)? configBuilder;
+  final Widget Function(BuildContext context, Json? status)? logsBuilder;
+  final bool showAppPreferences;
+  final bool showCenterAdministration;
 
   @override
   State<MobileNodePage> createState() => _MobileNodePageState();
@@ -32,7 +53,9 @@ class MobileNodePage extends StatefulWidget {
 
 class _MobileNodePageState extends State<MobileNodePage>
     with WidgetsBindingObserver {
-  static const _bridge = MobileVpnBridge();
+  MobileNodeBackend get _bridge => widget.backend;
+  bool _has(NodeCapability capability) =>
+      widget.capabilities.contains(capability);
 
   final _form = GlobalKey<FormState>();
   final _server = TextEditingController();
@@ -55,6 +78,25 @@ class _MobileNodePageState extends State<MobileNodePage>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _code.addListener(_onCodeChanged);
+    _resumePolling();
+  }
+
+  @override
+  void didUpdateWidget(MobileNodePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.backend == widget.backend) return;
+    _statusRequest++;
+    _status = null;
+    _trustedSnapshot = null;
+    _trustedOverride = null;
+    _failure = null;
+    _busy = false;
+    _refreshing = false;
+    _preferencesApplied = false;
+    _tab = 'Overview';
+    _server.clear();
+    _code.clear();
+    _hostname.clear();
     _resumePolling();
   }
 
@@ -88,7 +130,8 @@ class _MobileNodePageState extends State<MobileNodePage>
     _poll = Timer.periodic(const Duration(seconds: 2), (_) {
       if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
       _pollTicks++;
-      if (_pollTicks % 3 == 0 &&
+      if (_has(NodeCapability.enrollment) &&
+          _pollTicks % 3 == 0 &&
           _status?['pending'] == true &&
           _status?['running'] != true &&
           !_busy &&
@@ -108,6 +151,7 @@ class _MobileNodePageState extends State<MobileNodePage>
 
   Future<void> _silentCheckPendingApproval(String serverUrl) async {
     if (_busy || _refreshing) return;
+    final backend = _bridge;
     _refreshing = true;
     final request = _statusRequest;
     try {
@@ -126,7 +170,7 @@ class _MobileNodePageState extends State<MobileNodePage>
     } on Object {
       // Remain in pending state cleanly.
     } finally {
-      _refreshing = false;
+      if (_bridge == backend) _refreshing = false;
     }
   }
 
@@ -136,7 +180,9 @@ class _MobileNodePageState extends State<MobileNodePage>
     if (server != null && _status == null && _server.text.isEmpty) {
       _server.text = server;
     }
-    if (!_preferencesApplied && status['preferences'] is Json) {
+    if (widget.showAppPreferences &&
+        !_preferencesApplied &&
+        status['preferences'] is Json) {
       _preferencesApplied = true;
       final prefs = status['preferences'] as Json;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -168,6 +214,7 @@ class _MobileNodePageState extends State<MobileNodePage>
 
   Future<void> _refresh() async {
     if (_busy || _refreshing) return;
+    final backend = _bridge;
     _refreshing = true;
     final request = _statusRequest;
     try {
@@ -181,24 +228,29 @@ class _MobileNodePageState extends State<MobileNodePage>
         });
       }
     } finally {
-      _refreshing = false;
+      if (_bridge == backend) _refreshing = false;
     }
   }
 
   Future<void> _run(Future<Json?> Function() action) async {
     if (_busy) return;
-    _statusRequest++;
+    final request = ++_statusRequest;
+    final backend = _bridge;
     setState(() {
       _busy = true;
       _failure = null;
     });
     try {
-      final status = await action() ?? await _call('status');
-      if (status != null) _accept(status);
+      final result = await action();
+      if (!mounted || request != _statusRequest) return;
+      final status = result ?? await backend.invokeStatus('status');
+      if (status != null && request == _statusRequest) _accept(status);
     } on Object catch (error) {
-      if (mounted) setState(() => _failure = error);
+      if (mounted && request == _statusRequest) {
+        setState(() => _failure = error);
+      }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && request == _statusRequest) setState(() => _busy = false);
     }
   }
 
@@ -253,7 +305,7 @@ class _MobileNodePageState extends State<MobileNodePage>
       return;
     }
     await _run(() async {
-      final trust = parsed.trustJson;
+      final trust = _has(NodeCapability.trustImport) ? parsed.trustJson : null;
       final status = trust == null
           ? _status
           : await _call('importTrust', trust);
@@ -359,41 +411,13 @@ class _MobileNodePageState extends State<MobileNodePage>
     final running = status?['running'] == true;
     final starting = status?['starting'] == true;
     final ready = status?['ready'] == true;
-    final pending = status?['pending'] == true;
-    final imported = status?['trustImported'] == true;
-    final trustKeyFp = shortKeyFingerprint(
-      status?['trustPublicKey'] as String?,
-    );
     final config = status?['interface'] as Json?;
     final nodeStatus = connected ? (status?['nodeStatus'] as Json?) : null;
     final trustedJson = _trustedSnapshot;
-    final trusted = _trustedIdentity;
+    final trusted = _has(NodeCapability.trustedPolicy)
+        ? _trustedIdentity
+        : null;
     final nodeKey = status?['nodeKey'] as String?;
-    final server = status?['serverUrl'] as String? ?? '—';
-    final errorCode = status?['errorCode'];
-    final localizedFailure =
-        _failure ??
-        (errorCode is String
-            ? AppFailure(errorCode, status?['errorDetail'] as String?)
-            : null);
-
-    final vpnState = switch ((connected, starting, running)) {
-      (true, _, _) => 'VPN connected',
-      (_, true, _) => 'Starting VPN',
-      (_, _, true) => 'Waiting for control',
-      _ => 'VPN disconnected',
-    };
-    final vpnTone = switch ((connected, starting, running)) {
-      (true, _, _) => PillTone.ok,
-      (_, true, _) || (_, _, true) => PillTone.info,
-      _ => PillTone.neutral,
-    };
-    final enrollmentState = pending
-        ? 'Waiting for approval'
-        : ready
-        ? 'Enrollment saved'
-        : 'Not joined to a center';
-
     final driver = trusted?.centerUrl != null
         ? MobileTrustedNode(
             bridge: _bridge,
@@ -402,26 +426,39 @@ class _MobileNodePageState extends State<MobileNodePage>
           )
         : null;
 
+    final showPolicy = widget.policyBuilder != null || trusted != null;
     final tabLabels = <({String label, IconData icon})>[
       (label: 'Overview', icon: Icons.dashboard_outlined),
-      (label: 'Nodes', icon: Icons.devices_outlined),
-      if (trusted != null) (label: 'Policy', icon: Icons.policy_outlined),
-      (label: 'Diagnostics', icon: Icons.radar_rounded),
-      (label: 'Config', icon: Icons.tune_rounded),
+      if (widget.topologyBuilder != null)
+        (label: 'Network topology', icon: Icons.hub_outlined),
+      if (_has(NodeCapability.nodes))
+        (label: 'Nodes', icon: Icons.devices_outlined),
+      if (showPolicy) (label: 'Policy', icon: Icons.policy_outlined),
+      if (supportsNodeDiagnostics(widget.capabilities))
+        (label: 'Diagnostics', icon: Icons.radar_rounded),
+      if (_has(NodeCapability.configuration) || widget.configBuilder != null)
+        (label: 'Config', icon: Icons.tune_rounded),
+      if (widget.logsBuilder != null)
+        (label: 'Logs', icon: Icons.terminal_rounded),
     ];
     final safeIndex = tabLabels
         .indexWhere((item) => item.label == _tab)
         .clamp(0, tabLabels.length - 1);
 
     Widget pageFor(String name) => switch (name) {
+      'Network topology' => Builder(
+        builder: (context) => widget.topologyBuilder!(context, nodeStatus),
+      ),
       'Nodes' => MobilePeersTab(
         authorized: connected,
         nodeStatus: nodeStatus,
         bridge: _bridge,
+        capabilities: widget.capabilities,
         onRefresh: _refresh,
-        onOpenPolicy: trusted != null
-            ? () => setState(() => _tab = 'Policy')
-            : null,
+        onOpenPolicy: showPolicy ? () => setState(() => _tab = 'Policy') : null,
+      ),
+      'Policy' when widget.policyBuilder != null => Builder(
+        builder: (context) => widget.policyBuilder!(context, nodeStatus),
       ),
       'Policy' => TrustedAclStudio(
         identity: trusted!,
@@ -439,7 +476,11 @@ class _MobileNodePageState extends State<MobileNodePage>
         authorized: connected,
         nodeStatus: nodeStatus,
         bridge: _bridge,
+        capabilities: widget.capabilities,
         onRefresh: _refresh,
+      ),
+      'Config' when widget.configBuilder != null => Builder(
+        builder: (context) => widget.configBuilder!(context, nodeStatus),
       ),
       'Config' => MobileConfigTab(
         busy: _busy,
@@ -449,39 +490,52 @@ class _MobileNodePageState extends State<MobileNodePage>
         running: running || starting,
         nodeKey: nodeKey,
         trusted: trusted,
-        trustJson: trustedJson?['trustJson'] as String?,
+        trustJson: trusted == null
+            ? null
+            : trustedJson?['trustJson'] as String?,
         failure: _failure,
-        onShowNodeKey: () => _run(() async {
-          final res = await _bridge.rpc('nodeKey');
-          return res.status;
-        }),
-        onPairOrConnectTrusted: _openTrustedPairing,
-        onOpenPolicy: () => setState(() => _tab = 'Policy'),
+        showAppPreferences: widget.showAppPreferences,
+        onShowNodeKey: !_has(NodeCapability.deviceKey)
+            ? null
+            : () => _run(() async {
+                final res = await _bridge.rpc('nodeKey');
+                return res.status;
+              }),
+        onPairOrConnectTrusted: _has(NodeCapability.trustedPolicy)
+            ? _openTrustedPairing
+            : null,
+        onOpenPolicy: showPolicy ? () => setState(() => _tab = 'Policy') : null,
         onFinishTrustedLocalSetup: driver == null
             ? null
             : () => _run(driver.joinLocal),
-        onOpenCenterAdmin: _openCenterAdmin,
+        onOpenCenterAdmin: widget.showCenterAdministration
+            ? _openCenterAdmin
+            : null,
         onLanguageChanged: (lang) =>
             unawaited(_persistMobilePrefs(language: lang)),
       ),
-      _ => _buildOverviewTab(
-        context,
+      'Logs' => Builder(
+        builder: (context) => widget.logsBuilder!(context, nodeStatus),
+      ),
+      _ => MobileNodeOverview(
         status: status,
-        connected: connected,
-        running: running,
-        starting: starting,
-        ready: ready,
-        pending: pending,
-        imported: imported,
-        trustKeyFp: trustKeyFp,
-        config: config,
-        nodeStatus: nodeStatus,
-        nodeKey: nodeKey,
-        server: server,
-        vpnState: vpnState,
-        vpnTone: vpnTone,
-        enrollmentState: enrollmentState,
-        localizedFailure: localizedFailure,
+        busy: _busy,
+        failure: _failure,
+        onConnect: widget.vpn == null ? null : () => _run(widget.vpn!.connect),
+        onDisconnect: widget.vpn == null
+            ? null
+            : () => _run(widget.vpn!.disconnect),
+        onRetryEnrollment: _has(NodeCapability.enrollment)
+            ? _retryEnrollment
+            : null,
+        onRefresh: _refresh,
+        enrollment:
+            _has(NodeCapability.enrollment) &&
+                status != null &&
+                !running &&
+                !starting
+            ? _buildEnrollmentForm(context, status)
+            : null,
       ),
     };
 
@@ -489,8 +543,11 @@ class _MobileNodePageState extends State<MobileNodePage>
         ? (config!['ipv4'] as String).split('/').first
         : null;
 
-    final parentAppearance = AppAppearance.maybeOf(context);
+    final parentAppearance = widget.showAppPreferences
+        ? AppAppearance.maybeOf(context)
+        : null;
     final scaffold = Scaffold(
+      key: ObjectKey(_bridge),
       appBar: AppBar(
         title: Row(
           mainAxisSize: MainAxisSize.min,
@@ -512,12 +569,14 @@ class _MobileNodePageState extends State<MobileNodePage>
           ],
         ),
         actions: [
-          const CockpitThemeToggle(compact: true),
-          IconButton(
-            tooltip: tr(context, 'Center administration'),
-            icon: const Icon(Icons.admin_panel_settings_outlined),
-            onPressed: _openCenterAdmin,
-          ),
+          if (widget.showAppPreferences)
+            const CockpitThemeToggle(compact: true),
+          if (widget.showCenterAdministration)
+            IconButton(
+              tooltip: tr(context, 'Center administration'),
+              icon: const Icon(Icons.admin_panel_settings_outlined),
+              onPressed: _openCenterAdmin,
+            ),
         ],
       ),
       body: IndexedStack(
@@ -527,23 +586,28 @@ class _MobileNodePageState extends State<MobileNodePage>
             KeyedSubtree(key: ValueKey(item.label), child: pageFor(item.label)),
         ],
       ),
-      bottomNavigationBar: DecoratedBox(
-        decoration: BoxDecoration(
-          border: Border(top: BorderSide(color: p.border)),
-        ),
-        child: NavigationBar(
-          selectedIndex: safeIndex,
-          onDestinationSelected: (idx) =>
-              setState(() => _tab = tabLabels[idx].label),
-          destinations: [
-            for (final item in tabLabels)
-              NavigationDestination(
-                icon: Icon(item.icon),
-                label: tr(context, item.label),
+      bottomNavigationBar: tabLabels.length < 2
+          ? null
+          : DecoratedBox(
+              decoration: BoxDecoration(
+                border: Border(top: BorderSide(color: p.border)),
               ),
-          ],
-        ),
-      ),
+              child: NavigationBar(
+                selectedIndex: safeIndex,
+                labelBehavior: tabLabels.length > 5
+                    ? NavigationDestinationLabelBehavior.onlyShowSelected
+                    : null,
+                onDestinationSelected: (idx) =>
+                    setState(() => _tab = tabLabels[idx].label),
+                destinations: [
+                  for (final item in tabLabels)
+                    NavigationDestination(
+                      icon: Icon(item.icon),
+                      label: tr(context, item.label),
+                    ),
+                ],
+              ),
+            ),
     );
     if (parentAppearance == null) return scaffold;
     return AppAppearance(
@@ -561,317 +625,124 @@ class _MobileNodePageState extends State<MobileNodePage>
     );
   }
 
-  Widget _buildOverviewTab(
-    BuildContext context, {
-    required Json? status,
-    required bool connected,
-    required bool running,
-    required bool starting,
-    required bool ready,
-    required bool pending,
-    required bool imported,
-    required String trustKeyFp,
-    required Json? config,
-    required Json? nodeStatus,
-    required String? nodeKey,
-    required String server,
-    required String vpnState,
-    required PillTone vpnTone,
-    required String enrollmentState,
-    required Object? localizedFailure,
-  }) {
-    final step = connected ? 3 : (ready ? 2 : (pending ? 1 : 0));
-    final embeddedTrust = hasEmbeddedTrustSuffix(_code.text);
-    final peers = (nodeStatus?['peers'] as List? ?? const [])
-        .whereType<Json>()
-        .toList(growable: false);
-    final onlinePeers = peers.where((x) => x['online'] == true).length;
-    final relayRtt = (nodeStatus?['centerRelayRttMs'] as num?)?.toDouble() ?? 0;
-    final relayConnected = nodeStatus?['relayConnected'] == true;
-    final nat = nodeStatus?['nat'] as Map?;
-    final routes = (config?['routes'] as List? ?? const [])
-        .map((e) => '$e')
-        .toList(growable: false);
-    var totalBytes = nodeStatus?['peerRelayedBytes'] as int?;
-    for (final peer in peers) {
-      final rx = (peer['rxBytes'] as num?)?.toInt();
-      final tx = (peer['txBytes'] as num?)?.toInt();
-      if (totalBytes == null || rx == null || tx == null) {
-        totalBytes = null;
-        break;
-      }
-      totalBytes += rx + tx;
-    }
+  void _retryEnrollment() {
+    final targetUrl = _server.text.trim().isNotEmpty
+        ? _server.text.trim()
+        : (_status?['serverUrl'] as String? ?? '');
+    unawaited(
+      _run(
+        () => _call('join', {
+          'serverUrl': targetUrl,
+          'authKey': '',
+          'hostname': _hostname.text.trim(),
+        }),
+      ),
+    );
+  }
 
-    return AppPage(
-      children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(14),
+  Widget _buildEnrollmentForm(BuildContext context, Json status) {
+    final embeddedTrust = hasEmbeddedTrustSuffix(_code.text);
+    final ready = status['ready'] == true;
+    final imported = status['trustImported'] == true;
+    final trustKeyFp = shortKeyFingerprint(status['trustPublicKey'] as String?);
+
+    return Card(
+      child: ExpansionTile(
+        initiallyExpanded: !ready,
+        title: Text(tr(context, 'Join or update node')),
+        trailing: TextButton.icon(
+          onPressed: _busy
+              ? null
+              : () async {
+                  final clip = await Clipboard.getData(Clipboard.kTextPlain);
+                  final text = clip?.text?.trim() ?? '';
+                  if (text.isEmpty || !mounted) return;
+                  await _handleSmartPaste(text);
+                },
+          icon: const Icon(Icons.content_paste_go_rounded, size: 16),
+          label: Text(tr(context, 'Paste invite')),
+        ),
+        childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        children: [
+          Form(
+            key: _form,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 8,
+              spacing: 12,
               children: [
-                CockpitPanelHeader(
-                  icon: Icons.shield_outlined,
-                  title: 'Mobile node',
-                  subtitle:
-                      'Only AckTier peers and approved subnets use the VPN.',
-                  trailing: status == null
-                      ? null
-                      : CockpitStatusPill(
-                          label: tr(context, vpnState),
-                          tone: vpnTone,
-                          dot: connected || starting,
-                          compact: true,
-                        ),
-                ),
-                if (!connected && (pending || ready))
-                  NodeOnboardingStepper(
-                    activeStep: step,
-                    step3Label: 'Connect VPN',
+                TextFormField(
+                  controller: _server,
+                  keyboardType: TextInputType.url,
+                  decoration: InputDecoration(
+                    labelText: tr(context, 'Node control URL'),
+                    hintText: 'https://mesh.example.com:8443',
                   ),
-                Wrap(
-                  spacing: 12,
-                  runSpacing: 4,
-                  children: [
-                    Text(
-                      status == null
-                          ? 'VPN: ${tr(context, 'Unknown')}'
-                          : tr(context, vpnState),
-                    ),
-                    Text(
-                      '${tr(context, 'Enrollment')}: ${tr(context, status == null ? 'Unknown' : enrollmentState)}',
-                    ),
-                  ],
+                  validator: (value) => requiredText(context, value),
                 ),
-                Text('${tr(context, 'Saved center URL')}: $server'),
-                if (nodeKey != null && nodeKey.isNotEmpty && !connected)
-                  DevicePublicKeyBanner(nodeKey: nodeKey, highlight: pending),
-                if (connected && config != null)
+                LocalNodeEnrollmentCodeField(
+                  controller: _code,
+                  onSmartPaste: _handleSmartPaste,
+                ),
+                TextField(
+                  controller: _hostname,
+                  decoration: InputDecoration(
+                    labelText: tr(context, 'Hostname (optional)'),
+                  ),
+                ),
+                if (_has(NodeCapability.trustImport) && !embeddedTrust) ...[
                   Wrap(
-                    spacing: 10,
-                    runSpacing: 8,
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
                     children: [
-                      for (final family in ['IPv4', 'IPv6'])
-                        if (config[family.toLowerCase()]
-                            case final String address when address.isNotEmpty)
-                          InkWell(
-                            borderRadius: BorderRadius.circular(8),
-                            onTap: () async {
-                              final host = address.split('/').first;
-                              await Clipboard.setData(
-                                ClipboardData(text: host),
-                              );
-                              if (context.mounted) {
-                                showNotice(context, 'Copied');
-                              }
-                            },
-                            child: Text('$family: ${address.split('/').first}'),
-                          ),
-                      if (routes.isNotEmpty)
+                      Text(
+                        tr(
+                          context,
+                          imported
+                              ? 'Trust file saved.'
+                              : 'Trust file (trusted node or older code)',
+                        ),
+                      ),
+                      if (imported && trustKeyFp != '—')
                         CockpitStatusPill(
-                          label: '${routes.length} ${tr(context, 'subnets')}',
-                          tone: PillTone.info,
+                          label: trustKeyFp,
+                          tone: PillTone.ok,
+                          dot: true,
                           compact: true,
                         ),
                     ],
                   ),
-                if (_busy || starting) const LinearProgressIndicator(),
-                if (localizedFailure != null) FailureText(localizedFailure),
-                ButtonRow(
-                  children: [
-                    if (ready && !pending && !running && !starting)
-                      FilledButton.icon(
-                        onPressed: _busy
-                            ? null
-                            : () => _run(() => _call('connect')),
-                        icon: const Icon(Icons.lock_outline_rounded),
-                        label: Text(tr(context, 'Connect VPN')),
-                      ),
-                    if (pending && !running && !starting)
-                      FilledButton.icon(
-                        onPressed: _busy
-                            ? null
-                            : () {
-                                final targetUrl = _server.text.trim().isNotEmpty
-                                    ? _server.text.trim()
-                                    : (status?['serverUrl'] as String? ?? '');
-                                unawaited(
-                                  _run(
-                                    () => _call('join', {
-                                      'serverUrl': targetUrl,
-                                      'authKey': '',
-                                      'hostname': _hostname.text.trim(),
-                                    }),
-                                  ),
-                                );
-                              },
-                        icon: const Icon(Icons.verified_outlined),
-                        label: Text(tr(context, 'Retry enrollment')),
-                      ),
-                    if (running || starting)
-                      OutlinedButton(
-                        onPressed: _busy
-                            ? null
-                            : () => _run(() => _call('disconnect')),
-                        child: Text(tr(context, 'Disconnect')),
-                      ),
-                    TextButton(
-                      onPressed: _busy ? null : _refresh,
-                      child: Text(tr(context, 'Refresh')),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
-        if (connected && nodeStatus != null)
-          CockpitResponsiveGrid(
-            minItemWidth: 150,
-            maxColumns: 3,
-            children: [
-              CockpitKpiCard(
-                icon: Icons.layers_outlined,
-                label: tr(context, 'Online mesh nodes'),
-                value: '${onlinePeers + 1} / ${peers.length + 1}',
-                tone: PillTone.ok,
-              ),
-              CockpitKpiCard(
-                icon: Icons.bolt_rounded,
-                label: tr(context, 'Center relay RTT'),
-                value: relayConnected && relayRtt > 0
-                    ? '${relayRtt.toStringAsFixed(1)} ms'
-                    : '—',
-                subtitle: nat != null
-                    ? '${tr(context, 'Local IPv4 NAT')}: ${natTypeLabel(context, nat)}'
-                    : null,
-                subtitleMaxLines: 3,
-                tone: relayConnected ? PillTone.info : PillTone.neutral,
-              ),
-              CockpitKpiCard(
-                icon: Icons.swap_vert_rounded,
-                label: tr(context, 'Total traffic'),
-                value: totalBytes == null
-                    ? '—'
-                    : formatBytesCompact(totalBytes),
-                tone: PillTone.ok,
-              ),
-            ],
-          ),
-        if (status != null && !running && !starting)
-          Card(
-            child: ExpansionTile(
-              initiallyExpanded: !ready,
-              title: Text(tr(context, 'Join or update node')),
-              trailing: TextButton.icon(
-                onPressed: _busy
-                    ? null
-                    : () async {
-                        final clip = await Clipboard.getData(
-                          Clipboard.kTextPlain,
-                        );
-                        final text = clip?.text?.trim() ?? '';
-                        if (text.isEmpty || !mounted) return;
-                        await _handleSmartPaste(text);
-                      },
-                icon: const Icon(Icons.content_paste_go_rounded, size: 16),
-                label: Text(tr(context, 'Paste invite')),
-              ),
-              childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-              children: [
-                Form(
-                  key: _form,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    spacing: 12,
+                  ButtonRow(
                     children: [
-                      TextFormField(
-                        controller: _server,
-                        keyboardType: TextInputType.url,
-                        decoration: InputDecoration(
-                          labelText: tr(context, 'Node control URL'),
-                          hintText: 'https://mesh.example.com:8443',
-                        ),
-                        validator: (value) => requiredText(context, value),
+                      OutlinedButton.icon(
+                        onPressed: _busy ? null : () => _run(_chooseTrust),
+                        icon: const Icon(Icons.file_open_outlined, size: 16),
+                        label: Text(tr(context, 'Choose trust.json')),
                       ),
-                      LocalNodeEnrollmentCodeField(
-                        controller: _code,
-                        onSmartPaste: _handleSmartPaste,
+                      OutlinedButton.icon(
+                        onPressed: _busy ? null : _pasteTrustFromClipboard,
+                        icon: const Icon(Icons.content_paste_rounded, size: 16),
+                        label: Text(tr(context, 'Paste trust.json')),
                       ),
-                      TextField(
-                        controller: _hostname,
-                        decoration: InputDecoration(
-                          labelText: tr(context, 'Hostname (optional)'),
+                      if (imported)
+                        TextButton(
+                          onPressed: _busy
+                              ? null
+                              : () => _run(() => _call('forgetTrust')),
+                          child: Text(tr(context, 'Remove saved file')),
                         ),
-                      ),
-                      if (!embeddedTrust) ...[
-                        Wrap(
-                          alignment: WrapAlignment.spaceBetween,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          spacing: 8,
-                          children: [
-                            Text(
-                              tr(
-                                context,
-                                imported
-                                    ? 'Trust file saved.'
-                                    : 'Trust file (trusted node or older code)',
-                              ),
-                            ),
-                            if (imported && trustKeyFp != '—')
-                              CockpitStatusPill(
-                                label: trustKeyFp,
-                                tone: PillTone.ok,
-                                dot: true,
-                                compact: true,
-                              ),
-                          ],
-                        ),
-                        ButtonRow(
-                          children: [
-                            OutlinedButton.icon(
-                              onPressed: _busy
-                                  ? null
-                                  : () => _run(_chooseTrust),
-                              icon: const Icon(
-                                Icons.file_open_outlined,
-                                size: 16,
-                              ),
-                              label: Text(tr(context, 'Choose trust.json')),
-                            ),
-                            OutlinedButton.icon(
-                              onPressed: _busy
-                                  ? null
-                                  : _pasteTrustFromClipboard,
-                              icon: const Icon(
-                                Icons.content_paste_rounded,
-                                size: 16,
-                              ),
-                              label: Text(tr(context, 'Paste trust.json')),
-                            ),
-                            if (imported)
-                              TextButton(
-                                onPressed: _busy
-                                    ? null
-                                    : () => _run(() => _call('forgetTrust')),
-                                child: Text(tr(context, 'Remove saved file')),
-                              ),
-                          ],
-                        ),
-                      ],
-                      FilledButton(
-                        onPressed: _busy ? null : _join,
-                        child: Text(tr(context, 'Join network')),
-                      ),
                     ],
                   ),
+                ],
+                FilledButton(
+                  onPressed: _busy ? null : _join,
+                  child: Text(tr(context, 'Join network')),
                 ),
               ],
             ),
           ),
-      ],
+        ],
+      ),
     );
   }
 }

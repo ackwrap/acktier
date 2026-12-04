@@ -24,9 +24,9 @@ class LocalNodeOverview extends StatefulWidget {
     required this.busy,
     required this.apiUrl,
     required this.onRefresh,
-    required this.onApplyExitNode,
-    required this.onStartDaemon,
-    required this.onOpenLogs,
+    this.onApplyExitNode,
+    this.onStartDaemon,
+    this.onOpenLogs,
     this.onPeerTransport,
     this.updateLabel,
   });
@@ -43,10 +43,10 @@ class LocalNodeOverview extends StatefulWidget {
     String exitNode,
     bool allowLan,
     List<String>? bypass,
-  )
+  )?
   onApplyExitNode;
-  final VoidCallback onStartDaemon;
-  final VoidCallback onOpenLogs;
+  final VoidCallback? onStartDaemon;
+  final VoidCallback? onOpenLogs;
   final Future<void> Function(String peer, String protocol)? onPeerTransport;
   final String? updateLabel;
 
@@ -231,24 +231,32 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
       ),
     ];
 
-    final controlCard = _ExitOrStartCard(
-      daemonOnline: daemonOnline,
-      apiUrl: widget.apiUrl,
-      selfName: '${status?['selfName'] ?? ''}',
-      ipv4: '${status?['ipv4'] ?? ''}',
-      selectedExit: _selectedExit,
-      candidates: exitCandidates,
-      allowLan: _allowLan,
-      exitBypass: _exitBypass,
-      listeners: listeners,
-      busy: widget.busy,
-      onExitChanged: (v) => setState(() => _selectedExit = v),
-      onAllowLanChanged: (v) => setState(() => _allowLan = v),
-      onApplyExit: () =>
-          widget.onApplyExitNode(_selectedExit, _allowLan, _editedBypass()),
-      onStartDaemon: widget.onStartDaemon,
-      onRetry: widget.onRefresh,
-    );
+    final showControls = daemonOnline
+        ? widget.onApplyExitNode != null
+        : widget.onStartDaemon != null;
+    final controlCard = !showControls
+        ? null
+        : _ExitOrStartCard(
+            daemonOnline: daemonOnline,
+            apiUrl: widget.apiUrl,
+            selfName: '${status?['selfName'] ?? ''}',
+            ipv4: '${status?['ipv4'] ?? ''}',
+            selectedExit: _selectedExit,
+            candidates: exitCandidates,
+            allowLan: _allowLan,
+            exitBypass: _exitBypass,
+            listeners: listeners,
+            busy: widget.busy,
+            onExitChanged: (v) => setState(() => _selectedExit = v),
+            onAllowLanChanged: (v) => setState(() => _allowLan = v),
+            onApplyExit: () => widget.onApplyExitNode?.call(
+              _selectedExit,
+              _allowLan,
+              _editedBypass(),
+            ),
+            onStartDaemon: widget.onStartDaemon,
+            onRetry: widget.onRefresh,
+          );
 
     return AppPage(
       children: [
@@ -267,12 +275,15 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
                       children: [for (final kpi in kpis) Expanded(child: kpi)],
                     ),
                   ),
-                  controlCard.buildWide(context),
+                  if (controlCard != null) controlCard.buildWide(context),
                 ],
               );
             }
             if (w >= 720) {
-              final cells = [...kpis, controlCard.buildGridTile(context)];
+              final cells = [
+                ...kpis,
+                if (controlCard != null) controlCard.buildGridTile(context),
+              ];
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 spacing: 12,
@@ -291,7 +302,8 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       spacing: 12,
                       children: [
-                        for (var i = 3; i < 6; i++) Expanded(child: cells[i]),
+                        for (var i = 3; i < cells.length; i++)
+                          Expanded(child: cells[i]),
                       ],
                     ),
                   ),
@@ -308,7 +320,7 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
                   spacing: 10,
                   children: kpis,
                 ),
-                controlCard.buildWide(context),
+                if (controlCard != null) controlCard.buildWide(context),
               ],
             );
           },
@@ -397,7 +409,7 @@ class _ExitOrStartCard {
   final ValueChanged<String> onExitChanged;
   final ValueChanged<bool> onAllowLanChanged;
   final VoidCallback onApplyExit;
-  final VoidCallback onStartDaemon;
+  final VoidCallback? onStartDaemon;
   final VoidCallback onRetry;
 
   Widget _bypassField(BuildContext context) => TextField(
@@ -828,6 +840,9 @@ String _nodeState(Json? status) => switch (status?['state']) {
 
 String _localTopologyNodeKey(Json status) =>
     '${status['selfNodeKey'] ?? 'self'}';
+
+Json? localNodeTopology(Json? status) =>
+    hasCenterAuthorization(status) ? _buildLocalTopology(status!) : null;
 
 TopologyCenter? localTopologyCenter(Json? status) {
   if (status == null || !hasCenterAuthorization(status)) return null;

@@ -8,12 +8,16 @@ import 'src/services/desktop.dart';
 import 'src/services/desktop_instance.dart';
 import 'src/services/desktop_settings.dart';
 import 'src/services/local_node.dart';
+import 'src/services/node_backend.dart';
+import 'src/services/trusted_backend.dart';
 import 'src/ui/cockpit_controls.dart';
 import 'src/ui/connection.dart';
 import 'src/ui/desktop_tray.dart';
-import 'src/ui/local_node_console.dart';
 import 'src/ui/mobile_node.dart';
+import 'src/ui/standalone_local_node_console.dart';
 import 'src/ui/theme.dart';
+
+const _standaloneMobileBridge = MobileVpnBridge();
 
 Future<void> main() async {
   DesktopInstance? instance;
@@ -140,8 +144,14 @@ class _AckTierAppState extends State<AckTierApp> {
         widget.home ??
         switch (defaultTargetPlatform) {
           TargetPlatform.android ||
-          TargetPlatform.iOS when !kIsWeb => const MobileNodePage(),
-          _ when _isDesktopHost => LocalNodeConsole(
+          TargetPlatform.iOS when !kIsWeb => const MobileNodePage(
+            backend: _standaloneMobileBridge,
+            vpn: _standaloneMobileBridge,
+            capabilities: mobileNodeCapabilities,
+            showAppPreferences: true,
+            showCenterAdministration: true,
+          ),
+          _ when _isDesktopHost => StandaloneLocalNodeConsole(
             enableTray: widget.enableDesktopTray,
             settings: widget.desktopSettings,
           ),

@@ -8,7 +8,7 @@ import 'package:acktier_app/src/services/local_node.dart';
 import 'package:acktier_app/src/services/managed.dart';
 import 'package:acktier_app/src/ui/center_pages.dart';
 import 'package:acktier_app/src/ui/cockpit_controls.dart';
-import 'package:acktier_app/src/ui/local_node_console.dart';
+import 'package:acktier_app/src/ui/standalone_local_node_console.dart';
 import 'package:acktier_app/src/ui/policy_acl_helpers.dart';
 import 'package:acktier_app/src/ui/policy_studio.dart';
 import 'package:acktier_app/src/ui/theme.dart';
@@ -175,7 +175,7 @@ void main() {
       await tester.pumpWidget(
         AckTierApp(
           desktopSettings: DesktopSettings(file: file),
-          home: LocalNodeConsole(
+          home: StandaloneLocalNodeConsole(
             client: local,
             autoPoll: false,
             detectTrustedOnDisk: false,
@@ -335,7 +335,7 @@ void main() {
 
       await tester.pumpWidget(
         AckTierApp(
-          home: LocalNodeConsole(
+          home: StandaloneLocalNodeConsole(
             client: local,
             autoPoll: false,
             detectTrustedOnDisk: false,
@@ -403,7 +403,7 @@ void main() {
       await tester.binding.setSurfaceSize(const Size(1280, 860));
       await tester.pumpWidget(
         _Harness(
-          child: LocalNodeConsole(
+          child: StandaloneLocalNodeConsole(
             client: local,
             autoPoll: false,
             detectTrustedOnDisk: false,
@@ -475,7 +475,7 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(1440, 900));
     await tester.pumpWidget(
       _Harness(
-        child: LocalNodeConsole(
+        child: StandaloneLocalNodeConsole(
           client: local,
           autoPoll: false,
           detectTrustedOnDisk: false,
@@ -513,7 +513,7 @@ void main() {
       await tester.binding.setSurfaceSize(const Size(1280, 860));
       await tester.pumpWidget(
         _Harness(
-          child: LocalNodeConsole(
+          child: StandaloneLocalNodeConsole(
             client: local,
             detectTrustedOnDisk: false,
             initialTrustedNode: const TrustedNodeIdentity(
@@ -578,7 +578,7 @@ void main() {
 
       await tester.pumpWidget(
         _Harness(
-          child: LocalNodeConsole(
+          child: StandaloneLocalNodeConsole(
             client: local,
             autoPoll: false,
             detectTrustedOnDisk: false,
@@ -667,7 +667,7 @@ void main() {
 
       await tester.pumpWidget(
         _Harness(
-          child: LocalNodeConsole(
+          child: StandaloneLocalNodeConsole(
             client: offline,
             autoPoll: false,
             detectTrustedOnDisk: false,
@@ -850,7 +850,7 @@ void main() {
       await tester.binding.setSurfaceSize(const Size(1280, 860));
       await tester.pumpWidget(
         _Harness(
-          child: LocalNodeConsole(
+          child: StandaloneLocalNodeConsole(
             client: local,
             autoPoll: false,
             detectTrustedOnDisk: false,

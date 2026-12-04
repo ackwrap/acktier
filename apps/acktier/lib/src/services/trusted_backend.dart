@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import 'center.dart';
 import 'local_node.dart';
+import 'node_backend.dart';
 
 class TrustedSignerSnapshot {
   const TrustedSignerSnapshot({
@@ -53,13 +54,20 @@ abstract interface class TrustedNodeDriver {
 
 /// Bridge over `com.ackwrap.acktier/vpn` supporting both ordinary mobile VPN
 /// operations and full mobile Trusted Node signing operations.
-class MobileVpnBridge {
+class MobileVpnBridge implements MobileNodeBackend, MobileVpnControl {
   const MobileVpnBridge([
     this.channel = const MethodChannel('com.ackwrap.acktier/vpn'),
   ]);
 
   final MethodChannel channel;
 
+  @override
+  Future<Json?> connect() => invokeStatus('connect');
+
+  @override
+  Future<Json?> disconnect() => invokeStatus('disconnect');
+
+  @override
   Future<Json?> invokeStatus(String method, [Object? arguments]) async {
     try {
       final raw = await channel.invokeMethod<String>(method, arguments);
@@ -69,7 +77,8 @@ class MobileVpnBridge {
     }
   }
 
-  Future<({Json? status, Object? data})> rpc(
+  @override
+  Future<MobileNodeReply> rpc(
     String action, [
     Map<String, dynamic> payload = const {},
   ]) async {
@@ -95,7 +104,7 @@ class MobileTrustedNode implements TrustedNodeDriver {
     this.directory = 'mobile-trusted-node',
   });
 
-  final MobileVpnBridge bridge;
+  final MobileNodeBackend bridge;
   @override
   final Uri center;
   @override

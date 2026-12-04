@@ -14,6 +14,49 @@ The macOS runner targets direct distribution so it can invoke the installed Go C
 
 Launching the desktop app again restores the existing window, including when it is hidden in the tray.
 
+## Embed in an existing Flutter app
+
+Add `apps/acktier` as a Flutter dependency and import `package:acktier_app/acktier.dart`.
+Mount the workbenches inside the host's existing app; they use its Material theme
+and do not start an app, window, or tray of their own.
+
+```dart
+LocalNodeConsole(
+  client: desktopBackend,
+  capabilities: const {NodeCapability.nodes, NodeCapability.ping, NodeCapability.dns},
+  configBuilder: (context, status) => HostNodeSettings(status: status),
+);
+
+MobileNodePage(
+  backend: mobileBackend,
+  vpn: existingSystemVpn,
+  capabilities: const {NodeCapability.nodes, NodeCapability.ping, NodeCapability.netCheck},
+);
+```
+
+- Implement `LocalNodeBackend` for the host's desktop node API. `status()` is
+  required; implement the operations you advertise. If `watch()` is unavailable,
+  the workbench polls `status()` instead. For live updates, emit an initial
+  `{'type': 'snapshot', 'status': ..., 'mesh': ..., 'logs': ...}` followed by
+  snapshots or `{'type': 'log', 'log': ...}` events. Only the standalone app
+  supplies its daemon process adapter. Embedded hosts normally leave `runtime`
+  unset and put their own administration controls in `configBuilder`.
+- On mobile, `MobileNodeBackend.invokeStatus('status')` supplies the platform
+  snapshot (`ready`, `running`, `connected`, `authorized`, `nodeStatus`, and
+  optional enrollment details). Implement only the RPCs used by declared
+  features: `ping`, `netcheck`, `dns`, `roam`, `setPeerTransport`, and any
+  supported configuration or trusted-policy operations. `MobileVpnControl`
+  is optional; its `connect()` and `disconnect()` delegate to the host's
+  existing system VPN, and are called only by explicit user actions.
+- Both workbenches accept `policyBuilder` so a host can use its existing center
+  policy view. On mobile, `topologyBuilder` and `logsBuilder` add their tabs
+  only when the host provides them. For individual pages, use `LocalNodeOverview`, `MobileNodeOverview`,
+  `TopologyPreview`, `LocalNodePeersTab`, `MobilePeersTab`, `StudioAclTab`,
+  `TrustedAclStudio`, `LocalNodeDiagnosticsTab`, `MobileDiagnosticsTab`,
+  `LocalNodeConfigTab`, `MobileConfigTab`, and `LocalNodeLogsTab`. The standalone
+  config page accepts callbacks for process management; hosts can supply a
+  narrower config view instead.
+
 ## Develop
 
 Use Flutter 3.50.1 stable (Dart 3.14) or a compatible newer SDK. Run this in `apps/acktier`:

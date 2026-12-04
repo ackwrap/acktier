@@ -6,7 +6,7 @@ import '../l10n.dart';
 import '../services/center.dart';
 import '../services/desktop.dart';
 import '../services/local_node.dart';
-import '../services/trusted_backend.dart';
+import '../services/node_backend.dart';
 import 'brand.dart';
 import 'center_pages.dart';
 import 'cockpit_controls.dart';
@@ -29,7 +29,7 @@ class CenterConnection extends StatefulWidget {
   final CenterClient? initialClient;
   final CenterSession? initialSession;
   final String? daemonExecutable;
-  final MobileVpnBridge? mobileBridge;
+  final MobileNodeBackend? mobileBridge;
   final ValueChanged<TrustedNodeIdentity>? onTrustedNodeReady;
 
   @override
@@ -125,7 +125,7 @@ class _SignInPage extends StatefulWidget {
   final Object? notice;
   final void Function(CenterClient, CenterSession) onSignedIn;
   final String? daemonExecutable;
-  final MobileVpnBridge? mobileBridge;
+  final MobileNodeBackend? mobileBridge;
   final ValueChanged<TrustedNodeIdentity>? onTrustedNodeReady;
 
   @override
@@ -331,7 +331,7 @@ class _SetupPage extends StatefulWidget {
   final ValueChanged<CenterSession> onSession;
   final VoidCallback signOut;
   final String? daemonExecutable;
-  final MobileVpnBridge? mobileBridge;
+  final MobileNodeBackend? mobileBridge;
   final ValueChanged<TrustedNodeIdentity>? onTrustedNodeReady;
 
   @override

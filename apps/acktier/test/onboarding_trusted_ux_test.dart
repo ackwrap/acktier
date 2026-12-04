@@ -6,7 +6,7 @@ import 'package:acktier_app/src/services/desktop_settings.dart';
 import 'package:acktier_app/src/services/invite_bundle.dart';
 import 'package:acktier_app/src/services/local_node.dart';
 import 'package:acktier_app/src/services/trusted_backend.dart';
-import 'package:acktier_app/src/ui/local_node_console.dart';
+import 'package:acktier_app/src/ui/standalone_local_node_console.dart';
 import 'package:acktier_app/src/ui/trusted_acl_studio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -159,7 +159,7 @@ void main() {
       await tester.pumpWidget(
         AckTierApp(
           desktopSettings: DesktopSettings(file: settingsFile),
-          home: LocalNodeConsole(
+          home: StandaloneLocalNodeConsole(
             client: offline,
             autoPoll: false,
             detectTrustedOnDisk: false,

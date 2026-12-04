@@ -6,7 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../l10n.dart';
 import '../services/center.dart';
 import '../services/local_node.dart';
-import '../services/trusted_backend.dart';
+import '../services/node_backend.dart';
 import 'cockpit_controls.dart';
 import 'cockpit_widgets.dart';
 import 'local_node_enrollment.dart';
@@ -25,11 +25,13 @@ class MobilePeersTab extends StatefulWidget {
     required this.bridge,
     required this.onRefresh,
     this.onOpenPolicy,
+    this.capabilities = mobileNodeCapabilities,
   });
 
   final bool authorized;
   final Json? nodeStatus;
-  final MobileVpnBridge bridge;
+  final MobileNodeBackend bridge;
+  final Set<NodeCapability> capabilities;
   final VoidCallback onRefresh;
   final VoidCallback? onOpenPolicy;
 
@@ -207,13 +209,18 @@ class _MobilePeersTabState extends State<MobilePeersTab> {
                           _pingingKey == '${peer['nodeKey'] ?? peer['ipv4']}',
                       pingNote:
                           _pingNotes['${peer['nodeKey'] ?? peer['ipv4']}'],
-                      onPing: () => _ping(peer),
+                      onPing: widget.capabilities.contains(NodeCapability.ping)
+                          ? () => _ping(peer)
+                          : null,
                       transportControl: switch ((
                         peer['nodePublicKey'],
                         peer['peerTransport'],
                       )) {
                         (final String key, final String current)
-                            when !isRelayedPeerPath(peer['activePath']) =>
+                            when widget.capabilities.contains(
+                                  NodeCapability.peerTransport,
+                                ) &&
+                                !isRelayedPeerPath(peer['activePath']) =>
                           PeerTransportControl(
                             current: current,
                             listeners: widget.nodeStatus?['activeProtocols'],
@@ -253,7 +260,7 @@ class _MobilePeerTile extends StatelessWidget {
   final Json peer;
   final bool pinging;
   final String? pingNote;
-  final VoidCallback onPing;
+  final VoidCallback? onPing;
   final CockpitPalette palette;
   final Widget? transportControl;
 
@@ -346,11 +353,12 @@ class _MobilePeerTile extends StatelessWidget {
                 '↓ ${rx == null ? '—' : formatBytesCompact(rx)} · ↑ ${tx == null ? '—' : formatBytesCompact(tx)}',
                 style: TextStyle(fontSize: 12, color: palette.muted),
               ),
-              OutlinedButton(
-                onPressed: pinging || !online ? null : onPing,
-                style: compactCockpitButtonStyle(context),
-                child: Text(pinging ? '…' : 'Ping'),
-              ),
+              if (onPing != null)
+                OutlinedButton(
+                  onPressed: pinging || !online ? null : onPing,
+                  style: compactCockpitButtonStyle(context),
+                  child: Text(pinging ? '…' : 'Ping'),
+                ),
             ],
           ),
           if (transportControl case final control?)
@@ -391,11 +399,13 @@ class MobileDiagnosticsTab extends StatefulWidget {
     required this.nodeStatus,
     required this.bridge,
     required this.onRefresh,
+    this.capabilities = mobileNodeCapabilities,
   });
 
   final bool authorized;
   final Json? nodeStatus;
-  final MobileVpnBridge bridge;
+  final MobileNodeBackend bridge;
+  final Set<NodeCapability> capabilities;
   final VoidCallback onRefresh;
 
   @override
@@ -498,35 +508,37 @@ class _MobileDiagnosticsTabState extends State<MobileDiagnosticsTab> {
                     spacing: 8,
                     runSpacing: 6,
                     children: [
-                      OutlinedButton.icon(
-                        onPressed: _busy || !widget.authorized
-                            ? null
-                            : () => _run(() async {
-                                await widget.bridge.rpc('roam');
-                                if (!context.mounted) return;
-                                showNotice(
-                                  context,
-                                  'Network roaming triggered',
-                                );
-                                widget.onRefresh();
-                              }),
-                        style: compactCockpitButtonStyle(context),
-                        icon: const Icon(Icons.sync_rounded, size: 15),
-                        label: Text(tr(context, 'Roam refresh')),
-                      ),
-                      CockpitActionButton(
-                        label: tr(context, 'Run NetCheck'),
-                        icon: Icons.play_arrow_rounded,
-                        compact: true,
-                        onPressed: _busy || !widget.authorized
-                            ? null
-                            : () => _run(() async {
-                                await widget.bridge.rpc('netcheck');
-                                if (mounted && widget.authorized) {
+                      if (widget.capabilities.contains(NodeCapability.roam))
+                        OutlinedButton.icon(
+                          onPressed: _busy || !widget.authorized
+                              ? null
+                              : () => _run(() async {
+                                  await widget.bridge.rpc('roam');
+                                  if (!context.mounted) return;
+                                  showNotice(
+                                    context,
+                                    'Network roaming triggered',
+                                  );
                                   widget.onRefresh();
-                                }
-                              }),
-                      ),
+                                }),
+                          style: compactCockpitButtonStyle(context),
+                          icon: const Icon(Icons.sync_rounded, size: 15),
+                          label: Text(tr(context, 'Roam refresh')),
+                        ),
+                      if (widget.capabilities.contains(NodeCapability.netCheck))
+                        CockpitActionButton(
+                          label: tr(context, 'Run NetCheck'),
+                          icon: Icons.play_arrow_rounded,
+                          compact: true,
+                          onPressed: _busy || !widget.authorized
+                              ? null
+                              : () => _run(() async {
+                                  await widget.bridge.rpc('netcheck');
+                                  if (mounted && widget.authorized) {
+                                    widget.onRefresh();
+                                  }
+                                }),
+                        ),
                     ],
                   ),
                 ),
@@ -561,191 +573,198 @@ class _MobileDiagnosticsTabState extends State<MobileDiagnosticsTab> {
             ),
           ),
         ),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 12,
-              children: [
-                const CockpitPanelHeader(
-                  icon: Icons.network_ping_rounded,
-                  title: 'Peer ping',
-                ),
-                Row(
-                  spacing: 8,
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _pingTarget,
-                        decoration: InputDecoration(
-                          labelText: tr(context, 'Target node name or IP'),
-                          hintText: '10.77.0.2',
-                        ),
-                      ),
-                    ),
-                    CockpitActionButton(
-                      label: 'Ping',
-                      icon: Icons.send_rounded,
-                      onPressed: _busy || !widget.authorized
-                          ? null
-                          : () => _run(() async {
-                              final target = _pingTarget.text.trim();
-                              if (target.isEmpty) return;
-                              final reply = await widget.bridge.rpc('ping', {
-                                'target': target,
-                              });
-                              final data = reply.data;
-                              if (mounted && data is Json) {
-                                final rtt =
-                                    (data['rttMillis'] as num?)?.toDouble() ??
-                                    0;
-                                setState(() {
-                                  if (_pings.length >= 6) _pings.removeAt(0);
-                                  _pings.add((
-                                    name: '${data['targetName'] ?? target}',
-                                    rtt: rtt,
-                                    via: '${data['via'] ?? '—'}',
-                                  ));
-                                });
-                              }
-                            }),
-                    ),
-                  ],
-                ),
-                if (onlinePeers.isNotEmpty)
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
+        if (widget.capabilities.contains(NodeCapability.ping))
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 12,
+                children: [
+                  const CockpitPanelHeader(
+                    icon: Icons.network_ping_rounded,
+                    title: 'Peer ping',
+                  ),
+                  Row(
+                    spacing: 8,
                     children: [
-                      for (final peer in onlinePeers.take(5))
-                        ActionChip(
-                          label: Text('${peer['name'] ?? peer['ipv4']}'),
-                          onPressed: () => setState(
-                            () => _pingTarget.text =
-                                '${peer['name'] ?? peer['ipv4']}',
+                      Expanded(
+                        child: TextField(
+                          controller: _pingTarget,
+                          decoration: InputDecoration(
+                            labelText: tr(context, 'Target node name or IP'),
+                            hintText: '10.77.0.2',
                           ),
                         ),
+                      ),
+                      CockpitActionButton(
+                        label: 'Ping',
+                        icon: Icons.send_rounded,
+                        onPressed: _busy || !widget.authorized
+                            ? null
+                            : () => _run(() async {
+                                final target = _pingTarget.text.trim();
+                                if (target.isEmpty) return;
+                                final reply = await widget.bridge.rpc('ping', {
+                                  'target': target,
+                                });
+                                final data = reply.data;
+                                if (mounted && data is Json) {
+                                  final rtt =
+                                      (data['rttMillis'] as num?)?.toDouble() ??
+                                      0;
+                                  setState(() {
+                                    if (_pings.length >= 6) _pings.removeAt(0);
+                                    _pings.add((
+                                      name: '${data['targetName'] ?? target}',
+                                      rtt: rtt,
+                                      via: '${data['via'] ?? '—'}',
+                                    ));
+                                  });
+                                }
+                              }),
+                      ),
                     ],
                   ),
-                if (_pings.isNotEmpty)
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: p.cardSubtle,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: p.border),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      spacing: 8,
+                  if (onlinePeers.isNotEmpty)
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
                       children: [
-                        SizedBox(
-                          height: 60,
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            spacing: 8,
-                            children: [
-                              for (final s in _pings)
-                                Expanded(
-                                  child: Container(
-                                    height: math.max(
-                                      8,
-                                      (s.rtt /
-                                              _pings
-                                                  .map((e) => e.rtt)
-                                                  .fold<double>(60, math.max)) *
-                                          48,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: p.ok,
-                                      borderRadius: BorderRadius.circular(4),
-                                    ),
-                                  ),
-                                ),
-                            ],
+                        for (final peer in onlinePeers.take(5))
+                          ActionChip(
+                            label: Text('${peer['name'] ?? peer['ipv4']}'),
+                            onPressed: () => setState(
+                              () => _pingTarget.text =
+                                  '${peer['name'] ?? peer['ipv4']}',
+                            ),
                           ),
-                        ),
-                        Text(
-                          '${_pings.last.name} · ${_pings.last.rtt.toStringAsFixed(1)} ms via ${_pings.last.via}',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            color: p.ok,
-                          ),
-                        ),
                       ],
                     ),
-                  ),
-              ],
-            ),
-          ),
-        ),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 12,
-              children: [
-                const CockpitPanelHeader(
-                  icon: Icons.dns_outlined,
-                  title: 'MagicDNS lookup',
-                ),
-                Row(
-                  spacing: 8,
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _dnsQuery,
-                        decoration: InputDecoration(
-                          labelText: tr(context, 'Hostname'),
-                          hintText: 'edge-hk',
-                        ),
+                  if (_pings.isNotEmpty)
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: p.cardSubtle,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: p.border),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        spacing: 8,
+                        children: [
+                          SizedBox(
+                            height: 60,
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              spacing: 8,
+                              children: [
+                                for (final s in _pings)
+                                  Expanded(
+                                    child: Container(
+                                      height: math.max(
+                                        8,
+                                        (s.rtt /
+                                                _pings
+                                                    .map((e) => e.rtt)
+                                                    .fold<double>(
+                                                      60,
+                                                      math.max,
+                                                    )) *
+                                            48,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: p.ok,
+                                        borderRadius: BorderRadius.circular(4),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          Text(
+                            '${_pings.last.name} · ${_pings.last.rtt.toStringAsFixed(1)} ms via ${_pings.last.via}',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: p.ok,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    FilledButton.icon(
-                      onPressed: _busy || !widget.authorized
-                          ? null
-                          : () => _run(() async {
-                              final q = _dnsQuery.text.trim();
-                              if (q.isEmpty) return;
-                              final reply = await widget.bridge.rpc('dns', {
-                                'target': q,
-                              });
-                              if (mounted && reply.data is Json) {
-                                setState(() => _dnsResult = reply.data as Json);
-                              }
-                            }),
-                      icon: const Icon(Icons.search_rounded, size: 16),
-                      label: Text(tr(context, 'Lookup')),
-                    ),
-                  ],
-                ),
-                if (_dnsResult case final res?) ...[
-                  KeyValueRow(
-                    label: 'FQDN',
-                    value: '${res['fqdn'] ?? '—'}',
-                    compact: true,
-                    selectable: true,
-                  ),
-                  KeyValueRow(
-                    label: 'IPv4',
-                    value: '${res['ipv4'] ?? '—'}',
-                    compact: true,
-                    selectable: true,
-                  ),
-                  KeyValueRow(
-                    label: 'IPv6',
-                    value: '${res['ipv6'] ?? '—'}',
-                    compact: true,
-                    selectable: true,
-                  ),
                 ],
-              ],
+              ),
             ),
           ),
-        ),
+        if (widget.capabilities.contains(NodeCapability.dns))
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 12,
+                children: [
+                  const CockpitPanelHeader(
+                    icon: Icons.dns_outlined,
+                    title: 'MagicDNS lookup',
+                  ),
+                  Row(
+                    spacing: 8,
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _dnsQuery,
+                          decoration: InputDecoration(
+                            labelText: tr(context, 'Hostname'),
+                            hintText: 'edge-hk',
+                          ),
+                        ),
+                      ),
+                      FilledButton.icon(
+                        onPressed: _busy || !widget.authorized
+                            ? null
+                            : () => _run(() async {
+                                final q = _dnsQuery.text.trim();
+                                if (q.isEmpty) return;
+                                final reply = await widget.bridge.rpc('dns', {
+                                  'target': q,
+                                });
+                                if (mounted && reply.data is Json) {
+                                  setState(
+                                    () => _dnsResult = reply.data as Json,
+                                  );
+                                }
+                              }),
+                        icon: const Icon(Icons.search_rounded, size: 16),
+                        label: Text(tr(context, 'Lookup')),
+                      ),
+                    ],
+                  ),
+                  if (_dnsResult case final res?) ...[
+                    KeyValueRow(
+                      label: 'FQDN',
+                      value: '${res['fqdn'] ?? '—'}',
+                      compact: true,
+                      selectable: true,
+                    ),
+                    KeyValueRow(
+                      label: 'IPv4',
+                      value: '${res['ipv4'] ?? '—'}',
+                      compact: true,
+                      selectable: true,
+                    ),
+                    KeyValueRow(
+                      label: 'IPv6',
+                      value: '${res['ipv6'] ?? '—'}',
+                      compact: true,
+                      selectable: true,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
       ],
     );
   }
@@ -761,6 +780,7 @@ class MobileConfigTab extends StatelessWidget {
     required this.trusted,
     required this.trustJson,
     this.failure,
+    this.showAppPreferences = false,
     required this.onShowNodeKey,
     required this.onPairOrConnectTrusted,
     required this.onOpenPolicy,
@@ -776,153 +796,165 @@ class MobileConfigTab extends StatelessWidget {
   final TrustedNodeIdentity? trusted;
   final String? trustJson;
   final Object? failure;
-  final VoidCallback onShowNodeKey;
-  final VoidCallback onPairOrConnectTrusted;
-  final VoidCallback onOpenPolicy;
+  final bool showAppPreferences;
+  final VoidCallback? onShowNodeKey;
+  final VoidCallback? onPairOrConnectTrusted;
+  final VoidCallback? onOpenPolicy;
   final VoidCallback? onFinishTrustedLocalSetup;
-  final VoidCallback onOpenCenterAdmin;
+  final VoidCallback? onOpenCenterAdmin;
   final ValueChanged<String> onLanguageChanged;
 
   @override
   Widget build(BuildContext context) {
-    final appearance = AppAppearance.maybeOf(context);
+    final appearance = showAppPreferences
+        ? AppAppearance.maybeOf(context)
+        : null;
     final isZh = Localizations.localeOf(context).languageCode == 'zh';
     final signing = trusted;
     final hasKey = nodeKey != null && nodeKey!.trim().isNotEmpty;
 
     return AppPage(
       children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(18),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 12,
-              children: [
-                const CockpitPanelHeader(
-                  icon: Icons.tune_rounded,
-                  title: 'Interface preferences',
-                ),
-                Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 10,
-                  runSpacing: 8,
-                  children: [
-                    Text(tr(context, 'Appearance')),
-                    const CockpitThemeToggle(),
-                  ],
-                ),
-                if (appearance != null)
+        if (showAppPreferences)
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 12,
+                children: [
+                  const CockpitPanelHeader(
+                    icon: Icons.tune_rounded,
+                    title: 'Interface preferences',
+                  ),
                   Wrap(
                     alignment: WrapAlignment.spaceBetween,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     spacing: 10,
                     runSpacing: 8,
                     children: [
-                      Text(tr(context, 'Language')),
-                      CockpitSegmentedBar<bool>(
-                        compact: true,
-                        selected: isZh,
-                        options: const [
-                          (value: true, label: '简体中文'),
-                          (value: false, label: 'English'),
-                        ],
-                        onSelected: (wantZh) {
-                          final code = wantZh ? 'zh' : 'en';
-                          appearance.setLocale(Locale(code));
-                          onLanguageChanged(code);
-                        },
-                      ),
+                      Text(tr(context, 'Appearance')),
+                      const CockpitThemeToggle(),
                     ],
                   ),
-              ],
+                  if (appearance != null)
+                    Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 10,
+                      runSpacing: 8,
+                      children: [
+                        Text(tr(context, 'Language')),
+                        CockpitSegmentedBar<bool>(
+                          compact: true,
+                          selected: isZh,
+                          options: const [
+                            (value: true, label: '简体中文'),
+                            (value: false, label: 'English'),
+                          ],
+                          onSelected: (wantZh) {
+                            final code = wantZh ? 'zh' : 'en';
+                            appearance.setLocale(Locale(code));
+                            onLanguageChanged(code);
+                          },
+                        ),
+                      ],
+                    ),
+                ],
+              ),
             ),
           ),
-        ),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(18),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 12,
-              children: [
-                CockpitPanelHeader(
-                  icon: Icons.verified_user_outlined,
-                  title: 'Network ownership',
-                  subtitle: signing == null
-                      ? 'Pair this device only if it will sign policy for the network.'
-                      : 'Manage device access and network policy from this device.',
-                  trailing: CockpitStatusPill(
-                    label: tr(
-                      context,
-                      signing == null
-                          ? 'Standard node'
-                          : (signing.centerUrl == null
-                                ? 'Trusted signer found'
-                                : 'Network owner'),
-                    ),
-                    tone: signing?.centerUrl != null
-                        ? PillTone.ok
-                        : PillTone.neutral,
-                    dot: signing?.centerUrl != null,
-                    compact: true,
-                  ),
-                ),
-                if (signing?.centerUrl case final address?)
-                  Text('${tr(context, 'Signing center')}: $address'),
-                if (failure case final error?) FailureText(error),
-                ButtonRow(
-                  children: [
-                    CockpitActionButton(
+        if (signing != null ||
+            onPairOrConnectTrusted != null ||
+            onOpenCenterAdmin != null)
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 12,
+                children: [
+                  CockpitPanelHeader(
+                    icon: Icons.verified_user_outlined,
+                    title: 'Network ownership',
+                    subtitle: signing == null
+                        ? 'Pair this device only if it will sign policy for the network.'
+                        : 'Manage device access and network policy from this device.',
+                    trailing: CockpitStatusPill(
                       label: tr(
                         context,
                         signing == null
-                            ? 'Pair this node'
+                            ? 'Standard node'
                             : (signing.centerUrl == null
-                                  ? 'Connect signing center'
-                                  : 'Manage network'),
+                                  ? 'Trusted signer found'
+                                  : 'Network owner'),
                       ),
-                      icon: Icons.verified_user_outlined,
-                      onPressed: busy
-                          ? null
-                          : (signing?.centerUrl != null
-                                ? onOpenPolicy
-                                : onPairOrConnectTrusted),
+                      tone: signing?.centerUrl != null
+                          ? PillTone.ok
+                          : PillTone.neutral,
+                      dot: signing?.centerUrl != null,
+                      compact: true,
                     ),
-                    if (onFinishTrustedLocalSetup != null && !ready && !running)
-                      OutlinedButton.icon(
-                        onPressed: busy ? null : onFinishTrustedLocalSetup,
-                        icon: const Icon(Icons.link_rounded, size: 16),
-                        label: Text(tr(context, 'Finish local setup')),
-                      ),
-                    if (trustJson != null && trustJson!.trim().isNotEmpty)
-                      OutlinedButton.icon(
-                        onPressed: () async {
-                          await Clipboard.setData(
-                            ClipboardData(text: trustJson!),
-                          );
-                          if (context.mounted) {
-                            showNotice(context, 'Copied trust.json');
-                          }
-                        },
-                        icon: const Icon(Icons.copy_rounded, size: 16),
-                        label: Text(tr(context, 'Copy trust.json')),
-                      ),
-                    TextButton.icon(
-                      onPressed: onOpenCenterAdmin,
-                      icon: const Icon(
-                        Icons.admin_panel_settings_outlined,
-                        size: 16,
-                      ),
-                      label: Text(tr(context, 'Center administration')),
-                    ),
-                  ],
-                ),
-              ],
+                  ),
+                  if (signing?.centerUrl case final address?)
+                    Text('${tr(context, 'Signing center')}: $address'),
+                  if (failure case final error?) FailureText(error),
+                  ButtonRow(
+                    children: [
+                      if (onPairOrConnectTrusted != null ||
+                          onOpenPolicy != null)
+                        CockpitActionButton(
+                          label: tr(
+                            context,
+                            signing == null
+                                ? 'Pair this node'
+                                : (signing.centerUrl == null
+                                      ? 'Connect signing center'
+                                      : 'Manage network'),
+                          ),
+                          icon: Icons.verified_user_outlined,
+                          onPressed: busy
+                              ? null
+                              : (signing?.centerUrl != null
+                                    ? onOpenPolicy
+                                    : onPairOrConnectTrusted),
+                        ),
+                      if (onFinishTrustedLocalSetup != null &&
+                          !ready &&
+                          !running)
+                        OutlinedButton.icon(
+                          onPressed: busy ? null : onFinishTrustedLocalSetup,
+                          icon: const Icon(Icons.link_rounded, size: 16),
+                          label: Text(tr(context, 'Finish local setup')),
+                        ),
+                      if (trustJson != null && trustJson!.trim().isNotEmpty)
+                        OutlinedButton.icon(
+                          onPressed: () async {
+                            await Clipboard.setData(
+                              ClipboardData(text: trustJson!),
+                            );
+                            if (context.mounted) {
+                              showNotice(context, 'Copied trust.json');
+                            }
+                          },
+                          icon: const Icon(Icons.copy_rounded, size: 16),
+                          label: Text(tr(context, 'Copy trust.json')),
+                        ),
+                      if (onOpenCenterAdmin != null)
+                        TextButton.icon(
+                          onPressed: onOpenCenterAdmin,
+                          icon: const Icon(
+                            Icons.admin_panel_settings_outlined,
+                            size: 16,
+                          ),
+                          label: Text(tr(context, 'Center administration')),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
         Card(
           child: Padding(
             padding: const EdgeInsets.all(18),
@@ -936,7 +968,7 @@ class MobileConfigTab extends StatelessWidget {
                 ),
                 if (hasKey)
                   DevicePublicKeyBanner(nodeKey: nodeKey!)
-                else
+                else if (onShowNodeKey != null)
                   Align(
                     alignment: AlignmentDirectional.centerStart,
                     child: OutlinedButton.icon(

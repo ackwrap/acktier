@@ -7,6 +7,7 @@ import 'center.dart';
 import 'ipc_http_wire.dart';
 import 'ipc_transport.dart';
 import 'ipc_windows_pipe.dart' show UnverifiedPipeServer;
+import 'node_backend.dart';
 
 const String defaultLocalApiUrl = 'http://127.0.0.1:41920';
 
@@ -78,7 +79,7 @@ String readLocalApiToken(String apiUrl) {
   }
 }
 
-class LocalNodeClient {
+class LocalNodeClient extends LocalNodeBackend {
   LocalNodeClient({String? baseUrl, String? token, String? daemonExecutable})
     : _configuredRaw = (baseUrl ?? Platform.environment['ACKTIER_API'] ?? '')
           .trim(),
@@ -126,13 +127,17 @@ class LocalNodeClient {
 
   void close() => _http.close(force: true);
 
+  @override
   Future<Json> status() async => await _call('GET', '/local/v1/status') as Json;
 
+  @override
   Future<Json> mesh() async => await _call('GET', '/local/v1/mesh') as Json;
 
+  @override
   Future<Json> netCheck() async =>
       await _call('GET', '/local/v1/netcheck') as Json;
 
+  @override
   Future<List<Json>> logs() async {
     final res = await _call('GET', '/local/v1/logs');
     if (res is Json && res['logs'] is List) {
@@ -141,12 +146,15 @@ class LocalNodeClient {
     return const [];
   }
 
+  @override
   Future<Json> lookupDns(String name) async =>
       await _call('GET', '/local/v1/dns', query: {'name': name.trim()}) as Json;
 
+  @override
   Future<Json> up(Json body) async =>
       await _call('POST', '/local/v1/up', body: body) as Json;
 
+  @override
   Future<void> down() async {
     await _call('POST', '/local/v1/down', body: const {});
   }
@@ -191,6 +199,7 @@ class LocalNodeClient {
     return _callEndpoint(_resolvedEndpoint, method, path);
   }
 
+  @override
   Future<void> setExitNode(
     String exitNode, {
     bool? allowLanAccess,
@@ -207,6 +216,7 @@ class LocalNodeClient {
     );
   }
 
+  @override
   Future<void> setPeerTransport(String peer, String protocol) async {
     await _call(
       'POST',
@@ -215,17 +225,20 @@ class LocalNodeClient {
     );
   }
 
+  @override
   Future<Json> ping(String target, {int timeoutMs = 3000}) async => await _call(
     'POST',
     '/local/v1/ping',
     body: {'target': target.trim(), 'timeoutMs': timeoutMs},
   ) as Json;
 
+  @override
   Future<void> notifyNetworkChange() async {
     await _call('POST', '/local/v1/network-change', body: const {});
   }
 
   /// Subscribes to `GET /local/v1/watch` real-time NDJSON push events over Kernel IPC or HTTP.
+  @override
   Stream<Json> watch() async* {
     if (!_autoMode) {
       yield* _watchEndpoint(_resolvedEndpoint);

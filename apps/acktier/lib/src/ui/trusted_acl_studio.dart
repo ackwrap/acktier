@@ -84,11 +84,7 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
   void initState() {
     super.initState();
     _draftVersion = widget.identity.version;
-    final loaded =
-        widget.initialPolicy ??
-        readTrustedPolicyFile(widget.identity.directory) ??
-        _emptyPolicy();
-    _working = deepCloneJson(loaded);
+    _working = deepCloneJson(_initialPolicy());
     _rawJson = TextEditingController(text: prettyJson(_working));
     _syncControllers();
     if (widget.visible) unawaited(_refreshSignerMetadata());
@@ -112,12 +108,7 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
       _trustJson = null;
       _error = null;
       _pendingRequests = 0;
-      _replaceDraft(
-        widget.initialPolicy ??
-            readTrustedPolicyFile(widget.identity.directory) ??
-            _emptyPolicy(),
-        widget.identity.version,
-      );
+      _replaceDraft(_initialPolicy(), widget.identity.version);
     }
     if (widget.visible &&
         (!oldWidget.visible ||
@@ -132,6 +123,13 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
       _syncPendingPolling();
     }
   }
+
+  Json _initialPolicy() =>
+      widget.initialPolicy ??
+      (widget.driver == null
+          ? readTrustedPolicyFile(widget.identity.directory)
+          : null) ??
+      _emptyPolicy();
 
   @override
   void dispose() {

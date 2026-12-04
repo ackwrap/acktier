@@ -27,6 +27,7 @@ class AdaptiveNavigation extends StatefulWidget {
     this.quickDestination,
     this.selectedIndex,
     this.onSelectedIndexChanged,
+    this.showAppearance = true,
   });
 
   final String title;
@@ -37,6 +38,7 @@ class AdaptiveNavigation extends StatefulWidget {
   final String? quickDestination;
   final int? selectedIndex;
   final ValueChanged<int>? onSelectedIndexChanged;
+  final bool showAppearance;
 
   @override
   State<AdaptiveNavigation> createState() => _AdaptiveNavigationState();
@@ -68,7 +70,11 @@ class _AdaptiveNavigationState extends State<AdaptiveNavigation> {
     final page = IndexedStack(
       index: index,
       children: [
-        for (final destination in widget.destinations) destination.page,
+        for (final destination in widget.destinations)
+          KeyedSubtree(
+            key: ValueKey(destination.title),
+            child: destination.page,
+          ),
       ],
     );
 
@@ -125,29 +131,32 @@ class _AdaptiveNavigationState extends State<AdaptiveNavigation> {
                 ],
               ),
               actions: [
-                const CockpitThemeToggle(compact: true),
+                if (widget.showAppearance)
+                  const CockpitThemeToggle(compact: true),
                 const SizedBox(width: 4),
                 ...widget.actions,
                 const SizedBox(width: 6),
               ],
             ),
             body: page,
-            bottomNavigationBar: DecoratedBox(
-              decoration: BoxDecoration(
-                border: Border(top: BorderSide(color: p.border)),
-              ),
-              child: NavigationBar(
-                selectedIndex: index,
-                onDestinationSelected: _select,
-                destinations: [
-                  for (final destination in widget.destinations)
-                    NavigationDestination(
-                      icon: Icon(destination.icon),
-                      label: tr(context, destination.title),
+            bottomNavigationBar: widget.destinations.length < 2
+                ? null
+                : DecoratedBox(
+                    decoration: BoxDecoration(
+                      border: Border(top: BorderSide(color: p.border)),
                     ),
-                ],
-              ),
-            ),
+                    child: NavigationBar(
+                      selectedIndex: index,
+                      onDestinationSelected: _select,
+                      destinations: [
+                        for (final destination in widget.destinations)
+                          NavigationDestination(
+                            icon: Icon(destination.icon),
+                            label: tr(context, destination.title),
+                          ),
+                      ],
+                    ),
+                  ),
           );
         }
 
@@ -164,6 +173,7 @@ class _AdaptiveNavigationState extends State<AdaptiveNavigation> {
               onSelect: _select,
               onQuickOpen: quickIndex >= 0 ? () => _select(quickIndex) : null,
               actions: widget.actions,
+              showAppearance: widget.showAppearance,
             ),
           ),
           body: page,
@@ -184,6 +194,7 @@ class _TopBar extends StatelessWidget {
     required this.onSelect,
     required this.onQuickOpen,
     required this.actions,
+    required this.showAppearance,
   });
 
   final double availableWidth;
@@ -195,6 +206,7 @@ class _TopBar extends StatelessWidget {
   final ValueChanged<int> onSelect;
   final VoidCallback? onQuickOpen;
   final List<Widget> actions;
+  final bool showAppearance;
 
   @override
   Widget build(BuildContext context) {
@@ -202,7 +214,7 @@ class _TopBar extends StatelessWidget {
     final p = CockpitPalette.of(context);
     final showStatus = connectedHost != null && width >= 1120;
     final showQuick = onQuickOpen != null && width >= 980;
-    final showTheme = width >= 660;
+    final showTheme = showAppearance && width >= 660;
     final tabs = SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       child: Row(

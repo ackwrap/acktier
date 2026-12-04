@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../l10n.dart';
 import '../services/center.dart';
 import '../services/local_node.dart';
+import '../services/node_backend.dart';
 import 'cockpit_controls.dart';
 import 'cockpit_widgets.dart';
 import 'local_node_overview.dart';
@@ -19,16 +20,18 @@ class LocalNodePeersTab extends StatefulWidget {
     required this.mesh,
     required this.client,
     required this.onRefresh,
-    required this.onSetExitNode,
+    this.onSetExitNode,
+    this.capabilities = desktopNodeCapabilities,
     this.onManageNetwork,
     this.updateLabel,
   });
 
   final Json? status;
   final Json? mesh;
-  final LocalNodeClient client;
+  final LocalNodeBackend client;
+  final Set<NodeCapability> capabilities;
   final VoidCallback onRefresh;
-  final Future<void> Function(String exitNode) onSetExitNode;
+  final Future<void> Function(String exitNode)? onSetExitNode;
   final VoidCallback? onManageNetwork;
   final String? updateLabel;
 
@@ -323,7 +326,12 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
                                 '${peer['nodePublicKey'] ?? peer['nodeKey'] ?? peer['name']}',
                               ),
                               peer: peer,
-                              transportControl: _transportControl(peer, status),
+                              transportControl:
+                                  widget.capabilities.contains(
+                                    NodeCapability.peerTransport,
+                                  )
+                                  ? _transportControl(peer, status)
+                                  : null,
                               wide: wideTable,
                               currentExit:
                                   '${widget.status?['exitNode'] ?? ''}',
@@ -332,10 +340,17 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
                                   '${peer['nodeKey'] ?? peer['ipv4']}',
                               pingNote:
                                   _pingNotes['${peer['nodeKey'] ?? peer['ipv4']}'],
-                              onPing: () => _pingPeer(peer),
-                              onSetExit: () => widget.onSetExitNode(
-                                '${peer['name'] ?? peer['ipv4'] ?? ''}',
-                              ),
+                              onPing:
+                                  widget.capabilities.contains(
+                                    NodeCapability.ping,
+                                  )
+                                  ? () => _pingPeer(peer)
+                                  : null,
+                              onSetExit: widget.onSetExitNode == null
+                                  ? null
+                                  : () => widget.onSetExitNode!(
+                                      '${peer['name'] ?? peer['ipv4'] ?? ''}',
+                                    ),
                             ),
                           ],
                         ],
@@ -483,8 +498,8 @@ class _PeerMatrixRow extends StatelessWidget {
   final String currentExit;
   final bool pinging;
   final String? pingNote;
-  final VoidCallback onPing;
-  final VoidCallback onSetExit;
+  final VoidCallback? onPing;
+  final VoidCallback? onSetExit;
   final Widget? transportControl;
 
   @override
@@ -695,12 +710,13 @@ class _PeerMatrixRow extends StatelessWidget {
       alignment: WrapAlignment.end,
       spacing: 6,
       children: [
-        OutlinedButton(
-          onPressed: pinging ? null : onPing,
-          style: compactCockpitButtonStyle(context),
-          child: Text(pinging ? '…' : 'Ping'),
-        ),
-        if (canExit && !isCurrentExit)
+        if (onPing != null)
+          OutlinedButton(
+            onPressed: pinging ? null : onPing,
+            style: compactCockpitButtonStyle(context),
+            child: Text(pinging ? '…' : 'Ping'),
+          ),
+        if (onSetExit != null && canExit && !isCurrentExit)
           TextButton(
             onPressed: onSetExit,
             style: compactCockpitButtonStyle(context),

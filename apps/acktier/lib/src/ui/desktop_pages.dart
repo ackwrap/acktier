@@ -7,6 +7,7 @@ import '../l10n.dart';
 import '../services/center.dart';
 import '../services/desktop.dart';
 import '../services/local_node.dart';
+import '../services/node_backend.dart';
 import '../services/trusted_backend.dart';
 import 'cockpit_controls.dart';
 import 'cockpit_widgets.dart';
@@ -31,7 +32,7 @@ class DesktopConnection extends StatefulWidget {
   final String? signingDirectory;
   final String? pairingCode;
   final bool recoverTrustedConnection;
-  final MobileVpnBridge? mobileBridge;
+  final MobileNodeBackend? mobileBridge;
 
   @override
   State<DesktopConnection> createState() => _DesktopConnectionState();

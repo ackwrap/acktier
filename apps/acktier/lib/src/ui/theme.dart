@@ -91,9 +91,28 @@ class CockpitPalette extends ThemeExtension<CockpitPalette> {
   );
 
   static CockpitPalette of(BuildContext context) {
-    final ext = Theme.of(context).extension<CockpitPalette>();
+    final theme = Theme.of(context);
+    final ext = theme.extension<CockpitPalette>();
     if (ext != null) return ext;
-    return Theme.of(context).brightness == Brightness.dark ? dark : light;
+    final colors = theme.colorScheme;
+    return CockpitPalette(
+      canvas: colors.surface,
+      card: colors.surfaceContainerLowest,
+      cardSubtle: colors.surfaceContainer,
+      border: colors.outlineVariant,
+      borderStrong: colors.outline,
+      ink: colors.onSurface,
+      muted: colors.onSurfaceVariant,
+      teal: colors.primary,
+      indigo: colors.secondary,
+      ok: colors.tertiary,
+      okSoft: colors.tertiaryContainer,
+      warn: colors.secondary,
+      warnSoft: colors.secondaryContainer,
+      danger: colors.error,
+      dangerSoft: colors.errorContainer,
+      shadow: colors.shadow.withValues(alpha: .12),
+    );
   }
 
   @override
