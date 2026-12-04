@@ -62,7 +62,7 @@ return view.extend({
 		});
 
 		const shadow = host.attachShadow({ mode: 'open' });
-		const assetVer = '0.1.0';
+		const assetVer = '0.1.1';
 
 		const cssLink = document.createElement('link');
 		cssLink.rel = 'stylesheet';

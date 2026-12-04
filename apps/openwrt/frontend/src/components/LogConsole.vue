@@ -100,7 +100,7 @@ const filteredLines = computed(() => {
 
 function exportLogsFile() {
   const text = filteredLines.value.map((l) => l.raw).join('\n') || props.logsText || '';
-  downloadText(text, `acktierd-${new Date().toISOString().slice(0, 10)}.log`, 'text/plain;charset=utf-8');
+  downloadText(text, `acktier-${new Date().toISOString().slice(0, 10)}.log`, 'text/plain;charset=utf-8');
 }
 </script>
 

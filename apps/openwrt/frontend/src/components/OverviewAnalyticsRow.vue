@@ -8,6 +8,7 @@ const props = defineProps({
   rxSeries: { type: Array, default: () => [] },
   selectedPeer: { type: Object, default: null },
   logsText: { type: String, default: '' },
+  showLogs: { type: Boolean, default: true },
 });
 
 const emit = defineEmits(['open-logs']);
@@ -117,7 +118,7 @@ const recentEvents = computed(() => {
 </script>
 
 <template>
-  <section class="analytics-grid num">
+  <section class="analytics-grid num" :class="{ 'without-logs': !showLogs }">
     <!-- Card 1: Mesh Live Traffic -->
     <article class="panel-surface ana-card">
       <div class="ana-head">
@@ -250,7 +251,7 @@ const recentEvents = computed(() => {
     </article>
 
     <!-- Card 3: Live Recent Events -->
-    <article class="panel-surface ana-card">
+    <article v-if="showLogs" class="panel-surface ana-card">
       <div class="ana-head">
         <div class="ana-title-wrap">
           <span class="ana-ico ico-blue" aria-hidden="true">
@@ -285,6 +286,7 @@ const recentEvents = computed(() => {
   .analytics-grid {
     grid-template-columns: 1.05fr 1fr 1.05fr;
   }
+  .analytics-grid.without-logs { grid-template-columns: 1fr 1fr; }
 }
 .ana-card {
   padding: 14px var(--panel-inset);

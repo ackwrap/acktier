@@ -4,6 +4,8 @@ import { formatBytes } from '../utils/formatBytes.js';
 import { formatPeerRtt, matchesPeerQuery, pathKind, pathTone, peerBytes, peerPathFilters, unavailableTransport } from '../utils/peers.js';
 
 const props = defineProps({
+  canPing: { type: Boolean, default: true },
+  canSetExit: { type: Boolean, default: true },
   status: { type: Object, default: null },
   peerMetrics: { type: Object, required: true },
   mesh: { type: Object, default: null },
@@ -66,7 +68,7 @@ const filteredPeers = computed(() => {
 const visiblePeers = computed(() => filteredPeers.value.slice(0, visibleLimit.value));
 
 const displayRoutes = computed(() => {
-  const selfName = props.status?.selfName || 'openwrt-core-gw';
+  const selfName = props.status?.selfName || props.t.routerCoreLabel;
   const routes = (props.mesh?.routes || []).map((r) => ({
     targetName: r.targetName,
     targetIpv4: r.targetIpv4,
@@ -329,6 +331,7 @@ function rttToneClass(rtt) {
               <td>
                 <div class="row-actions">
                   <button
+                    v-if="canPing"
                     type="button"
                     class="act-pill act-ping"
                     :disabled="!p.online || pingBusy === p.name"
@@ -340,7 +343,7 @@ function rttToneClass(rtt) {
                     <span>{{ pingBusy === p.name ? '...' : 'Ping' }}</span>
                   </button>
                   <button
-                    v-if="status?.exitNode !== p.name"
+                    v-if="canSetExit && status?.exitNode !== p.name"
                     type="button"
                     class="act-pill"
                     :disabled="!p.online"
@@ -349,7 +352,7 @@ function rttToneClass(rtt) {
                     {{ t.radarSetExit }}
                   </button>
                   <button
-                    v-else
+                    v-else-if="canSetExit"
                     type="button"
                     class="act-pill act-danger"
                     @click="emit('set-exit', '')"

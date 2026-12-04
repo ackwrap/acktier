@@ -1,6 +1,7 @@
 <script setup>
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
-import { messages } from './i18n';
+import { computed, defineAsyncComponent, onBeforeUnmount, onBeforeUpdate, onMounted, reactive, ref, useId, useSlots, watch } from 'vue';
+import { messages } from './i18n.js';
+import { canShowPolicy, configGroups, hasMethod } from './api/capabilities.js';
 import { formatPeerRtt, summarizePeers } from './utils/peers.js';
 import { useDialogClose } from './utils/useDialog.js';
 import AckTierLogo from './components/AckTierLogo.vue';
@@ -21,10 +22,14 @@ const props = defineProps({
 });
 
 const bridge = props.bridge;
+const slots = useSlots();
+const hasPolicySlot = ref(Boolean(slots.policy));
+const uid = useId();
+const supports = (capability, method) => hasMethod(bridge, capability, method);
 
 const locale = ref(bridge.locale === 'en' ? 'en' : 'zh');
-// Default to crisp Architectural Cool Stone Light unless LuCI host is dark
-const theme = ref(bridge.mode === 'luci' && bridge.initialTheme === 'dark' ? 'dark' : 'light');
+const showThemeToggle = bridge.mode === 'luci' || bridge.mode === 'sim';
+const theme = ref(bridge.initialTheme === 'dark' ? 'dark' : 'light');
 const userOverrodeTheme = ref(false);
 const activeTab = ref('radar');
 
@@ -73,6 +78,16 @@ function notify(text, err = false) {
 }
 
 const t = computed(() => messages[locale.value] || messages.zh);
+const settings = computed(() => configGroups(bridge));
+const showConfig = computed(() => settings.value.length > 0);
+const canSaveConfig = computed(() => showConfig.value && bridge.capabilities?.saveConfig !== false
+  && typeof bridge.configuration.save === 'function');
+const showLogs = computed(() => supports('logs'));
+const showLab = computed(() => bridge.capabilities?.diagnostics !== false
+  && ['netcheck', 'ping', 'dns', 'networkChange'].some((method) => supports(method)));
+const showPolicy = computed(() => canShowPolicy(bridge, hasPolicySlot.value, isTrustedNode.value));
+const joinDefaults = computed(() => bridge.joinDefaults?.(config.value) || {});
+const serverUrl = computed(() => joinDefaults.value.serverUrl || status.value?.serverUrl || '');
 
 const stateMeta = computed(() => {
   if (!daemonRunning.value) return { label: t.value.stateOffline, dot: 'err' };
@@ -111,15 +126,18 @@ const navTabs = computed(() => {
     { id: 'radar', label: t.value.navRadar },
     { id: 'peers', label: t.value.navPeers },
   ];
-  if (isTrustedNode.value) {
-    list.push({ id: 'policy', label: t.value.navPolicy });
-  }
-  list.push(
-    { id: 'lab', label: t.value.navLab },
-    { id: 'config', label: t.value.navConfig },
-    { id: 'logs', label: t.value.navLogs },
-  );
+  if (showPolicy.value) list.push({ id: 'policy', label: t.value.navPolicy });
+  if (showLab.value) list.push({ id: 'lab', label: t.value.navLab });
+  if (showConfig.value) list.push({ id: 'config', label: t.value.navConfig });
+  if (showLogs.value) list.push({ id: 'logs', label: t.value.navLogs });
   return list;
+});
+
+watch(navTabs, (tabs) => {
+  if (!tabs.some((tab) => tab.id === activeTab.value)) activeTab.value = 'radar';
+});
+onBeforeUpdate(() => {
+  hasPolicySlot.value = Boolean(slots.policy);
 });
 
 async function copyText(val) {
@@ -165,11 +183,10 @@ async function loadOverview() {
       status.value = null;
     }
     if (!status.value?.networkAuthorized) netcheckData.value = null;
-    if (res?.mesh && !res.mesh.error) {
-      mesh.value = res.mesh;
-    }
+    mesh.value = status.value && !res?.mesh?.error ? res?.mesh ?? null : null;
   } catch (err) {
     status.value = null;
+    mesh.value = null;
     netcheckData.value = null;
     notify(String(err?.message || err), true);
   }
@@ -187,34 +204,43 @@ async function refreshOverviewAfterAction() {
 }
 
 async function refreshConfig() {
+  if (!showConfig.value) return;
   try {
-    const cfg = await bridge.getConfig();
-    if (cfg) config.value = cfg;
-  } catch {
-    // ignore
+    const cfg = await bridge.configuration.load();
+    if (showConfig.value) config.value = cfg;
+  } catch (err) {
+    notify(String(err?.message || err), true);
   }
 }
 
-async function refreshLogs() {
+async function refreshLogs(reportError = false) {
+  if (!showLogs.value) return;
   try {
     const res = await bridge.logs(140);
-    if (res?.logs !== undefined) logsText.value = res.logs;
-  } catch {
-    // ignore
+    if (res?.error) throw new Error(res.error);
+    if (showLogs.value && typeof res?.logs === 'string') logsText.value = res.logs;
+  } catch (err) {
+    if (reportError) notify(String(err?.message || err), true);
   }
 }
+
+watch(showConfig, (enabled) => {
+  if (enabled) refreshConfig();
+  else config.value = null;
+});
+watch(showLogs, (enabled) => {
+  if (enabled) refreshLogs();
+  else logsText.value = '';
+});
 
 async function refreshTrustedRole() {
   try {
-    if (typeof bridge.trustedStatus !== 'function') {
+    if (bridge.capabilities?.policy !== 'trusted-node' || typeof bridge.trustedStatus !== 'function') {
       isTrustedNode.value = false;
       return;
     }
     const res = await bridge.trustedStatus();
     isTrustedNode.value = Boolean(res?.paired);
-    if (!isTrustedNode.value && activeTab.value === 'policy') {
-      activeTab.value = 'radar';
-    }
   } catch {
     isTrustedNode.value = false;
   }
@@ -247,28 +273,12 @@ async function runDaemonAction(action, successMessage) {
   }
 }
 
-function handleUp(payload) {
-  return runDaemonAction(
-    () => bridge.up(payload || {
-      serverUrl: config.value?.server_url || status.value?.serverUrl || '',
-      authKey: config.value?.auth_key || '',
-      hostname: config.value?.hostname || '',
-      exitNode: selectedExit.value,
-      allowLanAccess: allowLan.value,
-    }),
-    t.value.toastConnected,
-  );
-}
-
-function handleDown() {
-  return runDaemonAction(() => bridge.down(), t.value.toastDisconnected);
-}
-
 function handleRestart() {
-  return runDaemonAction(() => bridge.service('restart'), t.value.toastSaved);
+  if (supports('restart')) return runDaemonAction(() => bridge.restart(), t.value.toastRestarted);
 }
 
 function handleSetExit(nodeName) {
+  if (!supports('setExitNode')) return;
   const target = nodeName !== undefined ? nodeName : selectedExit.value;
   const bypass = nodeName === undefined && exitBypass.value !== savedExitBypass(status.value)
     ? exitBypass.value.split(/[,;\n]+/).map((value) => value.trim()).filter(Boolean)
@@ -278,10 +288,12 @@ function handleSetExit(nodeName) {
 }
 
 function handlePeerTransport(peer, protocol) {
+  if (!supports('setPeerTransport')) return;
   return runDaemonAction(() => bridge.setPeerTransport(peer, protocol), t.value.peerTransportSaved);
 }
 
 async function handlePing(target) {
+  if (!supports('ping')) return;
   pingBusy.value = target;
   try {
     const res = await bridge.ping(target, 3000);
@@ -292,13 +304,15 @@ async function handlePing(target) {
       pingMap[target] = res;
       notify(`${res.targetName}: ${res.rttMillis} ms (${res.via})`);
     }
+  } catch (err) {
+    notify(String(err?.message || err), true);
   } finally {
     pingBusy.value = '';
   }
 }
 
 async function handleNetCheck() {
-  if (scanning.value || status.value?.networkAuthorized !== true) return;
+  if (!showLab.value || !supports('netcheck') || scanning.value || status.value?.networkAuthorized !== true) return;
   scanning.value = true;
   try {
     const res = await bridge.netcheck();
@@ -316,34 +330,39 @@ async function handleNetCheck() {
 
 watch(activeTab, (tab) => {
   if (tab === 'lab' && !netcheckData.value) handleNetCheck();
+  if (tab === 'logs') refreshLogs(true);
 });
 
 async function handleLookupDns(name) {
+  if (!showLab.value || !supports('dns')) return;
   dnsResult.value = null;
   dnsError.value = '';
-  const res = await bridge.dns(name);
-  if (res?.error) dnsError.value = res.error;
-  else dnsResult.value = res;
+  try {
+    const res = await bridge.dns(name);
+    if (res?.error) dnsError.value = res.error;
+    else dnsResult.value = res;
+  } catch (err) {
+    dnsError.value = String(err?.message || err);
+  }
 }
 
 async function handleTriggerRoam() {
-  const res = await bridge.networkChange();
-  if (res?.error) notify(res.error, true);
-  else notify(t.value.toastRoamTriggered);
-  await Promise.all([
-    refreshOverviewAfterAction(),
-    activeTab.value === 'lab' ? handleNetCheck() : Promise.resolve(),
-  ]);
+  if (!showLab.value || !supports('networkChange')) return;
+  await runDaemonAction(() => bridge.networkChange(), t.value.toastRoamTriggered);
+  if (activeTab.value === 'lab') await handleNetCheck();
 }
 
 async function handleSaveConfig(nextCfg) {
+  if (!canSaveConfig.value || savingConfig.value) return;
   savingConfig.value = true;
   try {
-    const res = await bridge.setConfig(nextCfg);
-    if (res?.error) notify(res.error, true);
-    else notify(t.value.toastSaved);
+    const res = await bridge.configuration.save(nextCfg);
+    if (res?.error) throw new Error(res.error);
+    notify(bridge.configuration.saveAndRestart ? t.value.toastSaved : t.value.configSaved);
     await refreshConfig();
     await refreshOverviewAfterAction();
+  } catch (err) {
+    notify(String(err?.message || err), true);
   } finally {
     savingConfig.value = false;
   }
@@ -361,20 +380,21 @@ const pairForm = reactive({ serverUrl: '', code: '' });
 const pairingBusy = ref(false);
 
 function openJoinModal() {
-  joinForm.serverUrl = config.value?.server_url || status.value?.serverUrl || '';
-  joinForm.hostname = config.value?.hostname || status.value?.selfName || 'openwrt-router';
+  joinForm.serverUrl = serverUrl.value;
+  joinForm.hostname = joinDefaults.value.hostname || status.value?.selfName || '';
   joinForm.authKey = '';
   joinDialogRef.value?.showModal();
 }
 
 async function submitJoinModal() {
+  if (!supports('join', 'up')) return;
   await closeJoinModal();
-  await handleUp({
+  await runDaemonAction(() => bridge.up({
     serverUrl: joinForm.serverUrl,
     authKey: joinForm.authKey,
     hostname: joinForm.hostname,
     allowLanAccess: allowLan.value,
-  });
+  }), t.value.toastConnected);
 }
 
 function openTrustModal() {
@@ -382,6 +402,7 @@ function openTrustModal() {
 }
 
 async function submitTrustModal() {
+  if (!supports('saveTrust')) return;
   const res = await bridge.saveTrust(trustText.value);
   if (res?.error) {
     notify(res.error, true);
@@ -393,12 +414,13 @@ async function submitTrustModal() {
 }
 
 function openPairModal() {
-  pairForm.serverUrl = config.value?.server_url || status.value?.serverUrl || '';
+  pairForm.serverUrl = serverUrl.value;
   pairForm.code = '';
   pairDialogRef.value?.showModal();
 }
 
 async function submitPairModal() {
+  if (!supports('trustedPair')) return;
   pairingBusy.value = true;
   try {
     const res = await bridge.trustedPair(pairForm.code, pairForm.serverUrl);
@@ -409,7 +431,7 @@ async function submitPairModal() {
     notify(res.message || t.value.tnPairedOk);
     await closePairModal();
     await refreshTrustedRole();
-    if (isTrustedNode.value) activeTab.value = 'policy';
+    if (showPolicy.value) activeTab.value = 'policy';
   } finally {
     pairingBusy.value = false;
   }
@@ -457,7 +479,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="cockpit-root" :data-theme="theme">
+  <div class="cockpit-root" :data-theme="showThemeToggle ? theme : undefined">
     <!-- Single-line architectural top bar -->
     <header class="topbar">
       <div class="topbar-inner topbar-with-nav">
@@ -475,7 +497,7 @@ onBeforeUnmount(() => {
           </span>
         </div>
 
-        <nav class="main-nav" role="tablist" aria-label="AckTier OpenWrt Navigation">
+        <nav class="main-nav" role="tablist" :aria-label="t.navLabel">
           <button
             v-for="tab in navTabs"
             :key="tab.id"
@@ -492,6 +514,7 @@ onBeforeUnmount(() => {
 
         <div class="topbar-right">
           <button
+            v-if="showThemeToggle"
             type="button"
             class="theme-toggle-btn"
             :aria-label="theme === 'dark' ? t.themeLight : t.themeDark"
@@ -507,7 +530,7 @@ onBeforeUnmount(() => {
             <span>{{ theme === 'dark' ? t.themeLight : t.themeDark }}</span>
           </button>
 
-          <button type="button" class="btn btn-sm" @click="openJoinModal">
+          <button v-if="supports('join', 'up')" type="button" class="btn btn-sm" @click="openJoinModal">
             {{ t.btnQuickJoin }}
           </button>
         </div>
@@ -527,7 +550,7 @@ onBeforeUnmount(() => {
         >
           <section class="sheet command-bar-sheet command-slot num">
             <div class="command-bar">
-              <div class="cmd-exit">
+              <div v-if="supports('setExitNode')" class="cmd-exit">
                 <span class="cmd-label">{{ t.exitBarLabel }}</span>
                 <select
                   v-model="selectedExit"
@@ -548,7 +571,7 @@ onBeforeUnmount(() => {
                 </button>
               </div>
 
-              <label class="field-group cmd-bypass">
+              <label v-if="supports('setExitNode')" class="field-group cmd-bypass">
                 <span class="field-label">{{ t.exitBypass }}</span>
                 <input
                   v-model="exitBypass"
@@ -576,11 +599,11 @@ onBeforeUnmount(() => {
         </OverviewKpiRow>
 
         <ExitLinkSettings
-          v-if="status?.networkAuthorized && selectedExit"
+          v-if="status?.networkAuthorized && (supports('setExitNode') ? selectedExit : status.exitNode)"
           :status="status"
-          :exit="selectedExit"
+          :exit="supports('setExitNode') ? selectedExit : status.exitNode"
           :transports="transportList"
-          :can-set-peer-transport="typeof bridge.setPeerTransport === 'function'"
+          :can-set-peer-transport="supports('setPeerTransport')"
           :transport-busy="busyAction"
           :t="t"
           @set-peer-transport="handlePeerTransport"
@@ -594,6 +617,9 @@ onBeforeUnmount(() => {
           :ping-busy="pingBusy"
           :last-ping="lastPing"
           :transports="transportList"
+          :can-ping="supports('ping')"
+          :can-set-exit="supports('setExitNode')"
+          :can-open-lab="showLab"
           @ping="handlePing"
           @set-exit="handleSetExit"
           @open-lab="activeTab = 'lab'"
@@ -607,6 +633,7 @@ onBeforeUnmount(() => {
           :rx-series="rxSeries"
           :selected-peer="selectedOverviewPeer"
           :logs-text="logsText"
+          :show-logs="showLogs"
           @open-logs="activeTab = 'logs'"
         />
 
@@ -627,8 +654,8 @@ onBeforeUnmount(() => {
                 {{ status?.selfNodeKey ? status.selfNodeKey.slice(0, 20) + '…' : '-' }}
               </button>
             </span>
-            <span>{{ t.tunDev }}: {{ status?.tunName || 'acktier0' }}</span>
-            <span>{{ t.magicDns }}: {{ status?.magicDNSSuffix || 'acktier.internal' }}</span>
+            <span>{{ t.tunDev }}: {{ status?.tunName || '—' }}</span>
+            <span>{{ t.magicDns }}: {{ status?.magicDNSSuffix || '—' }}</span>
             <span>{{ t.revision }} #{{ status?.revision ?? 0 }}</span>
             <span style="margin-left: auto;">
               <template v-if="bridge.mode === 'sim'">
@@ -641,9 +668,9 @@ onBeforeUnmount(() => {
                 </button>
                 ·
               </template>
-              <button type="button" class="btn-link" style="padding: 0;" @click="handleRestart">{{ t.btnRestart }}</button>
-              ·
-              <button type="button" class="btn-link" style="padding: 0;" @click="openTrustModal">{{ t.btnTrust }}</button>
+              <button v-if="supports('restart')" type="button" class="btn-link" style="padding: 0;" @click="handleRestart">{{ t.btnRestart }}</button>
+              <template v-if="supports('restart') && supports('saveTrust')"> · </template>
+              <button v-if="supports('saveTrust')" type="button" class="btn-link" style="padding: 0;" @click="openTrustModal">{{ t.btnTrust }}</button>
             </span>
           </footer>
         </section>
@@ -658,26 +685,32 @@ onBeforeUnmount(() => {
         :ping-busy="pingBusy"
         :ping-map="pingMap"
         :transports="transportList"
-        :can-set-peer-transport="typeof bridge.setPeerTransport === 'function'"
+        :can-set-peer-transport="supports('setPeerTransport')"
+        :can-ping="supports('ping')"
+        :can-set-exit="supports('setExitNode')"
         :transport-busy="busyAction"
         @ping="handlePing"
         @set-exit="handleSetExit"
         @set-peer-transport="handlePeerTransport"
       />
 
-      <TrustedPolicyStudio
-        v-else-if="activeTab === 'policy' && isTrustedNode"
-        :bridge="bridge"
-        :t="t"
-        :status="status"
-        :server-url="config?.server_url || status?.serverUrl || ''"
-        @notify="notify($event.text, $event.err)"
-        @copy="copyText"
-        @published="refreshOverviewAfterAction"
-      />
+      <template v-else-if="activeTab === 'policy' && showPolicy">
+        <slot name="policy" :bridge="bridge" :status="status" :locale="locale" :messages="t" :refresh="refreshOverviewAfterAction">
+          <TrustedPolicyStudio
+            v-if="bridge.capabilities?.policy === 'trusted-node' && isTrustedNode"
+            :bridge="bridge"
+            :t="t"
+            :status="status"
+            :server-url="serverUrl"
+            @notify="notify($event.text, $event.err)"
+            @copy="copyText"
+            @published="refreshOverviewAfterAction"
+          />
+        </slot>
+      </template>
 
       <NetCheckLab
-        v-else-if="activeTab === 'lab'"
+        v-else-if="activeTab === 'lab' && showLab"
         :t="t"
         :status="status"
         :netcheck-data="netcheckData"
@@ -686,6 +719,10 @@ onBeforeUnmount(() => {
         :dns-error="dnsError"
         :ping-busy="pingBusy"
         :last-ping="lastPing"
+        :can-ping="supports('ping')"
+        :can-check="supports('netcheck')"
+        :can-lookup-dns="supports('dns')"
+        :can-roam="supports('networkChange')"
         @run-netcheck="handleNetCheck"
         @lookup-dns="handleLookupDns"
         @trigger-roam="handleTriggerRoam"
@@ -694,13 +731,19 @@ onBeforeUnmount(() => {
       />
 
       <ConfigStudio
-        v-else-if="activeTab === 'config'"
+        v-else-if="activeTab === 'config' && showConfig"
         :config="config"
+        :schema="bridge.configuration"
+        :groups="settings"
+        :daemon-running="daemonRunning"
         :status="status"
         :t="t"
         :locale="locale"
         :saving="savingConfig"
-        :is-trusted-node="isTrustedNode"
+        :can-save="canSaveConfig"
+        :can-restart="supports('restart')"
+        :can-import-trust="supports('saveTrust')"
+        :can-pair="supports('trustedPair') && !isTrustedNode"
         @save="handleSaveConfig"
         @restart="handleRestart"
         @notify="notify($event.text, $event.err)"
@@ -710,11 +753,11 @@ onBeforeUnmount(() => {
       />
 
       <LogConsole
-        v-else-if="activeTab === 'logs'"
+        v-else-if="activeTab === 'logs' && showLogs"
         :logs-text="logsText"
         :t="t"
         :paused="logsPaused"
-        @refresh="refreshLogs"
+        @refresh="refreshLogs(true)"
         @toggle-pause="logsPaused = !logsPaused"
         @copy="copyText"
       />
@@ -722,24 +765,25 @@ onBeforeUnmount(() => {
 
     <!-- Native Modal 1: Quick Join -->
     <dialog
+      v-if="supports('join', 'up')"
       ref="joinDialogRef"
       class="cockpit-dialog"
       closedby="any"
-      aria-labelledby="dlg-join-title"
+      :aria-labelledby="`${uid}-join`"
     >
       <form class="dialog-inner" @submit.prevent="submitJoinModal">
-        <h1 id="dlg-join-title" class="dialog-title">{{ t.dlgJoinTitle }}</h1>
+        <h1 :id="`${uid}-join`" class="dialog-title">{{ t.dlgJoinTitle }}</h1>
         <div class="field-group">
-          <label class="field-label" for="join-srv">{{ t.lblServerUrl }}</label>
-          <input id="join-srv" v-model="joinForm.serverUrl" type="url" class="field-input" autofocus required placeholder="https://ctrl.example.com" />
+          <label class="field-label" :for="`${uid}-join-srv`">{{ t.lblServerUrl }}</label>
+          <input :id="`${uid}-join-srv`" v-model="joinForm.serverUrl" type="url" class="field-input" autofocus required placeholder="https://ctrl.example.com" />
         </div>
         <div class="field-group">
-          <label class="field-label" for="join-key">{{ t.lblAuthKey }}</label>
-          <input id="join-key" v-model="joinForm.authKey" type="password" class="field-input" autocomplete="off" placeholder="ak_live_..." />
+          <label class="field-label" :for="`${uid}-join-key`">{{ t.lblAuthKey }}</label>
+          <input :id="`${uid}-join-key`" v-model="joinForm.authKey" type="password" class="field-input" autocomplete="off" placeholder="ak_live_..." />
         </div>
         <div class="field-group">
-          <label class="field-label" for="join-host">{{ t.lblHostname }}</label>
-          <input id="join-host" v-model="joinForm.hostname" type="text" class="field-input" />
+          <label class="field-label" :for="`${uid}-join-host`">{{ t.lblHostname }}</label>
+          <input :id="`${uid}-join-host`" v-model="joinForm.hostname" type="text" class="field-input" />
         </div>
         <div class="dialog-footer">
           <button type="button" class="btn-link" @click="closeJoinModal">{{ t.dlgCancel }}</button>
@@ -750,13 +794,14 @@ onBeforeUnmount(() => {
 
     <!-- Native Modal 2: Owner Trust -->
     <dialog
+      v-if="supports('saveTrust')"
       ref="trustDialogRef"
       class="cockpit-dialog"
       closedby="any"
-      aria-labelledby="dlg-trust-title"
+      :aria-labelledby="`${uid}-trust`"
     >
       <form class="dialog-inner" @submit.prevent="submitTrustModal">
-        <h1 id="dlg-trust-title" class="dialog-title">{{ t.dlgTrustTitle }}</h1>
+        <h1 :id="`${uid}-trust`" class="dialog-title">{{ t.dlgTrustTitle }}</h1>
         <p class="sec-desc">{{ t.dlgTrustDesc }}</p>
         <textarea
           v-model="trustText"
@@ -774,21 +819,22 @@ onBeforeUnmount(() => {
 
     <!-- Native Modal 3: Pair as Trusted Node -->
     <dialog
+      v-if="supports('trustedPair')"
       ref="pairDialogRef"
       class="cockpit-dialog"
       closedby="any"
-      aria-labelledby="dlg-pair-title"
+      :aria-labelledby="`${uid}-pair`"
     >
       <form class="dialog-inner" @submit.prevent="submitPairModal">
-        <h1 id="dlg-pair-title" class="dialog-title">{{ t.tnUnpairedTitle }}</h1>
+        <h1 :id="`${uid}-pair`" class="dialog-title">{{ t.tnUnpairedTitle }}</h1>
         <p class="sec-desc">{{ t.tnUnpairedDesc }}</p>
         <div class="field-group">
-          <label class="field-label" for="pair-srv">{{ t.lblServerUrl }}</label>
-          <input id="pair-srv" v-model="pairForm.serverUrl" type="url" class="field-input" required placeholder="https://mesh.example.com:8443" />
+          <label class="field-label" :for="`${uid}-pair-srv`">{{ t.lblServerUrl }}</label>
+          <input :id="`${uid}-pair-srv`" v-model="pairForm.serverUrl" type="url" class="field-input" required placeholder="https://mesh.example.com:8443" />
         </div>
         <div class="field-group">
-          <label class="field-label" for="pair-code">{{ t.tnPairCode }}</label>
-          <input id="pair-code" v-model="pairForm.code" type="text" class="field-input mono" autofocus required minlength="32" maxlength="64" placeholder="32-character code from /admin/" />
+          <label class="field-label" :for="`${uid}-pair-code`">{{ t.tnPairCode }}</label>
+          <input :id="`${uid}-pair-code`" v-model="pairForm.code" type="text" class="field-input mono" autofocus required minlength="32" maxlength="64" placeholder="32-character code from /admin/" />
         </div>
         <div class="dialog-footer">
           <button type="button" class="btn-link" @click="closePairModal">{{ t.dlgCancel }}</button>

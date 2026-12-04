@@ -1,0 +1,198 @@
+import type { App, ComponentPublicInstance, DefineComponent, VNodeChild } from 'vue';
+
+export type Locale = 'zh' | 'en';
+export type Transport = 'udp' | 'tcp' | 'hy2' | 'anytls';
+type Awaitable<T> = T | Promise<T>;
+type Details = Record<string, unknown>;
+type ErrorResult = { error: string };
+type ActionResult = void | { ok?: boolean; error?: string; message?: string };
+
+export interface PeerStatus extends Details {
+  name: string;
+  ipv4?: string;
+  ipv6?: string;
+  online?: boolean;
+  nodePublicKey?: string;
+  peerTransport?: Transport | 'first';
+  activePath?: string;
+  rttMillis?: number;
+  lossRate?: number;
+  rxBytes?: number;
+  txBytes?: number;
+}
+
+export interface NatStatus extends Details {
+  type?: string;
+  mapping?: string;
+  filtering?: string;
+  publicUdpAddr?: string;
+  upnpMappedUdp?: string;
+  upnpMappedTcp?: string;
+}
+
+export interface NodeStatus extends Details {
+  state: string;
+  networkAuthorized: boolean;
+  selfName?: string;
+  ipv4?: string;
+  ipv6?: string;
+  selfNodeKey?: string;
+  tunName?: string;
+  serverUrl?: string;
+  magicDNSSuffix?: string;
+  exitNode?: string;
+  allowLanAccess?: boolean;
+  exitBypass?: string[];
+  revision?: number;
+  relayConnected?: boolean;
+  centerRelaySignalingOnly?: boolean;
+  centerRelayRttMs?: number;
+  activeProtocols?: Partial<Record<Transport, string>>;
+  nat?: NatStatus;
+  peers?: PeerStatus[];
+}
+
+export interface MeshStatus extends Details {
+  routes?: Array<{
+    targetName?: string;
+    targetIpv4?: string;
+    nextHopName?: string;
+    mode?: string;
+    hopChain?: string[];
+    estRttMillis?: number;
+  }>;
+  peerRelayedFrames?: number;
+  peerRelayedBytes?: number;
+}
+
+export interface Overview {
+  daemonRunning: boolean;
+  status?: NodeStatus | ErrorResult | null;
+  mesh?: MeshStatus | ErrorResult | null;
+}
+
+export interface PingResult {
+  targetName: string;
+  targetIP: string;
+  rttMillis: number;
+  via: string;
+  endpoint?: string;
+}
+
+export interface DnsResult {
+  fqdn: string;
+  ipv4?: string;
+  ipv6?: string;
+}
+
+export interface NetCheckResult extends Details {
+  relayConnected?: boolean;
+  candidates?: Array<{ protocol?: string; proto?: string; address?: string; addr?: string; source?: string }>;
+}
+
+export interface JoinOptions {
+  serverUrl: string;
+  hostname: string;
+  authKey: string;
+  allowLanAccess: boolean;
+}
+
+export interface ClientCapabilities {
+  policy?: 'host' | 'trusted-node' | false;
+  diagnostics?: boolean;
+  configuration?: boolean;
+  saveConfig?: boolean;
+  advertiseRoutes?: boolean;
+  join?: boolean;
+  saveTrust?: boolean;
+  trustedPair?: boolean;
+  restart?: boolean;
+  logs?: boolean;
+  setExitNode?: boolean;
+  setPeerTransport?: boolean;
+  ping?: boolean;
+  netcheck?: boolean;
+  dns?: boolean;
+  networkChange?: boolean;
+}
+
+export type ConfigValue = string | number | boolean;
+export type ConfigValues = Record<string, ConfigValue>;
+type Label = { label?: string; labelKey?: string };
+
+export type ConfigField = Label & {
+  key: string;
+  summary?: boolean;
+  capability?: 'advertiseRoutes';
+  required?: boolean;
+} & (
+  | { type?: 'text' | 'url' | 'password'; default?: string; placeholder?: string }
+  | { type: 'checkbox'; default?: boolean }
+  | { type: 'number'; default?: number | string; min?: number; max?: number }
+  | { type: 'select'; default?: string; options: readonly (string | { value: string; label?: string })[] }
+);
+
+export interface ConfigGroup extends Label {
+  fields: readonly ConfigField[];
+}
+
+export interface ClientConfiguration {
+  title?: string;
+  titleKey?: string;
+  source?: string;
+  saveAndRestart?: boolean;
+  backup?: boolean;
+  backupName?: string;
+  groups: readonly ConfigGroup[];
+  load(): Awaitable<ConfigValues>;
+  save?(values: ConfigValues): Awaitable<ActionResult>;
+}
+
+export interface AckTierBridge {
+  locale?: Locale;
+  capabilities?: ClientCapabilities;
+  overview(): Awaitable<Overview>;
+  ping?(target: string, timeoutMs: number): Awaitable<PingResult | ErrorResult>;
+  netcheck?(): Awaitable<NetCheckResult | ErrorResult>;
+  dns?(name: string): Awaitable<DnsResult | ErrorResult>;
+  networkChange?(): Awaitable<ActionResult>;
+  setExitNode?(nodeName: string, allowLanAccess: boolean, exitBypass?: string[]): Awaitable<ActionResult>;
+  setPeerTransport?(peerKey: string, protocol: Transport): Awaitable<ActionResult>;
+  up?(options: JoinOptions): Awaitable<ActionResult>;
+  joinDefaults?(values: ConfigValues | null): { serverUrl?: string; hostname?: string };
+  configuration?: ClientConfiguration;
+  restart?(): Awaitable<ActionResult>;
+  logs?(maxLines: number): Awaitable<{ logs: string } | ErrorResult>;
+  saveTrust?(content: string): Awaitable<ActionResult>;
+  trustedStatus?(): Awaitable<{ paired?: boolean } & Details>;
+  trustedPair?(code: string, serverUrl: string): Awaitable<Exclude<ActionResult, void>>;
+  trustedApply?(policyJson: string, validFor: string, serverUrl: string, expectedVersion: number): Awaitable<ActionResult>;
+  trustedRenew?(validFor: string, serverUrl: string): Awaitable<ActionResult>;
+  trustedRequests?(serverUrl: string): Awaitable<{ items?: Details[]; error?: string }>;
+  trustedKeys?(serverUrl: string): Awaitable<{ items?: Details[]; error?: string }>;
+  trustedKeyCreate?(label: string, reusable: boolean, ttlHours: number, serverUrl: string): Awaitable<ActionResult>;
+  trustedKeyRevoke?(id: string, serverUrl: string): Awaitable<ActionResult>;
+}
+
+export type Messages = Readonly<Record<string, string | Readonly<Record<string, string>>>>;
+export const messages: Readonly<Record<Locale, Messages>>;
+
+export interface PolicySlotProps {
+  bridge: AckTierBridge;
+  status: NodeStatus | null;
+  locale: Locale;
+  messages: Messages;
+  refresh(): Promise<void>;
+}
+
+export type PolicySlot = (props: PolicySlotProps) => VNodeChild;
+export interface AckTierClientProps {
+  bridge: AckTierBridge;
+}
+
+export const AckTierClient: DefineComponent<AckTierClientProps> &
+  (new () => ComponentPublicInstance<AckTierClientProps> & { $slots: { policy?: PolicySlot } });
+
+export function mountAckTierClient(target: Element | string, options: AckTierClientProps & {
+  policy?: PolicySlot;
+}): App;

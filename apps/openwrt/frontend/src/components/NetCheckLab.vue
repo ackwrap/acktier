@@ -4,6 +4,10 @@ import { natLabels } from '../../../../../web/shared/nat.js';
 import { formatPeerRtt } from '../utils/peers.js';
 
 const props = defineProps({
+  canPing: { type: Boolean, default: true },
+  canCheck: { type: Boolean, default: true },
+  canLookupDns: { type: Boolean, default: true },
+  canRoam: { type: Boolean, default: true },
   t: { type: Object, required: true },
   status: { type: Object, default: null },
   netcheckData: { type: Object, default: null },
@@ -159,7 +163,7 @@ function runPingProbe() {
     </section>
 
     <div class="lab-grid">
-      <section class="sheet pane-block">
+      <section v-if="canPing" class="sheet pane-block">
         <h2 class="sec-heading">{{ t.labPingTool }}</h2>
         <div class="probe-controls">
           <select v-model="pingTarget" class="field-select num" :aria-label="t.labPingPick">
@@ -195,7 +199,7 @@ function runPingProbe() {
         <p v-else class="sec-desc" style="margin-top: 10px;">{{ t.labNoPingYet }}</p>
       </section>
 
-      <section class="sheet pane-block">
+      <section v-if="canLookupDns" class="sheet pane-block">
         <h2 class="sec-heading">{{ t.dnsTitle }}</h2>
         <form class="probe-controls" @submit.prevent="submitDns">
           <input v-model="dnsQuery" type="text" class="field-input" :placeholder="t.dnsPlaceholder" :aria-label="t.dnsTitle" />
@@ -216,7 +220,7 @@ function runPingProbe() {
         <p v-else-if="dnsError" class="dns-err">{{ dnsError }}</p>
       </section>
 
-      <section v-if="netcheckData?.candidates?.length" class="sheet pane-block">
+      <section v-if="canCheck && netcheckData?.candidates?.length" class="sheet pane-block">
         <h2 class="sec-heading">{{ t.labCandidates }}</h2>
         <dl class="kv-list num">
           <div v-for="(c, idx) in netcheckData.candidates" :key="idx" class="kv-row">
@@ -237,14 +241,14 @@ function runPingProbe() {
         <div class="lab-head">
           <h2 class="sec-heading">{{ t.labTitle }}</h2>
           <div class="lab-actions">
-            <button type="button" class="btn btn-sm" @click="emit('trigger-roam')">{{ t.btnRoam }}</button>
-            <button type="button" class="btn btn-primary btn-sm" :disabled="scanning || !authorized" @click="emit('run-netcheck')">
+            <button v-if="canRoam" type="button" class="btn btn-sm" @click="emit('trigger-roam')">{{ t.btnRoam }}</button>
+            <button v-if="canCheck" type="button" class="btn btn-primary btn-sm" :disabled="scanning || !authorized" @click="emit('run-netcheck')">
               {{ scanning ? t.labScanning : t.labRunCheck }}
             </button>
           </div>
         </div>
 
-        <p role="status" class="sec-desc"><span v-if="netcheckData && !scanning && authorized">{{ t.labNatDone }}</span></p>
+        <p role="status" class="sec-desc"><span v-if="canCheck && netcheckData && !scanning && authorized">{{ t.labNatDone }}</span></p>
 
         <dl class="kv-list num">
           <div class="kv-row">

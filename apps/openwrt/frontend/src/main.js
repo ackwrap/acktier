@@ -1,14 +1,10 @@
-import { createApp } from 'vue';
-import App from './App.vue';
-import { resolveBridge } from './api/bridge';
-import '../../../../web/shared/cockpit.css';
+import { mountAckTierClient } from './client.js';
+import { resolveBridge } from './api/bridge.js';
+import { adaptOpenWrtBridge } from './api/openwrt.js';
 
 // Production LuCI entry: called by htdocs/luci-static/resources/view/acktier/index.js inside Shadow DOM
 window.MountAckTierOpenWrt = async (mountEl, externalBridge) => {
-  const bridge = await resolveBridge(externalBridge);
-  const app = createApp(App, { bridge });
-  app.mount(mountEl);
-  return app;
+  return mountAckTierClient(mountEl, { bridge: adaptOpenWrtBridge(await resolveBridge(externalBridge)) });
 };
 
 // Standalone / Vite dev preview auto-mount

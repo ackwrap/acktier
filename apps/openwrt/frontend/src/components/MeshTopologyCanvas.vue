@@ -8,6 +8,9 @@ import { formatPeerRtt, matchesPeerQuery, pathTone, peerPathFilters, pathKind, u
 import { useDialogClose } from '../utils/useDialog.js';
 
 const props = defineProps({
+  canPing: { type: Boolean, default: true },
+  canSetExit: { type: Boolean, default: true },
+  canOpenLab: { type: Boolean, default: true },
   status: { type: Object, default: null },
   peerMetrics: { type: Object, required: true },
   t: { type: Object, required: true },
@@ -49,7 +52,7 @@ function routeSummary(p) {
   if (unavailable) return unavailable;
   if (!p?.online || pathKind(p) === 'idle') return '—';
   if (p.meshHops) return p.meshHops.replace(/->/g, '→');
-  const selfName = props.status?.selfName || 'openwrt-core-gw';
+  const selfName = props.status?.selfName || props.t.routerCoreLabel;
   if (p.activePath === 'relay') return `${selfName} → ${props.t.radarLegendRelay} → ${p.name}`;
   return `${selfName} → ${p.name}`;
 }
@@ -324,8 +327,9 @@ function firePing(peer) {
           </p>
 
           <!-- Bottom 3-action bar: Ping / Set Exit / Diagnose -->
-          <div class="detail-actions">
+          <div v-if="canPing || canSetExit || canOpenLab" class="detail-actions">
             <button
+              v-if="canPing"
               type="button"
               class="btn btn-primary"
               :disabled="!selectedPeer.online || pingBusy === selectedPeer.name"
@@ -338,7 +342,7 @@ function firePing(peer) {
               <span>{{ pingBusy === selectedPeer.name ? '...' : t.radarPingNow }}</span>
             </button>
             <button
-              v-if="status?.exitNode !== selectedPeer.name"
+              v-if="canSetExit && status?.exitNode !== selectedPeer.name"
               type="button"
               class="btn"
               :disabled="!selectedPeer.online"
@@ -347,14 +351,14 @@ function firePing(peer) {
               {{ t.radarSetExit }}
             </button>
             <button
-              v-else
+              v-else-if="canSetExit"
               type="button"
               class="btn btn-danger"
               @click="emit('set-exit', '')"
             >
               {{ t.radarClearExit }}
             </button>
-            <button type="button" class="btn btn-diag" @click="emit('open-lab')">
+            <button v-if="canOpenLab" type="button" class="btn btn-diag" @click="emit('open-lab')">
               {{ t.btnDiagnose }}
             </button>
           </div>
