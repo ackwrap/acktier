@@ -181,7 +181,7 @@ class _QuickRuleWizardDialogState extends State<_QuickRuleWizardDialog> {
               title: tr(context, 'Allow full mesh'),
               subtitle: tr(
                 context,
-                'Allow all mesh members to communicate across all ports (* -> *:*).',
+                'Allow all ports between overlay addresses. Subnet and exit routes need separate rules.',
               ),
               onTap: () => setState(() => _scenario = 'mesh'),
             ),

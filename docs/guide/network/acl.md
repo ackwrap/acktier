@@ -16,6 +16,7 @@ AckTier 在每个节点的数据面上都运行由 Owner 签名的**有状态包
 | `group:<name>` | `group:ops` | 匹配策略 `groups` 中定义的用户/成员组 |
 | `hosts` 别名 | `nas-db:5432` | 匹配策略 `hosts` 映射表中的自定义主机别名 |
 | IP / CIDR | `192.168.10.0/24:80` | 匹配指定的 IPv4/IPv6 地址或子网网段 |
+| `autogroup:overlay` | `autogroup:overlay:443` | 匹配签名策略的 IPv4 和 IPv6 组网地址池，可用于源和目标；不会放行池外的子网或出口目标 |
 | `autogroup:internet` | `autogroup:internet:443` | 匹配公网互联网目标（**自动排除**虚拟网段、RFC 1918 私网、已批准子网以及文档/基准测试网段） |
 
 > [!WARNING]

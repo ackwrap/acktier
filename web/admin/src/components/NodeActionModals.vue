@@ -1,10 +1,15 @@
 <script setup>
 import { reactive, ref } from 'vue';
+import { policyVersionText } from '../../../shared/policy_version.js';
 import CopyPill from './CopyPill.vue';
-import { api, draftRevisionPath, toast } from '../lib/api.js';
+import { api, toast } from '../lib/api.js';
 import { parseInventorySource } from '../lib/artifacts.js';
 import { t } from '../lib/i18n.js';
 
+const props = defineProps({
+  isManaged: Boolean,
+  policy: { type: Object, default: null },
+});
 const emit = defineEmits(['nav', 'saved']);
 
 const enrollDlg = ref(null);
@@ -13,11 +18,10 @@ const invDlg = ref(null);
 
 const csv = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
 
-// --- 1. Review Enrollment & Add to Draft ---
+// --- 1. Direct Enrollment Approval (1-click, with optional custom name/IP/tags/routes) ---
 const enr = reactive({
   req: null,
-  drafts: [],
-  draftId: '__new__',
+  quick: false,
   verified: false,
   name: '',
   ipv4: '',
@@ -29,24 +33,18 @@ const enr = reactive({
   err: '',
 });
 
-async function openEnrollment(reqRow) {
+function openEnrollment(reqRow, quick = false) {
+  if (enr.busy) return;
   enr.req = reqRow;
+  enr.quick = quick && props.isManaged;
   enr.verified = false;
   enr.name = '';
   enr.ipv4 = '';
   enr.tags = '';
-  enr.advertised = [...new Set(reqRow.advertisedRoutes || [])];
+  enr.advertised = enr.quick ? [] : [...new Set(reqRow.advertisedRoutes || [])];
   enr.checkedRoutes = [];
   enr.extraRoutes = '';
   enr.err = '';
-  enr.busy = false;
-  try {
-    const list = await api('drafts');
-    enr.drafts = list || [];
-    enr.draftId = enr.drafts.length ? enr.drafts[0].id : '__new__';
-  } catch (err) {
-    enr.err = err.message;
-  }
   enrollDlg.value?.showModal();
 }
 
@@ -58,40 +56,60 @@ function addExitToEnroll() {
   }
 }
 
+function allocateOfflineIP() {
+  const members = props.policy?.members || [];
+  const pool = props.policy?.overlay?.ipv4Pool || '10.77.77.0/24';
+  const prefix = pool.split('/')[0].split('.').slice(0, 3).join('.');
+  const used = new Set(members.map((m) => m.ipv4));
+  for (let i = 1; i <= 250; i++) {
+    if (i === 53) continue;
+    const candidate = `${prefix}.${i}`;
+    if (!used.has(candidate)) return candidate;
+  }
+  return `${prefix}.100`;
+}
+
 async function submitEnrollment() {
   if (enr.busy || !enr.verified || !enr.req) return;
   enr.busy = true;
   enr.err = '';
   try {
-    let draft;
-    if (enr.draftId === '__new__') {
-      const created = await api('drafts', {
-        method: 'POST',
-        body: { name: t('Enrollment draft ({0})', enr.req.hostname || t('Unnamed node')), fromActive: true },
-      });
-      draft = created.draft;
-    } else {
-      const loaded = await api(`drafts/${encodeURIComponent(enr.draftId)}`);
-      draft = loaded.draft;
-    }
-    if ((draft.policy?.members || []).some((m) => m.nodeKey === enr.req.nodeKey)) {
-      throw new Error(t('This device is already in the selected draft. Open the draft to review it.'));
-    }
     const routes = [...new Set([...enr.checkedRoutes, ...csv(enr.extraRoutes)])];
-    await api(draftRevisionPath(draft, '/members'), {
-      method: 'POST',
-      body: {
-        nodeKey: enr.req.nodeKey,
+    const tags = csv(enr.tags);
+    if (props.isManaged) {
+      const approval = enr.quick ? { confirmed: true } : {
+        confirmed: true,
         name: enr.name.trim(),
         ipv4: enr.ipv4.trim(),
-        tags: csv(enr.tags),
+        tags,
         routes,
-      },
-    });
+      };
+      const result = await api(`requests/${encodeURIComponent(enr.req.nodeKey)}/approve`, {
+        method: 'POST',
+        body: approval,
+      });
+      enrollDlg.value?.close();
+      toast(t('Approved {0}. The device can now join automatically.', result.member.name));
+      emit('saved');
+      return;
+    }
+    // External offline-signing fallback (in-memory member passed up)
+    const existing = props.policy?.members || [];
+    const maxId = existing.reduce((acc, m) => Math.max(acc, Number(m.id || 0)), 0);
+    const derived = (enr.name.trim() || enr.req.hostname || `device-${maxId + 1}`)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') || `device-${maxId + 1}`;
+    const customMember = {
+      id: maxId + 1,
+      nodeKey: enr.req.nodeKey,
+      name: derived,
+      ipv4: enr.ipv4.trim() || allocateOfflineIP(),
+      tags,
+      routes,
+    };
     enrollDlg.value?.close();
-    toast(t('Node added to the draft. It remains pending until signed authorization is published.'));
-    emit('saved');
-    emit('nav', `policy/${encodeURIComponent(draft.id)}/review`);
+    emit('saved', customMember);
   } catch (err) {
     enr.err = err.message;
   } finally {
@@ -99,65 +117,38 @@ async function submitEnrollment() {
   }
 }
 
-// --- 2. Route Settings Editor ---
+// --- 2. Direct Route Settings Editor ---
 const rt = reactive({
   detail: null,
-  drafts: [],
-  draftId: '__new__',
-  draftObj: null,
   prefixes: [],
   selected: [],
+  extraRoutes: '',
   advertised: new Set(),
   published: new Set(),
   busy: false,
   err: '',
 });
 
-async function loadRouteDraft() {
-  rt.err = '';
-  rt.busy = true;
-  try {
-    if (rt.draftId === '__new__') {
-      rt.draftObj = null;
-      syncRouteChoices(rt.detail?.signed);
-    } else {
-      const data = await api(`drafts/${encodeURIComponent(rt.draftId)}`);
-      rt.draftObj = data.draft;
-      const member = (rt.draftObj.policy?.members || []).find((m) => m.nodeKey === rt.detail?.nodeKey);
-      syncRouteChoices(member);
-    }
-  } catch (err) {
-    rt.err = err.message;
-  } finally {
-    rt.busy = false;
-  }
-}
-
-function syncRouteChoices(member) {
-  if (!member) {
-    rt.prefixes = [];
-    rt.selected = [];
-    rt.err = t('This device is not in the selected draft. Choose a draft that includes it.');
-    return;
-  }
-  const orig = member.routes || [];
-  rt.prefixes = [...new Set([...rt.advertised, ...rt.published, ...orig])];
-  rt.selected = [...orig];
-}
-
-async function openRouteEditor(detail) {
+function openRouteEditor(detail) {
+  if (rt.busy) return;
   rt.detail = detail;
-  rt.advertised = new Set(detail.reported?.advertisedRoutes || []);
-  rt.published = new Set(detail.signed?.routes || []);
+  const adv = detail?.reported?.advertisedRoutes || [];
+  const pub = detail?.signed?.routes || [];
+  rt.advertised = new Set(adv);
+  rt.published = new Set(pub);
+  rt.prefixes = [...new Set([...adv, ...pub])];
+  rt.selected = [...pub];
+  rt.extraRoutes = '';
   rt.err = '';
   routeDlg.value?.showModal();
-  try {
-    const list = await api('drafts');
-    rt.drafts = list || [];
-    rt.draftId = rt.drafts.length ? rt.drafts[0].id : '__new__';
-    await loadRouteDraft();
-  } catch (err) {
-    rt.err = err.message;
+}
+
+function addExitToRouteEditor() {
+  if (!rt.prefixes.includes('0.0.0.0/0')) {
+    rt.prefixes.push('0.0.0.0/0');
+  }
+  if (!rt.selected.includes('0.0.0.0/0')) {
+    rt.selected.push('0.0.0.0/0');
   }
 }
 
@@ -166,26 +157,14 @@ async function submitRoutes() {
   rt.busy = true;
   rt.err = '';
   try {
-    let draft = rt.draftObj;
-    if (!draft) {
-      const created = await api('drafts', {
-        method: 'POST',
-        body: { name: t('Route approval draft ({0})', rt.detail.signed?.name || ''), fromActive: true },
-      });
-      draft = created.draft;
-    }
-    const picked = new Set(rt.selected);
-    const members = (draft.policy?.members || []).map((m) =>
-      m.nodeKey === rt.detail.nodeKey ? { ...m, routes: [...picked] } : m,
-    );
-    await api(draftRevisionPath(draft), {
-      method: 'PUT',
-      body: { policy: { ...draft.policy, members }, note: draft.note || '', requireValid: true },
+    const routes = [...new Set([...rt.selected, ...csv(rt.extraRoutes)])];
+    const res = await api(`nodes/${encodeURIComponent(rt.detail.nodeKey)}/routes`, {
+      method: 'POST',
+      body: { routes, baseVersion: policyVersionText(rt.detail.authorization?.versionText ?? rt.detail.authorization?.version) },
     });
     routeDlg.value?.close();
-    toast(t('Routes saved to the draft. A signed publication is required to apply them.'));
+    toast(t('Routes updated and broadcast (v{0})', res.versionText || res.version));
     emit('saved');
-    emit('nav', `policy/${encodeURIComponent(draft.id)}/review`);
   } catch (err) {
     rt.err = err.message;
   } finally {
@@ -270,25 +249,18 @@ defineExpose({ openEnrollment, openRouteEditor, openInventory });
   <dialog ref="enrollDlg" class="cockpit-dialog mod-dlg" closedby="any" aria-labelledby="dlg-enr-title">
     <form class="dialog-inner num" @submit.prevent="submitEnrollment">
       <div class="mod-head">
-        <h1 id="dlg-enr-title" class="dialog-title">{{ t('Review request and add to a draft') }}</h1>
+        <h1 id="dlg-enr-title" class="dialog-title">{{ t('Review enrollment') }}</h1>
         <span v-if="enr.req" class="state-pill warn">{{ enr.req.hostname || t('Unnamed node') }} · {{ enr.req.os || t('Unknown OS') }}</span>
       </div>
 
       <p class="sec-desc">{{ t('Verify the public key before granting access.') }}</p>
+      <p v-if="enr.quick" class="sec-desc">{{ t('Quick approval grants membership only. It does not approve any routes or tags.') }}</p>
       <CopyPill v-if="enr.req" :text="enr.req.nodeKey" :label="t('Copy requesting node\'s public key')" />
 
       <label class="verify-box">
         <input v-model="enr.verified" type="checkbox" required />
         <span>{{ t('I verified this public key through a trusted channel.') }}</span>
       </label>
-
-      <div class="field-group">
-        <label class="field-label" for="enr-draft">{{ t('Target policy draft') }}</label>
-        <select id="enr-draft" v-model="enr.draftId" class="field-select">
-          <option value="__new__">{{ t('＋ Create a draft from the active snapshot') }}</option>
-          <option v-for="d in enr.drafts" :key="d.id" :value="d.id">{{ t('{0} ({1} member(s))', d.name, d.members) }}</option>
-        </select>
-      </div>
 
       <div v-if="enr.advertised.length" class="route-box">
         <span class="field-label">{{ t('Advertised routes') }}</span>
@@ -298,70 +270,78 @@ defineExpose({ openEnrollment, openRouteEditor, openInventory });
         </label>
       </div>
 
-      <div class="two-col">
-        <div class="field-group">
-          <label class="field-label" for="enr-name">{{ t('Signed DNS name') }}</label>
-          <input id="enr-name" v-model="enr.name" type="text" class="field-input" :placeholder="t('Leave blank to derive a name from the request')" />
-        </div>
-        <div class="field-group">
-          <label class="field-label" for="enr-ip">{{ t('Signed overlay IPv4') }}</label>
-          <input id="enr-ip" v-model="enr.ipv4" type="text" class="field-input" :placeholder="t('Leave blank to assign from the draft\'s IPv4 pool')" />
-        </div>
-      </div>
+      <details v-if="!enr.quick" class="adv-opts">
+        <summary class="btn-link accent">{{ t('Customize name, IP, tags, or routes (optional)') }}</summary>
+        <div class="adv-grid">
+          <div class="two-col">
+            <div class="field-group">
+              <label class="field-label" for="enr-name">{{ t('Signed DNS name') }}</label>
+              <input id="enr-name" v-model="enr.name" type="text" class="field-input" :placeholder="t('Leave blank to derive a name from the request')" />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="enr-ip">{{ t('Signed overlay IPv4') }}</label>
+              <input id="enr-ip" v-model="enr.ipv4" type="text" class="field-input" :placeholder="t('Leave blank to assign automatically')" />
+            </div>
+          </div>
 
-      <div class="field-group">
-        <label class="field-label" for="enr-tags">{{ t('Administrator-assigned ACL tags') }}</label>
-        <input id="enr-tags" v-model="enr.tags" type="text" class="field-input" placeholder="tag:dev, tag:server" />
-      </div>
+          <div class="field-group">
+            <label class="field-label" for="enr-tags">{{ t('Administrator-assigned ACL tags') }}</label>
+            <input id="enr-tags" v-model="enr.tags" type="text" class="field-input" placeholder="tag:dev, tag:server" />
+          </div>
 
-      <div class="field-group">
-        <div class="lbl-row">
-          <label class="field-label" for="enr-routes">{{ t('Additional approved subnets and exits') }}</label>
-          <button type="button" class="btn-link accent" @click="addExitToEnroll">{{ t('＋ Add default exit route 0.0.0.0/0') }}</button>
+          <div class="field-group">
+            <div class="lbl-row">
+              <label class="field-label" for="enr-routes">{{ t('Additional approved subnets and exits') }}</label>
+              <button type="button" class="btn-link accent" @click="addExitToEnroll">{{ t('＋ Add default exit route 0.0.0.0/0') }}</button>
+            </div>
+            <input id="enr-routes" v-model="enr.extraRoutes" type="text" class="field-input" placeholder="192.168.10.0/24" />
+          </div>
         </div>
-        <input id="enr-routes" v-model="enr.extraRoutes" type="text" class="field-input" placeholder="192.168.10.0/24" />
-      </div>
+      </details>
 
       <div v-if="enr.err" class="callout-banner err" role="alert">{{ enr.err }}</div>
 
       <div class="dialog-footer">
         <button type="button" class="btn-link" @click="enrollDlg?.close()">{{ t('Cancel') }}</button>
-        <button type="submit" class="btn btn-primary" :disabled="enr.busy || !enr.verified">{{ t('Add to policy draft') }}</button>
+        <button type="submit" class="btn btn-primary" :disabled="enr.busy || !enr.verified">
+          {{ enr.busy ? t('Applying…') : t('Approve and connect') }}
+        </button>
       </div>
     </form>
   </dialog>
 
-  <!-- MODAL 2: ROUTE SETTINGS EDITOR -->
+  <!-- MODAL 2: DIRECT ROUTE SETTINGS EDITOR -->
   <dialog ref="routeDlg" class="cockpit-dialog mod-dlg" closedby="any" aria-labelledby="dlg-rt-title">
     <form class="dialog-inner num" @submit.prevent="submitRoutes">
       <h1 id="dlg-rt-title" class="dialog-title">{{ t('Route settings for {0}', rt.detail?.signed?.name || '') }}</h1>
-      <p class="sec-desc">{{ t('Check a route to approve it in the draft. Uncheck it to remove approval. Devices use the published policy until a new signed authorization is published.') }}</p>
-
-      <div class="field-group">
-        <label class="field-label" for="rt-draft">{{ t('Target policy draft') }}</label>
-        <select id="rt-draft" v-model="rt.draftId" class="field-select" @change="loadRouteDraft">
-          <option value="__new__">{{ t('＋ Create a draft from the active snapshot') }}</option>
-          <option v-for="d in rt.drafts" :key="d.id" :value="d.id">{{ d.name }}</option>
-        </select>
-      </div>
+      <p class="sec-desc">{{ t('Check routes to approve or uncheck to revoke. Saving signs and broadcasts the update immediately.') }}</p>
 
       <div v-if="rt.prefixes.length" class="route-box">
         <label v-for="prefix in rt.prefixes" :key="prefix" class="check-line">
           <span class="rt-label">
             <code class="mono">{{ prefix }}</code>
             <span v-if="rt.advertised.has(prefix)" class="mini-chip">{{ t('Reported by device') }}</span>
-            <span v-if="rt.published.has(prefix)" class="state-pill ok">{{ t('Approved in published policy') }}</span>
+            <span v-if="rt.published.has(prefix)" class="state-pill ok">{{ t('Approved') }}</span>
           </span>
           <input v-model="rt.selected" type="checkbox" :value="prefix" />
         </label>
       </div>
-      <p v-else-if="!rt.err" class="sec-desc">{{ t('This device has no published or reported routes.') }}</p>
+
+      <div class="field-group">
+        <div class="lbl-row">
+          <label class="field-label" for="rt-extra">{{ t('Additional approved subnets and exits') }}</label>
+          <button type="button" class="btn-link accent" @click="addExitToRouteEditor">{{ t('＋ Add default exit route 0.0.0.0/0') }}</button>
+        </div>
+        <input id="rt-extra" v-model="rt.extraRoutes" type="text" class="field-input" placeholder="192.168.10.0/24" />
+      </div>
 
       <div v-if="rt.err" class="callout-banner err" role="alert">{{ rt.err }}</div>
 
       <div class="dialog-footer">
         <button type="button" class="btn-link" @click="routeDlg?.close()">{{ t('Cancel') }}</button>
-        <button type="submit" class="btn btn-primary" :disabled="rt.busy || !rt.prefixes.length">{{ t('Save to policy draft') }}</button>
+        <button type="submit" class="btn btn-primary" :disabled="rt.busy">
+          {{ rt.busy ? t('Applying…') : t('Save & apply') }}
+        </button>
       </div>
     </form>
   </dialog>
@@ -402,6 +382,8 @@ defineExpose({ openEnrollment, openRouteEditor, openInventory });
   font-size: 0.8rem; font-weight: 600; cursor: pointer;
 }
 .verify-box input { accent-color: var(--status-ok); }
+.adv-opts summary { cursor: pointer; list-style: none; }
+.adv-grid { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
 .two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
 .route-box {
   padding: 9px 12px; border-radius: 9px; border: 1px solid var(--border-hairline);

@@ -2,6 +2,8 @@ import '../services/center.dart';
 
 export 'policy_acl_eval.dart';
 
+const overlaySelector = 'autogroup:overlay';
+
 class AclPortPreset {
   const AclPortPreset(this.label, this.value);
 
@@ -371,7 +373,7 @@ String validateAclPrincipal(
 }) {
   final s = sel.trim();
   if (s.isEmpty) return 'Empty selector';
-  if (s == '*') return '';
+  if (s == '*' || s.toLowerCase() == overlaySelector) return '';
   if (s.toLowerCase() == 'autogroup:internet') {
     return isSrc ? 'autogroup:internet cannot be used as Src' : '';
   }
@@ -552,8 +554,8 @@ Json ensureDnsMap(Json policy) {
           {
             'action': 'accept',
             'proto': '*',
-            'src': ['*'],
-            'dst': ['*:*'],
+            'src': [overlaySelector],
+            'dst': ['$overlaySelector:*'],
           },
         ],
       );

@@ -44,6 +44,40 @@ void main() {
   };
   final hosts = <String, String>{'home-lan': '192.168.1.0/24'};
 
+  test('the full mesh preset allows only overlay addresses', () {
+    final rule = buildPresetRulePlan(
+      scenario: 'mesh',
+      source: '*',
+      target: '',
+    ).append.single;
+    expect(validateAclRule(rule), isEmpty);
+    final policy = <String, dynamic>{
+      'overlay': {
+        'ipv4Pool': '10.77.77.0/24',
+        'ipv4LastSubnet': '10.77.80.0',
+        'ipv6Pool': 'fd4a:9d2e:7c81:77::/64',
+      },
+      'members': [
+        {...members[0], 'ipv6': 'fd4a:9d2e:7c81:77::2'},
+        {...members[1], 'ipv4': '10.77.80.3', 'ipv6': 'fd4a:9d2e:7c81:77::80:3'},
+      ],
+      'acl': {
+        'hosts': {...hosts, 'overlay-peer': '10.77.80.3', 'outside': '10.77.81.3'},
+        'acls': [rule],
+      },
+    };
+    bool? allowed(String target, {String? family}) =>
+        evaluateRuleDecision(policy, 'node:1', target, 'tcp', '443', family: family)
+            ?.allowed;
+
+    expect(allowed('nodekey:$nkB', family: 'ipv4'), isTrue);
+    expect(allowed('nodekey:$nkB', family: 'ipv6'), isTrue);
+    expect(allowed('host:overlay-peer'), isTrue);
+    expect(allowed('host:outside'), isFalse);
+    expect(allowed('host:home-lan'), isFalse);
+    expect(allowed('autogroup:internet'), isFalse);
+  });
+
   test('formatAclToken and validateAclRule match backend compiler rules', () {
     expect(
       formatAclToken('nodekey:$nkA:53', members: members, groups: groups),

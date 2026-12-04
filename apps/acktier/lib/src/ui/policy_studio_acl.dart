@@ -47,6 +47,8 @@ class StudioAclTab extends StatelessWidget {
           'members': members,
           'acl': {'groups': groups, 'hosts': hosts, 'acls': rules},
         };
+    final rawOverlay = effectivePolicy['overlay'];
+    final overlay = rawOverlay is Json ? rawOverlay : null;
     final internetLabel = tr(context, 'Internet');
     final q = query.trim().toLowerCase();
     final searching = q.isNotEmpty;
@@ -138,6 +140,7 @@ class StudioAclTab extends StatelessWidget {
                             members: members,
                             groups: groups,
                             hosts: hosts,
+                            overlay: overlay,
                           );
                           if (created == null) return;
                           mutatePolicy((policy) {
@@ -206,6 +209,7 @@ class StudioAclTab extends StatelessWidget {
                                   members: members,
                                   groups: groups,
                                   hosts: hosts,
+                                  overlay: overlay,
                                 );
                                 if (edited == null) return;
                                 mutatePolicy((policy) {

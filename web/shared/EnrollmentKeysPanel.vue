@@ -36,6 +36,8 @@ const revealDlg = ref(null);
 const createdSecret = ref('');
 const revealCopyFailed = ref(false);
 
+const quickBusy = ref(false);
+
 const form = reactive({
   label: '',
   ttlHours: 24,
@@ -104,10 +106,32 @@ function changeKeyType() {
 function openCreate() {
   form.label = '';
   form.ttlHours = 24;
-  form.direct = false;
+  form.direct = Boolean(props.allowDirectInvite);
   form.reusable = false;
   form.err = '';
   createDlg.value?.showModal();
+}
+
+async function quickCreate() {
+  if (quickBusy.value || form.busy) return;
+  quickBusy.value = true;
+  try {
+    const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+    const secret = await props.createKey({
+      label: `${props.labels.quickNotePrefix || 'quick'} ${stamp}`,
+      ttlHours: 24,
+      reusable: false,
+      direct: Boolean(props.allowDirectInvite),
+    });
+    if (!secret) return;
+    createdSecret.value = String(secret);
+    revealDlg.value?.showModal();
+    emit('created');
+  } catch (err) {
+    emit('copy-error', err);
+  } finally {
+    quickBusy.value = false;
+  }
 }
 
 async function closeCreate() {
@@ -182,13 +206,23 @@ onBeforeUnmount(() => {
   <section class="pane-block keys-panel" :class="{ sheet: framed }">
     <div class="sec-head-row">
       <div>
-        <h3 class="sub-heading">{{ labels.title }}</h3>
+        <h3 class="sub-heading">
+          {{ labels.title }}
+          <span class="key-cnt num">{{ keys.length }}</span>
+        </h3>
         <p v-if="labels.subtitle" class="sec-desc">{{ labels.subtitle }}</p>
       </div>
-      <button type="button" class="btn btn-primary btn-sm" @click="openCreate">{{ labels.createBtn }}</button>
+      <div class="head-btns">
+        <button v-if="labels.quickBtn" type="button" class="btn btn-primary btn-sm" :disabled="quickBusy" @click="quickCreate">
+          {{ labels.quickBtn }}
+        </button>
+        <button type="button" class="btn btn-sm" :class="{ 'btn-primary': !labels.quickBtn }" @click="openCreate">
+          {{ labels.createBtn }}
+        </button>
+      </div>
     </div>
 
-    <div class="keys-toolbar">
+    <div v-if="keys.length" class="keys-toolbar">
       <input
         v-model="search"
         type="search"
@@ -212,14 +246,14 @@ onBeforeUnmount(() => {
             <th scope="col">{{ labels.colStatus }}</th>
             <th scope="col">{{ labels.colTypeUses }}</th>
             <th scope="col">{{ labels.colExpires }}</th>
-            <th scope="col">{{ labels.colActions }}</th>
+            <th scope="col" class="ta-r">{{ labels.colActions }}</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="k in filteredKeys" :key="k.id">
             <th scope="row">
-              <div>{{ k.label || labels.notProvided }}</div>
-              <code class="mono sec-desc">{{ k.id }}</code>
+              <div class="key-lbl">{{ k.label || labels.notProvided }}</div>
+              <code class="mono key-id">{{ k.id }}</code>
             </th>
             <td>
               <span class="state-pill" :class="(stateMeta[k._state] || { tone: 'off' }).tone">
@@ -227,11 +261,15 @@ onBeforeUnmount(() => {
               </span>
             </td>
             <td>
-              <span class="mini-chip">{{ k.direct ? labels.typeDirect : k.reusable ? labels.typeReusable : labels.typeSingle }}</span>
-              <span class="sec-desc">{{ formatUses(k.usedCount) }}</span>
+              <div class="type-cell">
+                <span class="type-pill" :class="k.direct ? 'is-direct' : k.reusable ? 'is-reuse' : ''">
+                  {{ k.direct ? labels.typeDirect : k.reusable ? labels.typeReusable : labels.typeSingle }}
+                </span>
+                <span class="sec-desc">{{ formatUses(k.usedCount) }}</span>
+              </div>
             </td>
             <td>{{ formatExpires(k.expiresAt) }}</td>
-            <td>
+            <td class="ta-r">
               <button v-if="canRevoke(k)" type="button" class="btn-link danger" @click="revokeKey(k)">
                 {{ labels.revoke }}
               </button>
@@ -257,8 +295,8 @@ onBeforeUnmount(() => {
         <div v-if="allowDirectInvite" class="field-group">
           <label class="field-label" :for="typeId">{{ labels.enrollTypeLabel }}</label>
           <select :id="typeId" v-model="form.direct" class="field-select" @change="changeKeyType">
-            <option :value="false">{{ labels.enrollTypeRequest }}</option>
             <option :value="true">{{ labels.enrollTypeDirect }}</option>
+            <option :value="false">{{ labels.enrollTypeRequest }}</option>
           </select>
           <p v-if="form.direct" class="sec-desc">{{ labels.directHint }}</p>
         </div>
@@ -312,7 +350,7 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="field-group">
-          <span class="field-label">{{ labels.joinCmdLabel }}</span>
+          <span class="field-label">{{ serverUrl ? (labels.joinCmdReadyLabel || labels.joinCmdLabel) : labels.joinCmdLabel }}</span>
           <CopyPill
             v-if="createdSecret"
             :text="joinCommand"
@@ -338,11 +376,36 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .sec-head-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; }
-.sub-heading { margin: 0; font-size: var(--text-body); font-weight: 700; }
-.keys-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
-.keys-search { flex: 1 1 220px; max-width: 340px; height: 32px; font-size: 0.8rem; }
+.head-btns { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; flex-shrink: 0; }
+.head-btns .btn { flex-shrink: 0; white-space: nowrap; }
+.sub-heading { margin: 0; font-size: var(--text-body); font-weight: 700; display: inline-flex; align-items: center; gap: 6px; }
+.key-cnt {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; font-size: 0.72rem; font-weight: 700;
+  background: color-mix(in srgb, var(--text-main) 8%, transparent); color: var(--text-muted);
+}
+.keys-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 8px; }
+.keys-search { flex: 1 1 220px; max-width: 320px; height: 32px; font-size: 0.8rem; }
 .keys-sel { width: auto; min-width: 140px; height: 32px; line-height: 30px; font-size: 0.8rem; }
-.keys-tbl { margin-top: 8px; }
+.keys-tbl { margin-top: 10px; }
+.keys-tbl tbody th { background: var(--bg-surface); }
+.ta-r { text-align: right; }
+.key-lbl { font-weight: 700; color: var(--text-main); }
+.key-id { display: block; margin-top: 2px; font-size: 0.72rem; color: var(--text-muted); }
+.type-cell { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.type-pill {
+  display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 6px; font-size: 0.72rem; font-weight: 600;
+  background: var(--bg-panel-alt); border: 1px solid var(--border-hairline); color: var(--text-main); white-space: nowrap;
+}
+.type-pill.is-direct {
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-panel-alt));
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--border-hairline));
+  color: var(--accent);
+}
+.type-pill.is-reuse {
+  background: color-mix(in srgb, var(--status-mesh, #0ea5e9) 10%, var(--bg-panel-alt));
+  border-color: color-mix(in srgb, var(--status-mesh, #0ea5e9) 28%, var(--border-hairline));
+}
 .key-dlg { width: min(560px, calc(100vw - 28px)); }
 .preset-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 </style>

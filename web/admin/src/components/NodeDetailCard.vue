@@ -12,7 +12,7 @@ const props = defineProps({
   canRename: Boolean,
 });
 
-const emit = defineEmits(['refresh', 'enroll', 'edit-routes', 'import-inventory']);
+const emit = defineEmits(['refresh', 'enroll', 'quick-approve', 'edit-member', 'setup-exit', 'edit-routes', 'import-inventory']);
 
 const uid = useId();
 const renameTitleId = `${uid}-ren-title`;
@@ -76,16 +76,29 @@ onBeforeUnmount(() => {
 
 async function handleRevoke() {
   const name = signed.value?.name || rep.value?.hostname || props.detail.nodeKey;
+  const isMember = Boolean(signed.value);
   const ok = await confirmAction({
-    title: t('Revoke coordination key'),
-    message: t('Revoke node {0} on the center now?', name),
-    detail: t('The center immediately rejects future control registrations for this key. Remove it from policy to also revoke data-plane access.'),
-    confirmText: t('Confirm revocation'),
+    title: props.canRename && isMember ? t('Revoke & remove') : !isMember ? t('Reject join request') : t('Revoke coordination key'),
+    message: props.canRename && isMember
+      ? t('Revoke and remove {0} now?', name)
+      : !isMember
+        ? t('Reject and block {0}?', name)
+        : t('Revoke node {0} on the center now?', name),
+    detail: props.canRename && isMember
+      ? t('This immediately disconnects the node, revokes its public key, and removes it from the signed policy across the network.')
+      : t('The center immediately rejects future registrations for this public key.'),
+    confirmText: props.canRename && isMember ? t('Revoke & remove') : !isMember ? t('Reject') : t('Confirm revocation'),
   });
   if (!ok) return;
   try {
-    await api(`nodes/${encodeURIComponent(props.detail.nodeKey)}/revoke`, { method: 'POST' });
-    toast(t('Node coordination key revoked'));
+    const res = await api(`nodes/${encodeURIComponent(props.detail.nodeKey)}/revoke`, { method: 'POST' });
+    toast(
+      res?.removedFromPolicy
+        ? t('Node revoked and removed from policy (v{0})', res.versionText || res.version)
+        : !isMember
+          ? t('Join request rejected')
+          : t('Node coordination key revoked'),
+    );
     emit('refresh');
   } catch (err) {
     toast(err.message, true);
@@ -110,8 +123,38 @@ async function handleRevoke() {
       </div>
 
       <div class="detail-ops">
-        <button v-if="!signed && rep && !flags.revoked" type="button" class="btn btn-primary btn-sm" @click="emit('enroll', { ...rep, nodeKey: detail.nodeKey })">
-          {{ t('Review enrollment') }}
+        <button
+          v-if="canRename && !signed && rep && !flags.revoked"
+          type="button"
+          class="btn btn-primary btn-sm"
+          @click="emit('quick-approve', { ...rep, nodeKey: detail.nodeKey })"
+        >
+          {{ t('Quick approve') }}
+        </button>
+        <button
+          v-if="!signed && rep && !flags.revoked"
+          type="button"
+          class="btn btn-sm"
+          :class="{ 'btn-primary': !canRename }"
+          @click="emit('enroll', { ...rep, nodeKey: detail.nodeKey })"
+        >
+          {{ canRename ? t('Customize…') : t('Review enrollment') }}
+        </button>
+        <button
+          v-if="canRename && signed && !flags.revoked"
+          type="button"
+          class="btn btn-primary btn-sm"
+          @click="emit('edit-member', { ...signed, nodeKey: detail.nodeKey })"
+        >
+          {{ t('Edit member') }}
+        </button>
+        <button
+          v-if="canRename && signed && !flags.revoked"
+          type="button"
+          class="btn btn-sm"
+          @click="emit('setup-exit', { ...signed, nodeKey: detail.nodeKey })"
+        >
+          {{ t('Set up IPv4 exit') }}
         </button>
         <button v-if="canRename && signed && !flags.revoked" type="button" class="btn btn-sm" :disabled="renameForm.busy" @click="openRename">
           {{ t('Rename & broadcast') }}
@@ -123,7 +166,7 @@ async function handleRevoke() {
           {{ t('Import node capability inventory') }}
         </button>
         <button v-if="!flags.revoked" type="button" class="btn btn-danger btn-sm" @click="handleRevoke">
-          {{ t('Revoke') }}
+          {{ canRename && signed ? t('Revoke & remove') : !signed ? t('Reject') : t('Revoke') }}
         </button>
       </div>
     </header>

@@ -63,21 +63,26 @@ func (a *webAdmin) activePolicy(w http.ResponseWriter, r *http.Request, _ string
 	now := time.Now()
 	if verified == nil {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"hasActive":     false,
-			"ownerMode":     a.server.OwnerMode(),
-			"authorization": nil,
-			"snapshot":      nil,
-			"rules":         []ruleView{},
+			"hasActive":             false,
+			"ownerMode":             a.server.OwnerMode(),
+			"authorization":         nil,
+			"policy":                a.initialPolicy(),
+			"policySourceAvailable": true,
+			"snapshot":              nil,
+			"rules":                 []ruleView{},
 		})
 		return
 	}
 	snap := verified.Snapshot
+	pol, hasSource := a.server.resolveActivePolicy(verified)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"hasActive":     true,
-		"ownerMode":     a.server.OwnerMode(),
-		"authorization": authMeta(verified, now),
-		"snapshot":      snap,
-		"rules":         renderRules(snap.PacketFilter, snap.Members),
+		"hasActive":             true,
+		"ownerMode":             a.server.OwnerMode(),
+		"authorization":         authMeta(verified, now),
+		"policy":                pol,
+		"policySourceAvailable": hasSource,
+		"snapshot":              snap,
+		"rules":                 renderRules(snap.PacketFilter, snap.Members),
 	})
 }
 

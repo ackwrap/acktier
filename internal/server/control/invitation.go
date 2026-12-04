@@ -11,13 +11,13 @@ import (
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
-var errInvitationPolicySource = errors.New("active policy source is unavailable")
+var errManagedPolicySource = errors.New("active policy source is unavailable")
 
-// invitationPolicy is called while holding managedMu, just like other callers
-// that sign against the currently published policy.
-func (s *Server) invitationPolicy(active *owner.Verified) (owner.Policy, error) {
+// managedActivePolicy loads only the source of the verified publication.
+// Mutations hold managedMu while loading and using this source.
+func (s *Server) managedActivePolicy(active *owner.Verified) (owner.Policy, error) {
 	if active == nil {
-		return owner.Policy{}, errInvitationPolicySource
+		return owner.Policy{}, errManagedPolicySource
 	}
 	version := active.Checkpoint.Version
 	policy, ok := s.store.ManagedPolicySource(version)
@@ -32,7 +32,7 @@ func (s *Server) invitationPolicy(active *owner.Verified) (owner.Policy, error) 
 		})
 		policy, ok = activePolicySource(active.Snapshot, drafts)
 		if !ok {
-			return owner.Policy{}, errInvitationPolicySource
+			return owner.Policy{}, errManagedPolicySource
 		}
 	}
 	enabled, current := s.store.ManagedAutoIPv6(version)
@@ -51,7 +51,7 @@ func (s *Server) createManagedInvitation(req createEnrollmentRequest, actor stri
 		return types.PreAuthKey{}, ErrManagedOwnerDisabled
 	}
 	_, active, _ := s.store.OwnerTopology()
-	if _, err := s.invitationPolicy(active); err != nil {
+	if _, err := s.managedActivePolicy(active); err != nil {
 		return types.PreAuthKey{}, err
 	}
 	trust, ok := s.ExportCurrentTrust()
@@ -98,7 +98,7 @@ func (s *Server) redeemManagedInvitation(node store.StoredNode) bool {
 
 func (s *Server) publishManagedInvitation(node store.StoredNode) error {
 	_, active, _ := s.store.OwnerTopology()
-	policy, err := s.invitationPolicy(active)
+	policy, err := s.managedActivePolicy(active)
 	if err != nil {
 		return err
 	}
@@ -107,16 +107,8 @@ func (s *Server) publishManagedInvitation(node store.StoredNode) error {
 		return err
 	}
 	policy.Members = append(slices.Clone(policy.Members), member)
-	version, now := s.nextManagedVersionLocked(), time.Now().UTC()
-	snapshot, err := policy.Snapshot(version, now.Add(s.managedValidFor()))
+	env, err := s.signManagedPolicyLocked(policy, time.Now().UTC())
 	if err != nil {
-		return err
-	}
-	env, err := owner.Sign(snapshot, s.managed.key, now)
-	if err != nil {
-		return err
-	}
-	if err := s.reserveManagedVersionLocked(version, snapshot.Overlay); err != nil {
 		return err
 	}
 	removed, err := s.store.PublishManagedInvitation(env, policy, active.Checkpoint, node.Node.ID,

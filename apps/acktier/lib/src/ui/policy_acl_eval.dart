@@ -72,6 +72,25 @@ bool _memberHasFamily(Json? m, String? family) {
       : '${m['ipv6'] ?? ''}'.trim().isNotEmpty;
 }
 
+int? _ipv4SubnetIndex(String ip) {
+  final bytes = _parseIpBytes(ip);
+  if (bytes == null || bytes.length != 4) return null;
+  return (bytes[0] << 16) | (bytes[1] << 8) | bytes[2];
+}
+
+bool _overlayContains(Object? overlay, String ip) {
+  if (overlay is! Json) return false;
+  final ipv4Pool = '${overlay['ipv4Pool'] ?? ''}';
+  final subnet = _ipv4SubnetIndex(ip);
+  final last = _ipv4SubnetIndex('${overlay['ipv4LastSubnet'] ?? ''}');
+  if (subnet != null && last != null) {
+    final first = _ipv4SubnetIndex(ipv4Pool.split('/').first);
+    return first != null && subnet >= first && subnet <= last;
+  }
+  return ipMatchesCidr(ip, ipv4Pool) ||
+      ipMatchesCidr(ip, '${overlay['ipv6Pool'] ?? ''}');
+}
+
 List<Json> resolveSelectorMembers(
   Json policy,
   String sel, {
@@ -83,6 +102,17 @@ List<Json> resolveSelectorMembers(
     return members
         .where((m) => _memberHasFamily(m, family))
         .toList(growable: false);
+  }
+  if (s.toLowerCase() == overlaySelector) {
+    final overlay = policy['overlay'];
+    return [
+      for (final member in members)
+        if ((family != 'ipv6' &&
+                _overlayContains(overlay, '${member['ipv4'] ?? ''}')) ||
+            (family != 'ipv4' &&
+                _overlayContains(overlay, '${member['ipv6'] ?? ''}')))
+          member,
+    ];
   }
   if (s.startsWith('group:')) {
     final groups = readAclGroups(policy);
@@ -163,7 +193,8 @@ String computeRuleReach(Json rule, Json policy) {
     final target = splitAclTarget('$d').target;
     if (target.toLowerCase() == 'autogroup:internet') {
       hasInternet = true;
-    } else if (hosts.containsKey(target)) {
+    } else if (target.toLowerCase() != overlaySelector &&
+        hosts.containsKey(target)) {
       hasHost = true;
     } else {
       for (final m in resolveSelectorMembers(policy, target)) {
@@ -248,8 +279,14 @@ bool _portMatches(String spec, int? portNum, String proto) {
         }
         if (dstTarget.startsWith('host:')) {
           final hostName = dstTarget.substring(5);
-          if (target == hostName || target == '*') return true;
           final hostVal = readAclHosts(policy)[hostName];
+          if (target.toLowerCase() == overlaySelector) {
+            return _overlayContains(
+              policy['overlay'],
+              hostVal?.split('/').first ?? '',
+            );
+          }
+          if (target == hostName || target == '*') return true;
           if (hostVal != null &&
               (isIPv4OrCidr(target) || isIPv6OrPrefix(target))) {
             return ipMatchesCidr(hostVal.split('/').first, target);

@@ -740,7 +740,7 @@ export const chineseMessages = Object.freeze({
   "View changes": "查看差异",
   "View full audit log": "查看完整审计日志",
   "Added {0} rule(s)": "已添加 {0} 条规则",
-  "Allow all members to reach all members on all ports.": "允许所有成员互访全部端口。",
+  "Allow all ports between overlay addresses. Subnet and exit routes need separate rules.": "允许组网地址之间互访全部端口。子网和出口路由需通过单独规则放行。",
   "Allow callers to access this node": "允许调用方访问该节点",
   "Allow callers to reach the internet via exit": "允许调用方通过出口节点访问互联网",
   "Allow full mesh": "全网互通",

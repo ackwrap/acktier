@@ -81,14 +81,6 @@ const policySubTab = computed(() => {
   return 'acl';
 });
 
-const policyDraftParam = computed(() => {
-  const { page, param } = route.value;
-  if ((page === 'policy' || page === 'dns' || page === 'publish') && param && param !== 'device') {
-    return param;
-  }
-  return '';
-});
-
 const navTabs = computed(() => {
   const all = [
     { id: 'overview', href: '#overview', label: t('Overview') },
@@ -289,14 +281,13 @@ onBeforeUnmount(() => {
             :nav-to="navTo"
             :selected-key="route.param"
             :update-chrome="updateTopChrome"
-            :can-rename="session.ownerMode === 'managed'"
+            :is-managed="session.ownerMode === 'managed'"
           />
 
           <PolicyStudioView
             v-else-if="activeView === 'policy'"
             :key="`pol-${viewSeq}`"
             :initial-sub-tab="policySubTab"
-            :initial-draft-id="policyDraftParam"
             :nav-to="navTo"
             :refresh-global="refreshGlobalChrome"
             @dirty-change="(v) => (viewDirty = v)"

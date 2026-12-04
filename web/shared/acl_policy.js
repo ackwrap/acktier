@@ -1,5 +1,7 @@
 // Shared pure ACL policy utilities used by Center Web UI and OpenWrt LuCI (zero DOM/network dependencies).
 
+const overlaySelector = 'autogroup:overlay';
+
 export const ACL_PORT_PRESETS = [
   { label: '* (All)', val: '*' },
   { label: 'HTTPS 443', val: '443' },
@@ -198,6 +200,71 @@ export function mergeGroupMembers(selectedNodes, extraItems = [], originalByCano
   return out;
 }
 
+export function describeAclPrincipal(raw, {
+  members = [],
+  groups = {},
+  hosts = {},
+  anyLabel = 'Any',
+  internetLabel = 'Internet',
+} = {}) {
+  const clean = String(raw || '').trim();
+  if (!clean || clean === '*') {
+    return { kind: 'any', label: anyLabel, meta: '', raw: clean || '*' };
+  }
+  if (clean.toLowerCase() === 'autogroup:internet') {
+    return { kind: 'internet', label: internetLabel, meta: '', raw: clean };
+  }
+  if (clean.toLowerCase() === overlaySelector) {
+    return { kind: 'cidr', label: clean, meta: '', raw: clean };
+  }
+  if (clean.startsWith('group:')) {
+    const count = (groups?.[clean] || []).length;
+    return { kind: 'group', label: clean, meta: String(count), raw: clean };
+  }
+  if (clean.startsWith('tag:')) {
+    return { kind: 'tag', label: clean, meta: '', raw: clean };
+  }
+  const mNode = clean.match(/^(?:node|id):(\d+)$/i);
+  if (mNode) {
+    const mem = (members || []).find((m) => Number(m.id) === Number(mNode[1]));
+    return mem
+      ? { kind: 'member', label: mem.name, meta: `#${mem.id}`, raw: clean }
+      : { kind: 'member', label: `node:${mNode[1]}`, meta: '', raw: clean };
+  }
+  if (clean.toLowerCase().startsWith('nodekey:')) {
+    const mem = findMemberBySelector(members, clean);
+    if (mem) {
+      return {
+        kind: 'member',
+        label: mem.name,
+        meta: Number(mem.id) > 0 ? `#${mem.id}` : '',
+        raw: clean,
+      };
+    }
+    const hex = clean.slice(8);
+    const short = hex.length > 12 ? `nodekey:${hex.slice(0, 6)}…${hex.slice(-4)}` : clean;
+    return { kind: 'member', label: short, meta: '', raw: clean };
+  }
+  if (hosts && Object.hasOwn(hosts, clean)) {
+    return { kind: 'host', label: clean, meta: hosts[clean], raw: clean };
+  }
+  return { kind: 'cidr', label: clean, meta: '', raw: clean };
+}
+
+export function describeAclTarget(raw, opts = {}) {
+  const { target, port } = splitACLTarget(raw);
+  const cleanPort = String(port || '*').trim() || '*';
+  const base = describeAclPrincipal(target || '*', {
+    ...opts,
+    anyLabel: opts.anyTargetLabel || opts.anyLabel || 'Any',
+  });
+  return {
+    ...base,
+    port: cleanPort,
+    wildcardPort: cleanPort === '*',
+  };
+}
+
 export function formatAclToken(token, { members = [], groups = {}, internetLabel = 'Internet' } = {}) {
   const clean = String(token || '').trim();
   if (!clean || clean === '*' || clean === '*:*') return clean;
@@ -244,7 +311,7 @@ export function formatAclToken(token, { members = [], groups = {}, internetLabel
 export function validatePrincipal(sel, { hosts = {}, groups = {} } = {}, isSrc = false) {
   const s = String(sel || '').trim();
   if (!s) return 'Empty selector';
-  if (s === '*') return '';
+  if (s === '*' || s.toLowerCase() === overlaySelector) return '';
   if (s.toLowerCase() === 'autogroup:internet') return isSrc ? 'autogroup:internet cannot be used as Src' : '';
   if (hosts && Object.hasOwn(hosts, s)) return '';
   if (s.startsWith('group:')) {
@@ -283,6 +350,10 @@ export function validateAclRule(rule, { hosts = {}, groups = {} } = {}) {
   return errs;
 }
 
+export function buildFullMeshRule() {
+  return { action: 'accept', proto: '*', src: [overlaySelector], dst: [formatACLTarget(overlaySelector)] };
+}
+
 export function buildPresetRules(kind, opts = {}) {
   const source = String(opts.source ?? '*').trim() || '*';
   const target = String(opts.target ?? '').trim();
@@ -299,7 +370,7 @@ export function buildPresetRules(kind, opts = {}) {
     return { prepend: [], append: [{ action: 'accept', proto: '*', src: [source], dst: ['autogroup:internet:*'] }] };
   }
   if (kind === 'mesh') {
-    return { prepend: [], append: [{ action: 'accept', proto: '*', src: ['*'], dst: ['*:*'] }] };
+    return { prepend: [], append: [buildFullMeshRule()] };
   }
   return { prepend: [], append: [] };
 }
@@ -415,10 +486,27 @@ function memberHasFamily(m, family) {
   return family === 'ipv4' ? Boolean(String(m?.ipv4 || '').trim()) : Boolean(String(m?.ipv6 || '').trim());
 }
 
+function overlayContains(overlay, ip) {
+  if (!overlay) return false;
+  const ipv4 = ipv4ToBigInt(ip);
+  const last = ipv4ToBigInt(overlay.ipv4LastSubnet);
+  if (ipv4 !== null && last !== null) {
+    const first = ipv4ToBigInt(String(overlay.ipv4Pool || '').split('/')[0]);
+    return first !== null && ipv4 >= first && ipv4 <= (last | 255n);
+  }
+  return ipMatchesCidr(ip, overlay.ipv4Pool) || ipMatchesCidr(ip, overlay.ipv6Pool);
+}
+
 export function resolveSelectorMembers(policy, sel, family = null) {
   const s = String(sel || '').trim();
   const members = policy?.members || [];
   if (s === '*') return members.filter((m) => memberHasFamily(m, family));
+  if (s.toLowerCase() === overlaySelector) {
+    return members.filter((m) =>
+      (family !== 'ipv6' && overlayContains(policy.overlay, m.ipv4))
+      || (family !== 'ipv4' && overlayContains(policy.overlay, m.ipv6)),
+    );
+  }
   if (s.startsWith('group:')) {
     const seen = new Map();
     for (const item of policy?.acl?.groups?.[s] || []) {
@@ -450,7 +538,7 @@ export function resolveSelectorMembers(policy, sel, family = null) {
   return [];
 }
 
-export function computeRuleReach(rule, policy) {
+export function computeRuleReach(rule, policy, { internetLabel = 'Internet', lanLabel = 'LAN' } = {}) {
   const srcSet = new Set();
   for (const s of rule?.src || []) {
     for (const m of resolveSelectorMembers(policy, s)) {
@@ -464,7 +552,7 @@ export function computeRuleReach(rule, policy) {
   for (const d of rule?.dst || []) {
     const { target } = splitACLTarget(d);
     if (target.toLowerCase() === 'autogroup:internet') hasInternet = true;
-    else if (Object.hasOwn(hosts, target)) hasHost = true;
+    else if (target.toLowerCase() !== overlaySelector && Object.hasOwn(hosts, target)) hasHost = true;
     else {
       for (const m of resolveSelectorMembers(policy, target)) {
         dstSet.add(memberSelector(m) || m.id || m.name);
@@ -473,8 +561,8 @@ export function computeRuleReach(rule, policy) {
   }
   const parts = [];
   if (dstSet.size) parts.push(`${dstSet.size}`);
-  if (hasHost) parts.push('LAN');
-  if (hasInternet) parts.push('Internet');
+  if (hasHost) parts.push(lanLabel);
+  if (hasInternet) parts.push(internetLabel);
   return `${srcSet.size} → ${parts.join(' + ') || '0'}`;
 }
 
@@ -533,8 +621,9 @@ export function evaluateRuleDecision(policy, srcSelOrId, dstTarget, proto, port,
         }
         if (dstTarget.startsWith('host:')) {
           const hostName = dstTarget.slice(5);
-          if (target === hostName || target === '*') return true;
           const hostVal = policy?.acl?.hosts?.[hostName];
+          if (target.toLowerCase() === overlaySelector) return overlayContains(policy.overlay, hostVal?.split('/')[0]);
+          if (target === hostName || target === '*') return true;
           if (hostVal && (isIPv4OrCidr(target) || isIPv6OrPrefix(target))) {
             const hostIp = String(hostVal).split('/')[0].trim();
             return ipMatchesCidr(hostIp, target);

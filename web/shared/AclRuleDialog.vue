@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId } from 'vue';
 import {
   ACL_PORT_PRESETS,
+  buildFullMeshRule,
   computeRuleReach,
   formatACLTarget,
   formatAclToken,
@@ -18,6 +19,7 @@ const props = defineProps({
   members: { type: Array, default: () => [] },
   groups: { type: Object, default: () => ({}) },
   hosts: { type: Object, default: () => ({}) },
+  overlay: { type: Object, default: null },
   labels: { type: Object, required: true },
 });
 
@@ -137,7 +139,7 @@ const effectiveDstList = computed(() => {
 const ruleReach = computed(() =>
   computeRuleReach(
     { ...draft, dst: effectiveDstList.value },
-    { members: props.members, acl: { groups: props.groups, hosts: props.hosts } },
+    { overlay: props.overlay, members: props.members, acl: { groups: props.groups, hosts: props.hosts } },
   ),
 );
 
@@ -305,10 +307,7 @@ function fillPreset(kind) {
     draft.dst = ['*:445,3389'];
     dstPorts.value = '445,3389';
   } else if (kind === 'mesh-all') {
-    draft.action = 'accept';
-    draft.proto = '*';
-    draft.src = ['*'];
-    draft.dst = ['*:*'];
+    Object.assign(draft, buildFullMeshRule());
     dstPorts.value = '*';
   }
 }

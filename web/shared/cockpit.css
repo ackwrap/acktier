@@ -1,5 +1,6 @@
 @layer base, theme, components;
 @import './topbar.css' layer(components);
+@import './disclosure.css' layer(components);
 
 @layer theme {
   :host {
@@ -347,11 +348,11 @@
     color: var(--text-main);
   }
 
-  .seg-option:is(.active, [aria-current="page"], [aria-pressed="true"]) {
-    background: var(--btn-sec-bg);
-    color: var(--text-main);
-    font-weight: 600;
-    box-shadow: var(--btn-sec-shadow);
+  .seg-option:is(.active, [aria-current="page"], [aria-pressed="true"], [aria-selected="true"]) {
+    background: var(--btn-pri-bg);
+    color: var(--btn-pri-ink);
+    font-weight: 700;
+    box-shadow: var(--btn-pri-shadow);
   }
 
   /* Buttons: tactile dimensional pill buttons with satin bevel & soft ambient lift */

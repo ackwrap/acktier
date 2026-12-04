@@ -257,6 +257,24 @@ func (s *Server) prepareManagedSigner(trust owner.Trust, mode store.OwnerMode, o
 	return trust, key, nil
 }
 
+// signManagedPolicyLocked reserves a version before handing the signature to
+// a managed action that commits against a verified policy base.
+func (s *Server) signManagedPolicyLocked(policy owner.Policy, now time.Time) (types.OwnerAuthorization, error) {
+	version := s.nextManagedVersionLocked()
+	snapshot, err := policy.Snapshot(version, now.Add(s.managedValidFor()))
+	if err != nil {
+		return types.OwnerAuthorization{}, fmt.Errorf("%w: %v", store.ErrOwnerInvalid, err)
+	}
+	env, err := owner.Sign(snapshot, s.managed.key, now)
+	if err != nil {
+		return types.OwnerAuthorization{}, err
+	}
+	if err := s.reserveManagedVersionLocked(version, snapshot.Overlay); err != nil {
+		return types.OwnerAuthorization{}, err
+	}
+	return env, nil
+}
+
 // ManagedPublishDraft signs the reviewed revision and commits it only if the
 // draft and policy base are still current.
 func (s *Server) ManagedPublishDraft(draft store.Draft, actor string) (*owner.Verified, error) {

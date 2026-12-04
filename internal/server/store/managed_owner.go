@@ -124,10 +124,61 @@ func (s *FileStore) PublishManagedPolicy(env types.OwnerAuthorization, policy ow
 	if pinned == nil || pinned.Mode != OwnerManaged {
 		return nil, nil, ErrOwnerNotConfigured
 	}
-	if s.owner.verified == nil || s.owner.verified.Checkpoint != base {
+	if s.owner.verified == nil {
+		if base != (owner.Checkpoint{}) {
+			return nil, nil, ErrOwnerChanged
+		}
+	} else if s.owner.verified.Checkpoint != base {
 		return nil, nil, ErrOwnerChanged
 	}
 	return s.publishOwnerLocked(pinned, env, now, publicationUpdate{source: &policy}, audit...)
+}
+
+// PublishManagedRemoval commits the new signed policy and retires the removed
+// member's coordination key in the same transaction.
+func (s *FileStore) PublishManagedRemoval(env types.OwnerAuthorization, policy owner.Policy, base owner.Checkpoint,
+	key types.PublicKey, now time.Time, audit AuditEntry,
+) (*owner.Verified, []types.PublicKey, error) {
+	if key.IsZero() {
+		return nil, nil, ErrOwnerInvalid
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pinned := s.data.Owner
+	if pinned == nil || pinned.Mode != OwnerManaged {
+		return nil, nil, ErrOwnerNotConfigured
+	}
+	if s.owner.verified == nil || s.owner.verified.Checkpoint != base {
+		return nil, nil, ErrOwnerChanged
+	}
+	return s.publishOwnerLocked(pinned, env, now, publicationUpdate{source: &policy, retireKey: key}, audit)
+}
+
+// ErrManagedAuthorizationExpired requires renewal before a new approval.
+var ErrManagedAuthorizationExpired = errors.New("the current managed authorization has expired")
+
+// PublishManagedApproval rechecks the registration and policy base under the
+// same lock as publication. A concurrent revocation must win over a stale review.
+func (s *FileStore) PublishManagedApproval(env types.OwnerAuthorization, policy owner.Policy, base owner.Checkpoint,
+	id types.NodeID, key types.PublicKey, now time.Time, audit AuditEntry,
+) (*owner.Verified, []types.PublicKey, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pinned := s.data.Owner
+	if pinned == nil || pinned.Mode != OwnerManaged {
+		return nil, nil, ErrOwnerNotConfigured
+	}
+	if s.owner.verified == nil || s.owner.verified.Checkpoint != base {
+		return nil, nil, ErrOwnerChanged
+	}
+	if !now.Before(s.owner.verified.Snapshot.ExpiresAt) {
+		return nil, nil, ErrManagedAuthorizationExpired
+	}
+	rec, ok := s.data.Nodes[id]
+	if !ok || rec.Node.KeyRevoked || rec.Node.NodeKey != key {
+		return nil, nil, ErrNotFound
+	}
+	return s.publishOwnerLocked(pinned, env, now, publicationUpdate{source: &policy}, audit)
 }
 
 func (s *FileStore) ManagedPolicySource(version uint64) (owner.Policy, bool) {

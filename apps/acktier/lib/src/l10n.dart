@@ -589,8 +589,8 @@ const _zh = {
   'Grant selected sources outbound access through exit nodes (autogroup:internet:*).':
       '允许指定来源经由出口节点访问公网（autogroup:internet:*）。',
   'Allow full mesh': '全网互联放行',
-  'Allow all mesh members to communicate across all ports (* -> *:*).':
-      '允许所有组网成员在全部端口上互相访问（* -> *:*）。',
+  'Allow all ports between overlay addresses. Subnet and exit routes need separate rules.':
+      '允许组网地址之间互访全部端口。子网和出口路由需通过单独规则放行。',
   'Source selector': '来源选择器',
   'Target node or tag': '目标节点或标签',
   'Allow target outbound internet': '同时放行目标节点访问公网',

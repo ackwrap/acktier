@@ -108,7 +108,7 @@ let detachPreview = null;
 onMounted(() => {
   if (previewDialogRef.value) {
     detachPreview = attachDialogLightDismiss(previewDialogRef.value);
-    previewDialogRef.value.addEventListener('close', () => { previewDialogRef.value.returnValue = ''; });
+    previewDialogRef.value.addEventListener('close', (event) => { event.currentTarget.returnValue = ''; });
   }
 });
 

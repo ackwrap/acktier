@@ -73,6 +73,55 @@ func TestACLCompileTagsGroupsAndSubnets(t *testing.T) {
 	}
 }
 
+func TestOverlayGrantMatchesOnlyConfiguredPools(t *testing.T) {
+	overlay := types.Overlay{
+		IPv4Pool:       netip.MustParsePrefix("10.77.77.0/24"),
+		IPv4LastSubnet: netip.MustParseAddr("10.77.253.0"),
+		IPv6Pool:       netip.MustParsePrefix("fd4a:9d2e:7c81:77::/64"),
+	}
+	nodes := []types.PeerNode{{ApprovedRoutes: []netip.Prefix{
+		netip.MustParsePrefix("192.168.50.0/24"),
+		netip.MustParsePrefix("0.0.0.0/0"),
+		netip.MustParsePrefix("::/0"),
+	}}}
+	pol := types.ACLPolicy{
+		Hosts: map[string]string{"autogroup:overlay": "0.0.0.0/0"},
+		ACLs: []types.ACLGrantEntry{{
+			Action: "accept", Proto: "*", Src: []string{"autogroup:overlay"}, Dst: []string{"autogroup:overlay:*"},
+		}},
+	}
+	if err := acl.Validate(pol); err != nil {
+		t.Fatal(err)
+	}
+	rules, err := acl.CompileOverlay(pol, nodes, overlay)
+	if err != nil || len(rules) != 2 || rules[0].Action != types.FilterAccept ||
+		rules[0].DstPortStart != 0 || rules[0].DstPortEnd != 65535 ||
+		rules[1].Action != types.FilterDrop {
+		t.Fatalf("unexpected compiled policy: %v (%v)", rules, err)
+	}
+	for _, tc := range []struct {
+		address string
+		want    bool
+	}{
+		{"10.77.77.1", true}, {"10.77.120.35", true}, {"10.77.253.254", true},
+		{"10.77.76.254", false}, {"10.77.254.1", false},
+		{"192.168.50.1", false}, {"203.0.113.1", false},
+		{"fd4a:9d2e:7c81:77::2", true}, {"fd4a:9d2e:7c81:78::2", false},
+		{"2001:db8::1", false},
+	} {
+		addr := netip.MustParseAddr(tc.address)
+		contains := func(p netip.Prefix) bool { return p.Contains(addr) }
+		src := slices.ContainsFunc(rules[0].SrcPrefixes, contains)
+		dst := slices.ContainsFunc(rules[0].DstPrefixes, contains)
+		if src != tc.want || dst != tc.want {
+			t.Errorf("overlay grant covers %v: src=%t, dst=%t; want %t for both", addr, src, dst, tc.want)
+		}
+	}
+	if _, err := acl.Compile(pol, nodes); err == nil {
+		t.Fatal("accepted an overlay selector without configured pools")
+	}
+}
+
 func TestInternetGrantExcludesOverlayPrivateAndApprovedRoutes(t *testing.T) {
 	nodes := []types.PeerNode{{ApprovedRoutes: []netip.Prefix{
 		netip.MustParsePrefix("1.1.1.0/24"), netip.MustParsePrefix("2606:4700:4700::/48"),

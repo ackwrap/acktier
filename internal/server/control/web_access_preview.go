@@ -82,13 +82,14 @@ func matchAccess(rules []types.FilterRule, origins []int, pkt pktutil.ParsedPack
 
 func (a *webAdmin) previewAccess(w http.ResponseWriter, r *http.Request, _ webSession) {
 	var req struct {
-		Source      string `json:"source"`
-		Destination string `json:"destination"`
-		Protocol    string `json:"protocol"`
-		Port        uint16 `json:"port"`
-		Page        int    `json:"page"`
+		Source      string        `json:"source"`
+		Destination string        `json:"destination"`
+		Protocol    string        `json:"protocol"`
+		Port        uint16        `json:"port"`
+		Page        int           `json:"page"`
+		Policy      *owner.Policy `json:"policy,omitempty"`
 	}
-	if err := readStrict(w, r, 4096, &req); err != nil {
+	if err := readStrict(w, r, adminPolicyLimit, &req); err != nil {
 		apiError(w, http.StatusBadRequest, "bad_preview", "访问预览参数无效。")
 		return
 	}
@@ -112,10 +113,28 @@ func (a *webAdmin) previewAccess(w http.ResponseWriter, r *http.Request, _ webSe
 	}
 
 	_, published, _ := a.server.store.OwnerTopology()
+	var pubOrigins []int
+	if published != nil {
+		if pol, ok := a.server.resolveActivePolicy(published); ok {
+			if _, srcRules, err := pol.Preview(); err == nil {
+				pubOrigins = srcRules
+			}
+		}
+	}
 	var draft *owner.Snapshot
 	var origins []int
 	var members []owner.Member
-	if id := r.PathValue("id"); id != "" {
+	if req.Policy != nil {
+		if published != nil && req.Policy.Overlay == (types.Overlay{}) {
+			req.Policy.Overlay = published.Snapshot.Overlay
+		}
+		snap, sourceRules, err := req.Policy.Preview()
+		if err != nil {
+			apiError(w, http.StatusBadRequest, "invalid_policy", friendlyPolicyError(err))
+			return
+		}
+		draft, origins, members = &snap, sourceRules, snap.Members
+	} else if id := r.PathValue("id"); id != "" {
 		saved, ok := a.draftAtRevision(w, r)
 		if !ok {
 			return
@@ -156,7 +175,7 @@ func (a *webAdmin) previewAccess(w http.ResponseWriter, r *http.Request, _ webSe
 		pkt.DstIP = target.IP
 		item := accessResult{accessTarget: target}
 		if published != nil {
-			item.Published = matchAccess(published.Snapshot.PacketFilter, nil, pkt)
+			item.Published = matchAccess(published.Snapshot.PacketFilter, pubOrigins, pkt)
 		}
 		if draft != nil {
 			item.Draft = matchAccess(draft.PacketFilter, origins, pkt)

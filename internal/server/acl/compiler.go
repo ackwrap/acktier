@@ -17,6 +17,7 @@ const (
 	// cannot approach this count, even at their shortest representation.
 	maxCompiledPrefixes = 128 * 1024
 	maxCompileWork      = 1 << 20
+	overlaySelector     = "autogroup:overlay"
 )
 
 var ErrTooComplex = errors.New("ACL expansion exceeds the compilation limit")
@@ -88,6 +89,9 @@ func Validate(pol types.ACLPolicy) error {
 func validatePrincipalSelector(sel string, pol types.ACLPolicy, isSrc bool) error {
 	sel = strings.TrimSpace(sel)
 	if sel == "*" {
+		return nil
+	}
+	if strings.EqualFold(sel, overlaySelector) {
 		return nil
 	}
 	if strings.EqualFold(sel, "autogroup:internet") {
@@ -386,6 +390,15 @@ func (r *selectorResolver) addSelector(out *prefixSet, sel string, isSrc bool) e
 	sel = strings.TrimSpace(sel)
 	if sel == "*" {
 		return r.addAll(out, []netip.Prefix{allIPv4, allIPv6})
+	}
+	if strings.EqualFold(sel, overlaySelector) {
+		if !r.overlay.IPv4Pool.IsValid() || !r.overlay.IPv6Pool.IsValid() {
+			return fmt.Errorf("%s requires configured overlay address pools", overlaySelector)
+		}
+		if err := r.addAll(out, r.overlay.IPv4Prefixes()); err != nil {
+			return err
+		}
+		return r.addAll(out, []netip.Prefix{r.overlay.IPv6Pool})
 	}
 	if strings.EqualFold(sel, "autogroup:internet") {
 		if isSrc {

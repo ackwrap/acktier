@@ -108,6 +108,80 @@ func TestManagedOwnerInitialPublicationFailureKeepsSetupPending(t *testing.T) {
 	}
 }
 
+func TestManagedRemovalRollsBackCoordinationAndPublication(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "private", "center.sqlite")
+	st := openTestSQLite(t, path)
+	pub, signer, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trust := owner.NewTrust(pub, 1)
+	if err := st.PrepareManagedOwner(trust); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	key := types.PublicKey{42}
+	ip := netip.MustParseAddr("100.64.0.2")
+	active := owner.Policy{Members: []owner.Member{{ID: 1, NodeKey: key, Name: "member", IPv4: ip}}}
+	sign := func(pol owner.Policy, version uint64) types.OwnerAuthorization {
+		t.Helper()
+		snap, err := pol.Snapshot(version, now.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		env, err := owner.Sign(snap, signer, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return env
+	}
+	if _, err := st.CompleteManagedOwner(trust, sign(active, 1), Draft{Name: "initial", Policy: active}, now); err != nil {
+		t.Fatal(err)
+	}
+	join, err := st.CreatePreAuthKey("request", false, false, nil, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, _, err := st.RegisterNode(types.RegisterRequest{MachineKey: types.PublicKey{1}, NodeKey: key, AuthKey: join.Key}, "",
+		func() (netip.Addr, netip.Addr, error) { return ip, netip.Addr{}, nil }, func(netip.Addr) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, verified, _ := st.OwnerTopology()
+	base := verified.Checkpoint
+	replacement := owner.Policy{}
+	signedRemoval := sign(replacement, 2)
+	audit := AuditEntry{Actor: "admin", Action: "member.revoke_remove", Target: key.String(), Result: "success"}
+	if _, err := st.sqlite.conn.ExecContext(t.Context(), `CREATE TEMP TRIGGER fail_removal_audit BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT,'test storage failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.PublishManagedRemoval(signedRemoval, replacement, base, key, now, audit); err == nil {
+		t.Fatal("removal succeeded without its audit row")
+	}
+	assertUnchanged := func(st *FileStore) {
+		t.Helper()
+		_, current, records := st.OwnerTopology()
+		_, stillAuthenticated := st.AuthenticateNode(key, node.NodeToken)
+		if current.Checkpoint != base || !current.Contains(key) || len(records) != 1 ||
+			records[0].Node.KeyRevoked || !stillAuthenticated || st.data.RetiredKeys[key.String()] {
+			t.Fatal("failed removal changed the authorization, node, or retired key")
+		}
+	}
+	assertUnchanged(st)
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st = openTestSQLite(t, path)
+	assertUnchanged(st)
+	if _, _, err := st.PublishManagedRemoval(signedRemoval, replacement, base, key, now, audit); err != nil {
+		t.Fatal(err)
+	}
+	_, current, records := st.OwnerTopology()
+	if current.Contains(key) || len(records) != 1 || !records[0].Node.KeyRevoked || !st.data.RetiredKeys[key.String()] {
+		t.Fatal("successful removal did not commit both changes")
+	}
+}
+
 func TestOwnerRestoresWithdrawalsFromLegacyPublicationHistory(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "private", "center.sqlite")
 	st := openTestSQLite(t, path)

@@ -303,8 +303,9 @@ func (s *FileStore) PublishOwner(env types.OwnerAuthorization, now time.Time, au
 }
 
 type publicationUpdate struct {
-	draft  *Draft
-	source *owner.Policy
+	draft     *Draft
+	source    *owner.Policy
+	retireKey types.PublicKey
 }
 
 func (s *FileStore) publishOwnerLocked(pinned *storedOwner, env types.OwnerAuthorization, now time.Time, update publicationUpdate, audit ...AuditEntry) (*owner.Verified, []types.PublicKey, error) {
@@ -323,6 +324,10 @@ func (s *FileStore) publishOwnerLocked(pinned *storedOwner, env types.OwnerAutho
 	}
 	if !now.Before(next.Snapshot.ExpiresAt) {
 		return nil, nil, fmt.Errorf("%w: snapshot has expired", ErrOwnerInvalid)
+	}
+	if !update.retireKey.IsZero() &&
+		(prev.verified == nil || !prev.verified.Contains(update.retireKey) || next.Contains(update.retireKey)) {
+		return nil, nil, fmt.Errorf("%w: revoked key must be removed from the signed membership", ErrOwnerInvalid)
 	}
 	idempotent := mark == next.Checkpoint
 	audit = slices.Clone(audit)
@@ -365,6 +370,7 @@ func (s *FileStore) publishOwnerLocked(pinned *storedOwner, env types.OwnerAutho
 		if update.source != nil {
 			source := cloneDraft(Draft{Policy: *update.source}).Policy
 			nextOwner.PolicySource = &source
+			nextOwner.AutoIPv6 = source.AutoIPv6
 		} else if policyChanged {
 			nextOwner.PolicySource = nil
 		}
@@ -376,6 +382,11 @@ func (s *FileStore) publishOwnerLocked(pinned *storedOwner, env types.OwnerAutho
 	prevHistory := s.data.Publications
 	record := publicationRecord(copyEnv, next, now)
 	change := stateChange{owner: true, publication: &record}
+	var previousNode StoredNode
+	if !update.retireKey.IsZero() {
+		previousNode, _ = s.findByNodeKeyLocked(update.retireKey)
+		s.retireNodeKeyLocked(update.retireKey, previousNode, &change)
+	}
 	for id, node := range s.data.Nodes {
 		if node.InvitePending && next.Contains(node.Node.NodeKey) {
 			node.InvitePending = false
@@ -403,6 +414,9 @@ func (s *FileStore) publishOwnerLocked(pinned *storedOwner, env types.OwnerAutho
 	if err := s.commitLocked(change, audit...); err != nil {
 		s.data.Owner = previousOwner
 		s.data.Publications = prevHistory
+		if !update.retireKey.IsZero() {
+			s.undoNodeRetirementLocked(change, previousNode)
+		}
 		for _, id := range change.completedInvites {
 			node := s.data.Nodes[id]
 			node.InvitePending = true

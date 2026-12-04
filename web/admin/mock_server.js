@@ -163,7 +163,7 @@ function createInitialState() {
   ];
 
   const basePolicy = {
-    overlay: { ipv4Pool: '10.77.0.0/16', ipv6Pool: 'fd7a:115c:a1e0::/48', ipv4LastSubnet: '10.77.253.0' },
+    overlay: { ipv4Pool: '10.77.0.0/24', ipv6Pool: 'fd7a:115c:a1e0::/64', ipv4LastSubnet: '10.77.253.0' },
     members: nodes.filter((n) => n.status === 'member').map((n) => ({
       id: n.memberId,
       name: n.name,
@@ -255,6 +255,18 @@ function json(res, status, data) {
 
 export function mockAdminApiPlugin() {
   const st = createInitialState();
+  function checkPolicyBase(res, body) {
+    const version = String(body?.baseVersion ?? '');
+    if (!/^(0|[1-9][0-9]{0,19})$/.test(version)) {
+      json(res, 400, { error: { code: 'invalid_policy_version', message: 'Include a valid base policy version.' } });
+      return false;
+    }
+    if (version !== String(st.version)) {
+      json(res, 409, { error: { code: 'owner_changed', message: 'The active policy changed. Refresh and try again.' } });
+      return false;
+    }
+    return true;
+  }
 
   return {
     name: 'acktier-admin-mock-api',
@@ -357,6 +369,73 @@ export function mockAdminApiPlugin() {
           st.audit.unshift({ at: st.publishedAt, actor: 'web-admin', action: 'member.rename', target: key, result: 'success', detail: `${oldName} -> ${clean}` });
           return json(res, 200, { ok: true, version: st.version, versionText: String(st.version), name: clean });
         }
+        const nodeRoutes = /^nodes\/([^/]+)\/routes$/.exec(path);
+        if (nodeRoutes && method === 'POST') {
+          const key = decodeURIComponent(nodeRoutes[1]);
+          const body = await readBody(req);
+          if (!checkPolicyBase(res, body)) return;
+          if (!Array.isArray(body.routes)) return json(res, 400, { error: { code: 'bad_request', message: 'Invalid route update request.' } });
+          const routes = Array.isArray(body.routes) ? body.routes.filter(Boolean) : [];
+          const node = st.nodes.find((n) => n.status === 'member' && n.nodeKey === key);
+          if (!node) return json(res, 404, { error: { code: 'not_found', message: 'Node is not an authorized member.' } });
+          node.approvedRoutes = routes;
+          for (const m of st.snapshot.members) {
+            if (m.nodeKey === key) m.routes = routes;
+          }
+          st.version += 1;
+          st.revision += 1;
+          st.publishedAt = new Date().toISOString();
+          st.audit.unshift({ at: st.publishedAt, actor: 'web-admin', action: 'member.routes', target: key, result: 'success', detail: node.name });
+          return json(res, 200, { ok: true, version: st.version, versionText: String(st.version) });
+        }
+        const nodeMember = /^nodes\/([^/]+)\/member$/.exec(path);
+        if (nodeMember && method === 'PUT') {
+          const key = decodeURIComponent(nodeMember[1]);
+          const body = await readBody(req);
+          if (!checkPolicyBase(res, body)) return;
+          if (!Array.isArray(body.tags) || !Array.isArray(body.routes)) {
+            return json(res, 400, { error: { code: 'bad_request', message: 'Invalid member update request.' } });
+          }
+          const node = st.nodes.find((n) => n.status === 'member' && n.nodeKey === key);
+          if (!node) return json(res, 404, { error: { code: 'not_found', message: 'Member not found.' } });
+          const cleanName = String(body.name || node.name).trim().toLowerCase();
+          const ipv4 = String(body.ipv4 || node.ipv4).trim();
+          const ipv6 = String(body.ipv6 || '').trim();
+          const tags = Array.isArray(body.tags) ? body.tags.filter(Boolean) : [];
+          const routes = Array.isArray(body.routes) ? body.routes.filter(Boolean) : [];
+          Object.assign(node, { name: cleanName, ipv4, ipv6, tags, approvedRoutes: routes });
+          let updatedMember = null;
+          for (const m of st.snapshot.members) {
+            if (m.nodeKey === key) {
+              Object.assign(m, { name: cleanName, ipv4, tags, routes });
+              if (ipv6) m.ipv6 = ipv6;
+              else delete m.ipv6;
+              updatedMember = m;
+            }
+          }
+          st.version += 1;
+          st.revision += 1;
+          st.publishedAt = new Date().toISOString();
+          st.audit.unshift({ at: st.publishedAt, actor: 'web-admin', action: 'member.update', target: key, result: 'success', detail: cleanName });
+          return json(res, 200, { ok: true, member: updatedMember, version: st.version, versionText: String(st.version) });
+        }
+        const nodeRevoke = /^nodes\/([^/]+)\/revoke$/.exec(path);
+        if (nodeRevoke && method === 'POST') {
+          const key = decodeURIComponent(nodeRevoke[1]);
+          const node = st.nodes.find((n) => n.nodeKey === key);
+          if (!node) return json(res, 404, { error: { code: 'not_found', message: 'Node was not found.' } });
+          const wasMember = st.snapshot.members.some((m) => m.nodeKey === key);
+          node.status = 'revoked';
+          node.online = false;
+          if (wasMember) {
+            st.snapshot.members = st.snapshot.members.filter((m) => m.nodeKey !== key);
+            st.version += 1;
+            st.revision += 1;
+            st.publishedAt = new Date().toISOString();
+          }
+          st.audit.unshift({ at: new Date().toISOString(), actor: 'web-admin', action: wasMember ? 'member.revoke_remove' : 'node.revoke', target: key, result: 'success', detail: node.name || node.hostname || '' });
+          return json(res, 200, { ok: true, removedFromPolicy: wasMember, version: st.version, versionText: String(st.version) });
+        }
         if (path.startsWith('nodes/') && method === 'GET') {
           const key = decodeURIComponent(path.slice(6));
           const found = st.nodes.find((n) => n.nodeKey === key);
@@ -366,8 +445,47 @@ export function mockAdminApiPlugin() {
             signed: found.status === 'member' ? { id: found.memberId, name: found.name, ipv4: found.ipv4, ipv6: found.ipv6, tags: found.tags, routes: found.approvedRoutes } : null,
             reported: found.reported ? { hostname: found.hostname, os: found.os, online: found.online, lastSeen: found.lastSeen, advertisedRoutes: found.advertisedRoutes, transportPorts: { udp: 41641, hy2: 41643 }, nat: found.nat } : null,
             inventory: found.inventory ? { transports: [{ proto: 'udp', port: 41641 }], routes: found.advertisedRoutes, note: 'Mock inventory', updatedAt: found.lastSeen } : null,
+            authorization: { version: st.version, versionText: String(st.version) },
             flags: { revoked: found.status === 'revoked' },
           });
+        }
+        const approval = /^requests\/([^/]+)\/approve$/.exec(path);
+        if (approval && method === 'POST') {
+          if (!st.authenticated) return json(res, 401, { error: { code: 'unauthenticated' } });
+          if (st.ownerMode !== 'managed') return json(res, 403, { error: { code: 'managed_mode_required' } });
+          const body = await readBody(req);
+          if (body.confirmed !== true) return json(res, 400, { error: { code: 'confirmation_required', message: 'Verify and confirm the device public key before approving.' } });
+          const key = decodeURIComponent(approval[1]);
+          const device = st.nodes.find((n) => n.nodeKey === key && n.status !== 'revoked');
+          if (!device) return json(res, 404, { error: { code: 'request_not_found', message: 'The device registration was not found or has been revoked.' } });
+          const members = st.snapshot.members;
+          let member = members.find((m) => m.nodeKey === key);
+          if (!member) {
+            const id = Math.max(0, ...members.map((m) => m.id)) + 1;
+            const rawName = String(body.name || device.hostname || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 55).replace(/^-|-$/g, '');
+            const base = rawName && rawName !== 'localhost' ? rawName : `device-${id}`;
+            let name = base;
+            if (!body.name) {
+              for (let i = 2; members.some((m) => m.name === name); i++) name = `${base}-${i}`;
+            }
+            let ipv4 = String(body.ipv4 || '').trim();
+            if (!ipv4) {
+              let address = 1;
+              const ip = () => `10.77.${Math.floor(address / 256)}.${address % 256}`;
+              while (members.some((m) => m.ipv4 === ip())) address += 1;
+              ipv4 = ip();
+            }
+            const tags = Array.isArray(body.tags) ? body.tags.filter(Boolean) : [];
+            const routes = Array.isArray(body.routes) ? body.routes.filter(Boolean) : [];
+            member = { id, nodeKey: key, name, ipv4, tags, routes };
+            members.push(member);
+            Object.assign(device, { status: 'member', memberId: id, name, ipv4: member.ipv4, tags, approvedRoutes: routes });
+            st.version += 1;
+            st.revision += 1;
+            st.publishedAt = new Date().toISOString();
+            st.audit.unshift({ at: st.publishedAt, actor: 'web-admin', action: 'member.approve', target: key, result: 'success', detail: name });
+          }
+          return json(res, 200, { member, version: st.version, versionText: String(st.version) });
         }
         if (path === 'requests' && method === 'GET') {
           const items = st.nodes.filter((n) => n.status === 'request');
@@ -407,10 +525,65 @@ export function mockAdminApiPlugin() {
         }
         if (path === 'policy/active' && method === 'GET') {
           return json(res, 200, {
+            hasActive: true,
             ownerMode: st.ownerMode,
-            authorization: { version: st.version, expiresAt: st.expiresAt, expired: false, members: st.snapshot.members.length, rules: st.snapshot.acl.acls.length },
+            authorization: {
+              version: st.version,
+              versionText: String(st.version),
+              expiresAt: st.expiresAt,
+              expired: false,
+              members: st.snapshot.members.length,
+              rules: st.snapshot.acl.acls.length,
+            },
+            policy: st.snapshot,
+            policySourceAvailable: true,
             snapshot: st.snapshot,
           });
+        }
+        if (path === 'policy/active' && method === 'PUT') {
+          const body = await readBody(req);
+          if (!checkPolicyBase(res, body)) return;
+          if (!Array.isArray(body.policy?.members) || !Array.isArray(body.policy?.acl?.acls)) {
+            return json(res, 400, { error: { code: 'invalid_policy', message: 'Include the complete policy before applying.' } });
+          }
+          st.snapshot = JSON.parse(JSON.stringify(body.policy));
+          const byKey = new Map(st.snapshot.members.map((m) => [m.nodeKey, m]));
+          for (const n of st.nodes) {
+            const m = byKey.get(n.nodeKey);
+            if (m) {
+              Object.assign(n, { status: 'member', memberId: m.id, name: m.name, ipv4: m.ipv4, ipv6: m.ipv6 || '', tags: m.tags || [], approvedRoutes: m.routes || [] });
+            } else if (n.status === 'member') {
+              n.status = 'request';
+            }
+          }
+          st.version += 1;
+          st.revision += 1;
+          st.publishedAt = new Date().toISOString();
+          st.audit.unshift({ at: st.publishedAt, actor: 'web-admin', action: body.action || 'policy.apply', target: `v${st.version}`, result: 'success', detail: '' });
+          return json(res, 200, {
+            ok: true,
+            version: st.version,
+            versionText: String(st.version),
+            ownerMode: st.ownerMode,
+            authorization: {
+              version: st.version,
+              versionText: String(st.version),
+              expiresAt: st.expiresAt,
+              expired: false,
+              members: st.snapshot.members.length,
+              rules: st.snapshot.acl.acls.length,
+            },
+            policy: st.snapshot,
+            policySourceAvailable: true,
+            snapshot: st.snapshot,
+          });
+        }
+        if (path === 'policy/export' && method === 'GET') {
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Content-Disposition', 'attachment; filename="policy.json"');
+          res.end(JSON.stringify(st.snapshot, null, 2) + '\n');
+          return;
         }
         if (path === 'drafts' && method === 'GET') {
           return json(res, 200, st.drafts.map(({ policy, ...meta }) => ({ ...meta, members: policy.members.length })));
@@ -446,6 +619,23 @@ export function mockAdminApiPlugin() {
             draft.updatedAt = new Date().toISOString();
           }
           return json(res, 200, { draft, analysis: { valid: true, issues: [] } });
+        }
+        const draftPublish = /^drafts\/([^/]+)\/publish$/.exec(path);
+        if (draftPublish && method === 'POST') {
+          const id = decodeURIComponent(draftPublish[1]);
+          const draft = st.drafts.find((d) => d.id === id);
+          if (!draft) return json(res, 404, { error: { code: 'not_found', message: 'Draft not found' } });
+          st.snapshot = JSON.parse(JSON.stringify(draft.policy));
+          st.version += 1;
+          st.revision += 1;
+          st.publishedAt = new Date().toISOString();
+          st.audit.unshift({ at: st.publishedAt, actor: 'web-admin', action: 'policy.publish', target: `v${st.version}`, result: 'success', detail: draft.name });
+          return json(res, 200, { ok: true, version: st.version, versionText: String(st.version) });
+        }
+        if (/^drafts\/[^/]+$/.test(path) && method === 'DELETE') {
+          const id = decodeURIComponent(path.split('/')[1]);
+          st.drafts = st.drafts.filter((d) => d.id !== id);
+          return json(res, 200, { ok: true });
         }
         if (path.endsWith('/preview-access') && method === 'POST') {
           const items = st.snapshot.members.slice(1).map((m, i) => ({

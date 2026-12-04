@@ -238,6 +238,7 @@ func TestTrustedNodePairingAndSignedPolicy(t *testing.T) {
 	web.doJSON(http.MethodPost, "/admin/api/setup/trusted-node/cancel", nil, http.StatusConflict, nil)
 	for _, ep := range []struct{ method, path string }{
 		{"POST", "/admin/api/keys"},
+		{"POST", "/admin/api/requests/test/approve"},
 		{"POST", "/admin/api/drafts"},
 		{"POST", "/admin/api/authorization"},
 		{"POST", "/admin/api/authorization/renew"},

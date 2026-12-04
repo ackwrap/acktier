@@ -659,7 +659,7 @@ func (a *webAdmin) createKey(w http.ResponseWriter, r *http.Request, s webSessio
 			apiError(w, http.StatusForbidden, "managed_mode_required", "只有中心托管模式可签发免审批邀请。")
 			return
 		}
-		if errors.Is(err, errInvitationPolicySource) {
+		if errors.Is(err, errManagedPolicySource) {
 			apiError(w, http.StatusConflict, "policy_source_required", "找不到当前策略原文，请重新签发已审核的策略后再创建邀请。")
 			return
 		}

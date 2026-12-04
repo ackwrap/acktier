@@ -34,7 +34,7 @@ func (s *Server) RenameManagedMember(nodeKey types.PublicKey, newName, actor str
 	}
 
 	_, active, _ := s.store.OwnerTopology()
-	policy, err := s.invitationPolicy(active)
+	policy, err := s.managedActivePolicy(active)
 	if err != nil {
 		return 0, err
 	}
@@ -59,19 +59,12 @@ func (s *Server) RenameManagedMember(nodeKey types.PublicKey, newName, actor str
 	members[idx].Name = cleanName
 	policy.Members = members
 
-	version, now := s.nextManagedVersionLocked(), time.Now().UTC()
-	snapshot, err := policy.Snapshot(version, now.Add(s.managedValidFor()))
+	now := time.Now().UTC()
+	env, err := s.signManagedPolicyLocked(policy, now)
 	if err != nil {
 		return 0, err
 	}
-	env, err := owner.Sign(snapshot, s.managed.key, now)
-	if err != nil {
-		return 0, err
-	}
-	if err := s.reserveManagedVersionLocked(version, snapshot.Overlay); err != nil {
-		return 0, err
-	}
-	if _, removed, err := s.store.PublishManagedPolicy(
+	verified, removed, err := s.store.PublishManagedPolicy(
 		env,
 		policy,
 		active.Checkpoint,
@@ -83,12 +76,12 @@ func (s *Server) RenameManagedMember(nodeKey types.PublicKey, newName, actor str
 			Result: "success",
 			Detail: oldName + " -> " + cleanName,
 		},
-	); err != nil {
+	)
+	if err != nil {
 		return 0, err
-	} else {
-		s.notifyOwnerPublication(removed)
 	}
-	return version, nil
+	s.notifyOwnerPublication(removed)
+	return verified.Checkpoint.Version, nil
 }
 
 func (a *webAdmin) managedRenameNode(w http.ResponseWriter, r *http.Request, s webSession) {
@@ -116,7 +109,7 @@ func (a *webAdmin) managedRenameNode(w http.ResponseWriter, r *http.Request, s w
 			apiError(w, http.StatusConflict, "duplicate_name", "已有其他成员使用该节点名称。")
 		case errors.Is(err, store.ErrNotFound):
 			apiError(w, http.StatusNotFound, "not_found", "当前已签发成员列表中找不到该节点。")
-		case errors.Is(err, errInvitationPolicySource):
+		case errors.Is(err, errManagedPolicySource):
 			apiError(w, http.StatusConflict, "policy_source_required", "找不到当前策略原文，请先在策略页发布一次后再试。")
 		case errors.Is(err, store.ErrOwnerChanged):
 			apiError(w, http.StatusConflict, "owner_changed", "策略已被并发更新，请刷新后重试。")

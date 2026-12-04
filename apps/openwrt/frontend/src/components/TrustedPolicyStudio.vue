@@ -10,7 +10,6 @@ import { policyVersionText } from '../../../../../web/shared/policy_version.js';
 import AclSmartEditor from './AclSmartEditor.vue';
 import PolicyMemberModals from './PolicyMemberModals.vue';
 import PolicyTopKpis from './PolicyTopKpis.vue';
-import { computePolicyDiff } from '../utils/aclPolicy.js';
 import { downloadText } from '../utils/download.js';
 
 const props = defineProps({
@@ -33,6 +32,7 @@ const subTab = ref('acl');
 const dirty = ref(false);
 const publishing = ref(false);
 const renewing = ref(false);
+const policyBusy = computed(() => publishing.value || renewing.value);
 const validFor = ref('168h');
 
 const pairCode = ref('');
@@ -54,7 +54,6 @@ const jsonError = ref('');
 const publishedBaseline = ref(null);
 const memberModalsRef = ref(null);
 const exitDialogRef = ref(null);
-let reviewedPublish;
 
 const importFileRef = ref(null);
 const aliasDialogRef = ref(null);
@@ -73,15 +72,18 @@ const aliasLabels = computed(() => ({
 
 const memberTableLabels = computed(() => ({
   title: props.t.tnApprovedMembers,
+  searchPlaceholder: props.t.memSearchPlaceholder,
   colNode: props.t.colNode,
   colOverlay: props.t.colOverlay,
   colTags: props.t.tnTags,
   colRoutes: props.t.tnRoutes,
   colActions: props.t.colActions,
   setupExit: props.t.exitSetup.title,
+  exitShort: props.t.memExitShort || props.t.exitSetup.title,
   edit: props.t.tnEdit,
   remove: props.t.tnRevoke,
   empty: props.t.memEmptyList,
+  emptyNoMatch: props.t.memEmptyNoMatch,
 }));
 
 const dnsLabels = computed(() => ({
@@ -92,10 +94,23 @@ const dnsLabels = computed(() => ({
   secondaryStun: props.t.tnStunAlt,
 }));
 
+const onlineByKey = computed(() => {
+  const peers = props.status?.peers;
+  if (!Array.isArray(peers) || !peers.length) return null;
+  const map = {};
+  for (const p of peers) {
+    const key = p.nodePublicKey || p.nodeKey;
+    if (key) map[key] = Boolean(p.online);
+  }
+  return map;
+});
+
 const keysLabels = computed(() => ({
   title: props.t.tnKeyCreateTitle,
   subtitle: props.t.keySubtitle,
-  createBtn: props.t.tnKeyIssue,
+  quickBtn: props.t.keyQuickBtn,
+  quickNotePrefix: 'quick-join',
+  createBtn: props.t.keyCustomBtn || props.t.tnKeyIssue,
   searchPlaceholder: props.t.keySearchPlaceholder,
   searchAria: props.t.keySearchPlaceholder,
   filterAria: props.t.keyFilterAria,
@@ -303,19 +318,26 @@ async function handlePair() {
   }
 }
 
+async function commitChange() {
+  dirty.value = true;
+  return handlePublish();
+}
+
 // Group & Host modals
 function openGroupModal(existingName = '') {
   aliasDialogRef.value?.openGroup(existingName);
 }
 
 function saveGroupModal(key, values) {
+  if (policyBusy.value) return;
   policy.acl.groups[key] = values;
-  dirty.value = true;
+  void commitChange();
 }
 
 function deleteGroup(name) {
+  if (policyBusy.value) return;
   delete policy.acl.groups[name];
-  dirty.value = true;
+  void commitChange();
 }
 
 function openHostModal(existingName = '') {
@@ -323,13 +345,15 @@ function openHostModal(existingName = '') {
 }
 
 function saveHostModal(name, cidr) {
+  if (policyBusy.value) return;
   policy.acl.hosts[name] = cidr;
-  dirty.value = true;
+  void commitChange();
 }
 
 function deleteHost(name) {
+  if (policyBusy.value) return;
   delete policy.acl.hosts[name];
-  dirty.value = true;
+  void commitChange();
 }
 
 // Keys handlers
@@ -367,11 +391,14 @@ function allocateNextMemberIP() {
   return `${prefix}.100`;
 }
 
-function openApproveModal(req) {
-  memberModalsRef.value?.openApprove(req, allocateNextMemberIP());
+function openApproveModal(req, quick = false) {
+  if (policyBusy.value || policy.members.some((member) => member.nodeKey === req.nodeKey)) return;
+  const names = new Set(policy.members.map((member) => member.name));
+  memberModalsRef.value?.openApprove(req, allocateNextMemberIP(), quick, names);
 }
 
 function applyApprovedMember({ req, name, ipv4, ipv6, tags, routes }) {
+  if (policyBusy.value || policy.members.some((member) => member.nodeKey === req.nodeKey)) return;
   const maxId = policy.members.reduce((acc, m) => Math.max(acc, Number(m.id || 0)), 0);
   policy.members.push({
     id: maxId + 1,
@@ -382,8 +409,7 @@ function applyApprovedMember({ req, name, ipv4, ipv6, tags, routes }) {
     tags: tags || [],
     routes: routes || [],
   });
-  requests.value = requests.value.filter((r) => r.nodeKey !== req.nodeKey);
-  dirty.value = true;
+  void commitChange();
 }
 
 function openEditMemberModal(member, idx) {
@@ -391,76 +417,74 @@ function openEditMemberModal(member, idx) {
 }
 
 function openExitSetup(member) {
-  exitDialogRef.value?.open(member, policy.members, (selected) => {
+  exitDialogRef.value?.open(member, policy.members, async (selected) => {
+    if (policyBusy.value) throw new Error(props.t.tnPublishing);
     const next = policyWithIPv4Exit(policy, member.nodeKey, selected);
     if (!next) throw new Error(props.t.exitSetup.invalid);
     if (next === policy) return;
     policy.members = next.members;
     policy.acl = next.acl;
-    dirty.value = true;
-    emit('notify', { text: props.t.exitSetup.saved });
+    if (!await commitChange()) throw new Error(props.t.memPublishFailed);
   });
 }
 
 function applyEditedMember({ idx, name, ipv4, ipv6, tags, routes }) {
-  if (idx < 0 || idx >= policy.members.length) return;
+  if (policyBusy.value || idx < 0 || idx >= policy.members.length) return;
   policy.members[idx] = { ...policy.members[idx], name, ipv4, ipv6, tags, routes };
-  dirty.value = true;
+  void commitChange();
 }
 
-function removeMember(_member, idx) {
+function removeMember(nodeKey) {
+  if (policyBusy.value) return;
+  const idx = policy.members.findIndex((member) => member.nodeKey === nodeKey);
+  if (idx < 0) return;
   policy.members.splice(idx, 1);
-  dirty.value = true;
+  void commitChange();
 }
 
 function discardChanges() {
-  if (!publishedBaseline.value) return;
+  if (policyBusy.value || !publishedBaseline.value) return;
   hydratePolicy(publishedBaseline.value);
   emit('notify', { text: props.t.polDiscarded });
 }
 
-function handlePublish() {
-  if (!hasSignedVersion.value) return;
-  let nextPolicy;
+async function handlePublish() {
+  if (!hasSignedVersion.value || policyBusy.value) return false;
   if (subTab.value === 'json') {
     try {
       const parsed = JSON.parse(rawJsonText.value);
       hydratePolicy(parsed);
       dirty.value = true;
-      nextPolicy = buildCleanPolicy();
     } catch (e) {
       jsonError.value = String(e.message || e);
-      return;
+      return false;
     }
-  } else {
-    nextPolicy = buildCleanPolicy();
   }
-  const diff = computePolicyDiff(publishedBaseline.value, nextPolicy);
-  reviewedPublish = { json: JSON.stringify(nextPolicy), version: version.value, validFor: validFor.value };
-  memberModalsRef.value?.openPublishDiff(diff, validFor.value);
+  return executePublish();
 }
 
 async function executePublish() {
-  if (!reviewedPublish || publishing.value) return;
-  const { json, version: base, validFor: ttl } = reviewedPublish;
-  reviewedPublish = null;
   publishing.value = true;
   try {
-    const res = await props.bridge.trustedApply(json, ttl, pairServer.value || props.serverUrl, base);
+    const json = JSON.stringify(buildCleanPolicy());
+    const res = await props.bridge.trustedApply(json, validFor.value, pairServer.value || props.serverUrl, version.value);
     if (!res?.ok) {
-      emit('notify', { text: res?.error || 'Publish failed', err: true });
-      return;
+      throw new Error(res?.error || props.t.memPublishFailed);
     }
-    dirty.value = false;
-    emit('notify', { text: props.t.tnPublishSuccess });
     await loadTrustedState();
+    emit('notify', { text: props.t.tnPublishSuccess });
     emit('published');
+    return true;
+  } catch (err) {
+    emit('notify', { text: String(err?.message || err), err: true });
+    return false;
   } finally {
     publishing.value = false;
   }
 }
 
 async function handleRenew() {
+  if (policyBusy.value || dirty.value) return;
   renewing.value = true;
   try {
     const res = await props.bridge.trustedRenew(validFor.value, pairServer.value || props.serverUrl);
@@ -497,6 +521,7 @@ async function handleImportPolicyFile(ev) {
   if (!file) return;
   try {
     const parsed = JSON.parse(await file.text());
+    if (policyBusy.value) throw new Error(props.t.tnPublishing);
     hydratePolicy(parsed);
     dirty.value = true;
     emit('notify', { text: props.t.polImportOk });
@@ -560,7 +585,8 @@ onMounted(loadTrustedState);
         :drop-hits="dropPolicyHits"
       />
 
-      <div class="pol-studio">
+      <p v-if="policyBusy" class="pane-block sec-desc" role="status">{{ t.tnPublishing }}</p>
+      <div class="pol-studio" :inert="policyBusy">
           <div class="sheet pol-main">
             <div class="pane-block sub-bar">
               <div class="seg-control" role="tablist" :aria-label="t.navPolicy">
@@ -614,46 +640,70 @@ onMounted(loadTrustedState);
                 :policy="policy"
                 :base-policy="publishedBaseline"
                 :dirty="dirty"
+                :disabled="policyBusy"
                 :t="t"
                 :total-hits="totalPolicyHits"
                 :drop-hits="dropPolicyHits"
-                @dirty="dirty = true"
+                @dirty="commitChange"
                 @notify="(m) => emit('notify', m)"
               />
             </template>
 
       <!-- SUB-TAB 2: MEMBERS & JOIN REQUESTS -->
       <template v-else-if="subTab === 'members'">
-        <section class="pane-block">
+        <section class="pane-block" :style="!requests.length ? 'padding-block: 11px;' : ''">
           <div class="section-bar">
-            <div>
-              <h3 class="sub-heading">{{ t.tnPendingTitle }}</h3>
-              <p class="sec-desc">{{ t.tnPendingHint }}</p>
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px;">
+              <h3 class="sub-heading">{{ t.tnPendingTitle }} ({{ requests.length }})</h3>
+              <p v-if="requests.length" class="sec-desc" style="width: 100%;">{{ t.tnPendingHint }}</p>
+              <span v-else class="sec-desc">· {{ t.tnPendingEmpty }}</span>
             </div>
             <button type="button" class="btn btn-sm" :disabled="loadingReq" @click="loadRequests">{{ t.tnRefreshReq }}</button>
           </div>
 
-          <div v-if="requests.length" class="req-list">
-            <div v-for="req in requests" :key="req.nodeKey" class="req-row">
-              <div>
-                <strong>{{ req.hostname || req.id }}</strong>
-                <span class="sub-muted"> · {{ req.os || 'linux' }}</span>
-                <div class="mono key-line">{{ req.nodeKey }}</div>
-                <div v-if="req.advertisedRoutes?.length" class="chip-row">
-                  <code v-for="rt in req.advertisedRoutes" :key="rt" class="mini-chip">{{ rt }}</code>
-                </div>
-              </div>
-              <button type="button" class="btn btn-primary btn-sm" @click="openApproveModal(req)">{{ t.memReviewBtn }}</button>
-            </div>
+          <div v-if="requests.length" class="table-wrapper" style="margin-top: 12px;" tabindex="0" role="region" :aria-label="t.tnPendingTitle">
+            <table class="mesh-table num">
+              <thead>
+                <tr>
+                  <th scope="col">{{ t.colNode }}</th>
+                  <th scope="col">{{ t.tnPubKey }}</th>
+                  <th scope="col">{{ t.tnRoutes }}</th>
+                  <th scope="col" style="text-align: right;">{{ t.colActions }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="req in requests" :key="req.nodeKey">
+                  <th scope="row">
+                    <div>{{ req.hostname || req.id }}</div>
+                    <div class="sec-desc">{{ req.os || 'linux' }}</div>
+                  </th>
+                  <td>
+                    <code class="mono sec-desc">{{ String(req.nodeKey || '').slice(0, 24) }}…</code>
+                  </td>
+                  <td>
+                    <div v-if="req.advertisedRoutes?.length" class="chip-row">
+                      <code v-for="rt in req.advertisedRoutes" :key="rt" class="mini-chip">{{ rt }}</code>
+                    </div>
+                    <span v-else class="sec-desc">—</span>
+                  </td>
+                  <td style="text-align: right; white-space: nowrap;">
+                    <div style="display: inline-flex; gap: 6px; align-items: center;">
+                      <button type="button" class="btn btn-primary btn-sm" @click="openApproveModal(req, true)">{{ t.memQuickApprove || t.memReviewBtn }}</button>
+                      <button type="button" class="btn btn-sm" @click="openApproveModal(req)">{{ t.memCustomizeBtn || t.tnEdit }}</button>
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
           </div>
-          <p v-else class="sec-desc" style="margin-top: 10px;">{{ t.tnPendingEmpty }}</p>
         </section>
 
         <PolicyMembersTable
           :members="policy.members"
+          :online-by-key="onlineByKey"
           :labels="memberTableLabels"
           @edit="openEditMemberModal"
-          @remove="removeMember"
+          @remove="(member) => memberModalsRef?.openRemoveMember(member)"
           @setup-exit="openExitSetup"
         />
       </template>
@@ -687,6 +737,12 @@ onMounted(loadTrustedState);
             :labels="dnsLabels"
             @change="dirty = true"
           />
+          <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px;">
+            <button v-if="dirty && publishedBaseline" type="button" class="btn-link danger" @click="discardChanges">{{ t.polDiscardBtn }}</button>
+            <button type="button" class="btn btn-primary btn-sm" :disabled="publishing || !dirty || !hasSignedVersion" @click="handlePublish">
+              {{ publishing ? t.tnPublishing : t.tnPublish }}
+            </button>
+          </div>
         </section>
       </template>
 
@@ -710,8 +766,14 @@ onMounted(loadTrustedState);
               </dd>
             </div>
           </dl>
-          <textarea v-model="rawJsonText" rows="18" class="field-textarea mono" @input="dirty = true"></textarea>
+          <textarea v-model="rawJsonText" rows="16" class="field-textarea mono" @input="dirty = true"></textarea>
           <p v-if="jsonError" style="color: var(--status-err); margin: 8px 0 0; font-size: var(--text-sm);">{{ jsonError }}</p>
+          <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px;">
+            <button v-if="dirty && publishedBaseline" type="button" class="btn-link danger" @click="discardChanges">{{ t.polDiscardBtn }}</button>
+            <button type="button" class="btn btn-primary btn-sm" :disabled="publishing || !hasSignedVersion" @click="handlePublish">
+              {{ publishing ? t.tnPublishing : t.tnPublish }}
+            </button>
+          </div>
         </section>
       </template>
           </div>
@@ -725,20 +787,29 @@ onMounted(loadTrustedState);
                     <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" />
                     <path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" />
                   </svg>
-                  <span>{{ t.tnGroupsTitle }}</span>
+                  <span>{{ t.tnGroupsTitle }} ({{ groupEntries.length }})</span>
                 </h3>
                 <button type="button" class="btn btn-sm" @click="openGroupModal()">{{ t.tnAddGroup }}</button>
               </div>
-              <dl class="kv-list">
-                <div v-for="[gname, gvals] in groupEntries" :key="gname" class="kv-row">
-                  <dt class="kv-key alias-k"><strong>{{ gname }}</strong></dt>
-                  <dd class="kv-val alias-val">
-                    <span class="alias-desc">{{ (gvals || []).map(memberLabel).join(', ') }}</span>
-                    <button type="button" class="btn-link accent" style="padding: 0 4px;" @click="openGroupModal(gname)">{{ t.tnEdit }}</button>
-                    <button type="button" class="btn-link danger" style="padding: 0 4px;" @click="deleteGroup(gname)">{{ t.tnRevoke }}</button>
-                  </dd>
+              <div v-if="groupEntries.length" class="alias-list">
+                <div v-for="[gname, gvals] in groupEntries" :key="gname" class="alias-item">
+                  <div class="alias-main">
+                    <div class="alias-title-row">
+                      <code class="alias-key">{{ gname }}</code>
+                      <span class="alias-cnt num">{{ (gvals || []).length }}</span>
+                    </div>
+                    <div v-if="gvals?.length" class="alias-chips">
+                      <span v-for="(item, gi) in gvals" :key="gi" class="alias-chip">{{ memberLabel(item) }}</span>
+                    </div>
+                    <span v-else class="sec-desc">—</span>
+                  </div>
+                  <div class="alias-ops">
+                    <button type="button" class="btn-link accent" @click="openGroupModal(gname)">{{ t.tnEdit }}</button>
+                    <button type="button" class="btn-link danger" @click="deleteGroup(gname)">{{ t.tnRevoke }}</button>
+                  </div>
                 </div>
-              </dl>
+              </div>
+              <p v-else class="sec-desc" style="margin-top: 10px;">—</p>
             </section>
 
             <section class="pane-block alias-col">
@@ -747,20 +818,23 @@ onMounted(loadTrustedState);
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <rect x="2" y="3" width="20" height="14" rx="2" /><path d="M8 21h8M12 17v4" />
                   </svg>
-                  <span>{{ t.tnHostsTitle }}</span>
+                  <span>{{ t.tnHostsTitle }} ({{ hostEntries.length }})</span>
                 </h3>
                 <button type="button" class="btn btn-sm" @click="openHostModal()">{{ t.tnAddHost }}</button>
               </div>
-              <dl class="kv-list num">
-                <div v-for="[hname, hcidr] in hostEntries" :key="hname" class="kv-row">
-                  <dt class="kv-key alias-k"><strong>{{ hname }}</strong></dt>
-                  <dd class="kv-val alias-val">
-                    <span class="alias-desc">{{ hcidr }}</span>
-                    <button type="button" class="btn-link accent" style="padding: 0 4px;" @click="openHostModal(hname)">{{ t.tnEdit }}</button>
-                    <button type="button" class="btn-link danger" style="padding: 0 4px;" @click="deleteHost(hname)">{{ t.tnRevoke }}</button>
-                  </dd>
+              <div v-if="hostEntries.length" class="alias-list num">
+                <div v-for="[hname, hcidr] in hostEntries" :key="hname" class="alias-item is-host">
+                  <div class="alias-main is-inline">
+                    <code class="alias-key is-host">{{ hname }}</code>
+                    <code class="cidr-chip">{{ hcidr }}</code>
+                  </div>
+                  <div class="alias-ops">
+                    <button type="button" class="btn-link accent" @click="openHostModal(hname)">{{ t.tnEdit }}</button>
+                    <button type="button" class="btn-link danger" @click="deleteHost(hname)">{{ t.tnRevoke }}</button>
+                  </div>
                 </div>
-              </dl>
+              </div>
+              <p v-else class="sec-desc" style="margin-top: 10px;">—</p>
             </section>
           </div>
       </div>
@@ -780,10 +854,10 @@ onMounted(loadTrustedState);
     <PolicyMemberModals
       ref="memberModalsRef"
       :t="t"
-      :publishing="publishing"
+      :publishing="policyBusy"
       @approve="applyApprovedMember"
       @save-member="applyEditedMember"
-      @confirm-publish="executePublish"
+      @remove-member="removeMember"
       @copy="(v) => emit('copy', v)"
     />
     <PolicyExitDialog ref="exitDialogRef" :labels="t.exitSetup" />
@@ -840,67 +914,27 @@ onMounted(loadTrustedState);
 }
 .heading-ico { display: inline-flex; align-items: center; gap: 7px; color: var(--text-main); }
 .heading-ico svg { color: var(--text-muted); flex-shrink: 0; }
-.cell-input {
-  width: 100%;
-  min-width: 120px;
-  padding: 5px 8px;
-  border-radius: 6px;
-  border: 1px solid var(--border-hairline);
-  background: var(--bg-surface);
-  font-size: var(--text-sm);
-}
-.alias-split {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-}
+.alias-split { display: grid; grid-template-columns: minmax(0, 1fr); }
 .alias-col { border-block-end: 0; }
 .alias-col + .alias-col { border-block-start: 1px solid var(--border-hairline); }
 @container (min-width: 780px) {
-  .alias-split {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .alias-col + .alias-col {
-    border-block-start: 0;
-    border-inline-start: 1px solid var(--border-hairline);
-  }
+  .alias-split { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .alias-col + .alias-col { border-block-start: 0; border-inline-start: 1px solid var(--border-hairline); }
 }
-.alias-k { white-space: nowrap; flex-shrink: 0; }
-.alias-desc { font-size: 0.76rem; color: var(--text-muted); text-align: left; word-break: normal; overflow-wrap: break-word; line-height: 1.45; }
-.alias-val {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
-  min-width: 0;
-  word-break: normal;
-}
-.alias-val .btn-link { flex-shrink: 0; white-space: nowrap; }
-.req-list { margin-top: 12px; }
-.req-row {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 0;
-  border-bottom: 1px solid var(--border-hairline);
-}
-.req-row:last-child { border-bottom: none; }
-.key-line {
-  font-size: var(--text-sm);
-  color: var(--text-muted);
-  word-break: break-all;
-  margin-top: 3px;
-}
-.sub-muted {
-  color: var(--text-muted);
-  font-size: var(--text-sm);
-  font-weight: 400;
-}
-.chip-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
-.mini-chip {
-  display: inline-block; padding: 1px 7px; border-radius: 5px; font-size: 0.72rem;
-  background: var(--bg-subtle); border: 1px solid var(--border-hairline); color: var(--text-main);
-}
-dd { margin: 0; }
+.alias-list { display: flex; flex-direction: column; margin-top: 10px; }
+.alias-item { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border-hairline); }
+.alias-item.is-host { align-items: center; }
+.alias-item:last-child { border-bottom: none; padding-bottom: 0; }
+.alias-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 6px; }
+.alias-main.is-inline { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px; }
+.alias-title-row { display: flex; align-items: center; gap: 6px; }
+.alias-key { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 0.76rem; font-weight: 700; background: color-mix(in srgb, var(--accent) 10%, var(--bg-panel-alt)); border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border-hairline)); color: var(--text-main); }
+.alias-key.is-host { background: var(--bg-panel-alt); border-color: var(--border-hairline); }
+.alias-cnt { font-size: 0.68rem; font-weight: 700; color: var(--text-muted); padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, var(--text-main) 6%, transparent); }
+.alias-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.alias-chip, .cidr-chip { display: inline-flex; align-items: center; white-space: nowrap; padding: 2px 7px; border-radius: 6px; font-size: 0.74rem; background: var(--bg-panel-alt); border: 1px solid var(--border-hairline); color: var(--text-main); }
+.cidr-chip { font-family: var(--font-mono, ui-monospace, monospace); color: var(--text-muted); }
+.alias-ops { flex-shrink: 0; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.chip-row { display: flex; flex-wrap: wrap; gap: 4px; }
+.mini-chip { display: inline-block; padding: 1px 7px; border-radius: 5px; font-size: 0.72rem; background: var(--bg-subtle); border: 1px solid var(--border-hairline); color: var(--text-main); }
 </style>

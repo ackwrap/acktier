@@ -73,7 +73,8 @@ export function parseACLSource(text) {
 
 export function parsePolicySource(text) {
   const v = JSON.parse(text);
-  if (!knownFields(v, ['members', 'acl', 'dns', 'stunAddr', 'stunAltAddr', 'overlay']) || !Array.isArray(v.members)
+  if (!knownFields(v, ['members', 'acl', 'dns', 'stunAddr', 'stunAltAddr', 'overlay', 'autoIPv6']) || !Array.isArray(v.members)
+    || (Object.hasOwn(v, 'autoIPv6') && typeof v.autoIPv6 !== 'boolean')
     || (Object.hasOwn(v, 'overlay') && !overlayPools(v.overlay))
     || (Object.hasOwn(v, 'acl') && !knownFields(v.acl, ['acls', 'groups', 'hosts']))) {
     throw new Error(translateMessage('Choose a complete policy.json with members. Keep private key files local.'));

@@ -13,6 +13,7 @@ Future<Json?> showAclRuleDialog(
   List<Json> members = const [],
   Map<String, List<String>> groups = const {},
   Map<String, String> hosts = const {},
+  Json? overlay,
   @Deprecated('Use members/groups/hosts instead')
   List<String> suggestions = const [],
 }) => showDialog<Json>(
@@ -23,6 +24,7 @@ Future<Json?> showAclRuleDialog(
     members: members,
     groups: groups,
     hosts: hosts,
+    overlay: overlay,
   ),
 );
 
@@ -33,6 +35,7 @@ class _AclRuleDialog extends StatefulWidget {
     required this.members,
     required this.groups,
     required this.hosts,
+    this.overlay,
   });
 
   final Json? existing;
@@ -40,6 +43,7 @@ class _AclRuleDialog extends StatefulWidget {
   final List<Json> members;
   final Map<String, List<String>> groups;
   final Map<String, String> hosts;
+  final Json? overlay;
 
   @override
   State<_AclRuleDialog> createState() => _AclRuleDialogState();
@@ -342,8 +346,8 @@ class _AclRuleDialogState extends State<_AclRuleDialog> {
         case 'mesh-all':
           _action = 'accept';
           _proto = '*';
-          _src = ['*'];
-          _dst = ['*:*'];
+          _src = [overlaySelector];
+          _dst = ['$overlaySelector:*'];
           _dstPorts.text = '*';
       }
     });
@@ -369,6 +373,7 @@ class _AclRuleDialogState extends State<_AclRuleDialog> {
     final errors = _validate();
     final effectiveDst = _effectiveDst;
     final fakePolicy = <String, dynamic>{
+      'overlay': widget.overlay,
       'members': widget.members,
       'acl': {'groups': widget.groups, 'hosts': widget.hosts},
     };

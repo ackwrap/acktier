@@ -4,21 +4,47 @@ import SharedEnrollmentKeysPanel from '../../../shared/EnrollmentKeysPanel.vue';
 import { api, confirmAction, downloadFile, fmtTime, toast } from '../lib/api.js';
 import { t } from '../lib/i18n.js';
 
-defineProps({
+const props = defineProps({
   isManaged: { type: Boolean, default: true },
 });
 
 const emit = defineEmits(['changed']);
 
 const keys = ref([]);
+const serverUrl = ref('');
 const loading = ref(true);
 const loadErr = ref('');
 let listRequest = 0;
 
+function deriveNodeServerUrl(center) {
+  const scheme = center?.useTLS ? 'https' : 'http';
+  const pub = String(center?.publicHost || '').trim();
+  if (pub) {
+    if (/^https?:\/\//i.test(pub)) return pub.replace(/\/+$/, '');
+    const relayPort = /:(\d+)$/.exec(String(center?.relayAddr || '').trim())?.[1];
+    if (relayPort && !pub.includes(':') && !((scheme === 'https' && relayPort === '443') || (scheme === 'http' && relayPort === '80'))) {
+      return `${scheme}://${pub}:${relayPort}`;
+    }
+    return `${scheme}://${pub}`;
+  }
+  const relay = String(center?.relayAddr || '').trim();
+  if (relay) {
+    const portMatch = /:(\d+)$/.exec(relay);
+    const port = portMatch ? portMatch[1] : '';
+    const hostPart = portMatch ? relay.slice(0, portMatch.index) : relay;
+    const isWildcard = !hostPart || hostPart === '0.0.0.0' || hostPart === '::' || hostPart === '[::]';
+    const host = isWildcard ? (typeof window !== 'undefined' ? window.location.hostname : '127.0.0.1') : hostPart;
+    return port ? `${scheme}://${host}:${port}` : `${scheme}://${host}`;
+  }
+  return typeof window !== 'undefined' ? window.location.origin : '';
+}
+
 const labels = computed(() => ({
   title: t('Enrollment keys'),
   subtitle: t('An enrollment key permits a join request. A signed authorization grants access to the data plane.'),
-  createBtn: t('Create enrollment key'),
+  quickBtn: props.isManaged ? t('Quick direct join command') : t('Quick join command'),
+  quickNotePrefix: 'quick-join',
+  createBtn: t('Custom key…'),
   searchPlaceholder: t('Search enrollment keys…'),
   searchAria: t('Search enrollment keys'),
   filterAria: t('Filter key status'),
@@ -62,6 +88,7 @@ const labels = computed(() => ({
   keyLabel: t('Enrollment key'),
   copyKeyLabel: t('Copy new enrollment key'),
   joinCmdLabel: t('Node join command. Replace <CENTER_NODE_URL> with the center\'s node listener URL.'),
+  joinCmdReadyLabel: t('Run this command on the target node to join immediately:'),
   copyJoinCmdLabel: t('Copy node join command'),
   trustActionLabel: t('Download trust.json'),
   close: t('Close'),
@@ -75,8 +102,14 @@ async function loadKeys() {
   loading.value = true;
   loadErr.value = '';
   try {
-    const list = await api('keys');
-    if (request === listRequest) keys.value = list || [];
+    const [list, ov] = await Promise.all([
+      api('keys'),
+      api('overview').catch(() => null),
+    ]);
+    if (request === listRequest) {
+      keys.value = list || [];
+      if (ov?.center) serverUrl.value = deriveNodeServerUrl(ov.center);
+    }
   } catch (err) {
     if (request === listRequest) loadErr.value = err.message;
   } finally {
@@ -128,8 +161,8 @@ function onCopied(_text, label) {
   toast(label ? t('{0} copied', label) : t('Copied'));
 }
 
-function onCopyError() {
-  toast(t('Copy failed'), true);
+function onCopyError(err) {
+  toast(err?.message || t('Copy failed'), true);
 }
 
 onMounted(loadKeys);
@@ -141,6 +174,7 @@ onMounted(loadKeys);
     :loading="loading"
     :error="loadErr"
     :allow-direct-invite="isManaged"
+    :server-url="serverUrl"
     :show-trust-action="true"
     :create-key="createKey"
     :revoke-key="revokeKey"

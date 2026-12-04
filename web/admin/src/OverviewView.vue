@@ -53,14 +53,14 @@ const metrics = computed(() => {
     {
       label: t('Pending join requests'),
       value: counts.requests || 0,
-      detail: props.readOnly ? '' : t('Review keys and add to a draft'),
+      detail: props.readOnly ? '' : t('Verify the public key before granting access.'),
       icon: 'requests',
       tone: '#3b82f6',
       href: props.readOnly ? '' : '#requests',
     },
     {
-      label: t('Unsigned policy drafts'),
-      value: counts.drafts || 0,
+      label: t('Access rules'),
+      value: auth?.rules ?? 0,
       detail: t('{0} available enrollment key(s)', counts.keysActive || 0),
       icon: 'drafts',
       tone: 'var(--status-mesh)',

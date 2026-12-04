@@ -1,6 +1,10 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
-import { api, fmtRelative } from './lib/api.js';
+import PolicyExitDialog from '../../shared/PolicyExitDialog.vue';
+import PolicyMemberEditDialog from '../../shared/PolicyMemberEditDialog.vue';
+import { policyWithIPv4Exit } from '../../shared/exit_policy.js';
+import { policyVersionText } from '../../shared/policy_version.js';
+import { api, confirmAction, fmtRelative, toast } from './lib/api.js';
 import { t } from './lib/i18n.js';
 import CenterMetrics from './CenterMetrics.vue';
 import CopyPill from './components/CopyPill.vue';
@@ -12,11 +16,41 @@ const props = defineProps({
   navTo: { type: Function, required: true },
   selectedKey: { type: String, default: '' },
   updateChrome: { type: Function, required: true },
-  canRename: Boolean,
+  isManaged: Boolean,
 });
 
 const { data: overview, reload: reloadOverview } = useCenterOverview(props.updateChrome);
 const modalsRef = ref(null);
+const memberEditDlg = ref(null);
+const exitDlg = ref(null);
+const savingMember = ref(false);
+const memberBaseVersion = ref('');
+const rowBusyKey = ref('');
+
+const memberEditLabels = computed(() => ({
+  titlePrefix: t('Authorized members'),
+  copyKeyLabel: t('Copy member public key'),
+  dnsName: t('Unique DNS name'),
+  overlayV4: t('Overlay IPv4'),
+  overlayV6: t('Overlay IPv6 (optional)'),
+  tags: t('Authorized ACL tags'),
+  routes: t('Approved subnets and exit routes'),
+  addExitRoute: t('＋ Add default exit route 0.0.0.0/0'),
+  errName: t('Use lowercase letters, digits, and hyphens. The name must start and end with a letter or digit.'),
+  errTag: t('Start each tag with tag:, for example tag:dev.'),
+  cancel: t('Cancel'),
+  save: t('Save & apply'),
+  copy: t('Copy'),
+  copied: t('Copied'),
+}));
+
+const exitLabels = computed(() => ({
+  title: t('Set up IPv4 exit'),
+  hint: t('Adds public Internet access through approved exits and DNS for this device. Existing ACL rules still apply.'),
+  sources: t('Devices to grant access'),
+  cancel: t('Cancel'),
+  add: t('Apply now'),
+}));
 
 const metrics = computed(() => {
   const counts = overview.value?.counts || {};
@@ -150,6 +184,101 @@ async function openRowRoutes(node) {
   }
 }
 
+async function openEditMember(node) {
+  if (savingMember.value) return;
+  savingMember.value = true;
+  try {
+    const detail = await api(`nodes/${encodeURIComponent(node.nodeKey)}`);
+    if (!detail?.signed || detail.flags?.revoked) return;
+    memberBaseVersion.value = policyVersionText(detail.authorization?.versionText ?? detail.authorization?.version);
+    memberEditDlg.value?.open({ ...detail.signed, nodeKey: detail.nodeKey });
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    savingMember.value = false;
+  }
+}
+
+async function submitEditMember({ nodeKey, name, ipv4, ipv6, tags, routes }) {
+  if (savingMember.value) return;
+  savingMember.value = true;
+  try {
+    const res = await api(`nodes/${encodeURIComponent(nodeKey)}/member`, {
+      method: 'PUT',
+      body: { name, ipv4, ipv6: ipv6 || '', tags, routes, baseVersion: memberBaseVersion.value },
+    });
+    await memberEditDlg.value?.close();
+    toast(t('Updated member {0} (v{1})', res.member?.name || name, res.versionText || res.version));
+    handleRefresh();
+  } catch (err) {
+    memberEditDlg.value?.setError(err.message);
+  } finally {
+    savingMember.value = false;
+  }
+}
+
+async function openSetupExit(node) {
+  try {
+    const act = await api('policy/active');
+    if (act?.policySourceAvailable === false) {
+      throw new Error(t('The active policy source is unavailable. Import the complete policy.json before making changes.'));
+    }
+    const pol = act?.policy;
+    if (!pol?.members?.length) return;
+    const member = pol.members.find((m) => m.nodeKey === node.nodeKey);
+    if (!member) return;
+    exitDlg.value?.open(member, pol.members, async (selected) => {
+      const nextPolicy = policyWithIPv4Exit(pol, member.nodeKey, selected);
+      if (!nextPolicy) throw new Error(t('Check the selected devices and any conflicting host aliases.'));
+      if (nextPolicy === pol) return;
+      const res = await api('policy/active', {
+        method: 'PUT',
+        body: {
+          baseVersion: policyVersionText(act.authorization?.versionText ?? act.authorization?.version),
+          policy: nextPolicy,
+          action: 'member.exit_setup',
+        },
+      });
+      toast(`${t('IPv4 exit configured')} (v${res.versionText || res.version})`);
+      handleRefresh();
+    });
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+function quickApproveNode(node) {
+  if (!props.isManaged || rowBusyKey.value) return;
+  modalsRef.value?.openEnrollment(node, true);
+}
+
+async function revokeOrRejectNode(node) {
+  if (rowBusyKey.value) return;
+  const label = node.displayName || node.hostname || node.nodeKey.slice(0, 18);
+  const isMember = node.status === 'member';
+  const ok = await confirmAction({
+    title: props.isManaged && isMember ? t('Revoke & remove') : !isMember ? t('Reject join request') : t('Revoke coordination key'),
+    message: props.isManaged && isMember ? t('Revoke and remove {0} now?', label) : t('Reject and block {0}?', label),
+    detail: props.isManaged && isMember
+      ? t('This immediately disconnects the node, revokes its public key, and removes it from the signed policy across the network.')
+      : t('The center immediately rejects future registrations for this public key.'),
+    confirmText: props.isManaged && isMember ? t('Revoke & remove') : t('Reject'),
+  });
+  if (!ok) return;
+  rowBusyKey.value = node.nodeKey;
+  try {
+    const res = await api(`nodes/${encodeURIComponent(node.nodeKey)}/revoke`, { method: 'POST' });
+    toast(res?.removedFromPolicy
+      ? t('Node revoked and removed from policy (v{0})', res.versionText || res.version)
+      : t(isMember ? 'Node coordination key revoked' : 'Join request rejected'));
+    handleRefresh();
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    rowBusyKey.value = '';
+  }
+}
+
 function handleRefresh() {
   revision.value += 1;
   reloadOverview();
@@ -164,9 +293,12 @@ function handleRefresh() {
     <NodeDetailCard
       v-if="detailObj"
       :detail="detailObj"
-      :can-rename="canRename"
+      :can-rename="isManaged"
       @refresh="handleRefresh"
+      @quick-approve="quickApproveNode"
       @enroll="(req) => modalsRef?.openEnrollment(req)"
+      @edit-member="openEditMember"
+      @setup-exit="openSetupExit"
       @edit-routes="(d) => modalsRef?.openRouteEditor(d)"
       @import-inventory="(k, inv) => modalsRef?.openInventory(k, inv)"
     />
@@ -281,22 +413,47 @@ function handleRefresh() {
               <td>
                 <div class="row-ops">
                   <a class="btn-link accent" :href="node.href">{{ t('Details') }}</a>
-                  <button
-                    v-if="node.status === 'request'"
-                    type="button"
-                    class="btn-link accent"
-                    @click="modalsRef?.openEnrollment(node)"
-                  >
-                    {{ t('Review enrollment') }}
-                  </button>
-                  <button
-                    v-else-if="node.status === 'member'"
-                    type="button"
-                    class="btn-link"
-                    @click="openRowRoutes(node)"
-                  >
-                    {{ t('Routes') }}
-                  </button>
+                  <template v-if="node.status === 'request'">
+                    <button
+                      v-if="isManaged"
+                      type="button"
+                      class="btn-link accent"
+                      :disabled="rowBusyKey === node.nodeKey"
+                      @click="quickApproveNode(node)"
+                    >
+                      {{ t('Quick approve') }}
+                    </button>
+                    <button
+                      type="button"
+                      class="btn-link"
+                      :disabled="rowBusyKey === node.nodeKey"
+                      @click="modalsRef?.openEnrollment(node)"
+                    >
+                      {{ isManaged ? t('Customize…') : t('Review enrollment') }}
+                    </button>
+                    <button
+                      type="button"
+                      class="btn-link danger"
+                      :disabled="rowBusyKey === node.nodeKey"
+                      @click="revokeOrRejectNode(node)"
+                    >
+                      {{ t('Reject') }}
+                    </button>
+                  </template>
+                  <template v-else-if="node.status === 'member'">
+                    <button v-if="isManaged" type="button" class="btn-link accent" @click="openEditMember(node)">
+                      {{ t('Edit') }}
+                    </button>
+                    <button type="button" class="btn-link" @click="openRowRoutes(node)">
+                      {{ t('Routes') }}
+                    </button>
+                    <button v-if="isManaged" type="button" class="btn-link" @click="openSetupExit(node)">
+                      {{ t('Exit') }}
+                    </button>
+                    <button v-if="isManaged" type="button" class="btn-link danger" :disabled="rowBusyKey === node.nodeKey" @click="revokeOrRejectNode(node)">
+                      {{ t('Remove') }}
+                    </button>
+                  </template>
                 </div>
               </td>
             </tr>
@@ -314,7 +471,16 @@ function handleRefresh() {
       </div>
     </section>
 
-    <NodeActionModals ref="modalsRef" @nav="navTo" @saved="handleRefresh" />
+    <PolicyMemberEditDialog
+      ref="memberEditDlg"
+      :labels="memberEditLabels"
+      :busy="savingMember"
+      @save="submitEditMember"
+      @copy="(_txt, lbl) => toast(lbl ? t('{0} copied', lbl) : t('Copied'))"
+      @copy-error="() => toast(t('Copy failed'), true)"
+    />
+    <PolicyExitDialog ref="exitDlg" :labels="exitLabels" />
+    <NodeActionModals ref="modalsRef" :is-managed="isManaged" @nav="navTo" @saved="handleRefresh" />
   </div>
 </template>
 

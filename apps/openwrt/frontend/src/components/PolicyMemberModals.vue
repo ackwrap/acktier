@@ -8,14 +8,17 @@ const props = defineProps({
   publishing: { type: Boolean, default: false },
 });
 
-const emit = defineEmits(['approve', 'save-member', 'confirm-publish', 'copy']);
+const emit = defineEmits(['approve', 'save-member', 'remove-member', 'confirm-publish', 'copy']);
 
 const approveDialogRef = ref(null);
 const editDialogRef = ref(null);
 const diffDialogRef = ref(null);
+const removeDialogRef = ref(null);
+const memberToRemove = ref(null);
 
 const closeApprove = useDialogClose(approveDialogRef);
 const closeDiff = useDialogClose(diffDialogRef);
+const closeRemove = useDialogClose(removeDialogRef);
 
 const memberEditLabels = computed(() => ({
   titlePrefix: props.t.memEditTitle,
@@ -53,6 +56,7 @@ function validateMemberInput(name, tagsText) {
 // 1. Enrollment Approval Modal
 const appForm = reactive({
   req: null,
+  quick: false,
   verified: false,
   name: '',
   ipv4: '',
@@ -64,15 +68,23 @@ const appForm = reactive({
   err: '',
 });
 
-function openApprove(req, nextIpv4) {
+function openApprove(req, nextIpv4, quick, names) {
+  if (props.publishing) return;
   appForm.req = req;
+  appForm.quick = quick;
   appForm.verified = false;
-  appForm.name = String(req.hostname || 'node').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '') || 'node';
+  const label = String(req.hostname || '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 63).replace(/^-+|-+$/g, '');
+  const baseName = label && label !== 'localhost' ? label : 'node';
+  appForm.name = baseName;
+  for (let n = 2; names.has(appForm.name); n++) {
+    const suffix = `-${n}`;
+    appForm.name = baseName.slice(0, 63 - suffix.length).replace(/-+$/, '') + suffix;
+  }
   appForm.ipv4 = nextIpv4 || '';
   appForm.ipv6 = '';
   appForm.tags = '';
-  appForm.advertised = [...new Set(req.advertisedRoutes || [])];
-  appForm.checkedRoutes = [...appForm.advertised];
+  appForm.advertised = quick ? [] : [...new Set(req.advertisedRoutes || [])];
+  appForm.checkedRoutes = [];
   appForm.extraRoutes = '';
   appForm.err = '';
   approveDialogRef.value?.showModal();
@@ -87,19 +99,19 @@ function addExitToApprove() {
 }
 
 async function submitApprove() {
-  if (!appForm.verified || !appForm.req) return;
+  if (props.publishing || !appForm.verified || !appForm.req) return;
   const check = validateMemberInput(appForm.name, appForm.tags);
   if (check.err) {
     appForm.err = check.err;
     return;
   }
-  const routes = [...new Set([...appForm.checkedRoutes, ...parseCsv(appForm.extraRoutes)])];
+  const routes = appForm.quick ? [] : [...new Set([...appForm.checkedRoutes, ...parseCsv(appForm.extraRoutes)])];
   emit('approve', {
     req: appForm.req,
     name: check.cleanName,
     ipv4: appForm.ipv4.trim(),
     ipv6: appForm.ipv6.trim(),
-    tags: check.tags,
+    tags: appForm.quick ? [] : check.tags,
     routes,
   });
   await closeApprove();
@@ -107,7 +119,20 @@ async function submitApprove() {
 
 // 2. Edit Authorized Member Modal (shared component)
 function openEditMember(member, idx) {
+  if (props.publishing) return;
   editDialogRef.value?.open(member, idx);
+}
+
+function openRemoveMember(member) {
+  if (props.publishing) return;
+  memberToRemove.value = member;
+  removeDialogRef.value?.showModal();
+}
+
+async function submitRemove() {
+  if (props.publishing || !memberToRemove.value) return;
+  emit('remove-member', memberToRemove.value.nodeKey);
+  await closeRemove();
 }
 
 // 3. Publish Diff Confirmation Modal
@@ -127,7 +152,7 @@ async function submitConfirmPublish() {
   emit('confirm-publish');
 }
 
-defineExpose({ openApprove, openEditMember, openPublishDiff });
+defineExpose({ openApprove, openEditMember, openRemoveMember, openPublishDiff });
 </script>
 
 <template>
@@ -150,6 +175,8 @@ defineExpose({ openApprove, openEditMember, openPublishDiff });
         <span>{{ t.memVerifyCheck }}</span>
       </label>
 
+      <p v-if="appForm.quick" class="mod-hint">{{ t.memQuickApproveHint }}</p>
+      <template v-else>
       <div class="two-col">
         <div class="field-group" style="margin: 0;">
           <label class="field-label" for="app-name">{{ t.memDnsName }}</label>
@@ -187,12 +214,13 @@ defineExpose({ openApprove, openEditMember, openPublishDiff });
         </div>
         <input id="app-routes" v-model="appForm.extraRoutes" type="text" class="field-input" placeholder="192.168.50.0/24" />
       </div>
+      </template>
 
       <p v-if="appForm.err" class="err-msg">{{ appForm.err }}</p>
 
       <div class="dialog-footer">
         <button type="button" class="btn-link" @click="closeApprove">{{ t.dlgCancel }}</button>
-        <button type="submit" class="btn btn-primary" :disabled="!appForm.verified">{{ t.tnApproveMember }}</button>
+        <button type="submit" class="btn btn-primary" :disabled="publishing || !appForm.verified">{{ t.tnApproveMember }}</button>
       </div>
     </form>
   </dialog>
@@ -201,10 +229,22 @@ defineExpose({ openApprove, openEditMember, openPublishDiff });
   <PolicyMemberEditDialog
     ref="editDialogRef"
     :labels="memberEditLabels"
+    :busy="publishing"
     :auto-close="true"
     @save="(payload) => emit('save-member', payload)"
     @copy="(val) => emit('copy', val)"
   />
+
+  <dialog ref="removeDialogRef" class="cockpit-dialog mod-dlg" aria-labelledby="dlg-remove-member">
+    <form class="dialog-inner" @submit.prevent="submitRemove">
+      <h1 id="dlg-remove-member" class="dialog-title">{{ t.memRemoveConfirmTitle }}</h1>
+      <p v-if="memberToRemove" class="mod-hint">{{ t.memRemoveConfirmHint.replace('{0}', memberToRemove.name) }}</p>
+      <div class="dialog-footer">
+        <button type="button" class="btn-link" autofocus @click="closeRemove">{{ t.dlgCancel }}</button>
+        <button type="submit" class="btn btn-danger" :disabled="publishing">{{ t.tnRevoke }}</button>
+      </div>
+    </form>
+  </dialog>
 
   <!-- MODAL 3: PRE-PUBLISH DIFF CONFIRMATION -->
   <dialog ref="diffDialogRef" class="cockpit-dialog mod-dlg" closedby="any" aria-labelledby="dlg-diff-title">
