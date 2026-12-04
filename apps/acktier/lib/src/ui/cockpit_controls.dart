@@ -41,28 +41,32 @@ class CockpitChoice<T> extends StatelessWidget {
     final theme = Theme.of(context);
     return Semantics(
       label: label,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: p.cardSubtle,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: p.border),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.all(2),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (final option in options)
-                _SegmentedOption(
-                  label: option.label,
-                  dot: option.dot,
-                  selected: option.value == value,
-                  compact: true,
-                  textTheme: theme.textTheme,
-                  palette: p,
-                  onTap: () => onChanged(option.value),
-                ),
-            ],
+      child: SizedBox(
+        height: 32,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: p.cardSubtle,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: p.border),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(2),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final option in options)
+                  _SegmentedOption(
+                    label: option.label,
+                    dot: option.dot,
+                    selected: option.value == value,
+                    compact: true,
+                    textTheme: theme.textTheme,
+                    palette: p,
+                    onTap: () => onChanged(option.value),
+                  ),
+              ],
+            ),
           ),
         ),
       ),
@@ -88,27 +92,31 @@ class CockpitSegmentedBar<T> extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final p = CockpitPalette.of(context);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: p.cardSubtle,
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: p.border),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(2),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final option in options)
-              _SegmentedOption(
-                label: option.label,
-                selected: option.value == selected,
-                compact: compact,
-                textTheme: theme.textTheme,
-                palette: p,
-                onTap: () => onSelected(option.value),
-              ),
-          ],
+    return SizedBox(
+      height: compact ? 32 : 36,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: p.cardSubtle,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: p.border),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(2),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final option in options)
+                _SegmentedOption(
+                  label: option.label,
+                  selected: option.value == selected,
+                  compact: compact,
+                  textTheme: theme.textTheme,
+                  palette: p,
+                  onTap: () => onSelected(option.value),
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -143,29 +151,29 @@ class _SegmentedOption extends StatelessWidget {
     child: InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(999),
-      child: Padding(
-        padding: EdgeInsets.symmetric(
-          horizontal: compact ? 10 : 12,
-          vertical: compact ? 5 : 6,
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          spacing: 5,
-          children: [
-            if (dot != null)
-              Container(
-                width: 7,
-                height: 7,
-                decoration: BoxDecoration(color: dot, shape: BoxShape.circle),
+      child: Center(
+        widthFactor: 1,
+        child: Padding(
+          padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 12),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 5,
+            children: [
+              if (dot != null)
+                Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(color: dot, shape: BoxShape.circle),
+                ),
+              Text(
+                label,
+                style: textTheme.bodySmall?.copyWith(
+                  color: selected ? palette.ink : palette.muted,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                ),
               ),
-            Text(
-              label,
-              style: textTheme.bodySmall?.copyWith(
-                color: selected ? palette.ink : palette.muted,
-                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     ),

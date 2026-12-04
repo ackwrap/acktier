@@ -1,4 +1,8 @@
 import 'package:acktier_app/src/services/center.dart';
+import 'package:acktier_app/src/services/local_node.dart';
+import 'package:acktier_app/src/ui/cockpit_controls.dart';
+import 'package:acktier_app/src/ui/cockpit_widgets.dart';
+import 'package:acktier_app/src/ui/local_node_lab_view.dart';
 import 'package:acktier_app/src/ui/policy_acl_helpers.dart';
 import 'package:acktier_app/src/ui/policy_acl_modals.dart';
 import 'package:acktier_app/src/ui/policy_studio_acl.dart';
@@ -611,6 +615,141 @@ void main() {
       expect(v4.draft?.ruleIndex, 2);
       expect(v6.draft?.allowed, isFalse);
       expect(v6.draft?.ruleIndex, 1);
+    },
+  );
+
+  testWidgets(
+    'CockpitSearchField aligns to 32px pill height with compact toolbar buttons on desktop',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      String typed = '';
+      await tester.pumpWidget(
+        _wrap(
+          Builder(
+            builder: (context) => Padding(
+              padding: const EdgeInsets.all(16),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  CockpitSegmentedBar<String>(
+                    compact: true,
+                    selected: 'all',
+                    options: const [
+                      (value: 'all', label: 'All'),
+                      (value: 'direct', label: 'Direct'),
+                    ],
+                    onSelected: (_) {},
+                  ),
+                  CockpitSearchField(
+                    value: '',
+                    onChanged: (v) => typed = v,
+                    hint: 'Filter rules',
+                    width: 220,
+                  ),
+                  OutlinedButton.icon(
+                    style: compactCockpitButtonStyle(context),
+                    onPressed: () {},
+                    icon: const Icon(Icons.auto_fix_high_outlined, size: 16),
+                    label: const Text('Wizard'),
+                  ),
+                  CockpitActionButton(
+                    compact: true,
+                    icon: Icons.add_rounded,
+                    label: 'Add rule',
+                    onPressed: () {},
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final segmentedRect = tester.getRect(
+        find.byType(CockpitSegmentedBar<String>),
+      );
+      final searchRect = tester.getRect(find.byType(CockpitSearchField));
+      final outlinedRect = tester.getRect(find.byType(OutlinedButton));
+      final actionRect = tester.getRect(find.byType(CockpitActionButton));
+      expect(segmentedRect.height, 32.0);
+      expect(searchRect.height, 32.0);
+      expect(outlinedRect.height, 32.0);
+      expect(actionRect.height, 32.0);
+      expect(tester.takeException(), isNull);
+
+      await tester.enterText(find.byType(TextFormField), 'tcp');
+      expect(typed, 'tcp');
+    },
+  );
+
+  testWidgets(
+    'LocalNodeDiagnosticsTab stacks Discovered candidates directly beneath Peer ping',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        _wrap(
+          LocalNodeDiagnosticsTab(
+            status: const {
+              'state': 'Running',
+              'networkAuthorized': true,
+              'centerRelayConnected': true,
+              'transports': {'udp': true, 'hy2': true, 'anytls': true, 'tcp': true},
+              'peers': [
+                {'name': 'yecao-hk', 'ipv4': '10.77.77.2', 'online': true},
+              ],
+            },
+            client: LocalNodeClient(
+              baseUrl: 'http://127.0.0.1:41920',
+              token: 'test',
+            ),
+            onRefresh: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final diagCard = tester.getRect(
+        find.ancestor(
+          of: find.byIcon(Icons.radar_rounded),
+          matching: find.byType(Card),
+        ),
+      );
+      final pingCard = tester.getRect(
+        find.ancestor(
+          of: find.byIcon(Icons.network_ping_rounded),
+          matching: find.byType(Card),
+        ),
+      );
+      final dnsCard = tester.getRect(
+        find.ancestor(
+          of: find.byIcon(Icons.dns_outlined),
+          matching: find.byType(Card),
+        ),
+      );
+      final candCard = tester.getRect(
+        find.ancestor(
+          of: find.byIcon(Icons.settings_ethernet_rounded),
+          matching: find.byType(Card),
+        ),
+      );
+
+      expect(candCard.top - pingCard.bottom, closeTo(12.0, 0.5));
+      expect(dnsCard.top - diagCard.bottom, closeTo(12.0, 0.5));
+      expect((candCard.left - pingCard.left).abs(), lessThan(0.5));
+      expect((dnsCard.left - diagCard.left).abs(), lessThan(0.5));
+      expect(candCard.top, lessThan(diagCard.bottom));
+      expect(tester.takeException(), isNull);
     },
   );
 }

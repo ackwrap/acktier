@@ -277,16 +277,43 @@ class CockpitSearchField extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = CockpitPalette.of(context);
+    final desktop = isDesktopConsole(context);
+    final height = desktop ? 32.0 : 38.0;
+    final radius = BorderRadius.circular(999);
+    final enabledBorder = OutlineInputBorder(
+      borderRadius: radius,
+      borderSide: BorderSide(color: p.borderStrong),
+    );
+    final focusedBorder = OutlineInputBorder(
+      borderRadius: radius,
+      borderSide: BorderSide(color: p.teal, width: 1.6),
+    );
     final field = TextFormField(
       initialValue: value,
       onChanged: onChanged,
+      textAlignVertical: TextAlignVertical.center,
+      style: TextStyle(fontSize: desktop ? 13 : 14, color: p.ink),
       decoration: InputDecoration(
         hintText: tr(context, hint),
-        prefixIcon: const Icon(Icons.search_rounded, size: 18),
+        hintStyle: TextStyle(fontSize: desktop ? 13 : 14, color: p.muted),
+        prefixIcon: Icon(Icons.search_rounded, size: desktop ? 16 : 18),
+        prefixIconConstraints: BoxConstraints(
+          minWidth: desktop ? 32 : 36,
+          minHeight: height,
+          maxHeight: height,
+        ),
         isDense: true,
+        filled: true,
+        fillColor: p.cardSubtle,
+        contentPadding: const EdgeInsetsDirectional.only(end: 12),
+        constraints: BoxConstraints.tightFor(height: height),
+        border: enabledBorder,
+        enabledBorder: enabledBorder,
+        focusedBorder: focusedBorder,
       ),
     );
-    return width == null ? field : SizedBox(width: width, child: field);
+    return SizedBox(width: width, height: height, child: field);
   }
 }
 

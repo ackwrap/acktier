@@ -207,10 +207,9 @@ class _LocalNodeDiagnosticsTabState extends State<LocalNodeDiagnosticsTab> {
           ],
         ),
 
-        // 2x2 Structured Diagnostic Workbench
-        CockpitResponsiveGrid(
-          minItemWidth: 360,
-          maxColumns: 2,
+        // 2x2 independent-column diagnostic workbench so short upper cards do
+        // not leave blank vertical gaps above taller lower cards.
+        _DiagnosticsMasonryGrid(
           children: [
             // Card 1: NAT & Multi-Protocol Probe
             Card(
@@ -557,6 +556,56 @@ class _LocalNodeDiagnosticsTabState extends State<LocalNodeDiagnosticsTab> {
           ],
         ),
       ],
+    );
+  }
+}
+
+class _DiagnosticsMasonryGrid extends StatelessWidget {
+  const _DiagnosticsMasonryGrid({required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    const spacing = 12.0;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxWidth = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : MediaQuery.sizeOf(context).width;
+        if (maxWidth < 732 || children.length < 2) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: spacing,
+            children: children,
+          );
+        }
+        final left = <Widget>[];
+        final right = <Widget>[];
+        for (var i = 0; i < children.length; i++) {
+          (i.isEven ? left : right).add(children[i]);
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: spacing,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: spacing,
+                children: left,
+              ),
+            ),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: spacing,
+                children: right,
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }
