@@ -17,8 +17,13 @@ class StudioAclTab extends StatelessWidget {
     required this.hosts,
     required this.query,
     required this.onQueryChanged,
-    required this.suggestions,
     required this.mutatePolicy,
+    this.members = const [],
+    this.policy,
+    this.basePolicy,
+    this.basePolicyLabel = 'Published',
+    @Deprecated('Unused; members/groups/hosts are passed directly')
+    this.suggestions = const [],
   });
 
   final List<Json> rules;
@@ -26,20 +31,35 @@ class StudioAclTab extends StatelessWidget {
   final Map<String, String> hosts;
   final String query;
   final ValueChanged<String> onQueryChanged;
-  final List<String> suggestions;
   final PolicyMutator mutatePolicy;
+  final List<Json> members;
+  final Json? policy;
+  final Json? basePolicy;
+  final String basePolicyLabel;
+  final List<String> suggestions;
 
   @override
   Widget build(BuildContext context) {
     final p = CockpitPalette.of(context);
+    final effectivePolicy =
+        policy ??
+        <String, dynamic>{
+          'members': members,
+          'acl': {'groups': groups, 'hosts': hosts, 'acls': rules},
+        };
+    final internetLabel = tr(context, 'Internet');
     final q = query.trim().toLowerCase();
     final searching = q.isNotEmpty;
     final indexed = <(int, Json)>[
       for (var i = 0; i < rules.length; i++)
         if (!searching ||
-            '${rules[i]['action']} ${rules[i]['proto']} ${rules[i]['src']} ${rules[i]['dst']}'
-                .toLowerCase()
-                .contains(q))
+            _ruleSearchText(
+              i,
+              rules[i],
+              members: members,
+              groups: groups,
+              internetLabel: internetLabel,
+            ).contains(q))
           (i, rules[i]),
     ];
 
@@ -56,7 +76,8 @@ class StudioAclTab extends StatelessWidget {
                 CockpitPanelHeader(
                   icon: Icons.rule_rounded,
                   title: 'ACL rules',
-                  subtitle: 'Evaluated top-to-bottom. Click edit or use the quick wizard to build common isolation rules.',
+                  subtitle:
+                      'Evaluated top-to-bottom. Click edit or use the quick wizard to build common isolation rules.',
                   trailing: Wrap(
                     spacing: 8,
                     runSpacing: 8,
@@ -69,15 +90,37 @@ class StudioAclTab extends StatelessWidget {
                         onChanged: onQueryChanged,
                       ),
                       OutlinedButton.icon(
+                        onPressed: () => showAccessMatrixDialog(
+                          context,
+                          policy: effectivePolicy,
+                          basePolicy: basePolicy,
+                          basePolicyLabel: basePolicyLabel,
+                        ),
+                        style: compactCockpitButtonStyle(context),
+                        icon: const Icon(Icons.radar_rounded, size: 15),
+                        label: Text(tr(context, 'Test connectivity')),
+                      ),
+                      OutlinedButton.icon(
                         onPressed: () async {
-                          final added = await showQuickRuleWizardDialog(
+                          final plan = await showQuickRuleWizardDialog(
                             context,
-                            suggestions: suggestions,
+                            members: members,
+                            groups: groups,
+                            hosts: hosts,
                           );
-                          if (added == null || added.isEmpty) return;
+                          if (plan == null ||
+                              (plan.prepend.isEmpty && plan.append.isEmpty)) {
+                            return;
+                          }
                           mutatePolicy((policy) {
                             final acl = ensureAclMap(policy);
-                            final list = readAclRules(policy)..addAll(added);
+                            final list = readAclRules(policy);
+                            if (plan.prepend.isNotEmpty) {
+                              list.insertAll(0, plan.prepend);
+                            }
+                            if (plan.append.isNotEmpty) {
+                              list.addAll(plan.append);
+                            }
                             acl['acls'] = list;
                           });
                         },
@@ -92,7 +135,9 @@ class StudioAclTab extends StatelessWidget {
                         onPressed: () async {
                           final created = await showAclRuleDialog(
                             context,
-                            suggestions: suggestions,
+                            members: members,
+                            groups: groups,
+                            hosts: hosts,
                           );
                           if (created == null) return;
                           mutatePolicy((policy) {
@@ -119,7 +164,7 @@ class StudioAclTab extends StatelessWidget {
                 else
                   LayoutBuilder(
                     builder: (context, box) {
-                      final wide = box.maxWidth >= 620;
+                      final wide = box.maxWidth >= 740;
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
@@ -129,6 +174,10 @@ class StudioAclTab extends StatelessWidget {
                             _AclRuleRow(
                               index: idx,
                               rule: rule,
+                              members: members,
+                              groups: groups,
+                              hosts: hosts,
+                              policy: effectivePolicy,
                               wide: wide,
                               reorderLocked: searching,
                               onMoveUp: idx > 0 && !searching
@@ -153,7 +202,10 @@ class StudioAclTab extends StatelessWidget {
                                 final edited = await showAclRuleDialog(
                                   context,
                                   existing: rule,
-                                  suggestions: suggestions,
+                                  editIndex: idx,
+                                  members: members,
+                                  groups: groups,
+                                  hosts: hosts,
                                 );
                                 if (edited == null) return;
                                 mutatePolicy((policy) {
@@ -184,12 +236,38 @@ class StudioAclTab extends StatelessWidget {
           minItemWidth: 300,
           maxColumns: 2,
           children: [
-            _GroupsCard(groups: groups, mutatePolicy: mutatePolicy),
+            _GroupsCard(
+              groups: groups,
+              members: members,
+              mutatePolicy: mutatePolicy,
+            ),
             _HostsCard(hosts: hosts, mutatePolicy: mutatePolicy),
           ],
         ),
       ],
     );
+  }
+
+  static String _ruleSearchText(
+    int idx,
+    Json rule, {
+    required List<Json> members,
+    required Map<String, List<String>> groups,
+    required String internetLabel,
+  }) {
+    final srcs = (rule['src'] as List? ?? const []).map((e) => '$e').toList();
+    final dsts = (rule['dst'] as List? ?? const []).map((e) => '$e').toList();
+    return [
+      '#${idx + 1}',
+      '${rule['action'] ?? 'accept'}',
+      '${rule['proto'] ?? '*'}',
+      ...srcs,
+      for (final s in srcs)
+        formatAclToken(s, members: members, groups: groups, internetLabel: internetLabel),
+      ...dsts,
+      for (final d in dsts)
+        formatAclToken(d, members: members, groups: groups, internetLabel: internetLabel),
+    ].join(' ').toLowerCase();
   }
 
   Widget _buildHeaderRow(BuildContext context, CockpitPalette p) {
@@ -205,13 +283,14 @@ class StudioAclTab extends StatelessWidget {
         children: [
           SizedBox(width: 34, child: Text('#', style: s)),
           SizedBox(width: 78, child: Text(tr(context, 'Action'), style: s)),
-          SizedBox(width: 64, child: Text(tr(context, 'Protocol'), style: s)),
+          SizedBox(width: 60, child: Text(tr(context, 'Protocol'), style: s)),
           Expanded(flex: 2, child: Text(tr(context, 'Source (Src)'), style: s)),
           Expanded(
             flex: 3,
             child: Text(tr(context, 'Destination (Dst)'), style: s),
           ),
-          SizedBox(width: 64, child: Text(tr(context, 'State'), style: s)),
+          SizedBox(width: 64, child: Text(tr(context, 'Scope'), style: s)),
+          SizedBox(width: 60, child: Text(tr(context, 'State'), style: s)),
           SizedBox(
             width: 132,
             child: Text(
@@ -230,6 +309,10 @@ class _AclRuleRow extends StatelessWidget {
   const _AclRuleRow({
     required this.index,
     required this.rule,
+    required this.members,
+    required this.groups,
+    required this.hosts,
+    required this.policy,
     required this.wide,
     required this.reorderLocked,
     required this.onMoveUp,
@@ -240,6 +323,10 @@ class _AclRuleRow extends StatelessWidget {
 
   final int index;
   final Json rule;
+  final List<Json> members;
+  final Map<String, List<String>> groups;
+  final Map<String, String> hosts;
+  final Json policy;
   final bool wide;
   final bool reorderLocked;
   final VoidCallback? onMoveUp;
@@ -250,10 +337,32 @@ class _AclRuleRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = CockpitPalette.of(context);
-    final isDeny = rule['action'] == 'deny' || rule['action'] == 'drop';
+    final rawAction = '${rule['action'] ?? 'accept'}'.trim().toLowerCase();
+    final isDeny = rawAction == 'deny' || rawAction == 'drop';
     final proto = '${rule['proto'] ?? '*'}'.toUpperCase();
-    final src = (rule['src'] as List? ?? const ['*']).join(', ');
-    final dst = (rule['dst'] as List? ?? const ['*:*']).join(', ');
+    final internetLabel = tr(context, 'Internet');
+    final src = (rule['src'] as List? ?? const ['*'])
+        .map(
+          (e) => formatAclToken(
+            '$e',
+            members: members,
+            groups: groups,
+            internetLabel: internetLabel,
+          ),
+        )
+        .join(', ');
+    final dst = (rule['dst'] as List? ?? const ['*:*'])
+        .map(
+          (e) => formatAclToken(
+            '$e',
+            members: members,
+            groups: groups,
+            internetLabel: internetLabel,
+          ),
+        )
+        .join(', ');
+    final reach = computeRuleReach(rule, policy);
+    final warnings = validateAclRule(rule, hosts: hosts, groups: groups);
 
     final ops = Row(
       mainAxisSize: MainAxisSize.min,
@@ -317,7 +426,7 @@ class _AclRuleRow extends StatelessWidget {
               ),
             ),
             SizedBox(
-              width: 64,
+              width: 60,
               child: Text(
                 proto,
                 style: const TextStyle(
@@ -331,13 +440,25 @@ class _AclRuleRow extends StatelessWidget {
               flex: 2,
               child: Padding(
                 padding: const EdgeInsetsDirectional.only(end: 8),
-                child: Text(
-                  src,
-                  style: const TextStyle(
-                    fontFamily: 'monospace',
-                    fontSize: 12.2,
-                    fontWeight: FontWeight.w600,
-                  ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      src,
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 12.2,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    if (warnings.isNotEmpty)
+                      Text(
+                        warnings.first,
+                        style: Theme.of(
+                          context,
+                        ).textTheme.bodySmall?.copyWith(color: p.danger),
+                      ),
+                  ],
                 ),
               ),
             ),
@@ -356,6 +477,15 @@ class _AclRuleRow extends StatelessWidget {
             ),
             SizedBox(
               width: 64,
+              child: Text(
+                reach,
+                style: Theme.of(
+                  context,
+                ).textTheme.bodySmall?.copyWith(color: p.muted),
+              ),
+            ),
+            SizedBox(
+              width: 60,
               child: Align(
                 alignment: AlignmentDirectional.centerStart,
                 child: CockpitStatusPill(
@@ -373,23 +503,36 @@ class _AclRuleRow extends StatelessWidget {
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 4,
         children: [
-          Text('#${index + 1}  '),
-          CockpitStatusPill(
-            label: tr(context, isDeny ? 'Deny' : 'Allow'),
-            tone: isDeny ? PillTone.danger : PillTone.ok,
-            dot: true,
-            compact: true,
+          Row(
+            children: [
+              Text('#${index + 1}  '),
+              CockpitStatusPill(
+                label: tr(context, isDeny ? 'Deny' : 'Allow'),
+                tone: isDeny ? PillTone.danger : PillTone.ok,
+                dot: true,
+                compact: true,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  '$proto · $src → $dst',
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                ),
+              ),
+              ops,
+            ],
           ),
-          const SizedBox(width: 6),
-          Expanded(
-            child: Text(
-              '$proto · $src → $dst',
-              style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+          if (warnings.isNotEmpty)
+            Text(
+              warnings.first,
+              style: Theme.of(
+                context,
+              ).textTheme.bodySmall?.copyWith(color: p.danger),
             ),
-          ),
-          ops,
         ],
       ),
     );
@@ -397,14 +540,20 @@ class _AclRuleRow extends StatelessWidget {
 }
 
 class _GroupsCard extends StatelessWidget {
-  const _GroupsCard({required this.groups, required this.mutatePolicy});
+  const _GroupsCard({
+    required this.groups,
+    required this.members,
+    required this.mutatePolicy,
+  });
 
   final Map<String, List<String>> groups;
+  final List<Json> members;
   final PolicyMutator mutatePolicy;
 
   @override
   Widget build(BuildContext context) {
     final p = CockpitPalette.of(context);
+    final internetLabel = tr(context, 'Internet');
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -417,7 +566,10 @@ class _GroupsCard extends StatelessWidget {
               title: 'Groups',
               trailing: OutlinedButton.icon(
                 onPressed: () async {
-                  final res = await showGroupDialog(context);
+                  final res = await showGroupDialog(
+                    context,
+                    policyMembers: members,
+                  );
                   if (res == null) return;
                   mutatePolicy((policy) {
                     final acl = ensureAclMap(policy);
@@ -450,7 +602,18 @@ class _GroupsCard extends StatelessWidget {
                     ),
                   ),
                   subtitle: Text(
-                    entry.value.isEmpty ? '—' : entry.value.join(', '),
+                    entry.value.isEmpty
+                        ? '—'
+                        : entry.value
+                              .map(
+                                (s) => formatAclToken(
+                                  s,
+                                  members: members,
+                                  groups: groups,
+                                  internetLabel: internetLabel,
+                                ),
+                              )
+                              .join(', '),
                   ),
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -461,6 +624,7 @@ class _GroupsCard extends StatelessWidget {
                             context,
                             existingName: entry.key,
                             existingMembers: entry.value,
+                            policyMembers: members,
                           );
                           if (res == null) return;
                           mutatePolicy((policy) {

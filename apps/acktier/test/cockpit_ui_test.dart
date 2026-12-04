@@ -310,7 +310,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('ACL rules (2)'), findsOneWidget);
-      expect(find.text('autogroup:internet:*'), findsOneWidget);
+      expect(find.text('Internet:*'), findsOneWidget);
       expect(find.text('Unsaved changes'), findsOneWidget);
 
       // Switch to Access preview via the tab and invoke the mocked server.

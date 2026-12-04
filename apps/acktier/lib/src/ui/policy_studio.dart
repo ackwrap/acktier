@@ -98,25 +98,6 @@ class _PolicyDraftStudioState extends State<PolicyDraftStudio>
     });
   }
 
-  List<String> _selectorSuggestions() {
-    final out = <String>['*', 'autogroup:internet'];
-    for (final g in readAclGroups(_working).keys) {
-      out.add(g);
-    }
-    for (final h in readAclHosts(_working).keys) {
-      out.add(h);
-    }
-    for (final m in readPolicyMembers(_working)) {
-      for (final tag in (m['tags'] as List? ?? const [])) {
-        final s = '$tag';
-        if (!out.contains(s)) out.add(s);
-      }
-      final name = '${m['name'] ?? ''}'.trim();
-      if (name.isNotEmpty && !out.contains(name)) out.add(name);
-    }
-    return out;
-  }
-
   Future<void> _save() async {
     final parsed = parsePolicy(_rawJson.text);
     if (parsed == null) {
@@ -278,9 +259,12 @@ class _PolicyDraftStudioState extends State<PolicyDraftStudio>
                 rules: rules,
                 groups: groups,
                 hosts: hosts,
+                members: members,
+                policy: _working,
+                basePolicy: _dirty ? _draft.policy : null,
+                basePolicyLabel: 'Saved draft',
                 query: _aclQuery,
                 onQueryChanged: (v) => setState(() => _aclQuery = v),
-                suggestions: _selectorSuggestions(),
                 mutatePolicy: _mutatePolicy,
               ),
               StudioMembersTab(

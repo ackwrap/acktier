@@ -1,5 +1,8 @@
 import { ref } from 'vue';
 import { chineseMessages } from '../i18n/messages_zh_cn.js';
+import { aclChineseMessages } from '../i18n/acl_messages_zh_cn.js';
+
+const allChineseMessages = { ...chineseMessages, ...aclChineseMessages };
 
 const STORAGE_KEY = 'acktier-console-language';
 const SUPPORTED = new Set(['en', 'zh-CN']);
@@ -47,8 +50,8 @@ export function setLanguage(next) {
 }
 
 function localized(message) {
-  return languageRef.value === 'zh-CN' && Object.hasOwn(chineseMessages, message)
-    ? chineseMessages[message]
+  return languageRef.value === 'zh-CN' && Object.hasOwn(allChineseMessages, message)
+    ? allChineseMessages[message]
     : message;
 }
 

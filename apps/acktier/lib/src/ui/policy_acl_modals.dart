@@ -7,224 +7,138 @@ import 'policy_acl_helpers.dart';
 import 'shared.dart';
 import 'theme.dart';
 
-Future<Json?> showAclRuleDialog(
+export 'policy_acl_matrix_dialog.dart' show showAccessMatrixDialog;
+export 'policy_acl_rule_dialog.dart' show showAclRuleDialog;
+
+typedef QuickRulePlan = ({List<Json> prepend, List<Json> append});
+
+Future<QuickRulePlan?> showQuickRuleWizardDialog(
   BuildContext context, {
-  Json? existing,
+  List<Json> members = const [],
+  Map<String, List<String>> groups = const {},
+  Map<String, String> hosts = const {},
+  @Deprecated('Use members/groups/hosts instead')
   List<String> suggestions = const [],
-}) => showDialog<Json>(
+}) => showDialog<QuickRulePlan>(
   context: context,
-  builder: (_) => _AclRuleDialog(existing: existing, suggestions: suggestions),
-);
-
-class _AclRuleDialog extends StatefulWidget {
-  const _AclRuleDialog({this.existing, this.suggestions = const []});
-
-  final Json? existing;
-  final List<String> suggestions;
-
-  @override
-  State<_AclRuleDialog> createState() => _AclRuleDialogState();
-}
-
-class _AclRuleDialogState extends State<_AclRuleDialog> {
-  final _form = GlobalKey<FormState>();
-  late String _action = (widget.existing?['action'] as String?) ?? 'accept';
-  late String _proto = (widget.existing?['proto'] as String?) ?? '*';
-  late final TextEditingController _src;
-  late final TextEditingController _dstHost;
-  late final TextEditingController _dstPorts;
-
-  static const _protos = ['*', 'tcp', 'udp', 'icmp', 'icmpv6'];
-
-  @override
-  void initState() {
-    super.initState();
-    final srcList = (widget.existing?['src'] as List? ?? const ['*'])
-        .map((e) => '$e')
-        .toList();
-    final dstList = (widget.existing?['dst'] as List? ?? const ['*:*'])
-        .map((e) => '$e')
-        .toList();
-    final parsed = parseDstToken(dstList.isEmpty ? '*:*' : dstList.first);
-    _src = TextEditingController(text: srcList.join(', '));
-    _dstHost = TextEditingController(
-      text: dstList.length > 1
-          ? dstList.map((d) => parseDstToken(d).host).join(', ')
-          : parsed.host,
-    );
-    _dstPorts = TextEditingController(text: parsed.ports);
-  }
-
-  @override
-  void dispose() {
-    _src.dispose();
-    _dstHost.dispose();
-    _dstPorts.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final icmp = isIcmpProto(_proto);
-    final p = CockpitPalette.of(context);
-    return AlertDialog(
-      title: Text(
-        tr(context, widget.existing == null ? 'Add ACL rule' : 'Edit ACL rule'),
-      ),
-      scrollable: true,
-      content: SizedBox(
-        width: 500,
-        child: Form(
-          key: _form,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            spacing: 14,
-            children: [
-              SegmentedButton<String>(
-                segments: [
-                  ButtonSegment(
-                    value: 'accept',
-                    icon: Icon(Icons.check_circle_outline, color: p.ok, size: 17),
-                    label: Text(tr(context, 'Allow')),
-                  ),
-                  ButtonSegment(
-                    value: 'deny',
-                    icon: Icon(Icons.block_rounded, color: p.danger, size: 17),
-                    label: Text(tr(context, 'Deny')),
-                  ),
-                ],
-                selected: {_action},
-                onSelectionChanged: (v) => setState(() => _action = v.single),
-              ),
-              DropdownButtonFormField<String>(
-                initialValue: _protos.contains(_proto) ? _proto : '*',
-                decoration: InputDecoration(labelText: tr(context, 'Protocol')),
-                items: [
-                  for (final proto in _protos)
-                    DropdownMenuItem(
-                      value: proto,
-                      child: Text(proto == '*' ? '* (All)' : proto.toUpperCase()),
-                    ),
-                ],
-                onChanged: (v) {
-                  if (v == null) return;
-                  setState(() {
-                    _proto = v;
-                    if (isIcmpProto(v)) _dstPorts.text = '*';
-                  });
-                },
-              ),
-              TextFormField(
-                controller: _src,
-                decoration: InputDecoration(
-                  labelText: tr(context, 'Source selectors (comma-separated)'),
-                  hintText: '*, group:ops, tag:workstation',
-                ),
-                validator: (v) => requiredText(context, v),
-              ),
-              if (widget.suggestions.isNotEmpty)
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    for (final s in widget.suggestions.take(6))
-                      ActionChip(
-                        label: Text(s),
-                        onPressed: () {
-                          final current = splitCsvTokens(_src.text);
-                          if (!current.contains(s)) {
-                            _src.text = current.isEmpty ||
-                                    (current.length == 1 && current.first == '*')
-                                ? s
-                                : '${current.join(', ')}, $s';
-                          }
-                        },
-                      ),
-                  ],
-                ),
-              TextFormField(
-                controller: _dstHost,
-                decoration: InputDecoration(
-                  labelText: tr(context, 'Destination targets (comma-separated)'),
-                  hintText: '*, tag:gateway, autogroup:internet, 10.77.0.2',
-                ),
-                validator: (v) => requiredText(context, v),
-              ),
-              TextFormField(
-                controller: _dstPorts,
-                enabled: !icmp,
-                decoration: InputDecoration(
-                  labelText: tr(context, 'Destination ports'),
-                  hintText: '*, 22, 80, 443, 8000-8999',
-                  helperText: icmp
-                      ? tr(context, 'ICMP rules always match wildcard port (*).')
-                      : null,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: Text(tr(context, 'Cancel')),
-        ),
-        FilledButton(
-          onPressed: () {
-            if (!_form.currentState!.validate()) return;
-            final srcs = splitCsvTokens(_src.text);
-            final hosts = splitCsvTokens(_dstHost.text);
-            final dsts = hosts
-                .map((h) => formatDstToken(h, _dstPorts.text, _proto))
-                .toList(growable: false);
-            Navigator.pop(context, <String, dynamic>{
-              'action': _action,
-              'proto': _proto,
-              'src': srcs.isEmpty ? ['*'] : srcs,
-              'dst': dsts.isEmpty ? ['*:*'] : dsts,
-            });
-          },
-          child: Text(tr(context, 'Continue')),
-        ),
-      ],
-    );
-  }
-}
-
-Future<List<Json>?> showQuickRuleWizardDialog(
-  BuildContext context, {
-  List<String> suggestions = const [],
-}) => showDialog<List<Json>>(
-  context: context,
-  builder: (_) => _QuickRuleWizardDialog(suggestions: suggestions),
+  builder: (_) => _QuickRuleWizardDialog(
+    members: members,
+    groups: groups,
+    hosts: hosts,
+  ),
 );
 
 class _QuickRuleWizardDialog extends StatefulWidget {
-  const _QuickRuleWizardDialog({this.suggestions = const []});
-  final List<String> suggestions;
+  const _QuickRuleWizardDialog({
+    required this.members,
+    required this.groups,
+    required this.hosts,
+  });
+
+  final List<Json> members;
+  final Map<String, List<String>> groups;
+  final Map<String, String> hosts;
 
   @override
   State<_QuickRuleWizardDialog> createState() => _QuickRuleWizardDialogState();
 }
 
 class _QuickRuleWizardDialogState extends State<_QuickRuleWizardDialog> {
-  String _scenario = 'isolate';
-  final _source = TextEditingController(text: '*');
-  final _target = TextEditingController();
+  String _scenario = 'oneway';
+  String _source = '*';
+  late String _target;
+  bool _allowAccess = true;
   bool _allowInternet = true;
 
   @override
-  void dispose() {
-    _source.dispose();
-    _target.dispose();
-    super.dispose();
+  void initState() {
+    super.initState();
+    final exitLike = widget.members
+        .where((m) => (m['routes'] as List? ?? const []).any((r) => '$r'.endsWith('/0')))
+        .firstOrNull;
+    final firstMember = exitLike ?? widget.members.firstOrNull;
+    _target = memberSelector(firstMember).isNotEmpty
+        ? memberSelector(firstMember)
+        : (_allTags.firstOrNull ?? _allGroups.firstOrNull ?? '');
   }
+
+  List<String> get _allTags {
+    final set = <String>{};
+    for (final m in widget.members) {
+      for (final raw in (m['tags'] as List? ?? const [])) {
+        final t = '$raw'.trim();
+        if (t.isNotEmpty) set.add(t.startsWith('tag:') ? t : 'tag:$t');
+      }
+    }
+    return set.toList()..sort();
+  }
+
+  List<String> get _allGroups => widget.groups.keys.toList()..sort();
+
+  List<({String value, String label})> get _targetOptions {
+    final out = <({String value, String label})>[];
+    for (final m in widget.members) {
+      final sel = memberSelector(m);
+      if (sel.isEmpty) continue;
+      final ip = '${m['ipv4'] ?? ''}'.trim();
+      out.add((
+        value: sel,
+        label: ip.isNotEmpty ? '${m['name']} ($sel · $ip)' : '${m['name']} ($sel)',
+      ));
+    }
+    for (final tg in _allTags) {
+      out.add((value: tg, label: tg));
+    }
+    for (final g in _allGroups) {
+      out.add((value: g, label: g));
+    }
+    return out;
+  }
+
+  List<({String value, String label})> _sourceOptions(BuildContext context) {
+    final out = <({String value, String label})>[
+      (value: '*', label: '* (${tr(context, 'Any')})'),
+    ];
+    for (final g in _allGroups) {
+      out.add((value: g, label: g));
+    }
+    for (final tg in _allTags) {
+      out.add((value: tg, label: tg));
+    }
+    for (final m in widget.members) {
+      final sel = memberSelector(m);
+      if (sel.isEmpty) continue;
+      out.add((value: sel, label: '${m['name']} ($sel)'));
+    }
+    return out;
+  }
+
+  String _formatToken(String token, BuildContext context) => formatAclToken(
+    token,
+    members: widget.members,
+    groups: widget.groups,
+    internetLabel: tr(context, 'Internet'),
+  );
 
   @override
   Widget build(BuildContext context) {
     final p = CockpitPalette.of(context);
+    final targets = _targetOptions;
+    final sources = _sourceOptions(context);
+    final effectiveTarget = targets.any((t) => t.value == _target)
+        ? _target
+        : (targets.firstOrNull?.value ?? '');
+    final effectiveSource =
+        sources.any((s) => s.value == _source) ? _source : '*';
+
+    final plan = buildPresetRulePlan(
+      scenario: _scenario,
+      source: effectiveSource,
+      target: effectiveTarget,
+      allowAccess: _allowAccess,
+      allowInternet: _allowInternet,
+    );
+
     return AlertDialog(
       title: Row(
         spacing: 8,
@@ -235,84 +149,143 @@ class _QuickRuleWizardDialogState extends State<_QuickRuleWizardDialog> {
       ),
       scrollable: true,
       content: SizedBox(
-        width: 500,
+        width: 540,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
-          spacing: 14,
+          spacing: 12,
           children: [
             _ScenarioOption(
-              selected: _scenario == 'isolate',
+              selected: _scenario == 'oneway',
               icon: Icons.shield_outlined,
               title: tr(context, 'One-way isolate node / exit'),
               subtitle: tr(
                 context,
                 'Allow trusted sources to reach a target node without letting the target access internal peers.',
               ),
-              onTap: () => setState(() => _scenario = 'isolate'),
+              onTap: () => setState(() => _scenario = 'oneway'),
             ),
             _ScenarioOption(
-              selected: _scenario == 'internet',
+              selected: _scenario == 'exit',
               icon: Icons.public_rounded,
               title: tr(context, 'Allow internet via exit'),
               subtitle: tr(
                 context,
                 'Grant selected sources outbound access through exit nodes (autogroup:internet:*).',
               ),
-              onTap: () => setState(() => _scenario = 'internet'),
+              onTap: () => setState(() => _scenario = 'exit'),
             ),
             _ScenarioOption(
-              selected: _scenario == 'fullmesh',
+              selected: _scenario == 'mesh',
               icon: Icons.hub_outlined,
               title: tr(context, 'Allow full mesh'),
               subtitle: tr(
                 context,
                 'Allow all mesh members to communicate across all ports (* -> *:*).',
               ),
-              onTap: () => setState(() => _scenario = 'fullmesh'),
+              onTap: () => setState(() => _scenario = 'mesh'),
             ),
-            if (_scenario != 'fullmesh') ...[
-              TextField(
-                controller: _source,
+            if (_scenario == 'oneway' && targets.isNotEmpty)
+              DropdownButtonFormField<String>(
+                initialValue: effectiveTarget,
+                isExpanded: true,
                 decoration: InputDecoration(
-                  labelText: tr(context, 'Source selector'),
-                  hintText: '*, group:ops, tag:workstation',
+                  labelText: tr(context, 'Isolated node / exit'),
                 ),
+                items: [
+                  for (final t in targets)
+                    DropdownMenuItem(value: t.value, child: Text(t.label)),
+                ],
+                onChanged: (v) {
+                  if (v != null) setState(() => _target = v);
+                },
               ),
-              if (_scenario == 'isolate') ...[
-                TextField(
-                  controller: _target,
-                  decoration: InputDecoration(
-                    labelText: tr(context, 'Target node or tag'),
-                    hintText: 'tag:exit, 10.77.0.5',
-                  ),
+            if (_scenario != 'mesh')
+              DropdownButtonFormField<String>(
+                initialValue: effectiveSource,
+                isExpanded: true,
+                decoration: InputDecoration(
+                  labelText: tr(context, 'Allowed callers'),
                 ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(tr(context, 'Allow target outbound internet')),
-                  value: _allowInternet,
-                  onChanged: (v) => setState(() => _allowInternet = v),
+                items: [
+                  for (final s in sources)
+                    DropdownMenuItem(value: s.value, child: Text(s.label)),
+                ],
+                onChanged: (v) {
+                  if (v != null) setState(() => _source = v);
+                },
+              ),
+            if (_scenario == 'oneway') ...[
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(tr(context, 'Allow callers to access this node')),
+                value: _allowAccess,
+                onChanged: (v) => setState(() => _allowAccess = v ?? true),
+              ),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(
+                  tr(context, 'Allow callers to reach the internet via exit'),
                 ),
-              ],
-              if (widget.suggestions.isNotEmpty)
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    for (final s in widget.suggestions.take(6))
-                      ActionChip(
-                        label: Text(s),
-                        onPressed: () {
-                          if (_scenario == 'isolate') {
-                            _target.text = s;
-                          } else {
-                            _source.text = s;
-                          }
-                        },
-                      ),
-                  ],
-                ),
+                value: _allowInternet,
+                onChanged: (v) => setState(() => _allowInternet = v ?? true),
+              ),
             ],
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: p.cardSubtle,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: p.border),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 6,
+                children: [
+                  Text(
+                    tr(context, 'Rules to be added'),
+                    style: Theme.of(context).textTheme.labelMedium,
+                  ),
+                  for (final r in plan.prepend)
+                    Wrap(
+                      spacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        CockpitStatusPill(
+                          label: tr(context, 'Top'),
+                          tone: PillTone.danger,
+                          compact: true,
+                        ),
+                        CockpitStatusPill(
+                          label: tr(context, 'Deny'),
+                          tone: PillTone.danger,
+                          compact: true,
+                        ),
+                        Text(
+                          '${_formatToken('${(r['src'] as List).first}', context)} → *:*',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  for (final r in plan.append)
+                    Wrap(
+                      spacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        CockpitStatusPill(
+                          label: tr(context, 'Allow'),
+                          tone: PillTone.ok,
+                          compact: true,
+                        ),
+                        Text(
+                          '${_formatToken('${(r['src'] as List).first}', context)} → ${(r['dst'] as List).map((d) => _formatToken('$d', context)).join(', ')}',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                ],
+              ),
+            ),
           ],
         ),
       ),
@@ -322,15 +295,9 @@ class _QuickRuleWizardDialogState extends State<_QuickRuleWizardDialog> {
           child: Text(tr(context, 'Cancel')),
         ),
         FilledButton(
-          onPressed: () {
-            final rules = buildQuickScenarioRules(
-              scenario: _scenario,
-              source: _source.text,
-              target: _target.text,
-              allowInternet: _allowInternet,
-            );
-            Navigator.pop(context, rules);
-          },
+          onPressed: plan.prepend.isEmpty && plan.append.isEmpty
+              ? null
+              : () => Navigator.pop(context, plan),
           child: Text(tr(context, 'Add rules')),
         ),
       ],
@@ -382,10 +349,7 @@ class _ScenarioOption extends StatelessWidget {
                   spacing: 3,
                   children: [
                     Text(title, style: Theme.of(context).textTheme.titleSmall),
-                    Text(
-                      subtitle,
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
+                    Text(subtitle, style: Theme.of(context).textTheme.bodySmall),
                   ],
                 ),
               ),
@@ -407,28 +371,76 @@ Future<({String name, List<String> members})?> showGroupDialog(
   BuildContext context, {
   String? existingName,
   List<String>? existingMembers,
-}) async {
-  final form = GlobalKey<FormState>();
-  final nameCtrl = TextEditingController(text: existingName ?? 'group:');
-  final membersCtrl = TextEditingController(
-    text: (existingMembers ?? const []).join(', '),
-  );
-  final result = await showDialog<({String name, List<String> members})>(
-    context: context,
-    builder: (context) => AlertDialog(
+  List<Json> policyMembers = const [],
+}) => showDialog<({String name, List<String> members})>(
+  context: context,
+  builder: (_) => _GroupDialog(
+    existingName: existingName,
+    existingMembers: existingMembers,
+    policyMembers: policyMembers,
+  ),
+);
+
+class _GroupDialog extends StatefulWidget {
+  const _GroupDialog({
+    this.existingName,
+    this.existingMembers,
+    required this.policyMembers,
+  });
+
+  final String? existingName;
+  final List<String>? existingMembers;
+  final List<Json> policyMembers;
+
+  @override
+  State<_GroupDialog> createState() => _GroupDialogState();
+}
+
+class _GroupDialogState extends State<_GroupDialog> {
+  final _form = GlobalKey<FormState>();
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _extraCtrl;
+  late final Set<String> _selectedNodes;
+  late final Map<String, List<String>> _originalByCanonical;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl = TextEditingController(text: widget.existingName ?? 'group:');
+    final split = splitGroupMembers(
+      widget.existingMembers ?? const [],
+      widget.policyMembers,
+    );
+    _selectedNodes = split.selectedNodes.toSet();
+    _extraCtrl = TextEditingController(text: split.extra.join(', '));
+    _originalByCanonical = split.originalByCanonical;
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _extraCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
       title: Text(
-        tr(context, existingName == null ? 'Add group' : 'Edit group'),
+        tr(context, widget.existingName == null ? 'Add group' : 'Edit group'),
       ),
+      scrollable: true,
       content: SizedBox(
-        width: 440,
+        width: 460,
         child: Form(
-          key: form,
+          key: _form,
           child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             spacing: 12,
             children: [
               TextFormField(
-                controller: nameCtrl,
+                controller: _nameCtrl,
                 decoration: InputDecoration(
                   labelText: tr(context, 'Group name'),
                   hintText: 'group:ops',
@@ -442,12 +454,42 @@ Future<({String name, List<String> members})?> showGroupDialog(
                   return null;
                 },
               ),
+              if (widget.policyMembers.isNotEmpty)
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 180),
+                  child: SingleChildScrollView(
+                    child: Column(
+                      children: [
+                        for (final m in widget.policyMembers)
+                          if (memberSelector(m).isNotEmpty)
+                            CheckboxListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              title: Text('${m['name']} (${memberSelector(m)})'),
+                              value: _selectedNodes.any(
+                                (s) => memberMatchesSelector(m, s),
+                              ),
+                              onChanged: (checked) {
+                                setState(() {
+                                  _selectedNodes.removeWhere(
+                                    (s) => memberMatchesSelector(m, s),
+                                  );
+                                  if (checked == true) {
+                                    _selectedNodes.add(memberSelector(m));
+                                  }
+                                });
+                              },
+                            ),
+                      ],
+                    ),
+                  ),
+                ),
               TextFormField(
-                controller: membersCtrl,
-                maxLines: 3,
+                controller: _extraCtrl,
+                maxLines: 2,
                 decoration: InputDecoration(
-                  labelText: tr(context, 'Members (comma-separated)'),
-                  hintText: 'node-a, node-b',
+                  labelText: tr(context, 'Tags / CIDR (comma-separated)'),
+                  hintText: 'tag:admin, 10.77.0.5',
                 ),
               ),
             ],
@@ -461,20 +503,22 @@ Future<({String name, List<String> members})?> showGroupDialog(
         ),
         FilledButton(
           onPressed: () {
-            if (!form.currentState!.validate()) return;
+            if (!_form.currentState!.validate()) return;
+            final combined = mergeGroupMembers(
+              _selectedNodes,
+              splitCsvTokens(_extraCtrl.text),
+              _originalByCanonical,
+            );
             Navigator.pop(context, (
-              name: nameCtrl.text.trim(),
-              members: splitCsvTokens(membersCtrl.text),
+              name: _nameCtrl.text.trim(),
+              members: combined,
             ));
           },
           child: Text(tr(context, 'Continue')),
         ),
       ],
-    ),
-  );
-  nameCtrl.dispose();
-  membersCtrl.dispose();
-  return result;
+    );
+  }
 }
 
 Future<({String alias, String address})?> showHostDialog(

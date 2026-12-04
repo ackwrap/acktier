@@ -7,7 +7,7 @@ import AclSmartEditor from './AclSmartEditor.vue';
 import PolicyMemberModals from './PolicyMemberModals.vue';
 import PolicyMembersTable from './PolicyMembersTable.vue';
 import PolicyTopKpis from './PolicyTopKpis.vue';
-import { computePolicyDiff } from '../utils/aclPolicy.js';
+import { computePolicyDiff, memberSelector, mergeGroupMembers, splitGroupMembers } from '../utils/aclPolicy.js';
 import { downloadText } from '../utils/download.js';
 import { useDialogClose } from '../utils/useDialog.js';
 
@@ -62,7 +62,7 @@ const closeGroupModal = useDialogClose(groupDialogRef);
 const closeHostModal = useDialogClose(hostDialogRef);
 const closeKeyModal = useDialogClose(keyDialogRef);
 
-const groupForm = reactive({ name: '', selectedNodes: [], extraSelectors: '' });
+const groupForm = reactive({ name: '', selectedNodes: [], extraSelectors: '', originalByCanonical: {} });
 const hostForm = reactive({ name: '', cidr: '' });
 const keyForm = reactive({ label: '', reusable: false, ttlHours: 24 });
 
@@ -228,14 +228,16 @@ async function handlePair() {
 // Group modal
 function openGroupModal(existingName = '') {
   if (existingName && policy.acl.groups[existingName]) {
-    const items = policy.acl.groups[existingName];
+    const { selectedNodes, extra, originalByCanonical } = splitGroupMembers(policy.acl.groups[existingName], policy.members || []);
     groupForm.name = existingName;
-    groupForm.selectedNodes = items.filter((s) => /^node:\d+$/i.test(s));
-    groupForm.extraSelectors = items.filter((s) => !/^node:\d+$/i.test(s)).join(', ');
+    groupForm.selectedNodes = selectedNodes;
+    groupForm.extraSelectors = extra.join(', ');
+    groupForm.originalByCanonical = originalByCanonical;
   } else {
     groupForm.name = '';
     groupForm.selectedNodes = [];
     groupForm.extraSelectors = '';
+    groupForm.originalByCanonical = {};
   }
   groupDialogRef.value?.showModal();
 }
@@ -244,8 +246,7 @@ async function saveGroupModal() {
   const raw = groupForm.name.trim();
   if (!raw) return;
   const key = raw.startsWith('group:') ? raw : `group:${raw}`;
-  const combined = [...new Set([...groupForm.selectedNodes, ...parseCsv(groupForm.extraSelectors)])];
-  policy.acl.groups[key] = combined;
+  policy.acl.groups[key] = mergeGroupMembers(groupForm.selectedNodes, parseCsv(groupForm.extraSelectors), groupForm.originalByCanonical);
   dirty.value = true;
   await closeGroupModal();
 }
@@ -771,10 +772,12 @@ onMounted(loadTrustedState);
         <div class="field-group" style="margin: 0;">
           <span class="field-label">{{ t.tnPickNodes }}</span>
           <div class="node-checks num">
-            <label v-for="m in policy.members" :key="m.id" class="check-line">
-              <span>{{ m.name }} (node:{{ m.id }} · {{ m.ipv4 }})</span>
-              <input v-model="groupForm.selectedNodes" type="checkbox" :value="`node:${m.id}`" />
-            </label>
+            <template v-for="m in policy.members" :key="memberSelector(m) || m.name">
+              <label v-if="memberSelector(m)" class="check-line">
+                <span>{{ m.name }} ({{ memberSelector(m) }} · {{ m.ipv4 }})</span>
+                <input v-model="groupForm.selectedNodes" type="checkbox" :value="memberSelector(m)" />
+              </label>
+            </template>
           </div>
         </div>
         <div class="field-group" style="margin: 0;">

@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { attachDialogLightDismiss, closeDialogSmooth } from '../utils/dialog';
-import { buildPresetRules, evaluateAccessMatrix, usesBusinessPorts } from '../utils/aclPolicy';
+import { buildPresetRules, evaluateAccessMatrix, formatAclToken, memberSelector, usesBusinessPorts } from '../utils/aclPolicy';
 
 const props = defineProps({
   policy: { type: Object, required: true },
@@ -48,24 +48,21 @@ const allHosts = computed(() => Object.entries(props.policy.acl?.hosts || {}));
 watch(
   () => props.policy.members,
   (list) => {
-    if (!sim.srcNodeId && list?.length) sim.srcNodeId = String(list[0].id);
+    if (!sim.srcNodeId && list?.length) sim.srcNodeId = memberSelector(list[0]);
     if (!quick.target && list?.length) {
       const exitLike = list.find((m) => (m.routes || []).some((r) => r.endsWith('/0')));
-      quick.target = `node:${(exitLike || list[0]).id}`;
+      quick.target = memberSelector(exitLike || list[0]);
     }
   },
   { immediate: true, deep: true },
 );
 
 function selectorName(sel) {
-  if (sel === '*') return '*';
-  if (sel === 'autogroup:internet') return 'Internet';
-  const m = String(sel || '').match(/^node:(\d+)$/i);
-  if (m) {
-    const found = (props.policy.members || []).find((x) => Number(x.id) === Number(m[1]));
-    return found ? `${found.name} (node:${m[1]})` : sel;
-  }
-  return sel;
+  return formatAclToken(sel, {
+    members: props.policy.members || [],
+    groups: props.policy.acl?.groups || {},
+    internetLabel: props.t.aclInternetShort || 'Internet',
+  });
 }
 
 const quickPlan = computed(() =>
@@ -105,7 +102,7 @@ function applyQuickPort(p) {
 function openQuickWizard() {
   if (!quick.target && props.policy.members?.length) {
     const exitLike = props.policy.members.find((m) => (m.routes || []).some((r) => r.endsWith('/0')));
-    quick.target = `node:${(exitLike || props.policy.members[0]).id}`;
+    quick.target = memberSelector(exitLike || props.policy.members[0]);
   }
   quickDialogRef.value?.showModal();
 }
@@ -123,7 +120,7 @@ async function submitQuickWizard() {
 
 function openAccessPreview() {
   if (!sim.srcNodeId && props.policy.members?.length) {
-    sim.srcNodeId = String(props.policy.members[0].id);
+    sim.srcNodeId = memberSelector(props.policy.members[0]);
   }
   previewDialogRef.value?.showModal();
 }
@@ -186,7 +183,7 @@ onBeforeUnmount(() => {
         <label class="field-label" for="wiz-target">{{ t.aclQuickTarget }}</label>
         <select id="wiz-target" v-model="quick.target" class="field-select" required>
           <optgroup v-if="policy.members.length" :label="t.tnPickNodes">
-            <option v-for="m in policy.members" :key="m.id" :value="`node:${m.id}`">{{ m.name }} (node:{{ m.id }} · {{ m.ipv4 }})</option>
+            <option v-for="m in policy.members" :key="memberSelector(m)" :value="memberSelector(m)">{{ m.name }} ({{ memberSelector(m) }} · {{ m.ipv4 }})</option>
           </optgroup>
           <optgroup v-if="allTags.length" :label="t.tnTags">
             <option v-for="tag in allTags" :key="tag" :value="tag">{{ tag }}</option>
@@ -208,7 +205,7 @@ onBeforeUnmount(() => {
             <option v-for="tag in allTags" :key="tag" :value="tag">{{ tag }}</option>
           </optgroup>
           <optgroup v-if="policy.members.length" :label="t.tnPickNodes">
-            <option v-for="m in policy.members" :key="m.id" :value="`node:${m.id}`">{{ m.name }} (node:{{ m.id }})</option>
+            <option v-for="m in policy.members" :key="memberSelector(m)" :value="memberSelector(m)">{{ m.name }} ({{ memberSelector(m) }})</option>
           </optgroup>
         </select>
       </div>
@@ -258,8 +255,8 @@ onBeforeUnmount(() => {
         <div class="field-group" style="margin: 0;">
           <label class="field-label">{{ t.tnColSrc }}</label>
           <select v-model="sim.srcNodeId" class="field-select">
-            <option v-for="m in policy.members" :key="m.id" :value="String(m.id)">
-              {{ m.name }} (node:{{ m.id }} · {{ m.ipv4 }})
+            <option v-for="m in policy.members" :key="memberSelector(m)" :value="memberSelector(m)">
+              {{ m.name }} ({{ memberSelector(m) }} · {{ m.ipv4 }})
             </option>
           </select>
         </div>
@@ -269,8 +266,8 @@ onBeforeUnmount(() => {
           <select v-model="sim.dstTarget" class="field-select">
             <option value="">{{ t.simAllTargets }}</option>
             <option value="autogroup:internet">autogroup:internet ({{ t.tnInternetExit }})</option>
-            <option v-for="m in policy.members" :key="'d-' + m.id" :value="`node:${m.id}`">
-              {{ m.name }} (node:{{ m.id }} · {{ m.ipv4 }})
+            <option v-for="m in policy.members" :key="'d-' + memberSelector(m)" :value="memberSelector(m)">
+              {{ m.name }} ({{ memberSelector(m) }} · {{ m.ipv4 }})
             </option>
             <option v-for="[hn, hc] in allHosts" :key="'h-' + hn" :value="`host:${hn}`">
               {{ hn }} ({{ hc }})

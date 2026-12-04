@@ -266,25 +266,6 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
     });
   }
 
-  List<String> _selectorSuggestions() {
-    final out = <String>['*', 'autogroup:internet'];
-    for (final g in readAclGroups(_working).keys) {
-      out.add(g);
-    }
-    for (final h in readAclHosts(_working).keys) {
-      out.add(h);
-    }
-    for (final m in readPolicyMembers(_working)) {
-      for (final tag in (m['tags'] as List? ?? const [])) {
-        final s = '$tag';
-        if (!out.contains(s)) out.add(s);
-      }
-      final name = '${m['name'] ?? ''}'.trim();
-      if (name.isNotEmpty && !out.contains(name)) out.add(name);
-    }
-    return out;
-  }
-
   Future<void> _exportTrustFile() async {
     final trust = _trustJson;
     if (trust == null || trust.trim().isEmpty) return;
@@ -597,9 +578,10 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                 rules: rules,
                 groups: groups,
                 hosts: hosts,
+                members: members,
+                policy: _working,
                 query: _aclQuery,
                 onQueryChanged: (v) => setState(() => _aclQuery = v),
-                suggestions: _selectorSuggestions(),
                 mutatePolicy: _mutatePolicy,
               ),
               StudioMembersTab(

@@ -1,14 +1,15 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue';
+import AclRuleDialog from '../../../shared/AclRuleDialog.vue';
 import { api, draftRevisionPath, toast } from '../lib/api.js';
 import {
   buildPresetRules,
-  formatACLTarget,
-  isIPv4OrCidr,
-  isIPv6OrPrefix,
-  resolveSelectorMembers,
-  splitACLTarget,
-  usesBusinessPorts,
+  computeRuleReach,
+  formatAclToken,
+  memberSelector,
+  mergeGroupMembers,
+  splitGroupMembers,
+  validateAclRule,
 } from '../lib/aclPolicy.js';
 import { parseACLSource } from '../lib/artifacts.js';
 import { t } from '../lib/i18n.js';
@@ -69,7 +70,6 @@ const dirty = computed(() => currentText.value !== savedSnapshot.value);
 watch(dirty, (v) => emit('dirty-change', v), { immediate: true });
 
 const members = computed(() => props.draft?.policy?.members || []);
-const memberById = computed(() => new Map(members.value.map((m) => [Number(m.id), m])));
 const allTags = computed(() => {
   const set = new Set();
   for (const m of members.value) {
@@ -82,37 +82,19 @@ const groupEntries = computed(() => Object.entries(working.groups));
 const hostEntries = computed(() => Object.entries(working.hosts));
 
 function formatToken(token) {
-  const clean = String(token || '').trim();
-  if (clean === '*' || clean === '*:*') return clean;
-  if (clean.startsWith('autogroup:internet')) return `Internet:${clean.split(':')[2] || '*'}`;
-  const mNode = clean.match(/^node:(\d+)(?::(.+))?$/i);
-  if (mNode) {
-    const mem = memberById.value.get(Number(mNode[1]));
-    const name = mem ? `${mem.name} (node:${mNode[1]})` : `node:${mNode[1]}`;
-    return mNode[2] ? `${name}:${mNode[2]}` : name;
-  }
-  if (clean.startsWith('group:')) return `${clean} (${(working.groups[clean] || []).length})`;
-  return clean;
+  return formatAclToken(token, {
+    members: members.value,
+    groups: working.groups,
+    internetLabel: t('Internet'),
+  });
+}
+
+function ruleWarnings(rule) {
+  return validateAclRule(rule, { hosts: working.hosts, groups: working.groups });
 }
 
 function ruleReach(rule) {
-  const fakePol = { members: members.value, acl: working };
-  const srcSet = new Set();
-  for (const s of rule.src || []) for (const m of resolveSelectorMembers(fakePol, s)) srcSet.add(m.id);
-  let hasInternet = false;
-  let hasHost = false;
-  const dstSet = new Set();
-  for (const d of rule.dst || []) {
-    const { target } = splitACLTarget(d);
-    if (target.toLowerCase() === 'autogroup:internet') hasInternet = true;
-    else if (working.hosts[target]) hasHost = true;
-    else for (const m of resolveSelectorMembers(fakePol, target)) dstSet.add(m.id);
-  }
-  const parts = [];
-  if (dstSet.size) parts.push(`${dstSet.size}`);
-  if (hasHost) parts.push('LAN');
-  if (hasInternet) parts.push('Internet');
-  return `${srcSet.size} → ${parts.join(' + ') || '0'}`;
+  return computeRuleReach(rule, { members: members.value, acl: working });
 }
 
 const isSearching = computed(() => searchQuery.value.trim().length > 0);
@@ -146,72 +128,53 @@ function removeRule(idx) {
 
 // --- Rule Add/Edit Dialog ---
 const ruleDlg = ref(null);
-const editIdx = ref(-1);
-const ruleForm = reactive({ action: 'accept', proto: 'tcp', src: [], dst: [], srcSel: '*', customSrc: '', dstSel: '*', dstPorts: '*', customDst: '' });
-const rulePortDisabled = computed(() => !usesBusinessPorts(ruleForm.proto));
+const ruleDialogLabels = computed(() => ({
+  addRule: t('Add rule'),
+  editRule: t('Edit rule'),
+  presetExit: t('Allow exit internet'),
+  presetOps: t('Ops SSH/HTTPS'),
+  presetBlock: t('Block SMB/RDP'),
+  presetMesh: t('Allow full mesh'),
+  action: t('Action'),
+  allow: t('Allow'),
+  deny: t('Deny'),
+  protocol: t('Protocol'),
+  source: t('Source'),
+  destination: t('Destination / port'),
+  ports: t('Destination ports'),
+  portDisabledHint: t('ICMP rules always match wildcard port (*).'),
+  scope: t('Scope'),
+  noneSelected: t('None selected'),
+  quickPick: t('Quick select'),
+  any: t('Any'),
+  internetShort: t('Internet'),
+  internetExit: t('Internet via exit'),
+  members: t('Members'),
+  groups: t('Groups'),
+  tags: t('Tags'),
+  hosts: t('Host aliases'),
+  filterPlaceholder: t('Filter options…'),
+  customCidr: 'IP / CIDR',
+  customSrcHint: t('Custom IP / CIDR / selector'),
+  customDstHint: t('Custom IP, CIDR, or IP:port'),
+  clickToEditPort: t('Click a destination chip to edit its port'),
+  editingPortFor: t('Editing port for'),
+  done: t('Done'),
+  add: t('Add'),
+  remove: t('Remove'),
+  cancel: t('Cancel'),
+  save: t('Save'),
+}));
 
 function openRuleModal(idx = -1) {
-  editIdx.value = idx;
   const existing = idx >= 0 ? working.acls[idx] : null;
-  ruleForm.action = existing?.action || 'accept';
-  ruleForm.proto = existing ? existing.proto || '*' : 'tcp';
-  ruleForm.src = [...(existing?.src || [])];
-  ruleForm.dst = [...(existing?.dst || [])];
-  ruleForm.srcSel = '*';
-  ruleForm.customSrc = '';
-  ruleForm.dstSel = '*';
-  ruleForm.dstPorts = '*';
-  ruleForm.customDst = '';
-  ruleDlg.value?.showModal();
+  ruleDlg.value?.open(idx, existing);
 }
 
-function addSrc() {
-  const val = (ruleForm.customSrc.trim() || ruleForm.srcSel || '').trim();
-  if (val && !ruleForm.src.includes(val)) ruleForm.src.push(val);
-  ruleForm.customSrc = '';
-}
-
-function addDst() {
-  const target = (ruleForm.customDst.trim() || ruleForm.dstSel || '*').trim();
-  const port = rulePortDisabled.value ? '*' : (ruleForm.dstPorts.trim() || '*');
-  const val = formatACLTarget(target, port);
-  if (!ruleForm.dst.includes(val)) ruleForm.dst.push(val);
-  ruleForm.customDst = '';
-}
-
-function validatePrincipal(sel, isSrc) {
-  const s = String(sel || '').trim();
-  if (!s) return 'Empty';
-  if (s === '*') return '';
-  if (s.toLowerCase() === 'autogroup:internet') return isSrc ? 'autogroup:internet cannot be Src' : '';
-  if (Object.hasOwn(working.hosts, s)) return '';
-  if (s.startsWith('group:')) return Object.hasOwn(working.groups, s) ? '' : `Undefined ${s}`;
-  if (s.startsWith('tag:') && s.length > 4) return '';
-  if (/^(node|id):[1-9]\d*$/i.test(s) || (s.startsWith('nodekey:') && s.length > 16)) return '';
-  if (isIPv4OrCidr(s) || isIPv6OrPrefix(s)) return '';
-  return `Invalid selector "${s}"`;
-}
-
-const ruleErrors = computed(() => {
-  const errs = [];
-  if (!ruleForm.src.length) errs.push('Src required');
-  if (!ruleForm.dst.length) errs.push('Dst required');
-  for (const s of ruleForm.src) { const e = validatePrincipal(s, true); if (e) errs.push(e); }
-  for (const d of ruleForm.dst) {
-    const { target, err } = splitACLTarget(d);
-    if (err) errs.push(err);
-    else { const e = validatePrincipal(target, false); if (e) errs.push(e); }
-  }
-  return errs;
-});
-
-function saveRuleModal() {
-  if (ruleErrors.value.length) return;
-  const entry = { action: ruleForm.action, proto: ruleForm.proto, src: [...ruleForm.src], dst: [...ruleForm.dst] };
-  if (editIdx.value >= 0) working.acls.splice(editIdx.value, 1, entry);
+function onSaveRule(entry, idx) {
+  if (idx >= 0) working.acls.splice(idx, 1, entry);
   else working.acls.push(entry);
   rawAclJson.value = currentText.value;
-  ruleDlg.value?.close();
 }
 
 // --- Quick Rule Scenario Wizard ---
@@ -222,7 +185,7 @@ const quickPlan = computed(() => buildPresetRules(quick.kind, quick));
 function openQuickModal() {
   if (!quick.target && members.value.length) {
     const ex = members.value.find((m) => (m.routes || []).some((r) => r.endsWith('/0')));
-    quick.target = `node:${(ex || members.value[0]).id}`;
+    quick.target = memberSelector(ex || members.value[0]);
   }
   quickDlg.value?.showModal();
 }
@@ -239,14 +202,16 @@ function submitQuickModal() {
 // --- Groups & Hosts Modals ---
 const grpDlg = ref(null);
 const hostDlg = ref(null);
-const grpForm = reactive({ name: '', selectedNodes: [], extra: '' });
+const grpForm = reactive({ name: '', selectedNodes: [], extra: '', originalByCanonical: {} });
 const hostForm = reactive({ name: '', cidr: '' });
 
 function openGroupModal(existing = '') {
   const items = existing ? working.groups[existing] || [] : [];
+  const { selectedNodes, extra, originalByCanonical } = splitGroupMembers(items, members.value);
   grpForm.name = existing;
-  grpForm.selectedNodes = items.filter((s) => /^node:\d+$/i.test(s));
-  grpForm.extra = items.filter((s) => !/^node:\d+$/i.test(s)).join(', ');
+  grpForm.selectedNodes = selectedNodes;
+  grpForm.extra = extra.join(', ');
+  grpForm.originalByCanonical = originalByCanonical;
   grpDlg.value?.showModal();
 }
 
@@ -255,7 +220,7 @@ function saveGroup() {
   if (!raw) return;
   const key = raw.startsWith('group:') ? raw : `group:${raw}`;
   const extras = grpForm.extra.split(',').map((s) => s.trim()).filter(Boolean);
-  working.groups[key] = [...new Set([...grpForm.selectedNodes, ...extras])];
+  working.groups[key] = mergeGroupMembers(grpForm.selectedNodes, extras, grpForm.originalByCanonical);
   rawAclJson.value = currentText.value;
   grpDlg.value?.close();
 }
@@ -373,7 +338,10 @@ async function saveAclDraft() {
                 </span>
               </th>
               <td><code class="mini-chip">{{ (rule.proto || '*').toUpperCase() }}</code></td>
-              <td class="wrap-cell">{{ (rule.src || []).map(formatToken).join(', ') }}</td>
+              <td class="wrap-cell">
+                {{ (rule.src || []).map(formatToken).join(', ') }}
+                <div v-if="ruleWarnings(rule).length" class="row-err">{{ ruleWarnings(rule)[0] }}</div>
+              </td>
               <td class="wrap-cell">{{ (rule.dst || []).map(formatToken).join(', ') }}</td>
               <td class="sec-desc">{{ ruleReach(rule) }}</td>
               <td>
@@ -456,77 +424,14 @@ async function saveAclDraft() {
     </div>
 
     <!-- MODAL: ADD / EDIT RULE -->
-    <dialog ref="ruleDlg" class="cockpit-dialog wide-dlg" closedby="any">
-      <form class="dialog-inner num" @submit.prevent="saveRuleModal">
-        <h1 class="dialog-title">{{ editIdx >= 0 ? `${t('Edit rule')} #${editIdx + 1}` : t('Add rule') }}</h1>
-        <div class="two-col">
-          <div class="field-group">
-            <span class="field-label">{{ t('Action') }}</span>
-            <div class="seg-control">
-              <button type="button" class="seg-option" :class="{ active: ruleForm.action === 'accept' }" @click="ruleForm.action = 'accept'">{{ t('Allow') }}</button>
-              <button type="button" class="seg-option" :class="{ active: ruleForm.action === 'drop' }" @click="ruleForm.action = 'drop'">{{ t('Deny') }}</button>
-            </div>
-          </div>
-          <div class="field-group">
-            <span class="field-label">{{ t('Protocol') }}</span>
-            <div class="seg-control">
-              <button v-for="pr in ['*', 'tcp', 'udp', 'icmp']" :key="pr" type="button" class="seg-option" :class="{ active: ruleForm.proto === pr }" @click="ruleForm.proto = pr">
-                {{ pr === '*' ? 'ANY' : pr.toUpperCase() }}
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div class="dlg-sec">
-          <span class="field-label">{{ t('Source') }}</span>
-          <div class="chip-wrap">
-            <span v-for="(s, i) in ruleForm.src" :key="s + i" class="sel-chip">
-              {{ formatToken(s) }}
-              <button type="button" class="chip-x" @click="ruleForm.src.splice(i, 1)">×</button>
-            </span>
-          </div>
-          <div class="add-row">
-            <select v-model="ruleForm.srcSel" class="field-select">
-              <option value="*">* ({{ t('Any') }})</option>
-              <optgroup v-if="allGroups.length" :label="t('Groups')"><option v-for="g in allGroups" :key="g" :value="g">{{ g }}</option></optgroup>
-              <optgroup v-if="allTags.length" :label="t('Signed tag')"><option v-for="tg in allTags" :key="tg" :value="tg">{{ tg }}</option></optgroup>
-              <optgroup v-if="members.length" :label="t('Signed members')"><option v-for="m in members" :key="m.id" :value="`node:${m.id}`">{{ m.name }} (node:{{ m.id }})</option></optgroup>
-            </select>
-            <input v-model="ruleForm.customSrc" type="text" class="field-input" placeholder="IP / CIDR" @keydown.enter.prevent="addSrc" />
-            <button type="button" class="btn btn-sm" @click="addSrc">{{ t('Add') }}</button>
-          </div>
-        </div>
-
-        <div class="dlg-sec">
-          <span class="field-label">{{ t('Destination / port') }}</span>
-          <div class="chip-wrap">
-            <span v-for="(d, i) in ruleForm.dst" :key="d + i" class="sel-chip">
-              {{ formatToken(d) }}
-              <button type="button" class="chip-x" @click="ruleForm.dst.splice(i, 1)">×</button>
-            </span>
-          </div>
-          <div class="add-row dst-row">
-            <select v-model="ruleForm.dstSel" class="field-select">
-              <option value="*">* ({{ t('Any') }})</option>
-              <option value="autogroup:internet">autogroup:internet</option>
-              <optgroup v-if="allGroups.length" :label="t('Groups')"><option v-for="g in allGroups" :key="g" :value="g">{{ g }}</option></optgroup>
-              <optgroup v-if="allTags.length" :label="t('Signed tag')"><option v-for="tg in allTags" :key="tg" :value="tg">{{ tg }}</option></optgroup>
-              <optgroup v-if="hostEntries.length" :label="t('Host aliases')"><option v-for="[hn, hc] in hostEntries" :key="hn" :value="hn">{{ hn }} ({{ hc }})</option></optgroup>
-              <optgroup v-if="members.length" :label="t('Signed members')"><option v-for="m in members" :key="m.id" :value="`node:${m.id}`">{{ m.name }} (node:{{ m.id }})</option></optgroup>
-            </select>
-            <input v-model="ruleForm.dstPorts" type="text" class="field-input" :disabled="rulePortDisabled" placeholder="*, 443, 80,443" @keydown.enter.prevent="addDst" />
-            <input v-model="ruleForm.customDst" type="text" class="field-input" placeholder="IP / CIDR" @keydown.enter.prevent="addDst" />
-            <button type="button" class="btn btn-sm" @click="addDst">{{ t('Add') }}</button>
-          </div>
-        </div>
-
-        <div v-if="ruleErrors.length" class="callout-banner err">{{ ruleErrors.join(' · ') }}</div>
-        <div class="dialog-footer">
-          <button type="button" class="btn-link" @click="ruleDlg?.close()">{{ t('Cancel') }}</button>
-          <button type="submit" class="btn btn-primary" :disabled="ruleErrors.length > 0">{{ t('Save') }}</button>
-        </div>
-      </form>
-    </dialog>
+    <AclRuleDialog
+      ref="ruleDlg"
+      :members="members"
+      :groups="working.groups"
+      :hosts="working.hosts"
+      :labels="ruleDialogLabels"
+      @save="onSaveRule"
+    />
 
     <!-- MODAL: QUICK RULE WIZARD -->
     <dialog ref="quickDlg" class="cockpit-dialog mod-dlg" closedby="any">
@@ -551,7 +456,7 @@ async function saveAclDraft() {
         <div v-if="quick.kind === 'oneway'" class="field-group">
           <label class="field-label">{{ t('Isolated node / exit') }}</label>
           <select v-model="quick.target" class="field-select" required>
-            <option v-for="m in members" :key="m.id" :value="`node:${m.id}`">{{ m.name }} (node:{{ m.id }})</option>
+            <option v-for="m in members" :key="memberSelector(m)" :value="memberSelector(m)">{{ m.name }} ({{ memberSelector(m) }})</option>
             <option v-for="tg in allTags" :key="tg" :value="tg">{{ tg }}</option>
           </select>
         </div>
@@ -562,7 +467,7 @@ async function saveAclDraft() {
             <option value="*">* ({{ t('Any') }})</option>
             <option v-for="g in allGroups" :key="g" :value="g">{{ g }}</option>
             <option v-for="tg in allTags" :key="tg" :value="tg">{{ tg }}</option>
-            <option v-for="m in members" :key="m.id" :value="`node:${m.id}`">{{ m.name }} (node:{{ m.id }})</option>
+            <option v-for="m in members" :key="memberSelector(m)" :value="memberSelector(m)">{{ m.name }} ({{ memberSelector(m) }})</option>
           </select>
         </div>
 
@@ -596,7 +501,9 @@ async function saveAclDraft() {
         <h1 class="dialog-title">{{ t('Groups') }}</h1>
         <div class="field-group"><label class="field-label">Group</label><input v-model="grpForm.name" type="text" class="field-input" required placeholder="group:ops" /></div>
         <div class="node-checks">
-          <label v-for="m in members" :key="m.id" class="check-line"><span>{{ m.name }} (node:{{ m.id }})</span><input v-model="grpForm.selectedNodes" type="checkbox" :value="`node:${m.id}`" /></label>
+          <template v-for="m in members" :key="memberSelector(m) || m.name">
+            <label v-if="memberSelector(m)" class="check-line"><span>{{ m.name }} ({{ memberSelector(m) }})</span><input v-model="grpForm.selectedNodes" type="checkbox" :value="memberSelector(m)" /></label>
+          </template>
         </div>
         <div class="field-group"><label class="field-label">Tags / CIDR</label><input v-model="grpForm.extra" type="text" class="field-input" placeholder="tag:admin" /></div>
         <div class="dialog-footer"><button type="button" class="btn-link" @click="grpDlg?.close()">{{ t('Cancel') }}</button><button type="submit" class="btn btn-primary">{{ t('Save') }}</button></div>
@@ -629,6 +536,7 @@ async function saveAclDraft() {
 .act-ok { color: var(--status-ok); font-weight: 700; }
 .act-drop { color: var(--status-err); font-weight: 700; }
 .wrap-cell { white-space: normal; word-break: break-word; min-width: 110px; }
+.row-err { color: var(--status-err); font-size: 0.74rem; margin-top: 3px; }
 .row-ops { display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
 .empty-note { margin-top: 10px; }
 .save-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border-hairline); }
