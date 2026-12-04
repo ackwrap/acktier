@@ -1,54 +1,57 @@
 <script setup>
-import { onMounted, ref, useId } from 'vue';
+import { computed, onMounted, ref, useId } from 'vue';
 import { automaticListenAddress, transportListenerFields, transportListenerValues, validListenAddress } from '../transport_listeners.js';
 
 const props = defineProps({
   configuration: { type: Object, required: true },
   status: { type: Object, default: null },
   t: { type: Object, required: true },
+  disabled: Boolean,
+  standalone: Boolean,
 });
+const emit = defineEmits(['save']);
 const uid = useId();
 const fields = ref(null);
-const busy = ref(false);
+const savedValues = ref(null);
 const error = ref('');
-const saved = ref(false);
+const values = computed(() => fields.value && Object.fromEntries(transportListenerFields.map(({ protocol }) => {
+  const field = fields.value[protocol];
+  return [protocol, field.enabled ? field.address.trim() || automaticListenAddress : ''];
+})));
+const dirty = computed(() => props.configuration.save && values.value && transportListenerFields.some(
+  ({ protocol }) => values.value[protocol] !== savedValues.value[protocol],
+));
+
+function markSaved(values) {
+  savedValues.value = values;
+}
 
 async function load() {
   try {
-    const values = transportListenerValues(await props.configuration.load(), props.configuration.defaults);
+    const addresses = transportListenerValues(await props.configuration.load(), props.configuration.defaults);
+    markSaved(addresses);
     fields.value = Object.fromEntries(transportListenerFields.map(({ protocol }) => [
-      protocol, { enabled: Boolean(values[protocol]), address: values[protocol] },
+      protocol, { enabled: Boolean(addresses[protocol]), address: addresses[protocol] },
     ]));
   } catch (err) {
     error.value = String(err?.message || err);
   }
 }
 
-async function save() {
-  if (!fields.value || busy.value || !props.configuration.save) return;
+function readChanges() {
+  if (!dirty.value) return undefined;
   error.value = '';
-  saved.value = false;
-  const values = {};
   for (const { protocol, label } of transportListenerFields) {
-    const field = fields.value[protocol];
-    const address = field.enabled ? field.address.trim() || automaticListenAddress : '';
+    const address = values.value[protocol];
     if (address && !validListenAddress(address)) {
       error.value = `${label}: ${props.t.transportListenerInvalid}`;
-      return;
+      return null;
     }
-    values[protocol] = address;
   }
-  busy.value = true;
-  try {
-    const result = await props.configuration.save(values);
-    if (result?.error || result?.ok === false) throw new Error(result?.error || props.t.transportListenerSaveFailed);
-    saved.value = true;
-  } catch (err) {
-    error.value = String(err?.message || err);
-  } finally {
-    busy.value = false;
-  }
+  return values.value;
 }
+
+defineExpose({ readChanges, markSaved, dirty });
 
 onMounted(load);
 </script>
@@ -60,12 +63,9 @@ onMounted(load);
         <h3 class="group-heading">{{ t.transportListenerTitle }}</h3>
         <p class="sec-desc">{{ t.transportListenerHint }}</p>
       </div>
-      <div class="tl-acts">
-        <span v-if="saved" class="tl-saved" role="status">{{ t.transportListenerSaved }}</span>
-        <button v-if="configuration.save && fields" type="button" class="btn btn-primary btn-sm" :disabled="busy" @click="save">
-          {{ busy ? t.configSaving : t.transportListenerSave }}
-        </button>
-      </div>
+      <button v-if="standalone && configuration.save && fields" type="button" class="btn btn-primary btn-sm" :disabled="disabled || !dirty" @click="emit('save')">
+        {{ t.transportListenerSave }}
+      </button>
     </div>
 
     <div v-if="error" class="callout-banner err" role="alert">{{ error }}</div>
@@ -77,8 +77,7 @@ onMounted(load);
             v-model="fields[protocol].enabled"
             type="checkbox"
             class="toggle-switch"
-            :disabled="busy || !configuration.save"
-            @change="saved = false"
+            :disabled="disabled || !configuration.save"
           />
         </label>
         <input
@@ -88,8 +87,7 @@ onMounted(load);
           class="field-input num tl-addr"
           :aria-label="`${label} · ${t.transportListenerAddress}`"
           :placeholder="automaticListenAddress"
-          :disabled="busy || !configuration.save"
-          @input="saved = false"
+          :disabled="disabled || !configuration.save"
         />
         <span v-else class="tl-off">{{ t.cfgEnabledOff }}</span>
         <span v-if="status?.transportListenErrors?.[protocol]" class="callout-banner err">
@@ -111,8 +109,6 @@ onMounted(load);
   margin-bottom: 12px;
 }
 .group-heading { margin: 0 0 2px; font-size: var(--text-sm); font-weight: 700; }
-.tl-acts { display: inline-flex; align-items: center; gap: 10px; }
-.tl-saved { font-size: var(--text-sm); color: var(--status-ok); font-weight: 600; }
 .listener-settings {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));

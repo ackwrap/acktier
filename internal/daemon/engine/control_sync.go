@@ -9,9 +9,9 @@ import (
 	"log"
 	"net/http"
 	"net/netip"
-	"strings"
 	"time"
 
+	"github.com/ackwrap/acktier/internal/daemon/state"
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
@@ -19,6 +19,15 @@ import (
 func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) error {
 	nm.Peers = activeMapPeers(nm.Peers)
 	cfg := e.stateMgr.Get()
+	exitKey := cfg.ExitNodeKey
+	if exitKey.IsZero() && cfg.ExitNode != "" {
+		exitKey = exitTargetKey(nm, cfg.ExitNode)
+		if !exitKey.IsZero() {
+			if err := e.stateMgr.Update(func(s *state.ConfigState) { s.ExitNodeKey = exitKey }); err != nil {
+				return fmt.Errorf("persist exit node identity: %w", err)
+			}
+		}
+	}
 	if err := e.migratePeerTransport(cfg.PeerTransport, cfg.PeerTransports, nm.Peers); err != nil {
 		log.Printf("[engine] %v", err)
 		return err
@@ -35,7 +44,6 @@ func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) error {
 	e.pktFilter.SetNodeRules(nm.PacketFilter, nm.Self, nm.Peers)
 	e.dnsResolver.UpdateNetMap(nm)
 
-	wantExit := strings.ToLower(strings.TrimSpace(cfg.ExitNode))
 	var extraRoutes []netip.Prefix
 	var peersToProbe []types.PeerNode
 
@@ -93,7 +101,7 @@ func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) error {
 		if p.IPv6.IsValid() {
 			newByIP[p.IPv6] = pr
 		}
-		if (hasDefaultV4 || hasDefaultV6) && wantExit != "" && matchesExitTarget(p, wantExit) {
+		if (hasDefaultV4 || hasDefaultV6) && cfg.ExitNode != "" && !exitKey.IsZero() && p.NodeKey == exitKey {
 			selectedExit = pr
 		}
 	}

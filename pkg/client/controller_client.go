@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ackwrap/acktier/internal/daemon/state"
 	"github.com/ackwrap/acktier/internal/owner"
 	"github.com/ackwrap/acktier/internal/securehttp"
 	"github.com/ackwrap/acktier/pkg/types"
@@ -112,8 +113,31 @@ func (c *ControllerClient) PairTrustedNodeWithPolicy(
 }
 
 func (c *ControllerClient) validateTrustedCenterURL() error {
-	u, err := url.Parse(c.baseURL)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" ||
+	return validateTrustedCenterURL(c.baseURL)
+}
+
+// ValidateTrustedCenter checks that serverURL names the same trusted control
+// origin as this client before the caller pairs, publishes, or issues a key.
+func (c *ControllerClient) ValidateTrustedCenter(serverURL string) error {
+	if c == nil || !c.trustedNode {
+		return fmt.Errorf("a trusted node controller client is required")
+	}
+	serverURL = strings.TrimRight(strings.TrimSpace(serverURL), "/")
+	if err := validateTrustedCenterURL(serverURL); err != nil {
+		return err
+	}
+	if err := c.validateTrustedCenterURL(); err != nil {
+		return err
+	}
+	if state.NormalizeServerOrigin(c.baseURL) != state.NormalizeServerOrigin(serverURL) {
+		return fmt.Errorf("trusted node client and target center must use the same origin")
+	}
+	return nil
+}
+
+func validateTrustedCenterURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || strings.Contains(raw, "#") ||
 		(u.Scheme != "https" && (u.Scheme != "http" || !isControllerLoopback(u.Hostname()))) {
 		return fmt.Errorf("trusted node operations require an HTTPS center origin or local loopback HTTP")
 	}

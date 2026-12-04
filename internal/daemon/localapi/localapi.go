@@ -172,6 +172,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /local/v1/watch", s.requireLocalAuth(s.handleWatch))
 	mux.HandleFunc("POST /local/v1/exit-node", s.requireLocalAuth(s.handleSetExitNode))
 	mux.HandleFunc("POST /local/v1/transport", s.requireLocalAuth(s.handleSetPeerTransport))
+	mux.HandleFunc("POST /local/v1/hostname", s.requireLocalAuth(s.handleSetHostname))
 	mux.HandleFunc("GET /local/v1/transport-listeners", s.requireLocalAuth(s.handleTransportListeners))
 	mux.HandleFunc("PUT /local/v1/transport-listeners", s.requireLocalAuth(s.handleTransportListeners))
 	mux.HandleFunc("POST /local/v1/network-change", s.requireLocalAuth(s.handleNetworkChange))
@@ -421,6 +422,26 @@ func (s *Server) handleNetCheck(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 	writeJSON(w, http.StatusOK, s.eng.NetCheck(ctx))
+}
+
+func (s *Server) handleSetHostname(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Hostname string `json:"hostname"`
+	}
+	if err := decodeLocalJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	hostname := types.NormalizeHostname(req.Hostname)
+	if err := s.eng.SetHostname(ctx, hostname); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.logs.Add("INFO", "control", fmt.Sprintf("updated device display name to %q", hostname))
+	s.NotifyWatchers()
+	writeJSON(w, http.StatusOK, map[string]any{"hostname": hostname})
 }
 
 func (s *Server) handleUp(w http.ResponseWriter, r *http.Request) {

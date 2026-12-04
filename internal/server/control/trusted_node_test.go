@@ -16,8 +16,91 @@ import (
 	"github.com/ackwrap/acktier/internal/owner"
 	"github.com/ackwrap/acktier/internal/server/control"
 	"github.com/ackwrap/acktier/pkg/client"
+	trustedSDK "github.com/ackwrap/acktier/pkg/trustednode"
 	"github.com/ackwrap/acktier/pkg/types"
 )
+
+func TestTrustedRenamePreservesActivePolicy(t *testing.T) {
+	st, srv, web, _, _ := newTestManagedEnv(t, nil)
+	var pairing struct{ Code string }
+	web.doJSON(http.MethodPost, "/admin/api/setup/trusted-node", nil, http.StatusOK, &pairing)
+	dir := filepath.Join(t.TempDir(), "signer")
+	if err := trustednode.Prepare(dir); err != nil {
+		t.Fatal(err)
+	}
+	signer, trust, err := trustednode.LoadSigner(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hc := &http.Client{Transport: &handlerTransport{h: srv.Handler(), https: true}}
+	cc := client.NewTrustedNodeClient("https://center.test", trust.NetworkID(), ed25519.NewKeyFromSeed(signer.Seed), hc)
+	if _, err := trustednode.Pair(t.Context(), cc, dir, pairing.Code); err != nil {
+		t.Fatal(err)
+	}
+	_, active, _ := st.OwnerTopology()
+	policy := owner.Policy{Overlay: active.Snapshot.Overlay, DNS: types.DNSConfig{EnableMagicDNS: true, MagicDNSSuffix: "ack.internal"}}
+	var key types.PublicKey
+	key[0] = 42
+	member, err := trustednode.NextMember(policy, nil, key, "old-name", types.IPv6Unavailable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy.Members = []owner.Member{member}
+	publish := func(path string, source []byte) uint64 {
+		t.Helper()
+		v, err := trustedSDK.Publish(t.Context(), cc, dir, path, source, time.Hour, false, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	encode := func() []byte {
+		t.Helper()
+		raw, err := json.Marshal(policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	publish("", encode())
+	policy.DNS.EnableMagicDNS = false
+	raw := encode()
+	path := filepath.Join(t.TempDir(), "reviewed-policy.json")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	version := publish(path, nil)
+	rename := func() (uint64, error) {
+		return trustedSDK.RenameMember(t.Context(), cc, dir, key.String(), "new-name", time.Hour)
+	}
+	if _, err := rename(); err == nil || !strings.Contains(err.Error(), "local policy source does not match") {
+		t.Fatalf("rename accepted a stale policy source: %v", err)
+	}
+	if _, active, _ := st.OwnerTopology(); active.Checkpoint.Version != version || active.Snapshot.DNS.EnableMagicDNS {
+		t.Fatal("rename changed the active policy despite stale input")
+	}
+	if err := os.WriteFile(filepath.Join(dir, trustednode.PolicyFile), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	renamed, err := rename()
+	if err != nil || renamed != version+1 {
+		t.Fatalf("rename against current source: v%d: %v", renamed, err)
+	}
+	if _, active, _ := st.OwnerTopology(); active.Snapshot.Members[0].Name != "new-name" || active.Snapshot.DNS.EnableMagicDNS {
+		t.Fatalf("rename changed more than the name: %+v", active.Snapshot)
+	}
+	// Retry after the center committed but the local policy update was lost.
+	if err := os.WriteFile(filepath.Join(dir, trustednode.PolicyFile), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if retried, err := rename(); err != nil || retried != renamed {
+		t.Fatalf("retry should reconcile the local source at v%d: v%d, %v", renamed, retried, err)
+	}
+	var local owner.Policy
+	if err := owner.ReadJSON(filepath.Join(dir, trustednode.PolicyFile), owner.MaxPayload, &local); err != nil || local.Members[0].Name != "new-name" {
+		t.Fatalf("retry did not persist renamed policy: %+v, %v", local.Members, err)
+	}
+}
 
 func TestTrustedNodePairsWithSignedSTUNDefaults(t *testing.T) {
 	const primary, alternate = "192.0.2.1:15662", "192.0.2.1:15663"

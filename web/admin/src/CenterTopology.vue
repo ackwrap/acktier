@@ -373,6 +373,7 @@ function selectPeer(node, keyboard) {
           <span class="badge" :class="selected.online ? 'ok' : 'neutral'">{{ t(selected.online ? 'Online' : 'Offline') }}</span>
         </div>
         <dl class="kv-list">
+          <div v-if="selected.hostname && selected.hostname !== selected.name" class="kv-row"><dt class="kv-key">{{ t('Display name') }}</dt><dd class="kv-val">{{ selected.hostname }}</dd></div>
           <div class="kv-row"><dt class="kv-key">{{ t('Overlay IPv4') }}</dt><dd class="kv-val">{{ selected.ip || '—' }}</dd></div>
           <div class="kv-row"><dt class="kv-key">{{ t('Peer relay capable (CanRelay)') }}</dt><dd class="kv-val">{{ t(selected.canRelay ? 'Yes' : 'No') }}</dd></div>
           <div class="kv-row"><dt class="kv-key">{{ t('Reported links') }}</dt><dd class="kv-val">{{ neighbors.length }}</dd></div>

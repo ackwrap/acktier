@@ -60,6 +60,7 @@ func authMeta(v *owner.Verified, now time.Time) *authorizationMeta {
 type topoNode struct {
 	Key      string          `json:"key"`
 	Name     string          `json:"name"`
+	Hostname string          `json:"hostname,omitempty"`
 	IP       string          `json:"ip"`
 	Online   bool            `json:"online"`
 	CanRelay bool            `json:"canRelay"`
@@ -101,7 +102,7 @@ func (a *webAdmin) overview(w http.ResponseWriter, r *http.Request, s webSession
 		}
 		inTopo[m.NodeKey] = true
 		nodes = append(nodes, topoNode{
-			Key: m.NodeKey.String(), Name: m.Name, IP: m.IPv4.String(), Online: m.Online,
+			Key: m.NodeKey.String(), Name: m.Name, Hostname: m.Hostname, IP: m.IPv4.String(), Online: m.Online,
 			CanRelay: m.CanRelay, NAT: natReports[m.NodeKey],
 		})
 	}

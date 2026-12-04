@@ -144,6 +144,7 @@ type Engine struct {
 	ownerNetworkID      string
 
 	sessionMu          sync.Mutex // Serializes session changes and NetMap installation.
+	hostnameMu         sync.Mutex // Serializes concurrent display-name updates.
 	sessionEpoch       uint64
 	controlCtx         context.Context
 	configuredV4       netip.Prefix    // sessionMu
@@ -578,7 +579,13 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 	} else if regResp.NetMap.OwnerNetworkID != "" || regResp.NetMap.OwnerAuthorization != nil || !e.isOwnNetMap(regResp.NetMap) {
 		return nil, errors.New("control server did not authorize this node in the configured trust mode")
 	}
-	if requestedExit != "" && !strings.EqualFold(requestedExit, cur.ExitNode) && !hasExitTarget(regResp.NetMap, requestedExit) {
+	exit := e.stateMgr.Get()
+	sameExit := strings.EqualFold(requestedExit, exit.ExitNode) && normOrigin == state.NormalizeServerOrigin(exit.ServerURL)
+	exitKey := exitTargetKey(regResp.NetMap, requestedExit)
+	if sameExit && requestedExit != "" && !exit.ExitNodeKey.IsZero() {
+		exitKey = exit.ExitNodeKey
+	}
+	if requestedExit != "" && !sameExit && exitKey.IsZero() {
 		return nil, fmt.Errorf("peer %q not found or has no approved default route", requestedExit)
 	}
 	if err := e.stateMgr.Update(func(s *state.ConfigState) {
@@ -589,7 +596,7 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 		s.Hostname = hostname
 		s.AdvertisedRoutes = routes
 		if req.ExitNode != "" {
-			s.ExitNode = requestedExit
+			s.ExitNode, s.ExitNodeKey = requestedExit, exitKey
 		}
 		if req.AllowLANAccess != nil {
 			s.AllowLANAccess = *req.AllowLANAccess

@@ -12,6 +12,7 @@ const props = defineProps({
   navTo: { type: Function, required: true },
   selectedKey: { type: String, default: '' },
   updateChrome: { type: Function, required: true },
+  canRename: Boolean,
 });
 
 const { data: overview, reload: reloadOverview } = useCenterOverview(props.updateChrome);
@@ -163,6 +164,7 @@ function handleRefresh() {
     <NodeDetailCard
       v-if="detailObj"
       :detail="detailObj"
+      :can-rename="canRename"
       @refresh="handleRefresh"
       @enroll="(req) => modalsRef?.openEnrollment(req)"
       @edit-routes="(d) => modalsRef?.openRouteEditor(d)"

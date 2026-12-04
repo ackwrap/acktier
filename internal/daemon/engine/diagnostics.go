@@ -262,7 +262,7 @@ func (e *Engine) Status() StatusResponse {
 		SelfNodeKey:           publicKey.ShortString(),
 		SelfNodePublicKey:     publicKey.String(),
 		ServerURL:             st.ServerURL,
-		ExitNode:              st.ExitNode,
+		ExitNode:              exitTargetLabel(st.ExitNode, exitStatus.Name),
 		ExitSystemRoutes:      systemExit,
 		AllowLANAccess:        st.AllowLANAccess,
 		ExitBypass:            st.ExitBypass,

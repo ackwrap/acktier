@@ -289,6 +289,7 @@ onBeforeUnmount(() => {
             :nav-to="navTo"
             :selected-key="route.param"
             :update-chrome="updateTopChrome"
+            :can-rename="session.ownerMode === 'managed'"
           />
 
           <PolicyStudioView

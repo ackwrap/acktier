@@ -308,6 +308,7 @@ function rttToneClass(rtt) {
                     <svg v-else width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="7" rx="1.5" /><rect x="3" y="13" width="18" height="7" rx="1.5" /></svg>
                   </span>
                   <span class="node-name">{{ p.name }}</span>
+                  <span v-if="p.hostname && p.hostname !== p.name" class="host-alias">({{ p.hostname }})</span>
                   <span v-if="p.canRelay" class="inline-tag">· Relay</span>
                   <span v-if="status?.exitNode === p.name" class="exit-pill">EXIT</span>
                 </span>
@@ -621,6 +622,7 @@ function rttToneClass(rtt) {
 }
 .dev-ico.active { background: color-mix(in srgb, var(--status-ok) 14%, transparent); color: var(--status-ok); }
 .node-name { font-weight: 700; color: var(--text-main); }
+.host-alias { font-size: 0.74rem; color: var(--text-muted); font-weight: 500; }
 .inline-tag { font-size: 0.72rem; color: var(--status-ok); font-weight: 600; }
 .exit-pill {
   padding: 1px 7px;

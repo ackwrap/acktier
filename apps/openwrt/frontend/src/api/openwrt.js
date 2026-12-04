@@ -54,6 +54,12 @@ export function adaptOpenWrtBridge(rpc) {
       groups,
       load: () => rpc.getConfig(),
       save: (values) => rpc.setConfig(values),
+      saveWithListeners(values, listeners) {
+        const addresses = Object.fromEntries(transportListenerFields.map(({ protocol }) =>
+          [`${protocol}_addr`, listeners[protocol] || 'off'],
+        ));
+        return rpc.setConfig({ ...values, ...addresses });
+      },
     },
     transportListeners: {
       async load() {

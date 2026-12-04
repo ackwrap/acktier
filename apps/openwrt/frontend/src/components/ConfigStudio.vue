@@ -15,17 +15,19 @@ const props = defineProps({
   daemonRunning: Boolean,
   saving: Boolean,
   canSave: Boolean,
+  saveChanges: { type: Function, required: true },
   canRestart: Boolean,
   canImportTrust: Boolean,
   canPair: Boolean,
   deleteEnrollment: { type: Function, default: null },
 });
 
-const emit = defineEmits(['save', 'restart', 'notify', 'open-trust', 'open-pair', 'set-locale']);
+const emit = defineEmits(['restart', 'notify', 'open-trust', 'open-pair', 'set-locale']);
 const uid = useId();
 const form = ref({});
 const importInput = ref(null);
 const deleteDialog = ref(null);
+const listenersRef = ref(null);
 const closeDeleteDialog = useDialogClose(deleteDialog);
 const fields = computed(() => props.groups.flatMap((group) => group.fields));
 const summary = computed(() => fields.value.filter((field) => field.summary && field.type !== 'password'));
@@ -41,6 +43,14 @@ const inputGroups = computed(() =>
 const topInputGroups = computed(() => inputGroups.value.slice(0, 2));
 const bottomInputGroups = computed(() => inputGroups.value.slice(2));
 const editable = computed(() => props.canSave && props.config !== null && !props.saving);
+const configChanges = computed(() => {
+  if (!props.canSave || props.config === null) return null;
+  const saved = readFields(props.config);
+  const changed = Object.entries(readFields(form.value)).filter(([key, value]) => value !== saved[key]);
+  return changed.length ? Object.fromEntries(changed) : null;
+});
+const combineSave = computed(() => props.canSave && typeof props.schema.saveWithListeners === 'function');
+const canSubmit = computed(() => !props.saving && (configChanges.value || (combineSave.value && listenersRef.value?.dirty)));
 const canBackup = computed(() => props.schema.backup && props.config !== null);
 const hasOpsCard = computed(() =>
   Boolean(props.canImportTrust || props.canPair || canBackup.value || props.deleteEnrollment),
@@ -72,8 +82,21 @@ watch([() => props.config, fields], ([config], [previous]) => {
   form.value = readFields(previous === config ? { ...config, ...form.value } : config);
 }, { immediate: true });
 
+async function save(values, listeners) {
+  if (listeners === null) return;
+  if (await props.saveChanges(values, listeners) && listeners) {
+    listenersRef.value?.markSaved(listeners);
+  }
+}
+
 function submit() {
-  if (editable.value) emit('save', readFields(form.value));
+  if (!canSubmit.value) return;
+  if (combineSave.value) return save(configChanges.value, listenersRef.value?.readChanges());
+  return save(readFields(form.value));
+}
+
+function submitListeners() {
+  if (!props.saving) return save(null, listenersRef.value?.readChanges());
 }
 
 async function confirmDeleteEnrollment() {
@@ -126,8 +149,8 @@ async function importConfig(event) {
             <button type="button" class="seg-option" :class="{ active: locale === 'en' }" @click="emit('set-locale', 'en')">English</button>
           </div>
           <button v-if="canRestart" type="button" class="btn btn-sm" :disabled="saving" @click="emit('restart')">{{ t.btnRestart }}</button>
-          <button v-if="canSave" type="submit" class="btn btn-primary btn-sm" :disabled="!editable">
-            {{ saving ? t.configSaving : schema.saveAndRestart ? t.configSaveApply : t.configSave }}
+          <button v-if="canSave" type="submit" class="btn btn-primary btn-sm" :disabled="!canSubmit">
+            {{ saving ? t.configSaving : configChanges && schema.saveAndRestart ? t.configSaveApply : t.configSave }}
           </button>
         </div>
       </div>
@@ -148,7 +171,16 @@ async function importConfig(event) {
       </dl>
     </section>
 
-    <TransportListenersPanel v-if="transportListeners" :configuration="transportListeners" :status="status" :t="t" />
+    <TransportListenersPanel
+      v-if="transportListeners"
+      ref="listenersRef"
+      :configuration="transportListeners"
+      :status="status"
+      :t="t"
+      :disabled="saving"
+      :standalone="!combineSave"
+      @save="submitListeners"
+    />
 
     <div v-if="topInputGroups.length" class="cfg-groups">
       <section v-for="(group, index) in topInputGroups" :key="`top-${index}`" class="sheet pane-block cfg-card">
@@ -236,8 +268,8 @@ async function importConfig(event) {
       <section v-if="hasOpsCard" class="sheet pane-block cfg-card">
         <h3 class="group-heading">{{ t.cfgOps }}</h3>
         <div class="cfg-ops-row">
-          <button v-if="canImportTrust" type="button" class="btn btn-sm" @click="emit('open-trust')">{{ t.btnTrust }}</button>
-          <button v-if="canPair" type="button" class="btn btn-sm" @click="emit('open-pair')">{{ t.tnPairOpen }}</button>
+          <button v-if="canImportTrust" type="button" class="btn btn-sm" :disabled="saving" @click="emit('open-trust')">{{ t.btnTrust }}</button>
+          <button v-if="canPair" type="button" class="btn btn-sm" :disabled="saving" @click="emit('open-pair')">{{ t.tnPairOpen }}</button>
           <button v-if="canBackup" type="button" class="btn btn-sm" @click="exportConfig">{{ t.cfgBackup }}</button>
           <template v-if="canBackup && canSave">
             <button type="button" class="btn btn-sm" :disabled="!editable" @click="importInput?.click()">{{ t.cfgRestore }}</button>

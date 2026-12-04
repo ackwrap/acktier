@@ -369,6 +369,12 @@ func (n *Node) SetPeerTransport(peer string, proto types.TransportProto) error {
 	return n.eng.SetPeerTransport(peer, proto)
 }
 
+// SetHostname persists a new device display name and immediately reports it to
+// the active control server without interrupting running data-plane tunnels.
+func (n *Node) SetHostname(ctx context.Context, hostname string) error {
+	return n.eng.SetHostname(ctx, hostname)
+}
+
 // SetExitNodeOptions changes the exit and optionally the local LAN bypass.
 func (n *Node) SetExitNodeOptions(peer string, allowLAN *bool) error {
 	if err := n.eng.SetExitNodeOptions(peer, allowLAN); err != nil {

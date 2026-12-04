@@ -7,6 +7,7 @@ import '../services/local_node.dart';
 import '../services/node_backend.dart';
 import 'cockpit_controls.dart';
 import 'cockpit_widgets.dart';
+import 'device_labels.dart';
 import 'local_node_overview.dart';
 import 'peer_transport_control.dart';
 import 'shared.dart';
@@ -580,7 +581,10 @@ class _PeerMatrixRow extends StatelessWidget {
                 spacing: 6,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Text(name, style: Theme.of(context).textTheme.titleSmall),
+                  Text(
+                    deviceNameWithAlias(peer, name),
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
                   if (isCurrentExit)
                     CockpitStatusPill(
                       label: tr(context, 'Exit node'),

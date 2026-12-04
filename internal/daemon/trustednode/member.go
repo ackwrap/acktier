@@ -31,6 +31,9 @@ func JoinLocal(
 	dir, statePath, server, tlsCA string,
 	lockState bool,
 ) error {
+	if err := cc.ValidateTrustedCenter(server); err != nil {
+		return err
+	}
 	if lockState {
 		if err := os.MkdirAll(filepath.Dir(statePath), 0o700); err != nil {
 			return err

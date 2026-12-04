@@ -56,4 +56,10 @@ export const aclChineseMessages = {
   "Role": "角色",
   "Standard": "普通节点",
   "Refresh diagnostics": "刷新诊断",
+  "Rename & broadcast": "重命名并广播",
+  "Rename node": "重命名节点",
+  "New DNS name": "新节点名称（DNS）",
+  "Use 1–63 lowercase letters, digits, or hyphens. Start and end with a letter or digit; localhost is reserved.": "使用 1–63 个小写字母、数字或连字符，首尾必须是字母或数字。localhost 为保留名称。",
+  "Node renamed to {0} and broadcast (v{1})": "已重命名为 {0} 并签名广播全网（v{1}）",
+  "Display name": "设备显示名",
 };

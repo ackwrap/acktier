@@ -60,6 +60,7 @@ type ConfigState struct {
 	Hostname           string                          `json:"hostname,omitempty"`
 	AdvertisedRoutes   []netip.Prefix                  `json:"advertisedRoutes,omitempty"`
 	ExitNode           string                          `json:"exitNode,omitempty"`
+	ExitNodeKey        types.PublicKey                 `json:"exitNodeKey,omitzero"` // Pins the selected exit across DNS renames.
 	AllowLANAccess     bool                            `json:"allowLanAccess"`
 	ExitBypass         []netip.Prefix                  `json:"exitBypass,omitempty"`
 	PeerTransport      types.TransportProto            `json:"peerTransport,omitempty"`

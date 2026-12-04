@@ -63,6 +63,7 @@ func (s *Server) AdminHandler() http.Handler {
 	mux.HandleFunc("GET /admin/api/trust", a.pinned(a.downloadTrust))
 	mux.HandleFunc("POST /admin/api/drafts/{id}/publish", a.pinned(a.managedPublishDraft))
 	mux.HandleFunc("POST /admin/api/authorization/renew", a.pinned(a.managedRenewAuthorization))
+	mux.HandleFunc("POST /admin/api/nodes/{key}/rename", a.pinned(a.managedRenameNode))
 
 	a.mountConsoleAPI(mux)
 	a.mountPolicyAPI(mux)

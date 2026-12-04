@@ -29,7 +29,6 @@ const (
 	maxEndpointsPerNode = 32
 	maxLinksPerNode     = 256
 	maxRoutesPerNode    = 64
-	maxHostnameChars    = 63
 )
 
 // Config configures the AckTier Control & Relay Server.
@@ -294,14 +293,6 @@ func sanitizeEndpoints(in []types.Endpoint, overlay types.Overlay) []types.Endpo
 	return out
 }
 
-func sanitizeHostnameMeta(h string) string {
-	h = strings.TrimSpace(h)
-	if len(h) > maxHostnameChars {
-		h = h[:maxHostnameChars]
-	}
-	return h
-}
-
 func (s *Server) disconnectNodeSessions(nodeKey types.PublicKey) {
 	s.relay.Disconnect(nodeKey)
 	s.subMu.Lock()
@@ -335,8 +326,8 @@ func (s *Server) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	req.TransportPorts = sanitizeTransportPorts(req.TransportPorts)
 	req.Endpoints = sanitizeEndpoints(req.Endpoints, s.store.Overlay())
-	req.Hostname = sanitizeHostnameMeta(req.Hostname)
-	req.OS = sanitizeHostnameMeta(req.OS)
+	req.Hostname = types.NormalizeHostname(req.Hostname)
+	req.OS = types.NormalizeHostname(req.OS)
 	if !s.checkRegistrationKey(w, &req) {
 		return
 	}

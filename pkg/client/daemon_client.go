@@ -308,6 +308,12 @@ func (c *DaemonClient) NotifyNetworkChange(ctx context.Context) error {
 	return c.doJSON(ctx, http.MethodPost, "/local/v1/network-change", map[string]any{}, nil)
 }
 
+func (c *DaemonClient) SetHostname(ctx context.Context, hostname string) error {
+	return c.doJSON(ctx, http.MethodPost, "/local/v1/hostname", map[string]string{
+		"hostname": hostname,
+	}, nil)
+}
+
 func (c *DaemonClient) doJSON(ctx context.Context, method, path string, reqBody any, respOut any) error {
 	var rawBody []byte
 	if reqBody != nil {

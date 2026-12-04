@@ -1,5 +1,7 @@
 <script setup>
-import { computed } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, useId } from 'vue';
+import { attachDialogLightDismiss, closeDialogSmooth } from '../../../shared/dialog.js';
+import { policyVersionText } from '../../../shared/policy_version.js';
 import CopyPill from './CopyPill.vue';
 import NodeNatRows from './NodeNatRows.vue';
 import { api, confirmAction, fmtPortsMap, fmtRelative, fmtTime, toast } from '../lib/api.js';
@@ -7,9 +9,17 @@ import { t } from '../lib/i18n.js';
 
 const props = defineProps({
   detail: { type: Object, required: true },
+  canRename: Boolean,
 });
 
 const emit = defineEmits(['refresh', 'enroll', 'edit-routes', 'import-inventory']);
+
+const uid = useId();
+const renameTitleId = `${uid}-ren-title`;
+const renameInputId = `${uid}-ren-input`;
+const renameDlg = ref(null);
+const renameForm = reactive({ name: '', busy: false, err: '' });
+let detachRename = null;
 
 const signed = computed(() => props.detail.signed);
 const rep = computed(() => props.detail.reported);
@@ -20,6 +30,49 @@ const advertisedRoutes = computed(() => new Set(rep.value?.advertisedRoutes || [
 const publishedRoutes = computed(() => new Set(signed.value?.routes || []));
 const allRoutes = computed(() => [...new Set([...publishedRoutes.value, ...advertisedRoutes.value])]);
 const repPorts = computed(() => fmtPortsMap(rep.value?.transportPorts));
+
+function openRename() {
+  if (!props.canRename || renameForm.busy) return;
+  renameForm.name = signed.value?.name || '';
+  renameForm.err = '';
+  renameDlg.value?.showModal();
+}
+
+async function closeRename() {
+  await closeDialogSmooth(renameDlg.value);
+}
+
+async function submitRename() {
+  if (!props.canRename || renameForm.busy) return;
+  const name = renameForm.name.trim().toLowerCase();
+  if (name === 'localhost' || name.length > 63 || !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(name)) {
+    renameForm.err = t('Use 1–63 lowercase letters, digits, or hyphens. Start and end with a letter or digit; localhost is reserved.');
+    return;
+  }
+  renameForm.busy = true;
+  renameForm.err = '';
+  try {
+    const res = await api(`nodes/${encodeURIComponent(props.detail.nodeKey)}/rename`, {
+      method: 'POST',
+      body: { name },
+    });
+    await closeRename();
+    const version = policyVersionText(res.versionText) || policyVersionText(res.version);
+    toast(t('Node renamed to {0} and broadcast (v{1})', res.name || name, version));
+    emit('refresh');
+  } catch (err) {
+    renameForm.err = err.message;
+  } finally {
+    renameForm.busy = false;
+  }
+}
+
+onMounted(() => {
+  if (renameDlg.value) detachRename = attachDialogLightDismiss(renameDlg.value);
+});
+onBeforeUnmount(() => {
+  if (detachRename) detachRename();
+});
 
 async function handleRevoke() {
   const name = signed.value?.name || rep.value?.hostname || props.detail.nodeKey;
@@ -46,6 +99,7 @@ async function handleRevoke() {
       <div class="detail-title">
         <div class="detail-badges">
           <h2 class="sec-heading">{{ signed?.name || rep?.hostname || t('Unnamed node') }}</h2>
+          <span v-if="signed && rep?.hostname && rep.hostname !== signed.name" class="mini-chip">{{ rep.hostname }}</span>
           <span v-if="signed" class="state-pill ok">{{ t('Signed member #{0}', signed.id) }}</span>
           <span v-else class="state-pill warn">{{ t('Not in the active member list') }}</span>
           <span v-if="flags.revoked" class="state-pill err">{{ t('Coordination key revoked') }}</span>
@@ -58,6 +112,9 @@ async function handleRevoke() {
       <div class="detail-ops">
         <button v-if="!signed && rep && !flags.revoked" type="button" class="btn btn-primary btn-sm" @click="emit('enroll', { ...rep, nodeKey: detail.nodeKey })">
           {{ t('Review enrollment') }}
+        </button>
+        <button v-if="canRename && signed && !flags.revoked" type="button" class="btn btn-sm" :disabled="renameForm.busy" @click="openRename">
+          {{ t('Rename & broadcast') }}
         </button>
         <button v-if="signed && !flags.revoked" type="button" class="btn btn-sm" @click="emit('edit-routes', detail)">
           {{ t('Edit route settings') }}
@@ -163,6 +220,22 @@ async function handleRevoke() {
         </table>
       </div>
     </details>
+
+    <dialog ref="renameDlg" class="cockpit-dialog ren-dlg" closedby="any" :aria-labelledby="renameTitleId">
+      <form class="dialog-inner num" @submit.prevent="submitRename">
+        <h1 :id="renameTitleId" class="dialog-title">{{ t('Rename node') }}</h1>
+        <div class="field-group">
+          <label class="field-label" :for="renameInputId">{{ t('New DNS name') }}</label>
+          <input :id="renameInputId" v-model="renameForm.name" type="text" class="field-input" maxlength="63" :disabled="renameForm.busy" autofocus required />
+          <p class="sec-desc">{{ t('Use 1–63 lowercase letters, digits, or hyphens. Start and end with a letter or digit; localhost is reserved.') }}</p>
+        </div>
+        <div v-if="renameForm.err" class="callout-banner err" role="alert">{{ renameForm.err }}</div>
+        <div class="dialog-footer">
+          <button type="button" class="btn-link" @click="closeRename">{{ t('Cancel') }}</button>
+          <button type="submit" class="btn btn-primary" :disabled="renameForm.busy">{{ t('Rename & broadcast') }}</button>
+        </div>
+      </form>
+    </dialog>
   </section>
 </template>
 
@@ -184,4 +257,5 @@ async function handleRevoke() {
 .links-tbl { margin-top: 10px; }
 .node-link { color: var(--accent); font-weight: 600; text-decoration: none; }
 .node-link:hover { text-decoration: underline; }
+.ren-dlg { width: min(460px, calc(100vw - 28px)); }
 </style>

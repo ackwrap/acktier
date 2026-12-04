@@ -317,7 +317,7 @@ export function mockAdminApiPlugin() {
             },
             revision: st.revision,
             topology: {
-              nodes: members.map((m) => ({ key: m.nodeKey, name: m.name, ip: m.ipv4, online: m.online, canRelay: m.canRelay, nat: m.nat || {} })),
+              nodes: members.map((m) => ({ key: m.nodeKey, name: m.name, hostname: m.hostname, ip: m.ipv4, online: m.online, canRelay: m.canRelay, nat: m.nat || {} })),
               links: st.links,
             },
             recentAudit: st.audit.slice(0, 6),
@@ -330,10 +330,44 @@ export function mockAdminApiPlugin() {
           const items = st.nodes.filter((n) => (!statusFilter || n.status === statusFilter) && (!q || `${n.name} ${n.ipv4 || ''} ${n.nodeKey}`.toLowerCase().includes(q)));
           return json(res, 200, { items, total: items.length, page: 1, size: 25 });
         }
+        if (path.startsWith('nodes/') && path.endsWith('/rename') && method === 'POST') {
+          if (st.ownerMode !== 'managed') {
+            return json(res, 403, { error: { code: 'trusted_node_required', message: 'The center is read-only in trusted node mode.' } });
+          }
+          const key = decodeURIComponent(path.slice(6, -7));
+          const body = await readBody(req);
+          const clean = String(body.name || '').trim().toLowerCase();
+          if (clean === 'localhost' || clean.length > 63 || !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(clean)) {
+            return json(res, 400, { error: { code: 'bad_name', message: 'Invalid DNS name' } });
+          }
+          const node = st.nodes.find((n) => n.status === 'member' && n.nodeKey === key);
+          if (!node) return json(res, 404, { error: { code: 'not_found', message: 'Not found' } });
+          if (st.nodes.some((n) => n.status === 'member' && n.nodeKey !== key && n.name === clean)) {
+            return json(res, 409, { error: { code: 'duplicate_name', message: 'Duplicate name' } });
+          }
+          const oldName = node.name;
+          if (oldName === clean) return json(res, 200, { ok: true, version: st.version, versionText: String(st.version), name: clean });
+          node.name = clean;
+          for (const m of st.snapshot.members) {
+            if (m.nodeKey === key) m.name = clean;
+          }
+          st.version += 1;
+          st.revision += 1;
+          st.publishedAt = new Date().toISOString();
+          st.audit.unshift({ at: st.publishedAt, actor: 'web-admin', action: 'member.rename', target: key, result: 'success', detail: `${oldName} -> ${clean}` });
+          return json(res, 200, { ok: true, version: st.version, versionText: String(st.version), name: clean });
+        }
         if (path.startsWith('nodes/') && method === 'GET') {
           const key = decodeURIComponent(path.slice(6));
           const found = st.nodes.find((n) => n.nodeKey === key);
-          return found ? json(res, 200, found) : json(res, 404, { error: 'not found' });
+          if (!found) return json(res, 404, { error: 'not found' });
+          return json(res, 200, {
+            nodeKey: found.nodeKey,
+            signed: found.status === 'member' ? { id: found.memberId, name: found.name, ipv4: found.ipv4, ipv6: found.ipv6, tags: found.tags, routes: found.approvedRoutes } : null,
+            reported: found.reported ? { hostname: found.hostname, os: found.os, online: found.online, lastSeen: found.lastSeen, advertisedRoutes: found.advertisedRoutes, transportPorts: { udp: 41641, hy2: 41643 }, nat: found.nat } : null,
+            inventory: found.inventory ? { transports: [{ proto: 'udp', port: 41641 }], routes: found.advertisedRoutes, note: 'Mock inventory', updatedAt: found.lastSeen } : null,
+            flags: { revoked: found.status === 'revoked' },
+          });
         }
         if (path === 'requests' && method === 'GET') {
           const items = st.nodes.filter((n) => n.status === 'request');

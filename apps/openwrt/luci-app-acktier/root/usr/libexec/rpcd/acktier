@@ -236,36 +236,47 @@ uci_set_if_present() {
 	uci set "${UCI_PKG}.main.${key}=${val}"
 }
 
+valid_transport_listener() {
+	local value="$1" port
+	[ -z "$value" ] && return 0
+	case "$value" in *:*) ;; *) return 1 ;; esac
+	case "$value" in *[!a-zA-Z0-9_.:%\[\]-]*) return 1 ;; esac
+	port="${value##*:}"
+	case "$port" in ''|*[!0-9]*) return 1 ;; esac
+	[ "${#port}" -le 5 ] && [ "$port" -le 65535 ]
+}
+
+# Stage a single request separately so a failed option write cannot leave
+# changes behind for a later LuCI action to commit.
+commit_config_options() (
+	[ "$#" -gt 0 ] || return 0
+	local staging entry
+	staging="$(mktemp -d /tmp/acktier-uci.XXXXXX)" || return 1
+	trap 'rm -f -- "$staging/$UCI_PKG"; rmdir -- "$staging"' EXIT
+	for entry in "$@"; do
+		uci -q -t "$staging" set "$entry" || return 1
+	done
+	uci -q -t "$staging" commit "$UCI_PKG"
+)
+
 handle_set_transport_listeners() {
-	local protocol value port batch='' valid=1
-	json_load "$1"
+	local protocol value
+	json_load "$1" || { rpc_error "invalid listener settings"; return; }
+	set --
 	for protocol in udp hy2 anytls tcp; do
 		if ! json_is_a "$protocol" string; then
-			valid=0
-			break
+			rpc_error "$protocol: expected a listen address"
+			return
 		fi
 		json_get_var value "$protocol"
-		if [ -n "$value" ]; then
-			port="${value##*:}"
-			case "$value" in
-				*:* ) ;;
-				*) valid=0 ;;
-			esac
-			case "$port" in ''|*[!0-9]*) valid=0 ;; esac
-			case "$value" in *[!a-zA-Z0-9_.:%\[\]-]*) valid=0 ;; esac
-			if [ "$valid" -eq 1 ] && { [ "${#port}" -gt 5 ] || [ "$port" -gt 65535 ]; }; then
-				valid=0
-			fi
+		if ! valid_transport_listener "$value"; then
+			rpc_error "$protocol: invalid listen address or port"
+			return
 		fi
-		[ "$valid" -eq 1 ] || break
-		batch="$batch
-set ${UCI_PKG}.main.${protocol}_addr=${value:-off}"
+		set -- "$@" "${UCI_PKG}.main.${protocol}_addr=${value:-off}"
 	done
 	json_init
-	if [ "$valid" -ne 1 ]; then
-		json_add_boolean "ok" 0
-		json_add_string "error" "$protocol: invalid listen address or port"
-	elif printf '%s\ncommit %s\n' "$batch" "$UCI_PKG" | uci -q batch >/dev/null; then
+	if commit_config_options "$@"; then
 		json_add_boolean "ok" 1
 	else
 		json_add_boolean "ok" 0
@@ -364,34 +375,53 @@ handle_delete_enrollment() {
 }
 
 handle_set_config() {
-	local input="$1"
-	json_load "$input"
+	local k value restart=0 restart_failed=0
+	json_load "$1" || { rpc_error "invalid settings"; return; }
+	set --
 
-	local v_bool v_str v_int
+	for k in udp_addr hy2_addr anytls_addr tcp_addr; do
+		if json_is_a "$k" string; then
+			json_get_var value "$k"
+			if [ "$value" != off ] && ! valid_transport_listener "$value"; then
+				rpc_error "$k: invalid listen address or port"
+				return
+			fi
+			set -- "$@" "${UCI_PKG}.main.${k}=${value}"
+		fi
+	done
 	for k in enabled upnp lan_discovery allow_lan_access insecure_http firewall_masquerade; do
 		if json_is_a "$k" boolean; then
-			json_get_var v_bool "$k"
-			uci set "${UCI_PKG}.main.${k}=${v_bool}"
+			json_get_var value "$k"
+			set -- "$@" "${UCI_PKG}.main.${k}=${value}"
+			restart=1
 		fi
 	done
 
-	for k in server_url auth_key hostname owner_trust tls_ca tun_mode ifname exit_forwarding relay_mode relay_max_mbps udp_addr tcp_addr hy2_addr anytls_addr exit_node advertised_routes control_lease_ttl; do
+	for k in server_url auth_key hostname owner_trust tls_ca tun_mode ifname exit_forwarding relay_mode relay_max_mbps exit_node advertised_routes control_lease_ttl; do
 		if json_is_a "$k" string || json_is_a "$k" int || json_is_a "$k" double; then
-			json_get_var v_str "$k"
-			uci set "${UCI_PKG}.main.${k}=${v_str}"
+			json_get_var value "$k"
+			set -- "$@" "${UCI_PKG}.main.${k}=${value}"
+			restart=1
 		fi
 	done
 
 	if json_is_a mtu int; then
-		json_get_var v_int mtu
-		uci set "${UCI_PKG}.main.mtu=${v_int}"
+		json_get_var value mtu
+		set -- "$@" "${UCI_PKG}.main.mtu=${value}"
+		restart=1
 	fi
 
-	uci commit "$UCI_PKG"
-	/etc/init.d/acktier restart >/dev/null 2>&1
+	if ! commit_config_options "$@"; then
+		rpc_error "could not save settings"
+		return
+	fi
+	if [ "$restart" -eq 1 ] && ! /etc/init.d/acktier restart >/dev/null 2>&1; then
+		restart_failed=1
+	fi
 
 	json_init
 	json_add_boolean "ok" 1
+	json_add_boolean "restartFailed" "$restart_failed"
 	json_add_boolean "daemonRunning" "$(is_daemon_running && echo 1 || echo 0)"
 	json_dump
 }

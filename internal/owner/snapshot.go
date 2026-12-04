@@ -108,7 +108,7 @@ func (s Snapshot) validate() error {
 	ips := make(map[netip.Addr]bool)
 	for _, m := range s.Members {
 		if m.ID == 0 || m.NodeKey.IsZero() || keys[m.NodeKey] || ids[m.ID] || names[m.Name] ||
-			!isDNSName(m.Name) || strings.Contains(m.Name, ".") || m.Name == "localhost" {
+			!ValidMemberName(m.Name) {
 			return fmt.Errorf("invalid or duplicate authorization member %q", m.Name)
 		}
 		if !m.IPv4.Is4() || !s.Overlay.IsMemberAddr(m.IPv4) || ips[m.IPv4] {
@@ -131,6 +131,11 @@ func (s Snapshot) validate() error {
 		}
 	}
 	return nil
+}
+
+// ValidMemberName reports whether name is a single usable MagicDNS label.
+func ValidMemberName(name string) bool {
+	return name != "localhost" && !strings.Contains(name, ".") && isDNSName(name)
 }
 
 func validPrefixes(prefixes []netip.Prefix) bool {
@@ -164,10 +169,15 @@ func (v *Verified) Project(hints types.NetMap, self types.PublicKey, relay types
 	for _, m := range v.Snapshot.Members {
 		p := m.Peer()
 		if p.NodeKey == self {
+			if hints.Self.NodeKey == self {
+				p.Hostname = types.NormalizeHostname(hints.Self.Hostname)
+			}
 			nm.Self = p
 			continue
 		}
 		hint := candidates[p.NodeKey]
+		// A display label is an unsigned hint. Name and routes stay signed.
+		p.Hostname = types.NormalizeHostname(hint.Hostname)
 		p.Online, p.CanRelay = hint.Online, hint.CanRelay
 		p.Endpoints = hint.Endpoints
 		for _, link := range hint.Links {

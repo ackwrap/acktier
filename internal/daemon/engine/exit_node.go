@@ -37,11 +37,15 @@ func (e *Engine) SetExitNodeWithBypass(target string, allowLAN *bool, bypass []s
 	e.mu.RLock()
 	nm, running := e.netMap, e.running
 	e.mu.RUnlock()
-	if target != "" && !strings.EqualFold(target, previous.ExitNode) && !hasExitTarget(nm, target) {
+	key := exitTargetKey(nm, target)
+	if key.IsZero() && strings.EqualFold(target, previous.ExitNode) {
+		key = previous.ExitNodeKey
+	}
+	if target != "" && key.IsZero() && !strings.EqualFold(target, previous.ExitNode) {
 		return fmt.Errorf("peer %q not found or has no approved default route", target)
 	}
 	if err := e.stateMgr.Update(func(s *state.ConfigState) {
-		s.ExitNode = target
+		s.ExitNode, s.ExitNodeKey = target, key
 		if allowLAN != nil {
 			s.AllowLANAccess = *allowLAN
 		}
@@ -69,6 +73,7 @@ func (e *Engine) SetExitNodeWithBypass(target string, allowLAN *bool, bypass []s
 	if err := apply(); err != nil {
 		restore := e.stateMgr.Update(func(s *state.ConfigState) {
 			s.ExitNode, s.AllowLANAccess = previous.ExitNode, previous.AllowLANAccess
+			s.ExitNodeKey = previous.ExitNodeKey
 			s.ExitBypass = previous.ExitBypass
 		})
 		if restore == nil {
@@ -114,18 +119,34 @@ func normalizeExitTarget(target string) string {
 	return target
 }
 
-func hasExitTarget(nm types.NetMap, target string) bool {
+func exitTargetKey(nm types.NetMap, target string) types.PublicKey {
+	if target == "" {
+		return types.PublicKey{}
+	}
 	for _, p := range nm.Peers {
 		if p.KeyRevoked || !matchesExitTarget(p, target) {
 			continue
 		}
 		for _, route := range p.ApprovedRoutes {
 			if route.Bits() == 0 {
-				return true
+				return p.NodeKey
 			}
 		}
 	}
-	return false
+	return types.PublicKey{}
+}
+
+func exitTargetLabel(target, name string) string {
+	if name == "" || target == "" {
+		return target
+	}
+	if _, err := netip.ParseAddr(target); err == nil {
+		return target
+	}
+	if _, err := types.ParsePublicKey(target); err == nil {
+		return target
+	}
+	return name
 }
 
 func matchesExitTarget(p types.PeerNode, target string) bool {

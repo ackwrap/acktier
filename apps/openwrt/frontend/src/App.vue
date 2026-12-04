@@ -262,7 +262,7 @@ async function toggleSimScale() {
 }
 
 async function runDaemonAction(action, successMessage) {
-  if (busyAction.value) return;
+  if (busyAction.value || savingConfig.value) return;
   busyAction.value = true;
   try {
     const res = await action();
@@ -355,17 +355,24 @@ async function handleTriggerRoam() {
   if (activeTab.value === 'lab') await handleNetCheck();
 }
 
-async function handleSaveConfig(nextCfg) {
-  if (!canSaveConfig.value || savingConfig.value || busyAction.value) return;
+async function handleSaveConfig(nextCfg, listeners) {
+  if (savingConfig.value || busyAction.value) return false;
+  if (nextCfg ? !canSaveConfig.value : !listeners || !bridge.transportListeners?.save) return false;
   savingConfig.value = true;
   try {
-    const res = await bridge.configuration.save(nextCfg);
-    if (res?.error) throw new Error(res.error);
-    notify(bridge.configuration.saveAndRestart ? t.value.toastSaved : t.value.configSaved);
+    const res = nextCfg
+      ? await (listeners ? bridge.configuration.saveWithListeners(nextCfg, listeners) : bridge.configuration.save(nextCfg))
+      : await bridge.transportListeners.save(listeners);
+    if (res?.error || res?.ok === false) throw new Error(res?.error || t.value.transportListenerSaveFailed);
+    if (res?.restartFailed) notify(t.value.configRestartFailed, true);
+    else if (!nextCfg) notify(t.value.transportListenerSaved);
+    else notify(bridge.configuration.saveAndRestart ? t.value.toastSaved : t.value.configSaved);
     await refreshConfig();
     await refreshOverviewAfterAction();
+    return true;
   } catch (err) {
     notify(String(err?.message || err), true);
+    return false;
   } finally {
     savingConfig.value = false;
   }
@@ -774,7 +781,7 @@ onBeforeUnmount(() => {
         :can-import-trust="supports('saveTrust')"
         :can-pair="supports('trustedPair') && !isTrustedNode"
         :delete-enrollment="supports('deleteEnrollment') ? handleDeleteEnrollment : null"
-        @save="handleSaveConfig"
+        :save-changes="handleSaveConfig"
         @restart="handleRestart"
         @notify="notify($event.text, $event.err)"
         @open-trust="openTrustModal"

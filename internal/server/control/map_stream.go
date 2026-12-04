@@ -105,13 +105,15 @@ func (s *Server) captureTopologyWave(revision uint64) *topologyWave {
 			if n.KeyRevoked {
 				continue
 			}
-			w.ownerNodes[n.ID] = types.PeerNode{ID: n.ID, NodeKey: n.NodeKey}
+			self := types.PeerNode{ID: n.ID, NodeKey: n.NodeKey}
 			if w.ownerApproved(n.NodeKey) {
+				self.Hostname = n.Hostname
 				w.ownerPeers = append(w.ownerPeers, types.PeerNode{
 					ID: n.ID, NodeKey: n.NodeKey, Endpoints: n.Endpoints, Links: n.Links,
-					Online: n.Online, CanRelay: n.CanRelay,
+					Online: n.Online, CanRelay: n.CanRelay, Hostname: n.Hostname,
 				})
 			}
+			w.ownerNodes[n.ID] = self
 		}
 		fixed := estimateFixedNetMapBytes(types.NetMap{
 			OwnerNetworkID:     w.networkID,

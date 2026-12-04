@@ -10,6 +10,7 @@ import '../services/node_backend.dart';
 import '../services/transport_listeners.dart';
 import 'cockpit_controls.dart';
 import 'cockpit_widgets.dart';
+import 'device_labels.dart';
 import 'local_node_enrollment.dart';
 import 'local_node_overview.dart';
 import 'nat_labels.dart';
@@ -268,7 +269,10 @@ class _MobilePeerTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final name = '${peer['name'] ?? peer['hostname'] ?? peer['ipv4'] ?? '—'}';
+    final name = deviceNameWithAlias(
+      peer,
+      '${peer['name'] ?? peer['hostname'] ?? peer['ipv4'] ?? '—'}',
+    );
     final ip = '${peer['ipv4'] ?? ''}';
     final online = peer['online'] == true;
     final path = '${peer['activePath'] ?? 'idle'}';

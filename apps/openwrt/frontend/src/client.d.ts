@@ -148,6 +148,8 @@ export interface ClientConfiguration {
   groups: readonly ConfigGroup[];
   load(): Awaitable<ConfigValues>;
   save?(values: ConfigValues): Awaitable<ActionResult>;
+  /** Commit changed settings and listener addresses together when both are edited. */
+  saveWithListeners?(values: ConfigValues, listeners: CompleteTransportListeners): Awaitable<ActionResult>;
 }
 
 /** Empty string disables a listener; use a host:port address with port 0 for an automatic port. */

@@ -5,6 +5,7 @@ import '../services/center.dart';
 import '../services/managed.dart';
 import 'cockpit_controls.dart';
 import 'cockpit_widgets.dart';
+import 'device_labels.dart';
 import 'enrollment.dart';
 import 'managed_policy.dart';
 import 'navigation.dart';
@@ -324,7 +325,10 @@ class _DeviceListState extends State<_DeviceList> {
           );
 
     return RecordTile(
-      title: '${node['name'] ?? node['hostname'] ?? node['nodeKey']}',
+      title: deviceNameWithAlias(
+        node,
+        '${node['name'] ?? node['hostname'] ?? node['nodeKey']}',
+      ),
       subtitle: '${node['ipv4'] ?? node['nodeKey']}',
       icon: Icons.devices_outlined,
       trailingBadge: badge,

@@ -114,6 +114,22 @@ func (s *FileStore) PublishManagedRenewal(env types.OwnerAuthorization, base own
 	return s.publishOwnerLocked(pinned, env, now, publicationUpdate{}, audit...)
 }
 
+// PublishManagedPolicy signs and persists an updated managed policy snapshot
+// directly against the current verified checkpoint (used by immediate admin actions
+// such as one-click member rename).
+func (s *FileStore) PublishManagedPolicy(env types.OwnerAuthorization, policy owner.Policy, base owner.Checkpoint, now time.Time, audit ...AuditEntry) (*owner.Verified, []types.PublicKey, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pinned := s.data.Owner
+	if pinned == nil || pinned.Mode != OwnerManaged {
+		return nil, nil, ErrOwnerNotConfigured
+	}
+	if s.owner.verified == nil || s.owner.verified.Checkpoint != base {
+		return nil, nil, ErrOwnerChanged
+	}
+	return s.publishOwnerLocked(pinned, env, now, publicationUpdate{source: &policy}, audit...)
+}
+
 func (s *FileStore) ManagedPolicySource(version uint64) (owner.Policy, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

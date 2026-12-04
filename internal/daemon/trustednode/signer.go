@@ -280,6 +280,9 @@ func confirmPairing(dir string, signer LocalSigner, version uint64) (uint64, err
 
 // Connect verifies an existing binding, including a pairing whose response was lost.
 func Connect(ctx context.Context, cc *client.ControllerClient, dir, server string) error {
+	if err := cc.ValidateTrustedCenter(server); err != nil {
+		return err
+	}
 	lock, err := LockSigner(dir)
 	if err != nil {
 		return err
