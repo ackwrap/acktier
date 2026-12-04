@@ -180,6 +180,7 @@ json_list_methods() {
 	"trusted_status": {},
 	"trusted_pair": { "code": "str", "serverUrl": "str" },
 	"trusted_apply": { "policyJson": "str", "validFor": "str", "serverUrl": "str", "expectedVersion": "str" },
+	"trusted_prepare_member": { "approvalJson": "str", "serverUrl": "str" },
 	"trusted_renew": { "validFor": "str", "serverUrl": "str" },
 	"trusted_requests": { "serverUrl": "str" },
 	"trusted_keys": { "serverUrl": "str" },
@@ -672,6 +673,23 @@ handle_trusted_apply() {
 	fi
 }
 
+handle_trusted_prepare_member() {
+	local input="$1" approval srv out
+	json_load "$input"
+	json_get_var approval approvalJson
+	json_get_var srv serverUrl
+	srv="$(get_server_for_trusted "$srv")"
+
+	if out="$(printf '%s\n' "$approval" | run_trusted_cli prepare-member "$srv" 2>&1)"; then
+		printf '{"ok":true,"member":%s}' "$out"
+	else
+		json_init
+		json_add_boolean "ok" 0
+		json_add_string "error" "$out"
+		json_dump
+	fi
+}
+
 handle_trusted_renew() {
 	local input="$1" valid_for srv out
 	json_load "$input"
@@ -791,6 +809,7 @@ case "$1" in
 			trusted_status) handle_trusted_status ;;
 			trusted_pair) handle_trusted_pair "$input" ;;
 			trusted_apply) handle_trusted_apply "$input" ;;
+			trusted_prepare_member) handle_trusted_prepare_member "$input" ;;
 			trusted_renew) handle_trusted_renew "$input" ;;
 			trusted_requests) handle_trusted_json_query requests "$input" ;;
 			trusted_keys) handle_trusted_json_query key-list "$input" ;;

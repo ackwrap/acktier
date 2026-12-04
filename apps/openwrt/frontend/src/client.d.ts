@@ -13,7 +13,7 @@ export interface PeerStatus extends Details {
   ipv6?: string;
   online?: boolean;
   nodePublicKey?: string;
-  peerTransport?: Transport | 'first';
+  peerTransport?: Transport | 'auto' | 'first';
   activePath?: string;
   rttMillis?: number;
   lossRate?: number;
@@ -175,7 +175,7 @@ export interface AckTierBridge {
   dns?(name: string): Awaitable<DnsResult | ErrorResult>;
   networkChange?(): Awaitable<ActionResult>;
   setExitNode?(nodeName: string, allowLanAccess: boolean, exitBypass?: string[]): Awaitable<ActionResult>;
-  setPeerTransport?(peerKey: string, protocol: Transport): Awaitable<ActionResult>;
+  setPeerTransport?(peerKey: string, protocol: Transport | 'auto'): Awaitable<ActionResult>;
   up?(options: JoinOptions): Awaitable<ActionResult>;
   /** Forget this node's saved enrollment without contacting its center. */
   deleteEnrollment?(): Awaitable<{ ok: true } | ErrorResult>;
@@ -187,7 +187,8 @@ export interface AckTierBridge {
   saveTrust?(content: string): Awaitable<ActionResult>;
   trustedStatus?(): Awaitable<{ paired?: boolean } & Details>;
   trustedPair?(code: string, serverUrl: string): Awaitable<Exclude<ActionResult, void>>;
-  trustedApply?(policyJson: string, validFor: string, serverUrl: string, expectedVersion: number): Awaitable<ActionResult>;
+  trustedApply?(policyJson: string, validFor: string, serverUrl: string, expectedVersion: string): Awaitable<ActionResult>;
+  trustedPrepareMember?(approvalJson: string, serverUrl: string): Awaitable<{ ok: boolean; member?: Details; error?: string }>;
   trustedRenew?(validFor: string, serverUrl: string): Awaitable<ActionResult>;
   trustedRequests?(serverUrl: string): Awaitable<{ items?: Details[]; error?: string }>;
   trustedKeys?(serverUrl: string): Awaitable<{ items?: Details[]; error?: string }>;

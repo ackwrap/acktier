@@ -8,19 +8,31 @@ import (
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
+const (
+	peerTransportAuto  types.TransportProto = "auto"
+	peerTransportFirst types.TransportProto = "first"
+)
+
 func (e *Engine) loadPeerTransports(saved map[string]types.TransportProto) {
 	links := make(map[types.PublicKey]types.TransportProto, len(saved))
 	for target, proto := range saved {
-		if key, err := types.ParsePublicKey(target); err == nil && !key.IsZero() && proto.Valid() {
+		if key, err := types.ParsePublicKey(target); err == nil && !key.IsZero() && (proto.Valid() || proto == peerTransportAuto) {
 			links[key] = proto
 		}
 	}
 	e.peerTransports.Store(&links)
 }
 
-func (e *Engine) manualPeerTransport(key types.PublicKey) types.TransportProto {
+func (e *Engine) configuredPeerTransport(key types.PublicKey) types.TransportProto {
 	if links := e.peerTransports.Load(); links != nil {
 		return (*links)[key]
+	}
+	return ""
+}
+
+func (e *Engine) manualPeerTransport(key types.PublicKey) types.TransportProto {
+	if p := e.configuredPeerTransport(key); p.Valid() {
+		return p
 	}
 	return ""
 }
@@ -29,8 +41,11 @@ func (e *Engine) fixedPeerTransport(pr *peerRuntime) types.TransportProto {
 	if pr == nil {
 		return ""
 	}
-	if p := e.manualPeerTransport(pr.nodeKey); p != "" {
-		return p
+	if p := e.configuredPeerTransport(pr.nodeKey); p != "" {
+		if p.Valid() {
+			return p
+		}
+		return ""
 	}
 	if e.holdPeerTransport {
 		if p := pr.firstTransport.Load(); p != nil {
@@ -41,19 +56,19 @@ func (e *Engine) fixedPeerTransport(pr *peerRuntime) types.TransportProto {
 }
 
 func (e *Engine) rememberPeerTransport(pr *peerRuntime, p types.TransportProto) {
-	if e.holdPeerTransport && e.manualPeerTransport(pr.nodeKey) == "" && pr.firstTransport.Load() == nil && p.Valid() {
+	if e.holdPeerTransport && e.configuredPeerTransport(pr.nodeKey) == "" && pr.firstTransport.Load() == nil && p.Valid() {
 		pr.firstTransport.CompareAndSwap(nil, &p)
 	}
 }
 
 func (e *Engine) peerTransportMode(key types.PublicKey) string {
-	if p := e.manualPeerTransport(key); p != "" {
+	if p := e.configuredPeerTransport(key); p != "" {
 		return string(p)
 	}
 	if e.holdPeerTransport {
-		return "first"
+		return string(peerTransportFirst)
 	}
-	return "auto"
+	return string(peerTransportAuto)
 }
 
 func (e *Engine) directPathQuality(pr *peerRuntime, key types.PublicKey) (transport.PathQuality, bool) {
@@ -67,17 +82,21 @@ func (e *Engine) directPathQuality(pr *peerRuntime, key types.PublicKey) (transp
 	return q, ok && !(e.disableUDP && q.Endpoint.Proto.UsesUDP())
 }
 
-// SetPeerTransport pins locally originated and received traffic for one peer.
+// SetPeerTransport pins locally originated and received traffic for one peer,
+// or restores automatic direct transport selection when proto is "auto".
 // Endpoint verification and control-plane traffic are unchanged.
 func (e *Engine) SetPeerTransport(target string, proto types.TransportProto) error {
 	target = strings.ToLower(strings.TrimSpace(target))
 	if target == "" {
 		return fmt.Errorf("a peer is required to lock a link transport")
 	}
-	if !proto.Valid() {
-		return fmt.Errorf("invalid peer transport %q; use udp, tcp, hy2, or anytls", proto)
+	proto = types.TransportProto(strings.ToLower(strings.TrimSpace(string(proto))))
+	isAuto := proto == peerTransportAuto
+	isFirst := proto == peerTransportFirst && e.holdPeerTransport
+	if !isAuto && !isFirst && !proto.Valid() {
+		return fmt.Errorf("invalid peer transport %q; use auto, udp, tcp, hy2, or anytls", proto)
 	}
-	if !e.hub.HasProto(proto) || (e.disableUDP && proto.UsesUDP()) {
+	if proto.Valid() && (!e.hub.HasProto(proto) || (e.disableUDP && proto.UsesUDP())) {
 		return fmt.Errorf("peer transport %q is not enabled on this node", proto)
 	}
 	e.sessionMu.Lock()
@@ -93,10 +112,19 @@ func (e *Engine) SetPeerTransport(target string, proto types.TransportProto) err
 	if cfg.PeerTransports == nil {
 		cfg.PeerTransports = make(map[string]types.TransportProto)
 	}
-	cfg.PeerTransports[peer.nodeKey.String()] = proto
+	key := peer.nodeKey.String()
+	switch {
+	case isFirst || (isAuto && !e.holdPeerTransport):
+		delete(cfg.PeerTransports, key)
+	case isAuto:
+		cfg.PeerTransports[key] = peerTransportAuto
+	default:
+		cfg.PeerTransports[key] = proto
+	}
 	if err := e.stateMgr.SetPeerTransports(cfg.PeerTransports); err != nil {
 		return err
 	}
+	peer.firstTransport.Store(nil)
 	e.loadPeerTransports(cfg.PeerTransports)
 	e.recomputeMeshRoutes()
 	e.requestImmediateHeartbeat()

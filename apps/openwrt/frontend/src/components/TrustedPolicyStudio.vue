@@ -52,6 +52,8 @@ const policy = reactive({
 const rawJsonText = ref('');
 const jsonError = ref('');
 const publishedBaseline = ref(null);
+const immediateDisabled = computed(() => policyBusy.value || !hasSignedVersion.value || !publishedBaseline.value || dirty.value);
+const preparingApproval = ref(false);
 const memberModalsRef = ref(null);
 const exitDialogRef = ref(null);
 
@@ -318,40 +320,50 @@ async function handlePair() {
   }
 }
 
-async function commitChange() {
-  dirty.value = true;
-  return handlePublish();
+function commitChange() {
+  if (immediateDisabled.value) return false;
+  return executePublish(publishedBaseline.value);
+}
+
+function selectPolicyTab(tab) {
+  if (dirty.value && tab !== subTab.value) {
+    emit('notify', { text: props.t.polFinishEdits });
+    return;
+  }
+  subTab.value = tab;
 }
 
 // Group & Host modals
 function openGroupModal(existingName = '') {
+  if (immediateDisabled.value) return;
   aliasDialogRef.value?.openGroup(existingName);
 }
 
 function saveGroupModal(key, values) {
-  if (policyBusy.value) return;
+  if (immediateDisabled.value) return;
   policy.acl.groups[key] = values;
   void commitChange();
 }
 
 function deleteGroup(name) {
-  if (policyBusy.value) return;
+  if (immediateDisabled.value) return;
   delete policy.acl.groups[name];
   void commitChange();
 }
 
 function openHostModal(existingName = '') {
+  if (immediateDisabled.value) return;
   aliasDialogRef.value?.openHost(existingName);
 }
 
 function saveHostModal(name, cidr) {
-  if (policyBusy.value) return;
+  if (immediateDisabled.value) return;
   policy.acl.hosts[name] = cidr;
   void commitChange();
 }
 
 function deleteHost(name) {
-  if (policyBusy.value) return;
+  if (immediateDisabled.value) return;
   delete policy.acl.hosts[name];
   void commitChange();
 }
@@ -379,46 +391,63 @@ async function handleRevokeKey(k) {
   await loadKeys();
 }
 
-function allocateNextMemberIP() {
-  const pool = policy.overlay?.ipv4Pool || '10.77.77.0/24';
-  const prefix = pool.split('/')[0].split('.').slice(0, 3).join('.');
-  const used = new Set(policy.members.map((m) => m.ipv4));
-  for (let i = 1; i <= 250; i++) {
-    if (i === 53) continue;
-    const candidate = `${prefix}.${i}`;
-    if (!used.has(candidate)) return candidate;
-  }
-  return `${prefix}.100`;
-}
-
-function openApproveModal(req, quick = false) {
-  if (policyBusy.value || policy.members.some((member) => member.nodeKey === req.nodeKey)) return;
+function suggestedMemberName(hostname) {
+  const label = String(hostname || '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 63).replace(/^-+|-+$/g, '');
+  const baseName = label && label !== 'localhost' ? label : 'node';
   const names = new Set(policy.members.map((member) => member.name));
-  memberModalsRef.value?.openApprove(req, allocateNextMemberIP(), quick, names);
+  let name = baseName;
+  for (let n = 2; names.has(name); n++) {
+    const suffix = `-${n}`;
+    name = baseName.slice(0, 63 - suffix.length).replace(/-+$/, '') + suffix;
+  }
+  return name;
 }
 
-function applyApprovedMember({ req, name, ipv4, ipv6, tags, routes }) {
-  if (policyBusy.value || policy.members.some((member) => member.nodeKey === req.nodeKey)) return;
-  const maxId = policy.members.reduce((acc, m) => Math.max(acc, Number(m.id || 0)), 0);
+async function openApproveModal(req, quick = false) {
+  if (immediateDisabled.value || preparingApproval.value || policy.members.some((member) => member.nodeKey === req.nodeKey)) return;
+  preparingApproval.value = true;
+  const base = version.value;
+  try {
+    const input = JSON.stringify({
+      nodeKey: req.nodeKey,
+      name: suggestedMemberName(req.hostname),
+      draft: buildCleanPolicy(),
+    });
+    const result = await props.bridge.trustedPrepareMember(input, pairServer.value || props.serverUrl);
+    if (!result?.ok || !result.member) throw new Error(result?.error || props.t.memPrepareFailed);
+    if (subTab.value === 'members' && version.value === base && !immediateDisabled.value) {
+      memberModalsRef.value?.openApprove(req, result.member, quick);
+    }
+  } catch (err) {
+    emit('notify', { text: err.message, err: true });
+  } finally {
+    preparingApproval.value = false;
+  }
+}
+
+function applyApprovedMember({ id, req, name, ipv4, ipv6, tags, routes }) {
+  if (immediateDisabled.value || policy.members.some((member) => member.nodeKey === req.nodeKey)) return;
   policy.members.push({
-    id: maxId + 1,
-    name: name || req.hostname || `node-${maxId + 1}`,
+    id,
+    name,
     nodeKey: req.nodeKey,
-    ipv4: ipv4 || allocateNextMemberIP(),
-    ipv6: ipv6 || '',
-    tags: tags || [],
-    routes: routes || [],
+    ipv4,
+    ipv6,
+    tags,
+    routes,
   });
   void commitChange();
 }
 
 function openEditMemberModal(member, idx) {
+  if (immediateDisabled.value) return;
   memberModalsRef.value?.openEditMember(member, idx);
 }
 
 function openExitSetup(member) {
+  if (immediateDisabled.value) return;
   exitDialogRef.value?.open(member, policy.members, async (selected) => {
-    if (policyBusy.value) throw new Error(props.t.tnPublishing);
+    if (immediateDisabled.value) throw new Error(props.t.memPublishFailed);
     const next = policyWithIPv4Exit(policy, member.nodeKey, selected);
     if (!next) throw new Error(props.t.exitSetup.invalid);
     if (next === policy) return;
@@ -429,13 +458,13 @@ function openExitSetup(member) {
 }
 
 function applyEditedMember({ idx, name, ipv4, ipv6, tags, routes }) {
-  if (policyBusy.value || idx < 0 || idx >= policy.members.length) return;
+  if (immediateDisabled.value || idx < 0 || idx >= policy.members.length) return;
   policy.members[idx] = { ...policy.members[idx], name, ipv4, ipv6, tags, routes };
   void commitChange();
 }
 
 function removeMember(nodeKey) {
-  if (policyBusy.value) return;
+  if (immediateDisabled.value) return;
   const idx = policy.members.findIndex((member) => member.nodeKey === nodeKey);
   if (idx < 0) return;
   policy.members.splice(idx, 1);
@@ -463,7 +492,7 @@ async function handlePublish() {
   return executePublish();
 }
 
-async function executePublish() {
+async function executePublish(rollback = null) {
   publishing.value = true;
   try {
     const json = JSON.stringify(buildCleanPolicy());
@@ -476,6 +505,7 @@ async function executePublish() {
     emit('published');
     return true;
   } catch (err) {
+    if (rollback) hydratePolicy(rollback);
     emit('notify', { text: String(err?.message || err), err: true });
     return false;
   } finally {
@@ -521,6 +551,7 @@ async function handleImportPolicyFile(ev) {
   if (!file) return;
   try {
     const parsed = JSON.parse(await file.text());
+    if (subTab.value !== 'json') return;
     if (policyBusy.value) throw new Error(props.t.tnPublishing);
     hydratePolicy(parsed);
     dirty.value = true;
@@ -604,7 +635,7 @@ onMounted(loadTrustedState);
                   :aria-selected="subTab === item.id"
                   class="seg-option"
                   :class="{ active: subTab === item.id }"
-                  @click="subTab = item.id"
+                  @click="selectPolicyTab(item.id)"
                 >
                   {{ item.label }}
                 </button>
@@ -640,7 +671,7 @@ onMounted(loadTrustedState);
                 :policy="policy"
                 :base-policy="publishedBaseline"
                 :dirty="dirty"
-                :disabled="policyBusy"
+                :disabled="immediateDisabled"
                 :t="t"
                 :total-hits="totalPolicyHits"
                 :drop-hits="dropPolicyHits"
@@ -688,8 +719,8 @@ onMounted(loadTrustedState);
                   </td>
                   <td style="text-align: right; white-space: nowrap;">
                     <div style="display: inline-flex; gap: 6px; align-items: center;">
-                      <button type="button" class="btn btn-primary btn-sm" @click="openApproveModal(req, true)">{{ t.memQuickApprove || t.memReviewBtn }}</button>
-                      <button type="button" class="btn btn-sm" @click="openApproveModal(req)">{{ t.memCustomizeBtn || t.tnEdit }}</button>
+                      <button type="button" class="btn btn-primary btn-sm" :disabled="immediateDisabled || preparingApproval" @click="openApproveModal(req, true)">{{ t.memQuickApprove || t.memReviewBtn }}</button>
+                      <button type="button" class="btn btn-sm" :disabled="immediateDisabled || preparingApproval" @click="openApproveModal(req)">{{ t.memCustomizeBtn || t.tnEdit }}</button>
                     </div>
                   </td>
                 </tr>

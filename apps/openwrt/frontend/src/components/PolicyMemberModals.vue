@@ -56,6 +56,7 @@ function validateMemberInput(name, tagsText) {
 // 1. Enrollment Approval Modal
 const appForm = reactive({
   req: null,
+  id: 0,
   quick: false,
   verified: false,
   name: '',
@@ -68,20 +69,15 @@ const appForm = reactive({
   err: '',
 });
 
-function openApprove(req, nextIpv4, quick, names) {
+function openApprove(req, member, quick) {
   if (props.publishing) return;
   appForm.req = req;
+  appForm.id = member.id;
   appForm.quick = quick;
   appForm.verified = false;
-  const label = String(req.hostname || '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 63).replace(/^-+|-+$/g, '');
-  const baseName = label && label !== 'localhost' ? label : 'node';
-  appForm.name = baseName;
-  for (let n = 2; names.has(appForm.name); n++) {
-    const suffix = `-${n}`;
-    appForm.name = baseName.slice(0, 63 - suffix.length).replace(/-+$/, '') + suffix;
-  }
-  appForm.ipv4 = nextIpv4 || '';
-  appForm.ipv6 = '';
+  appForm.name = member.name;
+  appForm.ipv4 = member.ipv4;
+  appForm.ipv6 = member.ipv6 || '';
   appForm.tags = '';
   appForm.advertised = quick ? [] : [...new Set(req.advertisedRoutes || [])];
   appForm.checkedRoutes = [];
@@ -107,6 +103,7 @@ async function submitApprove() {
   }
   const routes = appForm.quick ? [] : [...new Set([...appForm.checkedRoutes, ...parseCsv(appForm.extraRoutes)])];
   emit('approve', {
+    id: appForm.id,
     req: appForm.req,
     name: check.cleanName,
     ipv4: appForm.ipv4.trim(),

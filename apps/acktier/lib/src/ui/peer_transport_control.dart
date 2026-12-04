@@ -57,7 +57,10 @@ class _PeerTransportControlState extends State<PeerTransportControl> {
   Widget build(BuildContext context) {
     final current = widget.current;
     final listeners = widget.listeners;
-    final mode = peerTransportNames.containsKey(current) ? current : null;
+    final autoLabel = tr(context, 'Automatic');
+    final mode = current == 'auto' || peerTransportNames.containsKey(current)
+        ? current
+        : null;
     final theme = Theme.of(context);
     Widget caption(String value) => Text(
       value,
@@ -92,15 +95,13 @@ class _PeerTransportControlState extends State<PeerTransportControl> {
                   isExpanded: true,
                   isDense: true,
                   value: mode,
-                  hint: caption(
-                    tr(
-                      context,
-                      current == 'auto' ? 'Automatic' : 'First connection',
-                    ),
-                  ),
-                  selectedItemBuilder: (_) =>
-                      peerTransportNames.values.map(caption).toList(),
+                  hint: caption(tr(context, 'First connection')),
+                  selectedItemBuilder: (_) => [
+                    caption(autoLabel),
+                    for (final name in peerTransportNames.values) caption(name),
+                  ],
                   items: [
+                    DropdownMenuItem(value: 'auto', child: Text(autoLabel)),
                     for (final protocol in peerTransportNames.entries)
                       DropdownMenuItem(
                         value: protocol.key,

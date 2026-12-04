@@ -292,7 +292,8 @@ function handleSetExit(nodeName) {
 
 function handlePeerTransport(peer, protocol) {
   if (!supports('setPeerTransport')) return;
-  return runDaemonAction(() => bridge.setPeerTransport(peer, protocol), t.value.peerTransportSaved);
+  const msg = protocol === 'auto' ? (t.value.peerTransportAutoSaved || t.value.peerTransportSaved) : t.value.peerTransportSaved;
+  return runDaemonAction(() => bridge.setPeerTransport(peer, protocol), msg);
 }
 
 async function handlePing(target) {

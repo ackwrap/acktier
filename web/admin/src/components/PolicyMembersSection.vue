@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import PolicyExitDialog from '../../../shared/PolicyExitDialog.vue';
 import PolicyMemberEditDialog from '../../../shared/PolicyMemberEditDialog.vue';
 import PolicyMembersTable from '../../../shared/PolicyMembersTable.vue';
@@ -79,23 +79,29 @@ const reqList = ref([]);
 const reqTotal = ref(0);
 const reqPage = ref(1);
 const reqSearch = ref('');
+const requestQuery = ref('');
 const reqLoading = ref(false);
 const reqBusyKey = ref('');
 const reqErr = ref('');
 const onlineByKey = ref({});
 const pageSize = 15;
+let requestLoad = null;
 
 const reqPages = computed(() => Math.max(1, Math.ceil(reqTotal.value / pageSize)));
 
 async function loadRequests() {
+  requestLoad?.abort();
+  const request = new AbortController();
+  requestLoad = request;
   reqLoading.value = true;
   reqErr.value = '';
   try {
-    const params = new URLSearchParams({ q: reqSearch.value.trim(), page: String(reqPage.value), size: String(pageSize) });
+    const params = new URLSearchParams({ q: requestQuery.value, page: String(reqPage.value), size: String(pageSize) });
     const [res, nodesRes] = await Promise.all([
-      api(`requests?${params}`),
-      api('nodes?size=200').catch(() => null),
+      api(`requests?${params}`, { signal: request.signal }),
+      api('nodes?size=200', { signal: request.signal }).catch(() => null),
     ]);
+    if (request.signal.aborted) return;
     reqList.value = res.items || [];
     reqTotal.value = res.total || 0;
     if (reqPage.value > reqPages.value) reqPage.value = reqPages.value;
@@ -105,9 +111,22 @@ async function loadRequests() {
       onlineByKey.value = map;
     }
   } catch (err) {
-    reqErr.value = err.message;
+    if (!request.signal.aborted) reqErr.value = err.message;
   } finally {
-    reqLoading.value = false;
+    if (requestLoad === request && !request.signal.aborted) {
+      requestLoad = null;
+      reqLoading.value = false;
+    }
+  }
+}
+
+function refreshRequests() {
+  requestQuery.value = reqSearch.value.trim();
+  if (reqPage.value === 1) {
+    void loadRequests();
+  } else {
+    requestLoad?.abort();
+    reqPage.value = 1;
   }
 }
 
@@ -141,6 +160,7 @@ async function rejectRequest(req) {
 
 watch(reqPage, loadRequests);
 onMounted(loadRequests);
+onBeforeUnmount(() => requestLoad?.abort());
 
 function openEditMember(member) {
   memberEditVersion.value = props.baseVersion;
@@ -234,9 +254,9 @@ async function onRequestApproved(customOfflineMember) {
             type="search"
             class="field-input req-search"
             :placeholder="t('Search by reported hostname, OS, or node public key…')"
-            @keydown.enter.prevent="reqPage = 1; loadRequests()"
+            @keydown.enter.prevent="refreshRequests"
           />
-          <button type="button" class="btn btn-sm" :disabled="reqLoading" @click="reqPage = 1; loadRequests()">{{ t('Refresh') }}</button>
+          <button type="button" class="btn btn-sm" :disabled="reqLoading" @click="refreshRequests">{{ t('Refresh') }}</button>
         </div>
       </div>
 
@@ -274,7 +294,7 @@ async function onRequestApproved(customOfflineMember) {
                     v-if="isManaged"
                     type="button"
                     class="btn btn-primary btn-sm"
-                    :disabled="reqBusyKey === req.nodeKey"
+                    :disabled="reqLoading || reqBusyKey === req.nodeKey"
                     @click="quickApprove(req)"
                   >
                     {{ t('Quick approve') }}
@@ -283,7 +303,7 @@ async function onRequestApproved(customOfflineMember) {
                     type="button"
                     class="btn btn-sm"
                     :class="{ 'btn-primary': !isManaged }"
-                    :disabled="reqBusyKey === req.nodeKey"
+                    :disabled="reqLoading || reqBusyKey === req.nodeKey"
                     @click="modalsRef?.openEnrollment(req)"
                   >
                     {{ isManaged ? t('Customize…') : t('Review enrollment') }}
@@ -291,7 +311,7 @@ async function onRequestApproved(customOfflineMember) {
                   <button
                     type="button"
                     class="btn-link danger"
-                    :disabled="reqBusyKey === req.nodeKey"
+                    :disabled="reqLoading || reqBusyKey === req.nodeKey"
                     @click="rejectRequest(req)"
                   >
                     {{ t('Reject') }}

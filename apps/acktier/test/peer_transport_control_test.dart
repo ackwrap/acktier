@@ -31,6 +31,12 @@ void main() {
     await tester.tap(find.text('TCP').last);
     await tester.pumpAndSettle();
     expect(selection, 'tcp');
+
+    await tester.tap(dropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Automatic').last);
+    await tester.pumpAndSettle();
+    expect(selection, 'auto');
   });
 
   for (final width in [1100.0, 860.0]) {

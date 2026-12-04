@@ -341,9 +341,8 @@ function rttToneClass(rtt) {
                   :title="t.peerTransportHint"
                   @change="changePeerTransport(p, $event)"
                 >
-                  <option v-if="!isTransportLocked(p)" :value="p.peerTransport" disabled>
-                    {{ p.peerTransport === 'auto' ? t.peerTransportAuto : t.peerTransportFirst }}
-                  </option>
+                  <option value="auto">{{ t.peerTransportAuto }}</option>
+                  <option v-if="p.peerTransport === 'first'" value="first" disabled>{{ t.peerTransportFirst }}</option>
                   <option v-for="tr in transports" :key="tr.key" :value="tr.key" :disabled="!tr.addr">{{ tr.label }}</option>
                 </select>
                 <span v-else-if="p.activePath === 'peer-relay'" class="lock-badge" :title="t.peerTransportHops">
@@ -501,6 +500,11 @@ function rttToneClass(rtt) {
   background-color: var(--bg-subtle);
   color: var(--text-muted);
   border-color: var(--border-hairline);
+}
+@supports (appearance: base-select) {
+  .lock-select {
+    padding-inline: 10px 8px;
+  }
 }
 .lock-select:hover:not(:disabled) {
   border-color: var(--border-strong);

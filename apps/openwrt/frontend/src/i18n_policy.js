@@ -46,6 +46,9 @@ export const policyMessages = {
     memSearchPlaceholder: '按节点名、IP、标签或路由搜索…',
     memExitShort: '设为出口',
     memEmptyNoMatch: '没有匹配的成员。',
+    memPrepareFailed: '无法为此入网申请准备成员地址。',
+    polFinishEdits: '请先签发或放弃当前策略修改，再切换分栏。',
+    peerTransportAutoSaved: '已恢复自动直连优选',
   },
   en: {
     keySubtitle: 'An enrollment key permits a join request. Approving signs and distributes data-plane access immediately.',
@@ -94,5 +97,8 @@ export const policyMessages = {
     memSearchPlaceholder: 'Search by name, IP, tag, or route…',
     memExitShort: 'Exit',
     memEmptyNoMatch: 'No matching members.',
+    memPrepareFailed: 'Could not prepare addresses for this join request.',
+    polFinishEdits: 'Publish or discard your policy changes before switching tabs.',
+    peerTransportAutoSaved: 'Automatic link selection restored',
   },
 };

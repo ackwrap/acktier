@@ -321,6 +321,7 @@ export function createSimulatorBridge() {
       id: 'req_01j8k2a',
       hostname: 'debian-lab-node',
       os: 'linux',
+      ipv6Support: 'supported',
       nodeKey: 'nodekey:6d31f8c4a092e1b744019a2f77e3c518b2d0a4ef',
       advertisedRoutes: ['192.168.50.0/24', '0.0.0.0/0'],
       createdAt: '2026-12-01T23:41:10Z',
@@ -571,6 +572,10 @@ export function createSimulatorBridge() {
       return { exitNode };
     },
     async setPeerTransport(peer, protocol) {
+      if (protocol === 'auto') {
+        peerTransports.set(peer, 'auto');
+        return { peer, peerTransport: 'auto' };
+      }
       if (!['udp', 'tcp', 'hy2', 'anytls'].includes(protocol)) return { error: 'Invalid peer transport' };
       peerTransports.set(peer, protocol);
       return { peer, peerTransport: protocol };
@@ -666,6 +671,34 @@ export function createSimulatorBridge() {
       );
       return { ok: true, message: `Published signed policy v${trustedVersion}.` };
     },
+    async trustedPrepareMember(approvalJson) {
+      const { nodeKey, name, draft } = JSON.parse(approvalJson);
+      const request = pendingRequests.find((item) => item.nodeKey === nodeKey);
+      const members = [...draft.members, ...trustedPolicy.members];
+      if (!request || members.some((member) => member.nodeKey === nodeKey)) {
+        return { ok: false, error: 'This device is no longer pending.' };
+      }
+      const used = new Set(members.flatMap((member) => [member.ipv4, member.ipv6]));
+      const id = members.reduce((max, member) => Math.max(max, member.id), 0) + 1;
+      const overlay = draft.overlay || trustedPolicy.overlay;
+      const [a, b, firstOctet] = overlay.ipv4Pool.split('.');
+      const first = Number(firstOctet);
+      const last = Number(overlay.ipv4LastSubnet?.split('.')[2] ?? firstOctet);
+      const autoIPv6 = draft.autoIPv6 && request.ipv6Support === 'supported';
+      const ipv6Prefix = overlay.ipv6Pool.split('/')[0];
+      for (let subnet = first; subnet <= last; subnet++) {
+        for (let host = 1; host < 255; host++) {
+          if (subnet === first && host === 53) continue;
+          const ipv4 = `${a}.${b}.${subnet}.${host}`;
+          const ipv6 = autoIPv6 ? `${ipv6Prefix}${subnet === first ? '' : `${subnet}:`}${host}` : '';
+          if (!used.has(ipv4) && (!ipv6 || !used.has(ipv6))) {
+            return { ok: true, member: { id, name, nodeKey, ipv4, ipv6 } };
+          }
+        }
+      }
+      return { ok: false, error: 'The virtual IPv4 pool is exhausted.' };
+    },
+
     async trustedRenew(validFor) {
       trustedVersion += 1;
       const hours = parseInt(String(validFor || '168h'), 10) || 168;

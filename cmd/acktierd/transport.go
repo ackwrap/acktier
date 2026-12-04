@@ -10,7 +10,7 @@ import (
 )
 
 func runPeerTransport(apiBase string, args []string) {
-	const usage = "usage: acktierd transport [<peer> <udp|tcp|hy2|anytls>]"
+	const usage = "usage: acktierd transport [<peer> <auto|udp|tcp|hy2|anytls>]"
 	ctx := context.Background()
 	dc := client.NewDaemonClient(apiBase, nil)
 	switch len(args) {
@@ -27,13 +27,17 @@ func runPeerTransport(apiBase string, args []string) {
 		}
 	case 2:
 		proto := types.TransportProto(strings.ToLower(strings.TrimSpace(args[1])))
-		if !proto.Valid() {
+		if proto != "auto" && !proto.Valid() {
 			fatalf("%s", usage)
 		}
 		if err := dc.SetPeerTransport(ctx, args[0], proto); err != nil {
 			fatalf("%v", err)
 		}
-		fmt.Printf("Link to %s locked to %s\n", args[0], proto)
+		if proto == "auto" {
+			fmt.Printf("Link to %s set to auto\n", args[0])
+		} else {
+			fmt.Printf("Link to %s locked to %s\n", args[0], proto)
+		}
 	default:
 		fatalf("%s", usage)
 	}

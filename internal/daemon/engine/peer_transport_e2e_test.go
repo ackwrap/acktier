@@ -109,4 +109,18 @@ func TestManualPeerTransportDoesNotFallback(t *testing.T) {
 		saved.PeerTransports[nodeC.NodeKey.String()] != types.ProtoUDP {
 		t.Fatalf("incorrect protocol pins after reload: %s, %v", saved.PeerTransport, saved.PeerTransports)
 	}
+
+	if err := a.SetPeerTransport(nodeB.NodeKey.String(), ""); err == nil {
+		t.Fatal("omitting the protocol unexpectedly cleared the transport lock")
+	}
+	pin(a, nodeB, "auto")
+	pin(b, nodeA, "auto")
+	checkPeerCarrierPacket(t, ctx, ta, tb, pktutil.BuildUDPPacket(nodeA.IPv4, nodeB.IPv4, 34702, 35802, []byte("unlocked auto")))
+	reloadedAuto, err := state.LoadOrCreate(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloadedAuto.Get().PeerTransports[nodeB.NodeKey.String()]; got != "auto" {
+		t.Fatalf("expected persisted auto override, got %q", got)
+	}
 }

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { policyVersionText } from '../../../shared/policy_version.js';
 import CopyPill from './CopyPill.vue';
 import { api, downloadFile, fmtTime, toast } from '../lib/api.js';
@@ -22,6 +22,7 @@ const stagedEnv = ref(null);
 const uploadPreview = ref(null);
 const uploadErr = ref('');
 const uploading = ref(false);
+let uploadCheck = null;
 
 // Snapshot detail modal
 const snapDlg = ref(null);
@@ -67,20 +68,28 @@ async function handleRenew() {
 
 async function onAuthFile(ev) {
   const f = ev.target.files?.[0];
+  ev.target.value = '';
+  if (uploading.value) return;
+  uploadCheck?.abort();
+  uploadCheck = null;
   stagedEnv.value = null;
   uploadPreview.value = null;
   uploadErr.value = '';
   if (!f) return;
+  const check = new AbortController();
+  uploadCheck = check;
   try {
     const env = await readPublicArtifact(f, 'authorization');
-    const prev = await api('authorization/preview', { method: 'POST', body: env });
+    if (check.signal.aborted) return;
+    const prev = await api('authorization/preview', { method: 'POST', body: env, signal: check.signal });
+    if (check.signal.aborted) return;
     uploadPreview.value = prev;
     if (prev.valid) stagedEnv.value = env;
     else uploadErr.value = prev.reason || t('Unknown error');
   } catch (err) {
-    uploadErr.value = err.message;
+    if (!check.signal.aborted) uploadErr.value = err.message;
   } finally {
-    ev.target.value = '';
+    if (uploadCheck === check) uploadCheck = null;
   }
 }
 
@@ -112,6 +121,7 @@ async function inspectSnapshot(ver) {
 }
 
 onMounted(loadHistory);
+onBeforeUnmount(() => uploadCheck?.abort());
 </script>
 
 <template>
@@ -157,7 +167,7 @@ onMounted(loadHistory);
       <details v-if="isManaged" class="adv-upload">
         <summary class="adv-summary">{{ t('Advanced: manually upload a signed authorization.json') }}</summary>
         <div class="upload-body">
-          <input type="file" accept=".json,application/json" class="field-input" @change="onAuthFile" />
+          <input type="file" accept=".json,application/json" class="field-input" :disabled="uploading" @change="onAuthFile" />
           <div v-if="uploadErr" class="callout-banner err" role="alert">{{ uploadErr }}</div>
           <div v-if="uploadPreview?.valid" class="callout-banner ok">
             {{ t('Ed25519 signature verified') }} · {{ t('{0} member(s) · {1} rule(s)', uploadPreview.authorization.members, uploadPreview.authorization.rules) }}
@@ -175,7 +185,7 @@ onMounted(loadHistory);
     <section v-if="!isManaged" class="sheet pane-block">
       <h3 class="sub-heading">{{ t('Upload and verify authorization.json') }}</h3>
       <div class="upload-body">
-        <input type="file" accept=".json,application/json" class="field-input" @change="onAuthFile" />
+        <input type="file" accept=".json,application/json" class="field-input" :disabled="uploading" @change="onAuthFile" />
         <div v-if="uploadErr" class="callout-banner err" role="alert">{{ uploadErr }}</div>
         <div v-if="uploadPreview?.valid" class="callout-banner ok">
           {{ t('Ed25519 signature verified') }} · {{ t('{0} member(s) · {1} rule(s)', uploadPreview.authorization.members, uploadPreview.authorization.rules) }}
