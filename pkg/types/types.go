@@ -272,6 +272,7 @@ type PreAuthKey struct {
 	Key       string    `json:"key,omitempty"` // Only returned when the key is created.
 	Label     string    `json:"label,omitempty"`
 	Reusable  bool      `json:"reusable"`
+	Direct    bool      `json:"direct,omitempty"` // One-time managed invitation.
 	Ephemeral bool      `json:"ephemeral"`
 	Revoked   bool      `json:"revoked"`
 	UsedCount int       `json:"usedCount"`
@@ -285,6 +286,7 @@ type RegisterRequest struct {
 	MachineKey       PublicKey      `json:"machineKey"`
 	NodeKey          PublicKey      `json:"nodeKey"`
 	AuthKey          string         `json:"authKey,omitempty"`
+	InviteRecovery   string         `json:"inviteRecovery,omitempty"` // Device-derived secret for retrying a lost registration reply.
 	Hostname         string         `json:"hostname"`
 	OS               string         `json:"os"`
 	IPv6Support      IPv6Support    `json:"ipv6Support,omitempty"`

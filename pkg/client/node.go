@@ -313,6 +313,11 @@ func (n *Node) AttachTCPListener(ln net.Listener, dial func(ctx context.Context,
 	n.hub.Register(transport.NewTCPDriver(ln, dial, n.eng.OnTransportPacket))
 }
 
+// ErrAwaitingOwner indicates that active signed membership is unavailable. It
+// can mean a pending enrollment, an expired authorization, or a withdrawal.
+// It does not indicate that a new join request was submitted.
+var ErrAwaitingOwner = engine.ErrAwaitingOwner
+
 // Up authenticates with the control plane and joins the AckTier mesh network.
 func (n *Node) Up(ctx context.Context, opts UpOptions) (*types.NetMap, error) {
 	nm, err := n.eng.Up(ctx, opts)

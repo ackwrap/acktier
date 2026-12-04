@@ -221,6 +221,10 @@ func (s *Server) handleControllerCreateKey(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "invalid enrollment key request")
 		return
 	}
+	if req.Direct {
+		writeError(w, http.StatusForbidden, "one-time invitations require a managed signing administrator")
+		return
+	}
 	if code, message := req.validate(); code != "" {
 		writeError(w, http.StatusBadRequest, message)
 		return

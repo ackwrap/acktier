@@ -365,7 +365,7 @@ func (s *Server) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[control] registered node #%d (%s) -> %s", sn.Node.ID, sn.Node.Name, sn.Node.IPv4)
 	}
 
-	if s.isOwnerApproved(sn.Node.NodeKey) {
+	if !s.redeemManagedInvitation(sn) && s.isOwnerApproved(sn.Node.NodeKey) {
 		s.broadcastTopologyChange()
 	}
 	nm, ok := s.buildNetMapFor(sn.Node.ID)
@@ -788,12 +788,17 @@ func (s *Server) handleAdminCreateKey(w http.ResponseWriter, r *http.Request) {
 		Ephemeral  bool     `json:"ephemeral"`
 		Tags       []string `json:"tags"`
 		TTLSeconds int64    `json:"ttlSeconds"`
+		Direct     bool     `json:"direct"`
 	}
 	if r.ContentLength != 0 {
 		if err := decodeBoundedJSON(w, r, maxControlJSONBytes, &req); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid json")
 			return
 		}
+	}
+	if req.Direct {
+		writeError(w, http.StatusForbidden, "one-time invitations require a managed signing administrator")
+		return
 	}
 	ttl := 24 * time.Hour
 	if req.TTLSeconds > 0 {

@@ -656,6 +656,13 @@ const _zh = {
   'Hours (1–720)': '有效小时数（1–720）',
   'Reusable': '可重复使用',
   'Create enrollment code': '创建入网码',
+  'Enrollment type': '入网类型',
+  'Enrollment request code (approval required)': '入网申请码（需审批）',
+  'One-time invitation (direct join)': '一次性邀请（直接入网）',
+  'The first device to use this invitation joins as a regular member under the current policy.':
+      '首个使用此邀请的设备按当前策略以普通成员身份入网。',
+  'Hours (1–24)': '小时（1–24）',
+  'Enter a number from 1 through 24.': '请输入 1 至 24 之间的数字。',
   'Enrollment code': '入网码',
   'Pairing code': '配对码',
   'Advanced options': '高级选项',

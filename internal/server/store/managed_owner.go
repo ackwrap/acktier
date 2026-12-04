@@ -77,7 +77,7 @@ func (s *FileStore) CompleteManagedOwner(trust owner.Trust, env types.OwnerAutho
 	}
 	draft.CreatedAt, draft.valid = now.UTC(), true
 	pinned := &storedOwner{Trust: trust, Mode: OwnerManaged}
-	next, _, err := s.publishOwnerLocked(pinned, env, now, &draft, audit...)
+	next, _, err := s.publishOwnerLocked(pinned, env, now, publicationUpdate{draft: &draft}, audit...)
 	if err != nil {
 		return 0, err
 	}
@@ -98,7 +98,7 @@ func (s *FileStore) PublishManagedDraft(env types.OwnerAuthorization, id string,
 	if DraftBaseStale(draft.BaseVersion, pinned.PolicyVersion, s.owner.verified.Checkpoint.Version) {
 		return nil, nil, ErrDraftBaseChanged
 	}
-	return s.publishOwnerLocked(pinned, env, now, &draft, audit...)
+	return s.publishOwnerLocked(pinned, env, now, publicationUpdate{draft: &draft}, audit...)
 }
 
 func (s *FileStore) PublishManagedRenewal(env types.OwnerAuthorization, base owner.Checkpoint, now time.Time, audit ...AuditEntry) (*owner.Verified, []types.PublicKey, error) {
@@ -111,5 +111,16 @@ func (s *FileStore) PublishManagedRenewal(env types.OwnerAuthorization, base own
 	if s.owner.verified == nil || s.owner.verified.Checkpoint != base {
 		return nil, nil, ErrOwnerChanged
 	}
-	return s.publishOwnerLocked(pinned, env, now, nil, audit...)
+	return s.publishOwnerLocked(pinned, env, now, publicationUpdate{}, audit...)
+}
+
+func (s *FileStore) ManagedPolicySource(version uint64) (owner.Policy, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	pinned := s.data.Owner
+	if pinned == nil || pinned.Mode != OwnerManaged || pinned.PolicySource == nil ||
+		s.owner.verified == nil || s.owner.verified.Checkpoint.Version != version {
+		return owner.Policy{}, false
+	}
+	return cloneDraft(Draft{Policy: *pinned.PolicySource}).Policy, true
 }

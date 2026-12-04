@@ -19,6 +19,7 @@ const createdSecret = ref('');
 const form = reactive({
   label: '',
   ttlHours: 24,
+  direct: false,
   reusable: false,
   busy: false,
   err: '',
@@ -29,7 +30,14 @@ const ttlPresets = computed(() => [
   { hours: 24, label: t('24 hours') },
   { hours: 168, label: t('7 days') },
   { hours: 720, label: t('30 days') },
-]);
+].filter(preset => !form.direct || preset.hours <= 24));
+
+function changeKeyType() {
+  if (form.direct) {
+    form.reusable = false;
+    form.ttlHours = Math.min(Number(form.ttlHours) || 1, 24);
+  }
+}
 
 const stateMeta = computed(() => ({
   active: { label: t('Available'), tone: 'ok' },
@@ -62,6 +70,7 @@ async function loadKeys() {
 function openCreate() {
   form.label = '';
   form.ttlHours = 24;
+  form.direct = false;
   form.reusable = false;
   form.err = '';
   createDlg.value?.showModal();
@@ -74,7 +83,7 @@ async function submitCreate() {
   try {
     const res = await api('keys', {
       method: 'POST',
-      body: { label: form.label.trim(), ttlHours: Number(form.ttlHours), reusable: form.reusable },
+      body: { label: form.label.trim(), ttlHours: Number(form.ttlHours), reusable: form.reusable, direct: form.direct },
     });
     createDlg.value?.close();
     createdSecret.value = res.key || '';
@@ -167,12 +176,12 @@ onMounted(loadKeys);
               </span>
             </td>
             <td>
-              <span class="mini-chip">{{ k.reusable ? t('Reusable') : t('Single use') }}</span>
+              <span class="mini-chip">{{ k.direct ? t('One-time invitation (direct join)') : k.reusable ? t('Reusable') : t('Single use') }}</span>
               <span class="sec-desc">{{ t(' · {0} use(s)', k.usedCount || 0) }}</span>
             </td>
             <td>{{ fmtTime(k.expiresAt) }}</td>
             <td>
-              <button v-if="k.state === 'active'" type="button" class="btn-link danger" @click="handleRevoke(k)">
+              <button v-if="k.state === 'active' || (k.direct && k.state === 'used')" type="button" class="btn-link danger" @click="handleRevoke(k)">
                 {{ t('Revoke') }}
               </button>
               <span v-else class="sec-desc">—</span>
@@ -195,8 +204,17 @@ onMounted(loadKeys);
         </div>
 
         <div class="field-group">
-          <label class="field-label" for="ck-ttl">{{ t('Validity in hours (1–720)') }}</label>
-          <input id="ck-ttl" v-model.number="form.ttlHours" type="number" min="1" max="720" class="field-input" required />
+          <label class="field-label" for="ck-type">{{ t('Enrollment type') }}</label>
+          <select id="ck-type" v-model="form.direct" class="field-select" @change="changeKeyType">
+            <option :value="false">{{ t('Enrollment request code (approval required)') }}</option>
+            <option :value="true">{{ t('One-time invitation (direct join)') }}</option>
+          </select>
+          <p v-if="form.direct" class="sec-desc">{{ t('The first device to use this invitation joins as a regular member under the current policy.') }}</p>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="ck-ttl">{{ t(form.direct ? 'Validity in hours (1–24)' : 'Validity in hours (1–720)') }}</label>
+          <input id="ck-ttl" v-model.number="form.ttlHours" type="number" min="1" :max="form.direct ? 24 : 720" class="field-input" required />
           <div class="preset-row">
             <button
               v-for="pr in ttlPresets"
@@ -211,7 +229,7 @@ onMounted(loadKeys);
           </div>
         </div>
 
-        <label class="check-line">
+        <label v-if="!form.direct" class="check-line">
           <span>{{ t('Allow reuse until expiry. Leave unchecked for a single-use key.') }}</span>
           <input v-model="form.reusable" type="checkbox" class="toggle-switch" />
         </label>

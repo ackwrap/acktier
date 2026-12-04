@@ -11,6 +11,7 @@ import (
 // node, enrollment code, ID allocation, and audit record in the same commit.
 type stateChange struct {
 	node                                                types.NodeID
+	completedInvites                                    []types.NodeID
 	key, retiredKey, draft, inventory                   string
 	nextID, unsignedPolicy, owner, password, delegation bool
 	publication                                         *PublicationRecord

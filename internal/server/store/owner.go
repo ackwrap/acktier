@@ -36,6 +36,7 @@ type storedOwner struct {
 	Mode           OwnerMode                 `json:"mode,omitempty"`
 	PolicyVersion  uint64                    `json:"policyVersion,omitempty"`
 	AutoIPv6       bool                      `json:"autoIPv6,omitempty"`
+	PolicySource   *owner.Policy             `json:"policySource,omitempty"`
 	Authorization  *types.OwnerAuthorization `json:"authorization,omitempty"`
 	MemberGrantEnd map[string]time.Time      `json:"memberGrantEnd,omitempty"`
 	PairingHash    string                    `json:"pairingHash,omitempty"`
@@ -294,14 +295,20 @@ func (s *FileStore) PublishOwner(env types.OwnerAuthorization, now time.Time, au
 	if pinned == nil || pinned.Mode == OwnerManagedPending || pinned.Mode == OwnerTrustedWaiting {
 		return 0, nil, ErrOwnerNotConfigured
 	}
-	next, removed, err := s.publishOwnerLocked(pinned, env, now, nil, audit...)
+	next, removed, err := s.publishOwnerLocked(pinned, env, now, publicationUpdate{}, audit...)
 	if err != nil {
 		return 0, nil, err
 	}
 	return next.Checkpoint.Version, removed, nil
 }
 
-func (s *FileStore) publishOwnerLocked(pinned *storedOwner, env types.OwnerAuthorization, now time.Time, draft *Draft, audit ...AuditEntry) (*owner.Verified, []types.PublicKey, error) {
+type publicationUpdate struct {
+	draft  *Draft
+	source *owner.Policy
+}
+
+func (s *FileStore) publishOwnerLocked(pinned *storedOwner, env types.OwnerAuthorization, now time.Time, update publicationUpdate, audit ...AuditEntry) (*owner.Verified, []types.PublicKey, error) {
+	draft := update.draft
 	next, err := owner.Verify(pinned.Trust, env)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: %v", ErrOwnerInvalid, err)
@@ -351,14 +358,31 @@ func (s *FileStore) publishOwnerLocked(pinned *storedOwner, env types.OwnerAutho
 	nextOwner.Authorization = copyEnv
 	if draft != nil {
 		nextOwner.AutoIPv6 = draft.Policy.AutoIPv6
+		update.source = &draft.Policy
 	}
-	if prev.verified == nil || !prev.verified.Snapshot.SamePolicy(next.Snapshot) || nextOwner.AutoIPv6 != pinned.AutoIPv6 {
+	policyChanged := prev.verified == nil || !prev.verified.Snapshot.SamePolicy(next.Snapshot)
+	if pinned.Mode == OwnerManaged {
+		if update.source != nil {
+			source := cloneDraft(Draft{Policy: *update.source}).Policy
+			nextOwner.PolicySource = &source
+		} else if policyChanged {
+			nextOwner.PolicySource = nil
+		}
+	}
+	if policyChanged || nextOwner.AutoIPv6 != pinned.AutoIPv6 {
 		nextOwner.PolicyVersion = next.Checkpoint.Version
 	}
 	s.data.Owner = &nextOwner
 	prevHistory := s.data.Publications
 	record := publicationRecord(copyEnv, next, now)
 	change := stateChange{owner: true, publication: &record}
+	for id, node := range s.data.Nodes {
+		if node.InvitePending && next.Contains(node.Node.NodeKey) {
+			node.InvitePending = false
+			s.data.Nodes[id] = node
+			change.completedInvites = append(change.completedInvites, id)
+		}
+	}
 	var prevDraft Draft
 	if draft != nil {
 		prevDraft = s.data.Drafts[draft.ID]
@@ -379,6 +403,11 @@ func (s *FileStore) publishOwnerLocked(pinned *storedOwner, env types.OwnerAutho
 	if err := s.commitLocked(change, audit...); err != nil {
 		s.data.Owner = previousOwner
 		s.data.Publications = prevHistory
+		for _, id := range change.completedInvites {
+			node := s.data.Nodes[id]
+			node.InvitePending = true
+			s.data.Nodes[id] = node
+		}
 		if draft != nil {
 			if prevDraft.ID == "" {
 				delete(s.data.Drafts, draft.ID)

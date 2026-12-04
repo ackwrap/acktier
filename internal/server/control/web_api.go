@@ -565,6 +565,7 @@ type keyRow struct {
 	Label     string    `json:"label"`
 	State     string    `json:"state"` // active | used | expired | revoked
 	Reusable  bool      `json:"reusable"`
+	Direct    bool      `json:"direct,omitempty"`
 	UsedCount int       `json:"usedCount"`
 	ExpiresAt time.Time `json:"expiresAt"`
 	CreatedAt time.Time `json:"createdAt"`
@@ -583,7 +584,7 @@ func keyState(k types.PreAuthKey, now time.Time) string {
 }
 
 func keyRowOf(k types.PreAuthKey, now time.Time) keyRow {
-	return keyRow{ID: k.ID, Label: k.Label, State: keyState(k, now), Reusable: k.Reusable,
+	return keyRow{ID: k.ID, Label: k.Label, State: keyState(k, now), Reusable: k.Reusable, Direct: k.Direct,
 		UsedCount: k.UsedCount, ExpiresAt: k.ExpiresAt, CreatedAt: k.CreatedAt}
 }
 
@@ -601,6 +602,7 @@ type createEnrollmentRequest struct {
 	Label    string `json:"label"`
 	TTLHours int    `json:"ttlHours"`
 	Reusable bool   `json:"reusable"`
+	Direct   bool   `json:"direct"`
 }
 
 func (req *createEnrollmentRequest) validate() (code, message string) {
@@ -611,6 +613,9 @@ func (req *createEnrollmentRequest) validate() (code, message string) {
 	if req.TTLHours == 0 {
 		req.TTLHours = 24
 	}
+	if req.Direct && (req.Reusable || req.TTLHours < 1 || req.TTLHours > int(store.MaxInvitationTTL/time.Hour)) {
+		return "bad_invitation", "免审批邀请只能使用一次，有效期需在 1 到 24 小时之间。"
+	}
 	if req.TTLHours < 1 || req.TTLHours > 720 {
 		return "bad_ttl", "有效期需在 1 到 720 小时之间。"
 	}
@@ -618,6 +623,9 @@ func (req *createEnrollmentRequest) validate() (code, message string) {
 }
 
 func (s *Server) issueEnrollmentKey(req createEnrollmentRequest, actor string) (types.PreAuthKey, error) {
+	if req.Direct {
+		return s.createManagedInvitation(req, actor)
+	}
 	detail := "单次"
 	if req.Reusable {
 		detail = "可重复"
@@ -638,6 +646,14 @@ func (a *webAdmin) createKey(w http.ResponseWriter, r *http.Request, s webSessio
 	}
 	key, err := a.server.issueEnrollmentKey(req, actor(s))
 	if err != nil {
+		if errors.Is(err, ErrManagedOwnerDisabled) {
+			apiError(w, http.StatusForbidden, "managed_mode_required", "只有中心托管模式可签发免审批邀请。")
+			return
+		}
+		if errors.Is(err, errInvitationPolicySource) {
+			apiError(w, http.StatusConflict, "policy_source_required", "找不到当前策略原文，请重新签发已审核的策略后再创建邀请。")
+			return
+		}
 		log.Printf("[web-admin] create preauth key: %v", err)
 		apiError(w, http.StatusInternalServerError, "storage", "无法保存申请码，请检查中心的存储。")
 		return

@@ -87,6 +87,11 @@ class CenterConsole extends StatelessWidget {
                 '/keys',
                 body: {'label': label, 'ttlHours': hours, 'reusable': reusable},
               ) as Json,
+              createDirect: (label, hours) async => await client.call(
+                'POST',
+                '/keys',
+                body: {'label': label, 'ttlHours': hours, 'direct': true},
+              ) as Json,
               revoke: (id) async {
                 await client.call(
                   'POST',

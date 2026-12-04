@@ -504,6 +504,9 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 
 	// Origin-scoped token lookup: NEVER send a saved NodeToken to a different control server!
 	originToken := e.stateMgr.TokenForServer(serverURL)
+	if originToken == "" && authKey != "" {
+		regReq.InviteRecovery = inviteRecovery(cur.MachineKey, authKey)
+	}
 
 	bodyBytes, _ := json.Marshal(regReq)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, serverURL+"/api/v1/node/register", bytes.NewReader(bodyBytes))

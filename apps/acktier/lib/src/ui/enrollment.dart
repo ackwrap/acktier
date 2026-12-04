@@ -15,6 +15,7 @@ class EnrollmentPage extends StatefulWidget {
     required this.list,
     required this.create,
     required this.revoke,
+    this.createDirect,
     this.joinServerHint,
     this.trustJson,
     this.onExportTrust,
@@ -22,6 +23,7 @@ class EnrollmentPage extends StatefulWidget {
 
   final Future<List<Json>> Function() list;
   final Future<Json> Function(String, int, bool) create;
+  final Future<Json> Function(String, int)? createDirect;
   final Future<void> Function(String) revoke;
   final String? joinServerHint;
   final String? trustJson;
@@ -121,19 +123,28 @@ class _EnrollmentPageState extends State<EnrollmentPage> {
                                           String label,
                                           int hours,
                                           bool reusable,
+                                          bool direct,
                                         })
                                       >(
                                         context: context,
-                                        builder: (_) => const _EnrollmentForm(),
+                                        builder: (_) => _EnrollmentForm(
+                                          allowDirect:
+                                              widget.createDirect != null,
+                                        ),
                                       );
                                   if (fields == null || !context.mounted) {
                                     return;
                                   }
-                                  final result = await widget.create(
-                                    fields.label,
-                                    fields.hours,
-                                    fields.reusable,
-                                  );
+                                  final result = fields.direct
+                                      ? await widget.createDirect!(
+                                          fields.label,
+                                          fields.hours,
+                                        )
+                                      : await widget.create(
+                                          fields.label,
+                                          fields.hours,
+                                          fields.reusable,
+                                        );
                                   if (!context.mounted) return;
                                   final keyValue = result['key'] as String;
                                   final serverArg =
@@ -190,10 +201,7 @@ class _EnrollmentPageState extends State<EnrollmentPage> {
                           options: [
                             (value: 'all', label: tr(context, 'All')),
                             (value: 'active', label: tr(context, 'Active')),
-                            (
-                              value: 'inactive',
-                              label: tr(context, 'Inactive'),
-                            ),
+                            (value: 'inactive', label: tr(context, 'Inactive')),
                           ],
                           onSelected: (next) => setState(() => _filter = next),
                         ),
@@ -217,7 +225,10 @@ class _EnrollmentPageState extends State<EnrollmentPage> {
                         _EnrollmentRow(
                           record: key,
                           busy: busy,
-                          onRevoke: _isInactive(key)
+                          onRevoke:
+                              _isInactive(key) &&
+                                  !(key['direct'] == true &&
+                                      key['state'] == 'used')
                               ? null
                               : () => run(() async {
                                   if (await confirm(
@@ -420,7 +431,13 @@ class _EnrollmentRow extends StatelessWidget {
             style: Theme.of(context).textTheme.titleSmall,
           ),
           CockpitStatusPill(label: state, tone: tone, dot: true, compact: true),
-          if (reusable)
+          if (record['direct'] == true)
+            CockpitStatusPill(
+              label: tr(context, 'One-time invitation (direct join)'),
+              tone: PillTone.info,
+              compact: true,
+            )
+          else if (reusable)
             CockpitStatusPill(
               label: tr(context, 'Reusable'),
               tone: PillTone.info,
@@ -445,7 +462,9 @@ class _EnrollmentRow extends StatelessWidget {
 }
 
 class _EnrollmentForm extends StatefulWidget {
-  const _EnrollmentForm();
+  const _EnrollmentForm({required this.allowDirect});
+
+  final bool allowDirect;
 
   @override
   State<_EnrollmentForm> createState() => _EnrollmentFormState();
@@ -457,6 +476,7 @@ class _EnrollmentFormState extends State<_EnrollmentForm> {
   String _label = '';
   int _hours = 24;
   bool _reusable = false;
+  bool _direct = false;
 
   static const _presets = [
     (hours: 1, label: '1h'),
@@ -484,6 +504,49 @@ class _EnrollmentFormState extends State<_EnrollmentForm> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: 12,
           children: [
+            if (widget.allowDirect) ...[
+              DropdownButtonFormField<bool>(
+                initialValue: false,
+                isExpanded: true,
+                decoration: InputDecoration(
+                  labelText: tr(context, 'Enrollment type'),
+                ),
+                items: [
+                  DropdownMenuItem(
+                    value: false,
+                    child: Text(
+                      tr(
+                        context,
+                        'Enrollment request code (approval required)',
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  DropdownMenuItem(
+                    value: true,
+                    child: Text(
+                      tr(context, 'One-time invitation (direct join)'),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+                onChanged: (value) => setState(() {
+                  _direct = value == true;
+                  if (_direct) {
+                    _reusable = false;
+                    final hours = int.tryParse(_hoursCtrl.text) ?? 24;
+                    _hoursCtrl.text = '${hours.clamp(1, 24)}';
+                  }
+                }),
+              ),
+              if (_direct)
+                Text(
+                  tr(
+                    context,
+                    'The first device to use this invitation joins as a regular member under the current policy.',
+                  ),
+                ),
+            ],
             TextFormField(
               autofocus: true,
               maxLength: 64,
@@ -495,12 +558,22 @@ class _EnrollmentFormState extends State<_EnrollmentForm> {
               controller: _hoursCtrl,
               keyboardType: TextInputType.number,
               decoration: InputDecoration(
-                labelText: tr(context, 'Hours (1–720)'),
+                labelText: tr(
+                  context,
+                  _direct ? 'Hours (1–24)' : 'Hours (1–720)',
+                ),
               ),
               validator: (value) {
                 final hours = int.tryParse(value?.trim() ?? '');
-                return hours == null || hours < 1 || hours > 720
-                    ? tr(context, 'Enter a number from 1 through 720.')
+                return hours == null ||
+                        hours < 1 ||
+                        hours > (_direct ? 24 : 720)
+                    ? tr(
+                        context,
+                        _direct
+                            ? 'Enter a number from 1 through 24.'
+                            : 'Enter a number from 1 through 720.',
+                      )
                     : null;
               },
               onSaved: (value) => _hours = int.parse(value!.trim()),
@@ -510,23 +583,28 @@ class _EnrollmentFormState extends State<_EnrollmentForm> {
               runSpacing: 6,
               children: [
                 for (final preset in _presets)
-                  ActionChip(
-                    label: Text(preset.label),
-                    onPressed: () {
-                      setState(() => _hoursCtrl.text = '${preset.hours}');
-                    },
-                  ),
+                  if (!_direct || preset.hours <= 24)
+                    ActionChip(
+                      label: Text(preset.label),
+                      onPressed: () {
+                        setState(() => _hoursCtrl.text = '${preset.hours}');
+                      },
+                    ),
               ],
             ),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(tr(context, 'Reusable')),
-              subtitle: Text(
-                tr(context, 'Allow multiple devices to enroll with this key.'),
+            if (!_direct)
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(tr(context, 'Reusable')),
+                subtitle: Text(
+                  tr(
+                    context,
+                    'Allow multiple devices to enroll with this key.',
+                  ),
+                ),
+                value: _reusable,
+                onChanged: (value) => setState(() => _reusable = value),
               ),
-              value: _reusable,
-              onChanged: (value) => setState(() => _reusable = value),
-            ),
           ],
         ),
       ),
@@ -544,6 +622,7 @@ class _EnrollmentFormState extends State<_EnrollmentForm> {
             label: _label,
             hours: _hours,
             reusable: _reusable,
+            direct: _direct,
           ));
         },
         child: Text(tr(context, 'Continue')),

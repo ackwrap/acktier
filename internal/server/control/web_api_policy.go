@@ -195,7 +195,10 @@ func (a *webAdmin) createDraft(w http.ResponseWriter, r *http.Request, actorID s
 	} else {
 		var found bool
 		if req.FromActive {
-			pol, found = activePolicySource(verified.Snapshot, a.server.store.ListDrafts())
+			pol, found = a.server.store.ManagedPolicySource(baseVer)
+			if !found {
+				pol, found = activePolicySource(verified.Snapshot, a.server.store.ListDrafts())
+			}
 		}
 		if !found {
 			apiError(w, http.StatusConflict, "policy_source_required",

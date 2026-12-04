@@ -122,6 +122,11 @@ func (b *sqliteState) save(data *snapshot, c stateChange) error {
 				return err
 			}
 		}
+		for _, id := range c.completedInvites {
+			if err := sqliteNode(tx, data.Nodes[id]); err != nil {
+				return err
+			}
+		}
 		if c.key != "" {
 			if err := saveSQLiteRecord(tx, "pre_auth_keys", c.key, data.PreAuthKeys); err != nil {
 				return err

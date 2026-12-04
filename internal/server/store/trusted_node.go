@@ -55,7 +55,7 @@ func (s *FileStore) PairTrustedNode(hash string, trust owner.Trust, env types.Ow
 		return 0, errors.Join(ErrOwnerInvalid, err)
 	}
 	pin := &storedOwner{Mode: OwnerTrustedNode, Trust: trust}
-	v, _, err := s.publishOwnerLocked(pin, env, now, nil, AuditEntry{
+	v, _, err := s.publishOwnerLocked(pin, env, now, publicationUpdate{}, AuditEntry{
 		Actor: "trusted-node", Action: "owner.pair_trusted_node", Result: "success",
 	})
 	if err != nil {

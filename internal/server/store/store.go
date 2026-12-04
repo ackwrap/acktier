@@ -36,9 +36,11 @@ var reservedDNSLabels = map[string]bool{
 // StoredNode carries coordination state. NodeToken is returned on registration
 // or rekey, never serialized by the store.
 type StoredNode struct {
-	Node      types.PeerNode `json:"node"`
-	NodeToken string         `json:"-"`
-	TokenHash string         `json:"nodeTokenHash"`
+	Node          types.PeerNode `json:"node"`
+	NodeToken     string         `json:"-"`
+	TokenHash     string         `json:"nodeTokenHash"`
+	InviteID      string         `json:"inviteId,omitempty"`
+	InvitePending bool           `json:"invitePending,omitempty"`
 }
 
 type storedAuthKey struct {
@@ -170,6 +172,16 @@ func (s *FileStore) RegisterNode(req types.RegisterRequest, token string,
 	defer s.mu.Unlock()
 	existing, exists := s.findByMachineKeyLocked(req.MachineKey)
 	if exists && !matchesCredential(existing.TokenHash, token) {
+		if token == "" {
+			token = s.recoverInviteTokenLocked(existing, req)
+		} else {
+			return sn, oldKey, ErrNodeAuth
+		}
+		if token == "" {
+			return sn, oldKey, ErrNodeAuth
+		}
+	}
+	if exists && existing.InvitePending && existing.Node.NodeKey != req.NodeKey {
 		return sn, oldKey, ErrNodeAuth
 	}
 	if exists && existing.Node.KeyRevoked && existing.Node.NodeKey == req.NodeKey {
@@ -186,6 +198,9 @@ func (s *FileStore) RegisterNode(req types.RegisterRequest, token string,
 		if keyErr != nil {
 			return StoredNode{}, oldKey, keyErr
 		}
+		if pak.Direct && s.owner.verified != nil && s.owner.verified.Contains(req.NodeKey) {
+			return StoredNode{}, oldKey, ErrInvalidAuthKey
+		}
 		v4, v6, allocErr := allocate()
 		if allocErr != nil {
 			return StoredNode{}, oldKey, allocErr
@@ -197,6 +212,11 @@ func (s *FileStore) RegisterNode(req types.RegisterRequest, token string,
 		}
 		s.data.NextNodeID++
 		token = GenerateNodeToken()
+		if pak.Direct {
+			if candidate := inviteToken(req); candidate != "" {
+				token = candidate
+			}
+		}
 		sn = StoredNode{
 			TokenHash: hashCredential(token),
 			Node: types.PeerNode{
@@ -204,6 +224,9 @@ func (s *FileStore) RegisterNode(req types.RegisterRequest, token string,
 				MachineKey: req.MachineKey, IPv4: v4, IPv6: v6, Tags: pak.Tags,
 				CreatedAt: time.Now().UTC(),
 			},
+		}
+		if pak.Direct {
+			sn.InviteID, sn.InvitePending = pak.ID, true
 		}
 		used := pak
 		used.UsedCount++
@@ -316,6 +339,7 @@ func (s *FileStore) RekeyNode(id types.NodeID, machineKey, nodeKey types.PublicK
 	sn.Node.Online = false
 	sn.Node.Links = nil
 	sn.Node.Endpoints = nil
+	sn.InviteID, sn.InvitePending = "", false
 	token := GenerateNodeToken()
 	sn.TokenHash = hashCredential(token)
 	if err := s.saveNodeLocked(sn, oldKey); err != nil {
@@ -454,21 +478,20 @@ func (s *FileStore) DeleteNode(id types.NodeID) (StoredNode, error) {
 }
 
 func (s *FileStore) CreatePreAuthKey(label string, reusable, ephemeral bool, tags []string, ttl time.Duration, audit ...AuditEntry) (types.PreAuthKey, error) {
+	return s.createPreAuthKey(types.PreAuthKey{Label: label, Reusable: reusable, Ephemeral: ephemeral, Tags: tags}, ttl, audit...)
+}
+
+func (s *FileStore) createPreAuthKey(pak types.PreAuthKey, ttl time.Duration, audit ...AuditEntry) (types.PreAuthKey, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if ttl <= 0 {
 		ttl = 24 * time.Hour
 	}
 	now := time.Now().UTC()
-	pak := types.PreAuthKey{
-		Key:       "ackkey-" + randomHex(20),
-		Label:     label,
-		Reusable:  reusable,
-		Ephemeral: ephemeral,
-		Tags:      tags,
-		ExpiresAt: now.Add(ttl),
-		CreatedAt: now,
+	if pak.Direct && (s.data.Owner == nil || s.data.Owner.Mode != OwnerManaged) {
+		return types.PreAuthKey{}, ErrOwnerNotConfigured
 	}
+	pak.Key, pak.ExpiresAt, pak.CreatedAt = "ackkey-"+randomHex(20), now.Add(ttl), now
 	for {
 		pak.ID = "key_" + randomHex(6)
 		if _, exists := s.data.PreAuthKeys[pak.ID]; !exists {
