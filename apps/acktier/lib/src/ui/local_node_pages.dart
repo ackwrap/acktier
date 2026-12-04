@@ -13,6 +13,8 @@ import 'local_node_enrollment.dart';
 import 'local_node_trust_import.dart';
 import 'shared.dart';
 import 'theme.dart';
+import '../services/transport_listeners.dart';
+import 'transport_listeners_panel.dart';
 
 export 'local_node_logs_view.dart';
 
@@ -34,6 +36,7 @@ class LocalNodeConfigTab extends StatefulWidget {
     required this.centerUrl,
     this.nodeKey,
     this.pendingApproval = false,
+    this.transportListeners,
     required this.canInstallService,
     required this.busy,
     required this.onApplyDaemonSettings,
@@ -64,6 +67,7 @@ class LocalNodeConfigTab extends StatefulWidget {
   final String? centerUrl;
   final String? nodeKey;
   final bool pendingApproval;
+  final TransportListenerConfiguration? transportListeners;
   final bool canInstallService;
   final bool busy;
   final void Function(String apiUrl, String executable) onApplyDaemonSettings;
@@ -165,11 +169,17 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
     final embeddedTrust = hasEmbeddedTrustSuffix(_authKeyCtrl.text);
     final nodeKey = widget.nodeKey;
     final serviceInstalled = widget.serviceStatus?.installed == true;
-    final canChangeService =
-        serviceInstalled ? !widget.busy : widget.canInstallService;
+    final canChangeService = serviceInstalled
+        ? !widget.busy
+        : widget.canInstallService;
 
     return AppPage(
       children: [
+        if (widget.transportListeners case final listeners?)
+          TransportListenersPanel(
+            configuration: listeners,
+            status: widget.status,
+          ),
         CockpitResponsiveGrid(
           minItemWidth: 360,
           maxColumns: 2,

@@ -150,6 +150,7 @@ json_list_methods() {
 		"insecure_http": false,
 		"firewall_masquerade": true
 	},
+	"set_transport_listeners": { "udp": "str", "hy2": "str", "anytls": "str", "tcp": "str" },
 	"save_trust": { "content": "str" },
 	"logs": { "lines": 120 },
 	"trusted_status": {},
@@ -209,6 +210,58 @@ uci_set_if_present() {
 	local val="$2"
 	[ -n "$val" ] || return 0
 	uci set "${UCI_PKG}.main.${key}=${val}"
+}
+
+handle_set_transport_listeners() {
+	local protocol value port batch='' valid=1
+	json_load "$1"
+	for protocol in udp hy2 anytls tcp; do
+		if ! json_is_a "$protocol" string; then
+			valid=0
+			break
+		fi
+		json_get_var value "$protocol"
+		if [ -n "$value" ]; then
+			port="${value##*:}"
+			case "$value" in
+				*:* ) ;;
+				*) valid=0 ;;
+			esac
+			case "$port" in ''|*[!0-9]*) valid=0 ;; esac
+			case "$value" in *[!a-zA-Z0-9_.:%\[\]-]*) valid=0 ;; esac
+			if [ "$valid" -eq 1 ] && { [ "${#port}" -gt 5 ] || [ "$port" -gt 65535 ]; }; then
+				valid=0
+			fi
+		fi
+		[ "$valid" -eq 1 ] || break
+		batch="$batch
+set ${UCI_PKG}.main.${protocol}_addr=${value:-off}"
+	done
+	json_init
+	if [ "$valid" -ne 1 ]; then
+		json_add_boolean "ok" 0
+		json_add_string "error" "$protocol: invalid listen address or port"
+	elif printf '%s\ncommit %s\n' "$batch" "$UCI_PKG" | uci -q batch >/dev/null; then
+		json_add_boolean "ok" 1
+	else
+		json_add_boolean "ok" 0
+		json_add_string "error" "could not save transport listeners"
+	fi
+	json_dump
+}
+
+handle_up() {
+	local protocol value
+	json_load "$1" || return 1
+	json_add_object "transportListeners"
+	for protocol in udp hy2 anytls tcp; do
+		value="$(uci_get "${protocol}_addr" || echo '0.0.0.0:0')"
+		value="${value:-0.0.0.0:0}"
+		[ "$value" != "off" ] || value=''
+		json_add_string "$protocol" "$value"
+	done
+	json_close_object
+	localapi_call POST /local/v1/up "$(json_dump)"
 }
 
 handle_set_config() {
@@ -585,7 +638,7 @@ case "$1" in
 				json_get_var qname name
 				localapi_call GET "/local/v1/dns?name=$(printf '%s' "$qname" | sed 's/ /%20/g')"
 				;;
-			up) localapi_call POST /local/v1/up "$input" ;;
+			up) handle_up "$input" ;;
 			down) localapi_call POST /local/v1/down "{}" ;;
 			set_exit_node) localapi_call POST /local/v1/exit-node "$input" ;;
 			set_peer_transport) localapi_call POST /local/v1/transport "$input" ;;
@@ -593,6 +646,7 @@ case "$1" in
 			service) handle_service "$input" ;;
 			get_config) handle_get_config ;;
 			set_config) handle_set_config "$input" ;;
+			set_transport_listeners) handle_set_transport_listeners "$input" ;;
 			save_trust) handle_save_trust "$input" ;;
 			logs) handle_logs "$input" ;;
 			trusted_status) handle_trusted_status ;;

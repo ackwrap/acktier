@@ -24,6 +24,7 @@ const rpcCall = {
 	networkChange: rpc.declare({ object: 'acktier', method: 'network_change' }),
 	service: rpc.declare({ object: 'acktier', method: 'service', params: ['action'] }),
 	getConfig: rpc.declare({ object: 'acktier', method: 'get_config' }),
+	setTransportListeners: rpc.declare({ object: 'acktier', method: 'set_transport_listeners', params: ['udp', 'hy2', 'anytls', 'tcp'] }),
 	saveTrust: rpc.declare({ object: 'acktier', method: 'save_trust', params: ['content'] }),
 	logs: rpc.declare({ object: 'acktier', method: 'logs', params: ['lines'] }),
 	trustedStatus: rpc.declare({ object: 'acktier', method: 'trusted_status' }),
@@ -62,7 +63,7 @@ return view.extend({
 		});
 
 		const shadow = host.attachShadow({ mode: 'open' });
-		const assetVer = '0.1.1';
+		const assetVer = '0.1.2';
 
 		const cssLink = document.createElement('link');
 		cssLink.rel = 'stylesheet';
@@ -99,6 +100,7 @@ return view.extend({
 			service: (action) => rpcCall.service(action),
 			getConfig: () => rpcCall.getConfig(),
 			setConfig: (cfg) => rpc.declare({ object: 'acktier', method: 'set_config', params: Object.keys(cfg) }).apply(null, Object.values(cfg)),
+			setTransportListeners: (values) => rpcCall.setTransportListeners(values.udp, values.hy2, values.anytls, values.tcp),
 			saveTrust: (content) => rpcCall.saveTrust(content),
 			logs: (lines) => rpcCall.logs(lines || 120),
 			trustedStatus: () => rpcCall.trustedStatus(),

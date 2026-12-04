@@ -81,6 +81,9 @@ type NodeConfig struct {
 	TCPListenAddr    string
 	HY2ListenAddr    string
 	AnyTLSListenAddr string
+	// UseSavedTransportListeners allows authenticated LocalAPI users to persist
+	// changes for the next Up. Embedded hosts normally own these settings.
+	UseSavedTransportListeners bool
 
 	EnableUPnP             bool
 	EnableLANDiscovery     bool
@@ -110,21 +113,19 @@ type NodeConfig struct {
 
 // DefaultNodeConfig returns production-ready defaults with UDP, TCP, HY2, and AnyTLS.
 func DefaultNodeConfig(statePath string) NodeConfig {
-	return NodeConfig{
+	cfg := NodeConfig{
 		StatePath:          statePath,
 		TUNMode:            TUNAuto,
 		InterfaceName:      tun.DefaultInterfaceName,
 		MTU:                tun.DefaultMTU,
-		UDPListenAddr:      "0.0.0.0:0",
-		TCPListenAddr:      "0.0.0.0:0",
-		HY2ListenAddr:      "0.0.0.0:0",
-		AnyTLSListenAddr:   "0.0.0.0:0",
 		EnableUPnP:         true,
 		EnableLANDiscovery: true,
 		EnableNetMonitor:   true,
 		ControlLeaseTTL:    DefaultControlLeaseTTL,
 		ExitForwarding:     string(kernelforward.ModeAuto),
 	}
+	cfg.SetTransportListeners(DefaultTransportListeners())
+	return cfg
 }
 
 // Node is an embeddable AckTier overlay client instance that can run inside any Go application or custom GUI.
@@ -235,36 +236,13 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 		return nil, err
 	}
 
-	if cfg.CustomUDPConn != nil && !cfg.DisableUDP {
-		eng.RegisterUDPConn(cfg.CustomUDPConn)
-	} else if cfg.UDPListenAddr != "" && !cfg.DisableUDP {
-		if uConn, uErr := listenPacket("udp", cfg.UDPListenAddr); uErr == nil {
-			eng.RegisterUDPConn(uConn)
-		}
+	binder := &listenerBinder{
+		engine: eng, hub: hub, listen: listen, listenPacket: listenPacket,
+		streamDial: streamDial, customUDP: cfg.CustomUDPConn, disableUDP: cfg.DisableUDP,
 	}
-	if cfg.TCPListenAddr != "" {
-		if tLn, tErr := listen("tcp", cfg.TCPListenAddr); tErr == nil {
-			hub.Register(transport.NewTCPDriver(tLn, streamDial, eng.OnTransportPacket))
-		}
-	}
-	if cfg.HY2ListenAddr != "" && !cfg.DisableUDP {
-		if conn, err := listenPacket("udp", cfg.HY2ListenAddr); err == nil {
-			if driver, err := transport.NewHY2Driver(conn, streamDial, eng.OnTransportPacket); err == nil {
-				hub.Register(driver)
-			} else {
-				_ = conn.Close()
-			}
-		}
-	}
-	if cfg.AnyTLSListenAddr != "" {
-		if listener, err := listen("tcp", cfg.AnyTLSListenAddr); err == nil {
-			if driver, err := transport.NewAnyTLSDriver(listener, streamDial, eng.OnTransportPacket); err == nil {
-				hub.Register(driver)
-			} else {
-				_ = listener.Close()
-			}
-		}
-	}
+	eng.SetListenerBackend(TransportListeners{
+		UDP: cfg.UDPListenAddr, HY2: cfg.HY2ListenAddr, AnyTLS: cfg.AnyTLSListenAddr, TCP: cfg.TCPListenAddr,
+	}, cfg.UseSavedTransportListeners, binder.apply)
 
 	return &Node{
 		eng:         eng,

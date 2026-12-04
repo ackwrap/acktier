@@ -7,6 +7,7 @@ import '../l10n.dart';
 import '../services/center.dart';
 import '../services/local_node.dart';
 import '../services/node_backend.dart';
+import '../services/transport_listeners.dart';
 import 'cockpit_controls.dart';
 import 'cockpit_widgets.dart';
 import 'local_node_enrollment.dart';
@@ -16,6 +17,7 @@ import 'peer_transport_control.dart';
 import 'shared.dart';
 import 'theme.dart';
 import 'topology_preview.dart' show pathTelemetry;
+import 'transport_listeners_panel.dart';
 
 class MobilePeersTab extends StatefulWidget {
   const MobilePeersTab({
@@ -780,6 +782,8 @@ class MobileConfigTab extends StatelessWidget {
     required this.trusted,
     required this.trustJson,
     this.failure,
+    this.transportListeners,
+    this.nodeStatus,
     this.showAppPreferences = false,
     required this.onShowNodeKey,
     required this.onPairOrConnectTrusted,
@@ -796,6 +800,8 @@ class MobileConfigTab extends StatelessWidget {
   final TrustedNodeIdentity? trusted;
   final String? trustJson;
   final Object? failure;
+  final TransportListenerConfiguration? transportListeners;
+  final Json? nodeStatus;
   final bool showAppPreferences;
   final VoidCallback? onShowNodeKey;
   final VoidCallback? onPairOrConnectTrusted;
@@ -981,6 +987,8 @@ class MobileConfigTab extends StatelessWidget {
             ),
           ),
         ),
+        if (transportListeners case final listeners?)
+          TransportListenersPanel(configuration: listeners, status: nodeStatus),
       ],
     );
   }

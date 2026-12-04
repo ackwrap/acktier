@@ -54,6 +54,7 @@ type daemonFlags struct {
 	controlLeaseTTL   time.Duration
 	ownerTrust        string
 	trustedDir        string
+	savedListeners    bool
 }
 
 func newDaemonFlagSet() (*flag.FlagSet, *daemonFlags) {
@@ -89,6 +90,7 @@ func newDaemonFlagSet() (*flag.FlagSet, *daemonFlags) {
 		trustedDir = "auto"
 	}
 	fs.StringVar(&opts.trustedDir, "trusted-dir", trustedDir, "Signing directory for automatic renewal (auto: trusted-node next to persistent state; empty: disabled)")
+	fs.BoolVar(&opts.savedListeners, "saved-listeners", true, "Use listener settings saved through LocalAPI; disable when the host owns listener configuration")
 	return fs, opts
 }
 
@@ -190,6 +192,7 @@ func serveDaemon(runCtx context.Context, opts *daemonFlags, asService bool) erro
 	cfg.TCPListenAddr = opts.tcpAddr
 	cfg.HY2ListenAddr = opts.hy2Addr
 	cfg.AnyTLSListenAddr = opts.anyTLSAddr
+	cfg.UseSavedTransportListeners = opts.savedListeners
 	cfg.EnableUPnP = opts.enableUPnP
 	cfg.EnableLANDiscovery = opts.enableLANDis
 	cfg.TLSCAFile = opts.tlsCAFile

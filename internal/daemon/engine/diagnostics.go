@@ -46,41 +46,42 @@ type PeerStatus struct {
 
 // StatusResponse represents the full local daemon status returned over LocalAPI.
 type StatusResponse struct {
-	State              string                          `json:"state"` // "Running" | "Stopped"
-	NetworkAuthorized  bool                            `json:"networkAuthorized"`
-	TUNName            string                          `json:"tunName"`
-	SelfName           string                          `json:"selfName,omitempty"`
-	SelfNodeKey        string                          `json:"selfNodeKey"`
-	SelfNodePublicKey  string                          `json:"selfNodePublicKey"`
-	IPv4               string                          `json:"ipv4,omitempty"`
-	IPv6               string                          `json:"ipv6,omitempty"`
-	ServerURL          string                          `json:"serverUrl,omitempty"`
-	ExitNode           string                          `json:"exitNode,omitempty"`
-	ExitNodeState      string                          `json:"exitNodeState,omitempty"`
-	ExitNodeWarning    string                          `json:"exitNodeWarning,omitempty"`
-	ExitSystemRoutes   bool                            `json:"exitSystemRoutes"`
-	AllowLANAccess     bool                            `json:"allowLanAccess"`
-	ExitBypass         []netip.Prefix                  `json:"exitBypass,omitempty"`
-	NetworkError       string                          `json:"networkError,omitempty"`
-	NetworkWarning     string                          `json:"networkWarning,omitempty"`
-	WantRunning        bool                            `json:"wantRunning"`
-	RelayMode          types.RelayMode                 `json:"relayMode"`
-	CanRelay           bool                            `json:"canRelay"`
-	MaxRelayMbps       float64                         `json:"maxRelayMbps,omitempty"`
-	RelayConnected     bool                            `json:"relayConnected"`
-	CenterRelayRTTMs   float64                         `json:"centerRelayRttMs,omitempty"`
-	PeerRelayedFrames  uint64                          `json:"peerRelayedFrames"`
-	PeerRelayedBytes   uint64                          `json:"peerRelayedBytes"`
-	GatewayProxiedPkts uint64                          `json:"gatewayProxiedPkts"`
-	GatewayForwarding  string                          `json:"gatewayForwarding"`
-	ACLActiveRules     int                             `json:"aclActiveRules"`
-	ACLDroppedIn       uint64                          `json:"aclDroppedIn"`
-	ACLDroppedOut      uint64                          `json:"aclDroppedOut"`
-	NAT                nat.Summary                     `json:"nat,omitzero"`
-	ActiveProtocols    map[types.TransportProto]string `json:"activeProtocols,omitempty"`
-	MagicDNSSuffix     string                          `json:"magicDNSSuffix,omitempty"`
-	Revision           uint64                          `json:"revision"`
-	Peers              []PeerStatus                    `json:"peers"`
+	State                 string                          `json:"state"` // "Running" | "Stopped"
+	NetworkAuthorized     bool                            `json:"networkAuthorized"`
+	TUNName               string                          `json:"tunName"`
+	SelfName              string                          `json:"selfName,omitempty"`
+	SelfNodeKey           string                          `json:"selfNodeKey"`
+	SelfNodePublicKey     string                          `json:"selfNodePublicKey"`
+	IPv4                  string                          `json:"ipv4,omitempty"`
+	IPv6                  string                          `json:"ipv6,omitempty"`
+	ServerURL             string                          `json:"serverUrl,omitempty"`
+	ExitNode              string                          `json:"exitNode,omitempty"`
+	ExitNodeState         string                          `json:"exitNodeState,omitempty"`
+	ExitNodeWarning       string                          `json:"exitNodeWarning,omitempty"`
+	ExitSystemRoutes      bool                            `json:"exitSystemRoutes"`
+	AllowLANAccess        bool                            `json:"allowLanAccess"`
+	ExitBypass            []netip.Prefix                  `json:"exitBypass,omitempty"`
+	NetworkError          string                          `json:"networkError,omitempty"`
+	NetworkWarning        string                          `json:"networkWarning,omitempty"`
+	WantRunning           bool                            `json:"wantRunning"`
+	RelayMode             types.RelayMode                 `json:"relayMode"`
+	CanRelay              bool                            `json:"canRelay"`
+	MaxRelayMbps          float64                         `json:"maxRelayMbps,omitempty"`
+	RelayConnected        bool                            `json:"relayConnected"`
+	CenterRelayRTTMs      float64                         `json:"centerRelayRttMs,omitempty"`
+	PeerRelayedFrames     uint64                          `json:"peerRelayedFrames"`
+	PeerRelayedBytes      uint64                          `json:"peerRelayedBytes"`
+	GatewayProxiedPkts    uint64                          `json:"gatewayProxiedPkts"`
+	GatewayForwarding     string                          `json:"gatewayForwarding"`
+	ACLActiveRules        int                             `json:"aclActiveRules"`
+	ACLDroppedIn          uint64                          `json:"aclDroppedIn"`
+	ACLDroppedOut         uint64                          `json:"aclDroppedOut"`
+	NAT                   nat.Summary                     `json:"nat,omitzero"`
+	ActiveProtocols       map[types.TransportProto]string `json:"activeProtocols,omitempty"`
+	TransportListenErrors map[types.TransportProto]string `json:"transportListenErrors,omitempty"`
+	MagicDNSSuffix        string                          `json:"magicDNSSuffix,omitempty"`
+	Revision              uint64                          `json:"revision"`
+	Peers                 []PeerStatus                    `json:"peers"`
 
 	CenterRelaySignalingOnly bool `json:"centerRelaySignalingOnly,omitempty"`
 }
@@ -254,37 +255,38 @@ func (e *Engine) Status() StatusResponse {
 		natReport = e.natDetector.FullSummary(udp, tcp)
 	}
 	res := StatusResponse{
-		State:              stateStr,
-		NetworkAuthorized:  authorized,
-		TUNName:            e.tunDev.Name(),
-		SelfName:           nm.Self.Name,
-		SelfNodeKey:        publicKey.ShortString(),
-		SelfNodePublicKey:  publicKey.String(),
-		ServerURL:          st.ServerURL,
-		ExitNode:           st.ExitNode,
-		ExitSystemRoutes:   systemExit,
-		AllowLANAccess:     st.AllowLANAccess,
-		ExitBypass:         st.ExitBypass,
-		NetworkError:       networkErr,
-		NetworkWarning:     networkWarn,
-		WantRunning:        st.WantRunning,
-		RelayMode:          relayMode,
-		CanRelay:           e.effectiveCanRelay(),
-		MaxRelayMbps:       st.MaxRelayMbps,
-		RelayConnected:     authorized && centerMode != centerRelayDisconnected,
-		CenterRelayRTTMs:   e.relayCli.RTTMillis(),
-		PeerRelayedFrames:  e.peerRelayedFrames.Load(),
-		PeerRelayedBytes:   e.peerRelayedBytes.Load(),
-		GatewayProxiedPkts: gwPkts,
-		GatewayForwarding:  gatewayForwarding,
-		ACLActiveRules:     aclRules,
-		ACLDroppedIn:       aclDropIn,
-		ACLDroppedOut:      aclDropOut,
-		NAT:                natReport,
-		ActiveProtocols:    e.hub.LocalPorts(),
-		MagicDNSSuffix:     nm.DNS.MagicDNSSuffix,
-		Revision:           nm.Revision,
-		Peers:              peers,
+		State:                 stateStr,
+		NetworkAuthorized:     authorized,
+		TUNName:               e.tunDev.Name(),
+		SelfName:              nm.Self.Name,
+		SelfNodeKey:           publicKey.ShortString(),
+		SelfNodePublicKey:     publicKey.String(),
+		ServerURL:             st.ServerURL,
+		ExitNode:              st.ExitNode,
+		ExitSystemRoutes:      systemExit,
+		AllowLANAccess:        st.AllowLANAccess,
+		ExitBypass:            st.ExitBypass,
+		NetworkError:          networkErr,
+		NetworkWarning:        networkWarn,
+		WantRunning:           st.WantRunning,
+		RelayMode:             relayMode,
+		CanRelay:              e.effectiveCanRelay(),
+		MaxRelayMbps:          st.MaxRelayMbps,
+		RelayConnected:        authorized && centerMode != centerRelayDisconnected,
+		CenterRelayRTTMs:      e.relayCli.RTTMillis(),
+		PeerRelayedFrames:     e.peerRelayedFrames.Load(),
+		PeerRelayedBytes:      e.peerRelayedBytes.Load(),
+		GatewayProxiedPkts:    gwPkts,
+		GatewayForwarding:     gatewayForwarding,
+		ACLActiveRules:        aclRules,
+		ACLDroppedIn:          aclDropIn,
+		ACLDroppedOut:         aclDropOut,
+		NAT:                   natReport,
+		ActiveProtocols:       e.hub.LocalPorts(),
+		TransportListenErrors: e.hub.ListenErrors(),
+		MagicDNSSuffix:        nm.DNS.MagicDNSSuffix,
+		Revision:              nm.Revision,
+		Peers:                 peers,
 	}
 	res.CenterRelaySignalingOnly = authorized && centerMode == centerRelaySignalingOnly
 	if st.ExitNode != "" {

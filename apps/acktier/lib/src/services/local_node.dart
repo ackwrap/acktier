@@ -8,6 +8,7 @@ import 'ipc_http_wire.dart';
 import 'ipc_transport.dart';
 import 'ipc_windows_pipe.dart' show UnverifiedPipeServer;
 import 'node_backend.dart';
+import 'transport_listeners.dart';
 
 const String defaultLocalApiUrl = 'http://127.0.0.1:41920';
 
@@ -129,6 +130,15 @@ class LocalNodeClient extends LocalNodeBackend {
 
   @override
   Future<Json> status() async => await _call('GET', '/local/v1/status') as Json;
+
+  Future<TransportListeners> loadTransportListeners() async =>
+      TransportListeners.fromJson(
+        await _call('GET', '/local/v1/transport-listeners') as Json,
+      );
+
+  Future<void> saveTransportListeners(TransportListeners values) async {
+    await _call('PUT', '/local/v1/transport-listeners', body: values.toJson());
+  }
 
   @override
   Future<Json> mesh() async => await _call('GET', '/local/v1/mesh') as Json;

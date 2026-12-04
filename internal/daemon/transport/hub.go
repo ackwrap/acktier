@@ -55,9 +55,10 @@ type streamPeerBinder interface {
 
 // Hub dispatches AckTier frames through the enabled peer transports.
 type Hub struct {
-	mu      sync.Mutex // Serializes registration, batch handler attachment, and close.
-	drivers atomic.Pointer[driverTable]
-	onBatch BatchPacketHandler
+	mu           sync.Mutex // Serializes registration, batch handler attachment, and close.
+	drivers      atomic.Pointer[driverTable]
+	onBatch      BatchPacketHandler
+	listenErrors map[types.TransportProto]string
 }
 
 type driverTable map[types.TransportProto]Driver
@@ -88,7 +89,39 @@ func (h *Hub) Register(d Driver) {
 	maps.Copy(next, current)
 	next[d.Proto()] = d
 	h.drivers.Store(&next)
+	delete(h.listenErrors, d.Proto())
 	h.mu.Unlock()
+}
+
+func (h *Hub) Remove(protocol types.TransportProto) {
+	h.mu.Lock()
+	current := h.snapshot()
+	driver := current[protocol]
+	if driver != nil {
+		next := maps.Clone(current)
+		delete(next, protocol)
+		h.drivers.Store(&next)
+	}
+	delete(h.listenErrors, protocol)
+	h.mu.Unlock()
+	if driver != nil {
+		_ = driver.Close()
+	}
+}
+
+func (h *Hub) SetListenError(protocol types.TransportProto, detail string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.listenErrors == nil {
+		h.listenErrors = make(map[types.TransportProto]string)
+	}
+	h.listenErrors[protocol] = detail
+}
+
+func (h *Hub) ListenErrors() map[types.TransportProto]string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return maps.Clone(h.listenErrors)
 }
 
 // SetBatchHandler attaches an optional buffered-batch receive callback to all current and future supporting drivers.

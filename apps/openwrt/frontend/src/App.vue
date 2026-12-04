@@ -79,9 +79,11 @@ function notify(text, err = false) {
 
 const t = computed(() => messages[locale.value] || messages.zh);
 const settings = computed(() => configGroups(bridge));
-const showConfig = computed(() => settings.value.length > 0);
-const canSaveConfig = computed(() => showConfig.value && bridge.capabilities?.saveConfig !== false
-  && typeof bridge.configuration.save === 'function');
+const showListeners = computed(() => bridge.capabilities?.configuration !== false
+  && Boolean(bridge.transportListeners));
+const showConfig = computed(() => settings.value.length > 0 || showListeners.value);
+const canSaveConfig = computed(() => settings.value.length > 0 && bridge.capabilities?.saveConfig !== false
+  && typeof bridge.configuration?.save === 'function');
 const showLogs = computed(() => supports('logs'));
 const showLab = computed(() => bridge.capabilities?.diagnostics !== false
   && ['netcheck', 'ping', 'dns', 'networkChange'].some((method) => supports(method)));
@@ -107,12 +109,13 @@ const exitCandidates = computed(() => (status.value?.peers || []).filter((p) => 
 
 const transportList = computed(() => {
   const map = status.value?.activeProtocols || {};
+  const errors = status.value?.transportListenErrors || {};
   return [
     { key: 'udp', label: 'UDP Direct', short: 'UDP', addr: map.udp || '' },
     { key: 'hy2', label: 'Hysteria 2', short: 'HY2', addr: map.hy2 || '' },
     { key: 'anytls', label: 'AnyTLS', short: 'AnyTLS', addr: map.anytls || '' },
     { key: 'tcp', label: 'TCP Direct', short: 'TCP', addr: map.tcp || '' },
-  ];
+  ].map(entry => ({ ...entry, error: errors[entry.key] || '' }));
 });
 
 function shortPort(addr) {
@@ -204,7 +207,7 @@ async function refreshOverviewAfterAction() {
 }
 
 async function refreshConfig() {
-  if (!showConfig.value) return;
+  if (!settings.value.length) return;
   try {
     const cfg = await bridge.configuration.load();
     if (showConfig.value) config.value = cfg;
@@ -587,11 +590,11 @@ onBeforeUnmount(() => {
                   v-for="tr in transportList"
                   :key="tr.key"
                   class="cmd-tr"
-                  :title="`${tr.label}: ${tr.addr || 'Disabled'}`"
+                  :title="`${tr.label}: ${tr.error || tr.addr || t.cfgEnabledOff}`"
                 >
-                  <span class="dot" :class="tr.addr ? 'ok' : ''"></span>
+                  <span class="dot" :class="tr.addr ? 'ok' : tr.error ? 'err' : ''"></span>
                   <span class="cmd-tr-name">{{ tr.short }}</span>
-                  <span class="cmd-tr-port">{{ shortPort(tr.addr) }}</span>
+                  <span class="cmd-tr-port">{{ tr.error ? t.transportListenerFailed : shortPort(tr.addr) }}</span>
                 </span>
               </div>
             </div>
@@ -733,7 +736,8 @@ onBeforeUnmount(() => {
       <ConfigStudio
         v-else-if="activeTab === 'config' && showConfig"
         :config="config"
-        :schema="bridge.configuration"
+        :schema="bridge.configuration || {}"
+        :transport-listeners="showListeners ? bridge.transportListeners : null"
         :groups="settings"
         :daemon-running="daemonRunning"
         :status="status"

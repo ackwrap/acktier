@@ -4,6 +4,7 @@ import '../../../../web/shared/cockpit.css';
 
 export { AckTierClient };
 export { messages } from './i18n.js';
+export { automaticListenAddress, transportListenerFields, transportListenerValues } from './transport_listeners.js';
 
 export function mountAckTierClient(target, { bridge, policy } = {}) {
   if (typeof bridge?.overview !== 'function') {

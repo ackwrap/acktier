@@ -12,6 +12,23 @@ import (
 	"github.com/ackwrap/acktier/internal/owner"
 )
 
+func TestMobileTransportSettingsPersistIndependentlyFromNodeState(t *testing.T) {
+	dir := t.TempDir()
+	ctrl := New(dir)
+	listeners, err := ctrl.LoadTransportListeners()
+	if err != nil || listeners.UDP == "" || listeners.HY2 == "" || listeners.TCP == "" || listeners.AnyTLS == "" {
+		t.Fatalf("existing mobile profiles lost their default listeners: %+v (%v)", listeners, err)
+	}
+	listeners.UDP, listeners.TCP, listeners.AnyTLS = "", "", ""
+	if err := ctrl.SaveTransportListeners(listeners); err != nil {
+		t.Fatal(err)
+	}
+	actual, err := New(dir).LoadTransportListeners()
+	if err != nil || actual != listeners {
+		t.Fatalf("mobile VPN process cannot read saved listener preferences: %+v (%v)", actual, err)
+	}
+}
+
 func TestMobileControllerNodeKeyTrustPreferencesAndTrustedStatus(t *testing.T) {
 	dir := t.TempDir()
 	ctrl := New(dir)

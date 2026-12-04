@@ -23,6 +23,15 @@ void main() {
       if (call.method == 'status') return jsonEncode(status);
       final args = call.arguments as Map;
       final action = args['action'] as String;
+      if (action == 'loadTransportListeners') {
+        return jsonEncode({
+          'status': status,
+          'data': {
+            for (final protocol in ['udp', 'hy2', 'anytls', 'tcp'])
+              protocol: '0.0.0.0:0',
+          },
+        });
+      }
       actions.add(action);
       if (action == 'trustedPair') {
         status['trusted'] = {

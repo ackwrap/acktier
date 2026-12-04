@@ -18,6 +18,7 @@ export 'src/services/node_backend.dart'
         NodeCapability;
 export 'src/services/trusted_backend.dart'
     show TrustedNodeDriver, TrustedSignerSnapshot;
+export 'src/services/transport_listeners.dart';
 export 'src/ui/cockpit_widgets.dart' show PillTone;
 export 'src/ui/local_node_console.dart'
     show DesktopNodeControls, LocalNodeConsole, NodeTabBuilder;
@@ -35,4 +36,6 @@ export 'src/ui/mobile_node_tabs.dart'
 export 'src/ui/policy_studio_acl.dart' show StudioAclTab;
 export 'src/ui/policy_studio_tabs.dart' show PolicyMutator;
 export 'src/ui/topology_preview.dart' show TopologyCenter, TopologyPreview;
+export 'src/ui/transport_listeners_panel.dart'
+    show TransportListenersPanel, TransportListenerStatus;
 export 'src/ui/trusted_acl_studio.dart' show TrustedAclStudio;

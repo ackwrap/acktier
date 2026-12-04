@@ -29,6 +29,7 @@
 					"network_change",
 					"service",
 					"set_config",
+					"set_transport_listeners",
 					"save_trust",
 					"trusted_pair",
 					"trusted_apply",

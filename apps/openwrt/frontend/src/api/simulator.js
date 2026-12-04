@@ -382,6 +382,14 @@ export function createSimulatorBridge() {
     };
   }
 
+  function configuredListeners() {
+    return Object.fromEntries(['udp', 'hy2', 'anytls', 'tcp'].flatMap((protocol) => {
+      const value = config[`${protocol}_addr`];
+      return value === 'off' ? [] : [[protocol, value || '0.0.0.0:0']];
+    }));
+  }
+  let activeListeners = configuredListeners();
+
   function buildStatus() {
     stepTelemetry();
     return {
@@ -412,12 +420,7 @@ export function createSimulatorBridge() {
       aclDroppedIn: 23,
       aclDroppedOut: 4,
       nat: state === 'Running' ? sampleNat() : undefined,
-      activeProtocols: {
-        udp: config.udp_addr || '',
-        tcp: config.tcp_addr || '',
-        hy2: config.hy2_addr || '',
-        anytls: config.anytls_addr || '',
-      },
+      activeProtocols: activeListeners,
       magicDNSSuffix: 'acktier.internal',
       revision,
       peers: peers.map((p) => ({
@@ -482,12 +485,7 @@ export function createSimulatorBridge() {
         nat: sampleNat(),
         relayConnected: state === 'Running',
         centerRelayRttMs: 32.1,
-        localTransports: {
-          udp: config.udp_addr || '',
-          tcp: config.tcp_addr || '',
-          hy2: config.hy2_addr || '',
-          anytls: config.anytls_addr || '',
-        },
+        localTransports: activeListeners,
         candidateCount: 5,
         candidates: [
           { protocol: 'udp', address: '112.90.44.19:41641', source: 'stun' },
@@ -524,6 +522,7 @@ export function createSimulatorBridge() {
       return { fqdn: `${p.name}.acktier.internal`, ipv4: p.ipv4, ipv6: p.ipv6 };
     },
     async up(req) {
+      if (!daemonRunning || state !== 'Running') activeListeners = configuredListeners();
       daemonRunning = true;
       state = 'Running';
       if (req?.serverUrl) config.server_url = req.serverUrl;
@@ -564,6 +563,7 @@ export function createSimulatorBridge() {
       } else {
         daemonRunning = true;
         state = 'Running';
+        activeListeners = configuredListeners();
       }
       pushLog('INFO', `procd: /etc/init.d/acktier ${action} completed`);
       return { ok: true, daemonRunning };
@@ -573,10 +573,17 @@ export function createSimulatorBridge() {
     },
     async setConfig(next) {
       Object.assign(config, next);
+      activeListeners = configuredListeners();
       daemonRunning = Boolean(config.enabled);
       state = daemonRunning ? 'Running' : 'Stopped';
       pushLog('INFO', `uci: committed acktier.main and reloaded procd (ifname=${config.ifname}, mtu=${config.mtu})`);
       return { ok: true, daemonRunning };
+    },
+    async setTransportListeners(values) {
+      for (const protocol of ['udp', 'hy2', 'anytls', 'tcp']) {
+        config[`${protocol}_addr`] = values[protocol] || 'off';
+      }
+      return { ok: true };
     },
     async saveTrust(content) {
       if (!content || !content.trim()) return { ok: false, error: 'empty content' };

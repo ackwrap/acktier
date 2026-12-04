@@ -6,6 +6,7 @@ import '../services/desktop_settings.dart';
 import '../services/local_node.dart';
 import '../services/node_backend.dart';
 import '../services/standalone_local_node.dart';
+import '../services/transport_listeners.dart';
 import 'desktop_tray.dart';
 import 'local_node_console.dart';
 
@@ -43,6 +44,10 @@ class _StandaloneLocalNodeConsoleState
     settings: widget.settings,
     completeTrustedSetup: widget.completeTrustedSetup,
   );
+  late final _listeners = TransportListenerConfiguration(
+    load: () => _runtime.client.loadTransportListeners(),
+    save: (values) => _runtime.client.saveTransportListeners(values),
+  );
 
   @override
   void dispose() {
@@ -54,6 +59,7 @@ class _StandaloneLocalNodeConsoleState
   Widget build(BuildContext context) => LocalNodeConsole(
     client: _runtime.client,
     runtime: _runtime,
+    transportListeners: _listeners,
     capabilities: desktopNodeCapabilities,
     autoPoll: widget.autoPoll,
     initialTrustedNode: widget.initialTrustedNode,

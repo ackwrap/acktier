@@ -1,3 +1,5 @@
+import { automaticListenAddress, transportListenerFields } from '../transport_listeners.js';
+
 const field = (key, labelKey, initial, options = {}) => ({
   key, labelKey, default: initial, ...options,
 });
@@ -12,15 +14,6 @@ const groups = [
       field('auth_key', 'lblAuthKey', '', { type: 'password', placeholder: 'ak_live_...' }),
       field('tls_ca', 'lblTlsCa', '', { placeholder: '/etc/acktier/ca.pem' }),
       field('owner_trust', 'lblOwnerTrust', '/etc/acktier/owner-trust.json'),
-    ],
-  },
-  {
-    labelKey: 'secTransports',
-    fields: [
-      field('udp_addr', null, '0.0.0.0:0', { label: 'UDP Direct', placeholder: '0.0.0.0:0' }),
-      field('tcp_addr', null, '0.0.0.0:0', { label: 'TCP Direct', placeholder: '0.0.0.0:0' }),
-      field('hy2_addr', null, '0.0.0.0:0', { label: 'Hysteria 2', placeholder: '0.0.0.0:0' }),
-      field('anytls_addr', null, '0.0.0.0:0', { label: 'AnyTLS', placeholder: '0.0.0.0:0' }),
     ],
   },
   {
@@ -61,6 +54,19 @@ export function adaptOpenWrtBridge(rpc) {
       groups,
       load: () => rpc.getConfig(),
       save: (values) => rpc.setConfig(values),
+    },
+    transportListeners: {
+      async load() {
+        const config = await rpc.getConfig();
+        if (config?.error) throw new Error(config.error);
+        return Object.fromEntries(transportListenerFields.map(({ protocol }) => {
+          const address = config?.[`${protocol}_addr`];
+          return [protocol, address === 'off' ? '' : address || automaticListenAddress];
+        }));
+      },
+      save: typeof rpc.setTransportListeners === 'function'
+        ? (values) => rpc.setTransportListeners(values)
+        : undefined,
     },
     restart: () => rpc.service('restart'),
     joinDefaults: (values) => ({

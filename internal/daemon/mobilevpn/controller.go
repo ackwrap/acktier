@@ -198,8 +198,13 @@ func (c *Controller) Start(ctx context.Context) error {
 	if !saved.Ready {
 		return enrollment.ErrRequired
 	}
+	listeners, err := c.LoadTransportListeners()
+	if err != nil {
+		return err
+	}
 	device := newTunnel()
 	cfg := client.DefaultNodeConfig(c.statePath)
+	cfg.SetTransportListeners(listeners)
 	cfg.HoldPeerTransport = true
 	cfg.TUNMode, cfg.CustomTUN = client.TUNCustom, device
 	cfg.RequireOwner = true

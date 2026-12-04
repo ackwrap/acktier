@@ -48,6 +48,7 @@ export interface NodeStatus extends Details {
   centerRelaySignalingOnly?: boolean;
   centerRelayRttMs?: number;
   activeProtocols?: Partial<Record<Transport, string>>;
+  transportListenErrors?: Partial<Record<Transport, string>>;
   nat?: NatStatus;
   peers?: PeerStatus[];
 }
@@ -148,6 +149,20 @@ export interface ClientConfiguration {
   save?(values: ConfigValues): Awaitable<ActionResult>;
 }
 
+/** Empty string disables a listener; use a host:port address with port 0 for an automatic port. */
+export type TransportListeners = Partial<Record<Transport, string>>;
+export type CompleteTransportListeners = Record<Transport, string>;
+
+export interface TransportListenerConfiguration {
+  defaults?: TransportListeners;
+  load(): Awaitable<TransportListeners>;
+  save?(values: CompleteTransportListeners): Awaitable<ActionResult>;
+}
+
+export const automaticListenAddress: '0.0.0.0:0';
+export const transportListenerFields: readonly Readonly<{ protocol: Transport; label: string }>[];
+export function transportListenerValues(values?: TransportListeners, defaults?: TransportListeners): CompleteTransportListeners;
+
 export interface AckTierBridge {
   locale?: Locale;
   capabilities?: ClientCapabilities;
@@ -161,6 +176,7 @@ export interface AckTierBridge {
   up?(options: JoinOptions): Awaitable<ActionResult>;
   joinDefaults?(values: ConfigValues | null): { serverUrl?: string; hostname?: string };
   configuration?: ClientConfiguration;
+  transportListeners?: TransportListenerConfiguration;
   restart?(): Awaitable<ActionResult>;
   logs?(maxLines: number): Awaitable<{ logs: string } | ErrorResult>;
   saveTrust?(content: string): Awaitable<ActionResult>;

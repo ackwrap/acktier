@@ -28,16 +28,17 @@ import (
 )
 
 type command struct {
-	PeerTransport types.TransportProto     `json:"peerTransport"`
-	Action        string                   `json:"action"`
-	Directory     string                   `json:"directory"`
-	Join          mobilevpn.JoinRequest    `json:"join"`
-	Trusted       mobilevpn.TrustedRequest `json:"trusted"`
-	Preferences   mobilevpn.UIPreferences  `json:"preferences"`
-	Trust         string                   `json:"trust"`
-	Target        string                   `json:"target"`
-	FD            *int                     `json:"fd"`
-	Generation    uint64                   `json:"generation"`
+	PeerTransport      types.TransportProto      `json:"peerTransport"`
+	Action             string                    `json:"action"`
+	Directory          string                    `json:"directory"`
+	Join               mobilevpn.JoinRequest     `json:"join"`
+	Trusted            mobilevpn.TrustedRequest  `json:"trusted"`
+	Preferences        mobilevpn.UIPreferences   `json:"preferences"`
+	TransportListeners *types.TransportListeners `json:"transportListeners"`
+	Trust              string                    `json:"trust"`
+	Target             string                    `json:"target"`
+	FD                 *int                      `json:"fd"`
+	Generation         uint64                    `json:"generation"`
 }
 
 type reply struct {
@@ -118,6 +119,14 @@ func run(cmd command) reply {
 		})
 	case "savePreferences":
 		err = core.SavePreferences(cmd.Preferences)
+	case "loadTransportListeners":
+		data, err = core.LoadTransportListeners()
+	case "saveTransportListeners":
+		if cmd.TransportListeners == nil {
+			err = errors.New("transport listener settings are required")
+		} else {
+			err = core.SaveTransportListeners(*cmd.TransportListeners)
+		}
 	case "join":
 		err = enrollLocked(ctx, core, cmd)
 	case "importTrust":

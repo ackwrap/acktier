@@ -88,6 +88,10 @@ start_service() {
 	config_get tcp_addr main tcp_addr '0.0.0.0:0'
 	config_get hy2_addr main hy2_addr '0.0.0.0:0'
 	config_get anytls_addr main anytls_addr '0.0.0.0:0'
+	[ "$udp_addr" != "off" ] || udp_addr=''
+	[ "$tcp_addr" != "off" ] || tcp_addr=''
+	[ "$hy2_addr" != "off" ] || hy2_addr=''
+	[ "$anytls_addr" != "off" ] || anytls_addr=''
 	config_get upnp main upnp '1'
 	config_get lan_discovery main lan_discovery '1'
 	config_get control_lease_ttl main control_lease_ttl '4h'
@@ -107,6 +111,7 @@ start_service() {
 		-state "$state_path" \
 		-api "$api_addr" \
 		-trusted-dir= \
+		-saved-listeners=false \
 		-tun "$tun_mode" \
 		-ifname "$ifname" \
 		-mtu "$mtu" \

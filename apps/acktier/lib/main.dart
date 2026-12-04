@@ -10,6 +10,7 @@ import 'src/services/desktop_settings.dart';
 import 'src/services/local_node.dart';
 import 'src/services/node_backend.dart';
 import 'src/services/trusted_backend.dart';
+import 'src/services/transport_listeners.dart';
 import 'src/ui/cockpit_controls.dart';
 import 'src/ui/connection.dart';
 import 'src/ui/desktop_tray.dart';
@@ -18,6 +19,17 @@ import 'src/ui/standalone_local_node_console.dart';
 import 'src/ui/theme.dart';
 
 const _standaloneMobileBridge = MobileVpnBridge();
+final _mobileListeners = TransportListenerConfiguration(
+  load: () async {
+    final reply = await _standaloneMobileBridge.rpc('loadTransportListeners');
+    return TransportListeners.fromJson(reply.data! as Map<String, dynamic>);
+  },
+  save: (values) async {
+    await _standaloneMobileBridge.rpc('saveTransportListeners', {
+      'transportListeners': values.toJson(),
+    });
+  },
+);
 
 Future<void> main() async {
   DesktopInstance? instance;
@@ -144,9 +156,10 @@ class _AckTierAppState extends State<AckTierApp> {
         widget.home ??
         switch (defaultTargetPlatform) {
           TargetPlatform.android ||
-          TargetPlatform.iOS when !kIsWeb => const MobileNodePage(
+          TargetPlatform.iOS when !kIsWeb => MobileNodePage(
             backend: _standaloneMobileBridge,
             vpn: _standaloneMobileBridge,
+            transportListeners: _mobileListeners,
             capabilities: mobileNodeCapabilities,
             showAppPreferences: true,
             showCenterAdministration: true,

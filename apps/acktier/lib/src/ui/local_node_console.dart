@@ -23,16 +23,10 @@ import 'navigation.dart';
 import 'shared.dart';
 import 'theme.dart';
 import 'trusted_acl_studio.dart';
+import '../services/transport_listeners.dart';
+import 'transport_listeners_panel.dart';
 
-typedef NodeTabBuilder = Widget Function(BuildContext context, Json? status);
-typedef DesktopNodeControls = ({
-  bool canStart,
-  bool canStop,
-  bool canRestart,
-  String summary,
-  String? virtualIp,
-  Future<bool> Function(DaemonAction) onAction,
-});
+part 'local_node_console_config.dart';
 
 class LocalNodeConsole extends StatefulWidget {
   const LocalNodeConsole({
@@ -43,6 +37,7 @@ class LocalNodeConsole extends StatefulWidget {
     this.endpointLabel = '',
     this.policyBuilder,
     this.configBuilder,
+    this.transportListeners,
     this.autoPoll = true,
     this.initialTrustedNode,
     this.initialTrustedPolicy,
@@ -57,6 +52,7 @@ class LocalNodeConsole extends StatefulWidget {
   final String endpointLabel;
   final NodeTabBuilder? policyBuilder;
   final NodeTabBuilder? configBuilder;
+  final TransportListenerConfiguration? transportListeners;
   final bool autoPoll;
   final TrustedNodeIdentity? initialTrustedNode;
   final Json? initialTrustedPolicy;
@@ -890,6 +886,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
           'Config',
           Icons.tune_rounded,
           LocalNodeConfigTab(
+            transportListeners: widget.transportListeners,
             apiUrl: runtime.endpointSetting,
             activeEndpoint: _endpoint,
             isKernelIpc: runtime.isKernelIpc,
@@ -934,7 +931,9 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
             onOpenTrustedNode: (url) => unawaited(_openTrustedNode(url)),
             onOpenTrustedPolicy: _openTrustedPolicy,
           ),
-        ),
+        )
+      else if (widget.transportListeners case final listeners?)
+        _transportConfigDestination(listeners, _status),
       if (_has(NodeCapability.logs))
         AppDestination(
           'Logs',

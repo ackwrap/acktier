@@ -1,12 +1,14 @@
 <script setup>
 import { computed, ref, useId, watch } from 'vue';
 import { downloadText } from '../utils/download.js';
+import TransportListenersPanel from './TransportListenersPanel.vue';
 
 const props = defineProps({
   schema: { type: Object, required: true },
   groups: { type: Array, required: true },
   config: { type: Object, default: null },
   status: { type: Object, default: null },
+  transportListeners: { type: Object, default: null },
   t: { type: Object, required: true },
   locale: { type: String, required: true },
   daemonRunning: Boolean,
@@ -103,6 +105,7 @@ async function importConfig(event) {
       </section>
 
       <div class="cfg-groups">
+        <TransportListenersPanel v-if="transportListeners" :configuration="transportListeners" :status="status" :t="t" />
         <section v-for="(group, index) in groups" :key="index" class="sheet pane-block">
           <h3 v-if="label(group)" class="group-heading">{{ label(group) }}</h3>
           <div class="cfg-fields">

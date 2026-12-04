@@ -662,6 +662,15 @@ const _zh = {
   'The first device to use this invitation joins as a regular member under the current policy.':
       '首个使用此邀请的设备按当前策略以普通成员身份入网。',
   'Hours (1–24)': '小时（1–24）',
+  'Transport protocols': '传输协议',
+  'Listen address and port': '监听地址与端口',
+  'Enter a listen address with a port from 0 to 65535.':
+      '请输入监听地址，端口范围为 0 至 65535。',
+  'Applies on next start. Port 0 selects an automatic port.':
+      '下次启动时生效，端口 0 表示自动分配。',
+  'Listen failed': '监听失败',
+  'Save transport protocols': '保存传输协议',
+  'Saved for the next node start.': '已保存，下次启动节点时生效。',
   'Enter a number from 1 through 24.': '请输入 1 至 24 之间的数字。',
   'Enrollment code': '入网码',
   'Pairing code': '配对码',

@@ -11,6 +11,7 @@ import '../services/enrollment_trust.dart';
 import '../services/invite_bundle.dart';
 import '../services/local_node.dart';
 import '../services/node_backend.dart';
+import '../services/transport_listeners.dart';
 import '../services/trusted_backend.dart';
 import 'cockpit_controls.dart';
 import 'cockpit_widgets.dart';
@@ -32,6 +33,7 @@ class MobileNodePage extends StatefulWidget {
     this.topologyBuilder,
     this.policyBuilder,
     this.configBuilder,
+    this.transportListeners,
     this.logsBuilder,
     this.showAppPreferences = false,
     this.showCenterAdministration = false,
@@ -43,6 +45,7 @@ class MobileNodePage extends StatefulWidget {
   final Widget Function(BuildContext context, Json? status)? topologyBuilder;
   final Widget Function(BuildContext context, Json? status)? policyBuilder;
   final Widget Function(BuildContext context, Json? status)? configBuilder;
+  final TransportListenerConfiguration? transportListeners;
   final Widget Function(BuildContext context, Json? status)? logsBuilder;
   final bool showAppPreferences;
   final bool showCenterAdministration;
@@ -436,7 +439,9 @@ class _MobileNodePageState extends State<MobileNodePage>
       if (showPolicy) (label: 'Policy', icon: Icons.policy_outlined),
       if (supportsNodeDiagnostics(widget.capabilities))
         (label: 'Diagnostics', icon: Icons.radar_rounded),
-      if (_has(NodeCapability.configuration) || widget.configBuilder != null)
+      if (_has(NodeCapability.configuration) ||
+          widget.configBuilder != null ||
+          widget.transportListeners != null)
         (label: 'Config', icon: Icons.tune_rounded),
       if (widget.logsBuilder != null)
         (label: 'Logs', icon: Icons.terminal_rounded),
@@ -484,6 +489,8 @@ class _MobileNodePageState extends State<MobileNodePage>
       ),
       'Config' => MobileConfigTab(
         busy: _busy,
+        transportListeners: widget.transportListeners,
+        nodeStatus: status?['nodeStatus'] as Json?,
         ready:
             ready &&
             trusted?.usesCenter(status?['serverUrl'] as String?) == true,

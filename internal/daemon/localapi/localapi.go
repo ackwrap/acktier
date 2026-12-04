@@ -172,6 +172,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /local/v1/watch", s.requireLocalAuth(s.handleWatch))
 	mux.HandleFunc("POST /local/v1/exit-node", s.requireLocalAuth(s.handleSetExitNode))
 	mux.HandleFunc("POST /local/v1/transport", s.requireLocalAuth(s.handleSetPeerTransport))
+	mux.HandleFunc("GET /local/v1/transport-listeners", s.requireLocalAuth(s.handleTransportListeners))
+	mux.HandleFunc("PUT /local/v1/transport-listeners", s.requireLocalAuth(s.handleTransportListeners))
 	mux.HandleFunc("POST /local/v1/network-change", s.requireLocalAuth(s.handleNetworkChange))
 	mux.HandleFunc("POST /local/v1/up", s.requireLocalAuth(s.handleUp))
 	mux.HandleFunc("POST /local/v1/down", s.requireLocalAuth(s.handleDown))
@@ -248,6 +250,9 @@ func snapshotFingerprint(st engine.StatusResponse, mesh engine.MeshStatusReport)
 	fmt.Fprintf(&b, "%s|%s|%s|%s|%s|%s|",
 		st.NAT.Type, st.NAT.Mapping, st.NAT.Filtering, st.NAT.PublicUDPAddr, st.NAT.UPnPMappedUDP, st.NAT.UPnPMappedTCP)
 	fmt.Fprintf(&b, "%s|%s|%d|%d|", st.ExitNode, st.ExitNodeState, len(st.Peers), len(mesh.Routes))
+	for _, protocol := range types.PeerTransports() {
+		fmt.Fprintf(&b, "%q:%q|", st.ActiveProtocols[protocol], st.TransportListenErrors[protocol])
+	}
 	for _, p := range st.Peers {
 		fmt.Fprintf(&b, "%d:%t:%s:%.1f:%d:%d;",
 			p.ID, p.Online, p.ActivePath, p.RTTMillis, p.RxBytes, p.TxBytes)

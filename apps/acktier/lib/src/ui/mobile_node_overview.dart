@@ -8,6 +8,7 @@ import 'local_node_enrollment.dart';
 import 'local_node_overview.dart' show formatBytesCompact;
 import 'nat_labels.dart';
 import 'shared.dart';
+import 'transport_listeners_panel.dart';
 
 /// Presentational mobile overview. The caller owns status and VPN commands.
 class MobileNodeOverview extends StatelessWidget {
@@ -41,7 +42,8 @@ class MobileNodeOverview extends StatelessWidget {
     final ready = status?['ready'] == true;
     final pending = status?['pending'] == true;
     final config = connected ? (status?['interface'] as Json?) : null;
-    final node = connected ? (status?['nodeStatus'] as Json?) : null;
+    final liveNode = status?['nodeStatus'] as Json?;
+    final node = connected ? liveNode : null;
     final nodeKey = status?['nodeKey'] as String?;
     final server = status?['serverUrl'] as String? ?? '—';
     final errorCode = status?['errorCode'];
@@ -123,6 +125,7 @@ class MobileNodeOverview extends StatelessWidget {
                   ],
                 ),
                 Text('${tr(context, 'Saved center URL')}: $server'),
+                if (liveNode != null) TransportListenerStatus(status: liveNode),
                 if (nodeKey != null && nodeKey.isNotEmpty && !connected)
                   DevicePublicKeyBanner(nodeKey: nodeKey, highlight: pending),
                 if (config != null)

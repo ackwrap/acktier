@@ -71,18 +71,19 @@ type Options struct {
 
 // UpRequest parameters for bringing up the AckTier overlay network.
 type UpRequest struct {
-	ServerURL         string          `json:"serverUrl"`
-	AuthKey           string          `json:"authKey,omitempty"`
-	Hostname          string          `json:"hostname,omitempty"`
-	AdvertisedRoutes  []netip.Prefix  `json:"advertisedRoutes,omitempty"`
-	ExitNode          string          `json:"exitNode,omitempty"`
-	AllowLANAccess    *bool           `json:"allowLanAccess,omitempty"`
-	RelayMode         types.RelayMode `json:"relayMode,omitempty"` // "auto" (default) | "on" | "off"
-	MaxRelayMbps      float64         `json:"maxRelayMbps,omitempty"`
-	CanRelay          bool            `json:"canRelay,omitempty"`
-	AllowInsecureHTTP bool            `json:"allowInsecureHttp,omitempty"`
-	OwnerTrustFile    string          `json:"ownerTrustFile,omitempty"`
-	EnrollmentTrust   string          `json:"enrollmentTrust,omitempty"` // Public trust JSON for a first join with a plain code.
+	ServerURL          string                    `json:"serverUrl"`
+	AuthKey            string                    `json:"authKey,omitempty"`
+	Hostname           string                    `json:"hostname,omitempty"`
+	AdvertisedRoutes   []netip.Prefix            `json:"advertisedRoutes,omitempty"`
+	ExitNode           string                    `json:"exitNode,omitempty"`
+	AllowLANAccess     *bool                     `json:"allowLanAccess,omitempty"`
+	RelayMode          types.RelayMode           `json:"relayMode,omitempty"` // "auto" (default) | "on" | "off"
+	MaxRelayMbps       float64                   `json:"maxRelayMbps,omitempty"`
+	CanRelay           bool                      `json:"canRelay,omitempty"`
+	AllowInsecureHTTP  bool                      `json:"allowInsecureHttp,omitempty"`
+	OwnerTrustFile     string                    `json:"ownerTrustFile,omitempty"`
+	EnrollmentTrust    string                    `json:"enrollmentTrust,omitempty"`    // Public trust JSON for a first join with a plain code.
+	TransportListeners *types.TransportListeners `json:"transportListeners,omitempty"` // Optional host-owned addresses for this startup.
 }
 
 type systemDNSController interface {
@@ -100,6 +101,7 @@ type Engine struct {
 	tunDev              tun.Device
 	acceptsBorrowed     bool
 	hub                 *transport.Hub
+	listeners           *listenerBackend
 	selector            *transport.Selector
 	meshRouter          *mesh.Router
 	natDetector         *nat.Detector
@@ -430,6 +432,9 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 	allowInsecure := e.allowInsecureHTTP || req.AllowInsecureHTTP
 	parsedURL, isLoopbackCtrl, err := validateControlServerURL(serverURL, !e.customHTTP && !allowInsecure)
 	if err != nil {
+		return nil, err
+	}
+	if err := e.applyListenersForUp(epoch, req.TransportListeners); err != nil {
 		return nil, err
 	}
 	requestedExit := normalizeExitTarget(req.ExitNode)

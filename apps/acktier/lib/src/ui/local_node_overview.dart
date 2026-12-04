@@ -12,6 +12,7 @@ import 'overview_analytics_row.dart';
 import 'policy_acl_helpers.dart' show splitCsvTokens;
 import 'shared.dart';
 import 'theme.dart';
+import 'transport_listeners_panel.dart';
 import 'topology_preview.dart';
 
 class LocalNodeOverview extends StatefulWidget {
@@ -150,7 +151,6 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
     final latestMbps = running ? widget.rxSeries.lastOrNull : null;
 
     final exitCandidates = _exitCandidates(peers, _selectedExit);
-    final listeners = _activeListeners(status?['activeProtocols']);
     final topology = daemonOnline ? _buildLocalTopology(status) : null;
 
     final primaryPeer = onlinePeers.isNotEmpty
@@ -245,7 +245,7 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
             candidates: exitCandidates,
             allowLan: _allowLan,
             exitBypass: _exitBypass,
-            listeners: listeners,
+            transportStatus: status,
             busy: widget.busy,
             onExitChanged: (v) => setState(() => _selectedExit = v),
             onAllowLanChanged: (v) => setState(() => _allowLan = v),
@@ -260,6 +260,8 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
 
     return AppPage(
       children: [
+        if (daemonOnline && controlCard == null)
+          TransportListenerStatus(status: status),
         LayoutBuilder(
           builder: (context, constraints) {
             final w = constraints.maxWidth;
@@ -387,7 +389,7 @@ class _ExitOrStartCard {
     required this.candidates,
     required this.allowLan,
     required this.exitBypass,
-    required this.listeners,
+    required this.transportStatus,
     required this.busy,
     required this.onExitChanged,
     required this.onAllowLanChanged,
@@ -404,7 +406,7 @@ class _ExitOrStartCard {
   final List<({String value, String label})> candidates;
   final bool allowLan;
   final TextEditingController exitBypass;
-  final List<({String proto, String addr})> listeners;
+  final Json? transportStatus;
   final bool busy;
   final ValueChanged<String> onExitChanged;
   final ValueChanged<bool> onAllowLanChanged;
@@ -759,26 +761,7 @@ class _ExitOrStartCard {
               ],
             ),
             _bypassField(context),
-            if (listeners.isNotEmpty)
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                children: [
-                  for (final l in listeners)
-                    CockpitStatusPill(
-                      label: '${l.proto.toUpperCase()} ${l.addr}',
-                      tone: PillTone.ok,
-                      dot: true,
-                      compact: true,
-                    ),
-                ],
-              )
-            else
-              Text(
-                tr(context, 'No active listeners'),
-                style: Theme.of(context).textTheme.bodySmall
-                    ?.copyWith(color: p.muted),
-              ),
+            TransportListenerStatus(status: transportStatus, showEmpty: true),
           ],
         ),
       ),
@@ -811,21 +794,6 @@ List<({String value, String label})> _exitCandidates(
     out.add((
       value: name.isNotEmpty ? name : ip,
       label: '${name.isNotEmpty ? name : ip} ($ip)$suffix',
-    ));
-  }
-  return out;
-}
-
-List<({String proto, String addr})> _activeListeners(Object? raw) {
-  if (raw is! Map) return const [];
-  final out = <({String proto, String addr})>[];
-  for (final entry in raw.entries) {
-    final addr = '${entry.value}'.trim();
-    if (addr.isEmpty) continue;
-    final idx = addr.lastIndexOf(':');
-    out.add((
-      proto: '${entry.key}',
-      addr: idx >= 0 ? addr.substring(idx) : addr,
     ));
   }
   return out;
