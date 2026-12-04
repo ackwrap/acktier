@@ -50,18 +50,33 @@ func (c *ControllerClient) managementPath(path string) string {
 // PairTrustedNode consumes a one-time setup code and submits the first signed
 // policy. Only the public trust and signed authorization leave the node.
 func (c *ControllerClient) PairTrustedNode(ctx context.Context, code string, trust owner.Trust, env types.OwnerAuthorization) (uint64, error) {
+	return c.PairTrustedNodeWithPolicy(ctx, code, trust, func(owner.AdminChallenge) (types.OwnerAuthorization, error) {
+		return env, nil
+	})
+}
+
+// PairTrustedNodeWithPolicy lets the signer review the paired center's defaults
+// before building the initial authorization. The center never receives the key.
+func (c *ControllerClient) PairTrustedNodeWithPolicy(
+	ctx context.Context, code string, trust owner.Trust,
+	sign func(owner.AdminChallenge) (types.OwnerAuthorization, error),
+) (uint64, error) {
 	if !c.trustedNode || trust.NetworkID() != c.networkID || len(c.privateKey) != ed25519.PrivateKeySize ||
 		owner.NewTrust(c.privateKey.Public().(ed25519.PublicKey), 1).PublicKey != trust.PublicKey {
 		return 0, fmt.Errorf("invalid trusted node pairing identity")
-	}
-	if _, err := owner.Verify(trust, env); err != nil {
-		return 0, err
 	}
 	if err := c.validateTrustedCenterURL(); err != nil {
 		return 0, err
 	}
 	ch, err := c.requestChallenge(ctx, owner.TrustedNodePairPath+"/challenge", code)
 	if err != nil {
+		return 0, err
+	}
+	env, err := sign(ch)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := owner.Verify(trust, env); err != nil {
 		return 0, err
 	}
 	raw, err := json.Marshal(struct {

@@ -142,13 +142,11 @@ async function submitEditMember() {
 // 3. Publish Diff Confirmation Modal
 const diffState = reactive({
   diff: null,
-  version: 0,
   validFor: '168h',
 });
 
-function openPublishDiff(diff, version, validFor) {
+function openPublishDiff(diff, validFor) {
   diffState.diff = diff;
-  diffState.version = version;
   diffState.validFor = validFor;
   diffDialogRef.value?.showModal();
 }
@@ -284,7 +282,7 @@ defineExpose({ openApprove, openEditMember, openPublishDiff });
     <div v-if="diffState.diff" class="dialog-inner num">
       <div class="mod-head">
         <h1 id="dlg-diff-title" class="dialog-title">{{ t.diffTitle }}</h1>
-        <span class="badge-chip ok">v{{ diffState.version }} → v{{ diffState.version + 1 }} · {{ diffState.validFor }}</span>
+        <span>{{ t.tnValidFor }}: {{ diffState.validFor }}</span>
       </div>
       <p class="mod-hint">{{ t.diffSubtitle }}</p>
 

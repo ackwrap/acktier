@@ -26,7 +26,14 @@ const (
 )
 
 func importSavedEnrollment(source, target string) error {
-	lock, err := lockExclusiveFile(source + ".lock")
+	path := source + ".lock"
+	lock, err := lockExclusiveFile(path)
+	// The desktop's shutdown request closes IPC before the daemon finishes
+	// cleanup and releases its state file.
+	for deadline := time.Now().Add(5 * time.Second); enrollmentLockBusy(err) && time.Now().Before(deadline); {
+		time.Sleep(50 * time.Millisecond)
+		lock, err = lockExclusiveFile(path)
+	}
 	if err != nil {
 		return fmt.Errorf("lock enrolled node state: %w", err)
 	}

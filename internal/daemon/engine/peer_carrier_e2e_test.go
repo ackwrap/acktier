@@ -69,14 +69,18 @@ func TestPeerTransportsDirect(t *testing.T) {
 }
 
 func TestPeerRelayAcrossHY2AndAnyTLS(t *testing.T) {
-	testPeerRelayAcrossCarriers(t, types.ProtoHY2, types.ProtoAnyTLS)
+	testPeerRelayAcrossCarriers(t, types.ProtoHY2, types.ProtoAnyTLS, false)
 }
 
 func TestPeerRelayAcrossUDPAndTCP(t *testing.T) {
-	testPeerRelayAcrossCarriers(t, types.ProtoUDP, types.ProtoTCP)
+	testPeerRelayAcrossCarriers(t, types.ProtoUDP, types.ProtoTCP, false)
 }
 
-func testPeerRelayAcrossCarriers(t *testing.T, left, right types.TransportProto) {
+func TestPeerRelayAcrossLockedAnyTLSAndUDP(t *testing.T) {
+	testPeerRelayAcrossCarriers(t, types.ProtoAnyTLS, types.ProtoUDP, true)
+}
+
+func testPeerRelayAcrossCarriers(t *testing.T, left, right types.TransportProto, lockHops bool) {
 	t.Helper()
 	ctrl := startSystemExitControl(t) // No center relay address advertised.
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
@@ -125,6 +129,19 @@ func testPeerRelayAcrossCarriers(t *testing.T, left, right types.TransportProto)
 	c, tc, ipC := start(cName, types.RelayModeOff, receiverState, right)
 	awaitPeerPath(t, ctx, a, relayName, "direct-"+string(left))
 	awaitPeerPath(t, ctx, c, relayName, "direct-"+string(right))
+	if lockHops {
+		awaitPeerPath(t, ctx, relay, aName, "direct-"+string(left))
+		awaitPeerPath(t, ctx, relay, cName, "direct-"+string(right))
+		for _, link := range []struct {
+			node  *client.Node
+			peer  string
+			proto types.TransportProto
+		}{{a, relayName, left}, {relay, aName, left}, {relay, cName, right}, {c, relayName, right}} {
+			if err := link.node.SetPeerTransport(link.peer, link.proto); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	if got := awaitPeerPath(t, ctx, a, cName, "peer-relay").Endpoint; got != relayName+" -> "+cName {
 		t.Fatalf("unexpected forward path: %s", got)
 	}

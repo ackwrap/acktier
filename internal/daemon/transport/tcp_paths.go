@@ -19,7 +19,7 @@ func (s *Selector) RecordTCPConnectionFailure(peer types.PublicKey, path TCPPath
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if pm := s.peers[peer][keyFor(path.Endpoint)]; pm != nil && pm.tcpConnID == path.ConnID {
-		pm.invalidate()
+		s.invalidatePathLocked(peer, pm)
 	}
 }
 

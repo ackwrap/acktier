@@ -29,6 +29,9 @@ func (d *windowsTUN) ConfigureAddresses(ipv4, ipv6 netip.Prefix) error {
 		}
 		return d.luid.SetIPAddressesForFamily(family, addresses)
 	}
+	if IPv6Disabled(d) {
+		return update(windows.AF_INET, ipv4)
+	}
 	return errors.Join(update(windows.AF_INET, ipv4), update(windows.AF_INET6, ipv6))
 }
 
@@ -53,15 +56,20 @@ func (d *windowsTUN) SyncNetwork(plan RoutePlan) error {
 			// Without the primary WFP DNS guard, physical LAN exceptions could bypass
 			// tunnel DNS. Fail closed by capturing LAN ranges into the tunnel too.
 			plan.AllowLAN = false
+			plan.ExitBypass = nil
 		}
 		if err := d.syncExitGuard(plan); err != nil {
 			// A verified DNS fallback does not block other physical traffic.
 			// Report a hard error even when the DNS fallback is active.
 			exitGuardErr = fmt.Errorf("install WFP exit traffic guard: %w", err)
 			plan.AllowLAN = false
+			plan.ExitBypass = nil
 		}
 	}
 	desired := captureRoutes(plan)
+	if IPv6Disabled(d) && (!plan.Exit || exitGuardErr == nil) {
+		desired.removeIPv6()
+	}
 	var drifted routeSet
 	if plan.Exit {
 		var err error

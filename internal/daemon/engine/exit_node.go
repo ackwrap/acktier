@@ -20,6 +20,16 @@ func (e *Engine) SetExitNode(target string) error {
 }
 
 func (e *Engine) SetExitNodeOptions(target string, allowLAN *bool) error {
+	return e.SetExitNodeWithBypass(target, allowLAN, nil)
+}
+
+// SetExitNodeWithBypass changes the local exit and its direct-routing exceptions.
+// A nil list keeps the saved exceptions; an empty list clears them.
+func (e *Engine) SetExitNodeWithBypass(target string, allowLAN *bool, bypass []string) error {
+	prefixes, err := parseExitBypass(bypass)
+	if err != nil {
+		return err
+	}
 	e.sessionMu.Lock()
 	defer e.sessionMu.Unlock()
 	target = normalizeExitTarget(target)
@@ -34,6 +44,9 @@ func (e *Engine) SetExitNodeOptions(target string, allowLAN *bool) error {
 		s.ExitNode = target
 		if allowLAN != nil {
 			s.AllowLANAccess = *allowLAN
+		}
+		if bypass != nil {
+			s.ExitBypass = prefixes
 		}
 	}); err != nil {
 		return err
@@ -56,6 +69,7 @@ func (e *Engine) SetExitNodeOptions(target string, allowLAN *bool) error {
 	if err := apply(); err != nil {
 		restore := e.stateMgr.Update(func(s *state.ConfigState) {
 			s.ExitNode, s.AllowLANAccess = previous.ExitNode, previous.AllowLANAccess
+			s.ExitBypass = previous.ExitBypass
 		})
 		if restore == nil {
 			restore = apply()
@@ -63,6 +77,33 @@ func (e *Engine) SetExitNodeOptions(target string, allowLAN *bool) error {
 		return errors.Join(err, restore)
 	}
 	return nil
+}
+
+func parseExitBypass(values []string) ([]netip.Prefix, error) {
+	var prefixes []netip.Prefix
+	seen := make(map[netip.Prefix]bool, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		prefix, err := netip.ParsePrefix(value)
+		if err != nil {
+			if addr, addrErr := netip.ParseAddr(value); addrErr == nil && addr.Zone() == "" {
+				addr = addr.Unmap()
+				prefix = netip.PrefixFrom(addr, addr.BitLen())
+			}
+		}
+		if prefix.Bits() <= 0 || prefix.Addr().Is4In6() || types.IsSpecialNonRoutableAddr(prefix.Masked().Addr()) {
+			return nil, fmt.Errorf("invalid exit bypass IP or CIDR: %q", value)
+		}
+		prefix = prefix.Masked()
+		if !seen[prefix] {
+			seen[prefix] = true
+			prefixes = append(prefixes, prefix)
+		}
+	}
+	return prefixes, nil
 }
 
 func normalizeExitTarget(target string) string {

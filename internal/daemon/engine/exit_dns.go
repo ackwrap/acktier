@@ -136,7 +136,7 @@ func (e *Engine) queryExitDNS(ctx context.Context, query []byte) ([]byte, error)
 	}()
 
 	request := dns.ExitFrame{Kind: dns.DNSRequest, ID: id, Total: len(query), Data: query}.Marshal()
-	e.encryptAndDispatchToPeer(pr, request)
+	e.encryptAndDispatchToPeer(pr, request, types.Endpoint{})
 	retry := time.NewTicker(1200 * time.Millisecond)
 	defer retry.Stop()
 	for {
@@ -147,7 +147,7 @@ func (e *Engine) queryExitDNS(ctx context.Context, query []byte) ([]byte, error)
 			if !e.allowExitDNS(pr, dns.DNSRequest, false) {
 				return nil, errors.New("exit DNS selection changed")
 			}
-			e.encryptAndDispatchToPeer(pr, request)
+			e.encryptAndDispatchToPeer(pr, request, types.Endpoint{})
 		case answer := <-w.done:
 			if !dns.ValidResponse(query, answer) || !e.allowExitDNS(pr, dns.DNSResponse, true) {
 				return nil, errors.New("exit DNS returned no matching response")
@@ -157,7 +157,7 @@ func (e *Engine) queryExitDNS(ctx context.Context, query []byte) ([]byte, error)
 	}
 }
 
-func (e *Engine) handleExitDNSFrame(pr *peerRuntime, peer types.PublicKey, raw []byte) bool {
+func (e *Engine) handleExitDNSFrame(pr *peerRuntime, peer types.PublicKey, raw []byte, returnVia types.Endpoint) bool {
 	if !dns.IsExitFrame(raw) {
 		return false
 	}
@@ -187,7 +187,7 @@ func (e *Engine) handleExitDNSFrame(pr *peerRuntime, peer types.PublicKey, raw [
 				Kind: dns.DNSResponse, ID: frame.ID, Offset: offset, Total: len(reply),
 				Data: reply[offset:min(len(reply), offset+dns.DNSChunkSize)],
 			}
-			e.encryptAndDispatchToPeer(pr, response.Marshal())
+			e.encryptAndDispatchToPeer(pr, response.Marshal(), returnVia)
 		}
 	}()
 	return true

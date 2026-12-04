@@ -71,7 +71,11 @@ func (s *Server) requireTrustedPairCode(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleTrustedNodePairChallenge(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.requireTrustedPairCode(w, r); ok {
-		writeJSON(w, http.StatusOK, owner.AdminChallenge{Challenge: s.controller.issue()})
+		writeJSON(w, http.StatusOK, owner.AdminChallenge{
+			Challenge:   s.controller.issue(),
+			STUNAddr:    defaultLiteralIPPort(s.cfg.STUNAddr),
+			STUNAltAddr: defaultLiteralIPPort(s.cfg.STUNAltAddr),
+		})
 	}
 }
 

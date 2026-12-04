@@ -1,6 +1,7 @@
 <script setup>
 import { computed, useId } from 'vue';
 import DashboardMetric from '../../../../../web/shared/DashboardMetric.vue';
+import { natLabels } from '../../../../../web/shared/nat.js';
 import { formatBytes } from '../utils/formatBytes.js';
 
 const props = defineProps({
@@ -29,6 +30,8 @@ function buildAreaPath(values, w, h) {
 
 const rxGeom = computed(() => buildAreaPath(props.rxSeries, 96, 36));
 const rttGeom = computed(() => buildAreaPath(props.rttSeries, 96, 34));
+const nat = computed(() => natLabels(props.status?.nat, (label) => props.t.nat?.[label] ?? label));
+const relayRtt = computed(() => props.status?.relayConnected ? props.status.centerRelayRttMs : 0);
 
 const onlineBars = computed(() => {
   const ratio = props.peerMetrics.total ? props.peerMetrics.online / props.peerMetrics.total : 0.8;
@@ -98,18 +101,17 @@ const ringOffset = computed(() => ringCirc * (1 - healthScore.value / 100));
       </template>
     </DashboardMetric>
 
-    <!-- 3. NAT / Relay RTT -->
-    <DashboardMetric :label="t.kpiRelay" tone="#3b82f6">
+    <DashboardMetric :label="t.labRelayRtt" tone="#3b82f6">
       <template #icon>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M13 2 3 14h8l-1 8 10-12h-8l1-8Z" />
             </svg>
       </template>
         <div class="kpi-val-row">
-          <span class="kpi-val">{{ status?.centerRelayRttMs ? `${status.centerRelayRttMs} ms` : '-' }}</span>
-          <span class="kpi-pill pill-mint">{{ t.badgeLowRtt }}</span>
+          <span class="kpi-val">{{ relayRtt > 0 ? `${relayRtt.toFixed(1)} ms` : '—' }}</span>
+          <span v-if="relayRtt > 0 && relayRtt < 80" class="kpi-pill pill-mint">{{ t.badgeLowRtt }}</span>
         </div>
-        <div class="kpi-sub">{{ status?.natType || 'Probing NAT' }}</div>
+        <div v-if="status?.nat" class="kpi-sub kpi-nat">{{ t.labNatLocal }}: {{ nat.type }}</div>
       <template #visual>
       <svg class="kpi-spark" viewBox="0 0 96 34" preserveAspectRatio="none" aria-hidden="true">
         <defs>
@@ -221,6 +223,10 @@ const ringOffset = computed(() => ringCirc * (1 - healthScore.value / 100));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.kpi-nat {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .kpi-sub.ok {
   color: var(--status-ok);

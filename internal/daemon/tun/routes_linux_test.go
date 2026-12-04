@@ -14,6 +14,7 @@ import (
 
 	"github.com/ackwrap/acktier/internal/daemon/linuxnet"
 	"github.com/ackwrap/acktier/internal/daemon/underlay"
+	"github.com/ackwrap/acktier/pkg/types"
 	"golang.org/x/sys/unix"
 )
 
@@ -34,7 +35,8 @@ func TestLinuxSystemExitRoutes(t *testing.T) {
 	run("link", "set", "test-uplink", "up")
 	run("addr", "add", "192.0.2.2/24", "dev", "test-uplink")
 	run("-6", "addr", "add", "2001:db8:1::2/64", "dev", "test-uplink", "nodad")
-	run("route", "add", "default", "dev", "test-uplink")
+	run("route", "add", "default", "via", "192.0.2.1", "dev", "test-uplink")
+	run("route", "add", "192.168.100.0/24", "via", "192.0.2.254", "dev", "test-uplink")
 	run("-6", "route", "add", "default", "dev", "test-uplink")
 	// Simulate the state that survives a dead daemon: policy rules, a LAN
 	// exception on a physical interface, and a DNS firewall guard.
@@ -109,11 +111,79 @@ func TestLinuxSystemExitRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	path("192.0.2.99", "test-uplink")
+	path("192.0.2.254", "test-uplink")
+	path("192.0.3.1", dev.Name())
+	path("192.168.100.113", dev.Name())
+	plan.Overlay = types.Overlay{
+		IPv4Pool: netip.MustParsePrefix("10.77.77.0/24"),
+		IPv6Pool: netip.MustParsePrefix("fd7a:115c:a1e0::/64"),
+	}
+	plan.Prefixes = append(plan.Prefixes,
+		netip.MustParsePrefix("10.77.77.1/32"),
+		netip.MustParsePrefix("10.77.77.2/32"),
+		netip.MustParsePrefix("10.80.0.0/16"),
+	)
+	plan.ExitBypass = []netip.Prefix{
+		netip.MustParsePrefix("192.168.100.0/24"),
+		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("203.0.113.77/32"),
+	}
+	if err := sys.SyncNetwork(plan); err != nil {
+		t.Fatal(err)
+	}
+	for _, ip := range []string{"192.168.100.1", "192.168.100.113", "192.168.100.254"} {
+		out, err := exec.Command("ip", "-4", "route", "get", ip).CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "via 192.0.2.254 dev test-uplink") {
+			t.Fatalf("routed LAN destination %s did not use its physical gateway: %s (%v)", ip, out, err)
+		}
+	}
+	path("192.168.99.254", dev.Name())
+	path("192.168.101.1", dev.Name())
+	path("10.77.77.1", dev.Name())
+	path("10.77.77.2", dev.Name())
+	path("10.80.1.1", dev.Name())
+	path("203.0.113.1", dev.Name())
+	path("203.0.113.77", "test-uplink")
+	plan.ExitBypass = nil
 	plan.AllowLAN = false
 	if err := sys.SyncNetwork(plan); err != nil {
 		t.Fatal(err)
 	}
 	path("192.0.2.99", dev.Name())
+	path("192.168.100.113", dev.Name())
+	path("203.0.113.77", dev.Name())
+
+	ipv6Setting := "net.ipv6.conf." + dev.Name() + ".disable_ipv6"
+	if err := runRouteCommand("sysctl", "-qw", ipv6Setting+"=1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := EnrollmentIPv6Support(dev); got != types.IPv6Unavailable {
+		t.Fatalf("disabled tunnel reported IPv6 capability %q", got)
+	}
+	if err := sys.ConfigureAddresses(v4, v6); err != nil {
+		t.Fatalf("configure IPv4 with IPv6 disabled: %v", err)
+	}
+	if err := sys.SyncNetwork(plan); err != nil {
+		t.Fatalf("sync with IPv6 disabled: %v", err)
+	}
+	path("203.0.113.1", dev.Name())
+	if out, err := exec.Command("ip", "-6", "route", "get", "2001:db8:2::1").CombinedOutput(); err == nil || !strings.Contains(string(out), "unreachable") {
+		t.Fatalf("IPv6 must fail closed with IPv6 tunnel disabled: %s (%v)", out, err)
+	}
+	path("2001:db8:2::1", "test-uplink", "mark", "0x40000")
+	if err := runRouteCommand("sysctl", "-qw", ipv6Setting+"=0"); err != nil {
+		t.Fatal(err)
+	}
+	if got := EnrollmentIPv6Support(dev); got != types.IPv6Supported {
+		t.Fatalf("enabled tunnel reported IPv6 capability %q", got)
+	}
+	if err := sys.ConfigureAddresses(v4, v6); err != nil {
+		t.Fatal(err)
+	}
+	if err := sys.SyncNetwork(plan); err != nil {
+		t.Fatal(err)
+	}
+	path("2001:db8:2::1", dev.Name())
 
 	if err := sys.SyncRoutes(nil); err != nil {
 		t.Fatal(err)

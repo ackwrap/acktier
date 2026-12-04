@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net"
 	"net/netip"
 	"net/url"
@@ -50,21 +51,24 @@ func generateLocalAPIToken() string {
 
 // ConfigState persists daemon identity keys and per-origin control server credentials on disk.
 type ConfigState struct {
-	MachineKey       types.PrivateKey  `json:"machineKey"`
-	NodeKey          types.PrivateKey  `json:"nodeKey"`
-	LocalAPIToken    string            `json:"localApiToken,omitempty"`
-	ServerURL        string            `json:"serverUrl,omitempty"`
-	NodeTokens       map[string]string `json:"nodeTokens,omitempty"` // Normalized origin -> NodeToken
-	LegacyNodeToken  string            `json:"nodeToken,omitempty"`  // Migrated into NodeTokens[Origin(ServerURL)] and cleared
-	Hostname         string            `json:"hostname,omitempty"`
-	AdvertisedRoutes []netip.Prefix    `json:"advertisedRoutes,omitempty"`
-	ExitNode         string            `json:"exitNode,omitempty"`
-	AllowLANAccess   bool              `json:"allowLanAccess,omitempty"`
-	RelayMode        types.RelayMode   `json:"relayMode,omitempty"` // "auto" (default) | "on" | "off"
-	MaxRelayMbps     float64           `json:"maxRelayMbps,omitempty"`
-	CanRelay         bool              `json:"canRelay,omitempty"`
-	WantRunning      bool              `json:"wantRunning,omitempty"`
-	Owner            *OwnerState       `json:"owner,omitempty"`
+	MachineKey       types.PrivateKey                `json:"machineKey"`
+	NodeKey          types.PrivateKey                `json:"nodeKey"`
+	LocalAPIToken    string                          `json:"localApiToken,omitempty"`
+	ServerURL        string                          `json:"serverUrl,omitempty"`
+	NodeTokens       map[string]string               `json:"nodeTokens,omitempty"` // Normalized origin -> NodeToken
+	LegacyNodeToken  string                          `json:"nodeToken,omitempty"`  // Migrated into NodeTokens[Origin(ServerURL)] and cleared
+	Hostname         string                          `json:"hostname,omitempty"`
+	AdvertisedRoutes []netip.Prefix                  `json:"advertisedRoutes,omitempty"`
+	ExitNode         string                          `json:"exitNode,omitempty"`
+	AllowLANAccess   bool                            `json:"allowLanAccess"`
+	ExitBypass       []netip.Prefix                  `json:"exitBypass,omitempty"`
+	PeerTransport    types.TransportProto            `json:"peerTransport,omitempty"`
+	PeerTransports   map[string]types.TransportProto `json:"peerTransports,omitempty"`
+	RelayMode        types.RelayMode                 `json:"relayMode,omitempty"` // "auto" (default) | "on" | "off"
+	MaxRelayMbps     float64                         `json:"maxRelayMbps,omitempty"`
+	CanRelay         bool                            `json:"canRelay,omitempty"`
+	WantRunning      bool                            `json:"wantRunning,omitempty"`
+	Owner            *OwnerState                     `json:"owner,omitempty"`
 }
 
 type Manager struct {
@@ -74,11 +78,21 @@ type Manager struct {
 }
 
 func LoadOrCreate(path string) (*Manager, error) {
-	m := &Manager{path: path}
+	m := &Manager{path: path, state: ConfigState{AllowLANAccess: true}}
 	if path != "" {
 		if raw, err := os.ReadFile(path); err == nil && len(raw) > 0 {
-			if err := json.Unmarshal(raw, &m.state); err != nil {
+			saved := struct {
+				*ConfigState
+				AllowLANAccess *bool `json:"allowLanAccess"`
+			}{ConfigState: &m.state}
+			if err := json.Unmarshal(raw, &saved); err != nil {
 				return nil, err
+			}
+			if saved.AllowLANAccess != nil {
+				m.state.AllowLANAccess = *saved.AllowLANAccess
+			} else if m.state.ExitNode != "" {
+				// Old state omitted false. Keep the isolation of an existing exit.
+				m.state.AllowLANAccess = false
 			}
 		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
@@ -141,6 +155,8 @@ func (m *Manager) Get() ConfigState {
 		cp.Owner = &owner
 	}
 	cp.AdvertisedRoutes = append([]netip.Prefix(nil), m.state.AdvertisedRoutes...)
+	cp.ExitBypass = append([]netip.Prefix(nil), m.state.ExitBypass...)
+	cp.PeerTransports = maps.Clone(m.state.PeerTransports)
 	if len(m.state.NodeTokens) > 0 {
 		cp.NodeTokens = make(map[string]string, len(m.state.NodeTokens))
 		for k, v := range m.state.NodeTokens {
@@ -170,6 +186,19 @@ func (m *Manager) Update(fn func(s *ConfigState)) error {
 	fn(&m.state)
 	m.state.LegacyNodeToken = ""
 	return m.saveLocked()
+}
+
+func (m *Manager) SetPeerTransports(links map[string]types.TransportProto) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	previousLinks, legacy := m.state.PeerTransports, m.state.PeerTransport
+	m.state.PeerTransports = maps.Clone(links)
+	m.state.PeerTransport = ""
+	if err := m.saveLocked(); err != nil {
+		m.state.PeerTransports, m.state.PeerTransport = previousLinks, legacy
+		return err
+	}
+	return nil
 }
 
 func (m *Manager) saveLocked() error {

@@ -149,7 +149,7 @@ func (e *Engine) sendTCPFlowBatch(pr *peerRuntime, primary types.Endpoint, pkts 
 		if len(group) == 0 {
 			continue
 		}
-		if !e.isRunning() {
+		if p := e.manualPeerTransport(pr.nodeKey); !e.isRunning() || (p != "" && p != types.ProtoTCP) {
 			return true
 		}
 		if ctx.Err() != nil {
@@ -158,16 +158,17 @@ func (e *Engine) sendTCPFlowBatch(pr *peerRuntime, primary types.Endpoint, pkts 
 		}
 		path := pair[i]
 		sent, err := e.sendBoundPeerBatch(ctx, path.Endpoint, path.ConnID, pr.nodeKey, group)
+		e.recordDirectSent(pr.nodeKey, path.Endpoint, group[:sent])
 		if err != nil {
 			e.selector.RecordTCPConnectionFailure(pr.nodeKey, path)
 			retry = append(retry, group[sent:]...)
 		} else if e.selector.RecordTx(pr.nodeKey, path.Endpoint) {
-			e.probePeerCandidates(pr.nodeKey, []types.Endpoint{path.Endpoint})
+			e.probePeerCandidates(pr.nodeKey, []types.Endpoint{path.Endpoint}, false)
 		}
 	}
 	if len(retry) != 0 && e.getPeerRuntime(pr.nodeKey) == pr {
 		decision, endpoint, _, _ := e.selectPathDecision(pr, pr.nodeKey)
-		e.sendWireBatchOnPath(ctx, pr, retry, decision, endpoint)
+		e.sendWireBatchOnPath(ctx, pr, retry, decision, endpoint, false)
 	}
 	return true
 }

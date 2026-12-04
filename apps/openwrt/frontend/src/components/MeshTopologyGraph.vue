@@ -1,7 +1,8 @@
 <script setup>
-import { computed, ref, useId } from 'vue';
+import { computed, ref } from 'vue';
 import TopologyBackdrop from '../../../../../web/shared/TopologyBackdrop.vue';
-import { topologyPathKind } from '../utils/peers.js';
+import { topologyCable } from '../../../../../web/shared/topology_edges.js';
+import { pathKind, unavailableTransport } from '../utils/peers.js';
 
 const props = defineProps({
   selfNode: { type: Object, required: true },
@@ -11,13 +12,14 @@ const props = defineProps({
   pingTarget: { type: String, default: '' },
   relayRttMs: { type: Number, default: 0 },
   relayConnected: { type: Boolean, default: true },
+  signalingOnly: Boolean,
+  centerUrl: { type: String, default: '' },
   transportCount: { type: Number, default: 0 },
   t: { type: Object, required: true },
 });
 
 const emit = defineEmits(['select', 'open-picker']);
 
-const uid = useId();
 const hoveredName = ref('');
 const MAX_VISIBLE = 7;
 
@@ -46,12 +48,16 @@ function deviceKind(p) {
 
 function peerTransportTag(p) {
   if (!p.online) return props.t.radarLegendOffline;
-  const rtt = `${Number(p.rttMillis || 0).toFixed(0)} ms`;
+  const unavailable = unavailableTransport(p, props.t);
+  if (unavailable) return unavailable;
+  const kind = pathKind(p);
+  if (kind === 'idle' || (kind === 'relay' && props.signalingOnly)) return props.t.radarLegendIdle;
+  const rtt = Number(p.rttMillis) > 0 ? ` · ${Number(p.rttMillis).toFixed(0)} ms` : '';
   if (p.activePath?.startsWith('direct-')) {
-    return `${p.activePath.slice(7).toUpperCase()} · ${rtt}`;
+    return `${p.activePath.slice(7).toUpperCase()}${rtt}`;
   }
-  if (p.activePath === 'peer-relay') return `${props.t.filterMesh} · ${rtt}`;
-  return `${props.t.filterRelay} · ${rtt}`;
+  if (kind === 'mesh') return `${props.t.filterMesh}${rtt}`;
+  return `${props.t.filterRelay}${rtt}`;
 }
 
 function extractViaPeer(p) {
@@ -76,18 +82,15 @@ const displayState = computed(() => {
   pushPeer(all.find((p) => p.name === props.selectedName));
   pushPeer(all.find((p) => p.name === props.exitNode));
 
-  const byQuality = (list) =>
-    list.sort((a, b) => (b.rxBytes + b.txBytes) - (a.rxBytes + a.txBytes) || (a.rttMillis || 999) - (b.rttMillis || 999));
-
-  const directList = byQuality(all.filter((p) => topologyPathKind(p) === 'direct'));
-  const meshList = byQuality(all.filter((p) => topologyPathKind(p) === 'mesh'));
-  const relayList = byQuality(all.filter((p) => topologyPathKind(p) === 'relay'));
-  const offlineList = all.filter((p) => !p.online);
+  const directList = all.filter((p) => pathKind(p) === 'direct');
+  const meshList = all.filter((p) => pathKind(p) === 'mesh');
+  const relayList = all.filter((p) => pathKind(p) === 'relay');
+  const rest = all.filter((p) => pathKind(p) === 'idle' || !p.online);
 
   pushPeer(directList[0]);
   pushPeer(meshList[0]);
   pushPeer(relayList[0]);
-  for (const p of [...directList, ...meshList, ...relayList, ...offlineList]) {
+  for (const p of [...directList, ...meshList, ...relayList, ...rest]) {
     if (chosen.length >= slots) break;
     pushPeer(p);
   }
@@ -95,29 +98,27 @@ const displayState = computed(() => {
 });
 
 const orderedPeers = computed(() => {
-  const order = { direct: 0, mesh: 1, relay: 2, offline: 3 };
+  const order = { direct: 0, mesh: 1, relay: 2, idle: 3, offline: 4 };
   return [...displayState.value.visible].sort((a, b) => {
-    const diff = order[topologyPathKind(a)] - order[topologyPathKind(b)];
-    if (diff !== 0) return diff;
-    return (a.rttMillis || 9999) - (b.rttMillis || 9999);
+    return order[pathKind(a)] - order[pathKind(b)] || a.name.localeCompare(b.name);
   });
 });
 
-const VIEW_W = 920;
-const ROW_H = 44;
+const VIEW_W = 768;
+const ROW_H = 48;
 const ROW_GAP = 10;
 const TOP_PAD = 18;
 const BOT_PAD = 18;
 
 const totalRows = computed(() => Math.max(1, orderedPeers.value.length + (displayState.value.hiddenCount > 0 ? 1 : 0)));
-const viewH = computed(() => Math.max(300, TOP_PAD + totalRows.value * ROW_H + Math.max(0, totalRows.value - 1) * ROW_GAP + BOT_PAD));
+const viewH = computed(() => Math.max(150, TOP_PAD + totalRows.value * ROW_H + Math.max(0, totalRows.value - 1) * ROW_GAP + BOT_PAD));
 
 const selfBox = computed(() => ({
   x: 18,
-  y: viewH.value / 2 - 48,
-  w: 222,
-  h: 96,
-  outX: 240,
+  y: viewH.value / 2 - 44,
+  w: 188,
+  h: 88,
+  outX: 206,
   outY: viewH.value / 2,
 }));
 
@@ -125,17 +126,17 @@ const peerBoxes = computed(() => {
   const startY = (viewH.value - (totalRows.value * ROW_H + Math.max(0, totalRows.value - 1) * ROW_GAP)) / 2;
   return orderedPeers.value.map((p, idx) => {
     const y = startY + idx * (ROW_H + ROW_GAP);
-    const kind = topologyPathKind(p);
+    const kind = pathKind(p);
     return {
       peer: p,
       kind,
       dev: deviceKind(p),
       viaName: extractViaPeer(p),
-      x: 634,
+      x: 528,
       y,
-      w: 268,
+      w: 222,
       h: ROW_H,
-      inX: 634,
+      inX: 528,
       inY: y + ROW_H / 2,
     };
   });
@@ -147,77 +148,32 @@ const moreBox = computed(() => {
   const idx = orderedPeers.value.length;
   const y = startY + idx * (ROW_H + ROW_GAP);
   return {
-    x: 634,
+    x: 528,
     y,
-    w: 268,
+    w: 222,
     h: ROW_H,
-    inX: 634,
-    inY: y + ROW_H / 2,
     count: displayState.value.hiddenCount,
   };
 });
 
-const transitHubs = computed(() => {
-  const hubs = [];
-  const meshRows = peerBoxes.value.filter((b) => b.kind === 'mesh');
-  const relayRows = peerBoxes.value.filter((b) => b.kind === 'relay');
-
-  const viaMap = new Map();
-  for (const row of meshRows) {
-    const label = row.viaName || 'mesh-relay';
-    if (!viaMap.has(label)) viaMap.set(label, []);
-    viaMap.get(label).push(row.inY);
-  }
-  for (const [viaName, ys] of viaMap.entries()) {
-    const avgY = ys.reduce((a, b) => a + b, 0) / ys.length;
-    hubs.push({
-      id: `via:${viaName}`,
-      kind: 'mesh',
-      title: viaName,
-      sub: props.t.filterMesh,
-      x: 376,
-      y: avgY - 22,
-      w: 152,
-      h: 44,
-      inX: 376,
-      outX: 528,
-      midY: avgY,
-      targetNames: meshRows.filter((r) => (r.viaName || 'mesh-relay') === viaName).map((r) => r.peer.name),
-    });
-  }
-
-  if (relayRows.length > 0) {
-    const avgY = relayRows.reduce((a, b) => a + b.inY, 0) / relayRows.length;
-    let yCenter = avgY;
-    const prev = hubs[hubs.length - 1];
-    if (prev && Math.abs(yCenter - prev.midY) < 56) yCenter = prev.midY + 56;
-    hubs.push({
-      id: 'center-relay',
-      kind: 'relay',
-      title: props.t.radarLegendRelay,
-      sub: props.relayRttMs ? `${props.relayRttMs} ms` : (props.relayConnected ? props.t.stateRunning : props.t.stateStopped),
-      x: 376,
-      y: yCenter - 22,
-      w: 152,
-      h: 44,
-      inX: 376,
-      outX: 528,
-      midY: yCenter,
-      targetNames: relayRows.map((r) => r.peer.name),
-    });
-  }
-  return hubs;
+const centerAuthority = computed(() => {
+  try { return new URL(props.centerUrl).host; } catch { return ''; }
 });
 
-const hubById = computed(() => {
-  const m = new Map();
-  for (const h of transitHubs.value) m.set(h.id, h);
-  return m;
+const centerBox = computed(() => {
+  if (!centerAuthority.value && !props.relayConnected) return null;
+  return { x: VIEW_W / 2 - 88, y: viewH.value / 2 - 37, w: 176, h: 74 };
 });
 
-function cubicPath(x1, y1, x2, y2) {
-  const dx = Math.max(46, (x2 - x1) * 0.46);
-  return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+const centerState = computed(() => {
+  if (!props.relayConnected) return props.t.radarCenterDisconnected;
+  const label = props.signalingOnly ? props.t.radarCenterSignalOnly : props.t.radarCenterConnection;
+  return props.relayRttMs > 0 ? `${label} · ${props.relayRttMs.toFixed(1)} ms` : label;
+});
+
+function hasReportedRoute(kind) {
+  if (kind === 'relay') return props.relayConnected && !props.signalingOnly;
+  return kind === 'direct' || kind === 'mesh';
 }
 
 const focusName = computed(() => hoveredName.value || props.selectedName || '');
@@ -225,71 +181,54 @@ const focusName = computed(() => hoveredName.value || props.selectedName || '');
 const edges = computed(() => {
   const list = [];
   const s = selfBox.value;
+  const center = centerBox.value;
   const f = focusName.value;
   const hasFocus = Boolean(f);
 
-  for (const hub of transitHubs.value) {
-    const focused = hasFocus && hub.targetNames.includes(f);
+  if (center && props.relayConnected) {
     list.push({
-      id: `trunk:${hub.id}`,
-      d: cubicPath(s.outX, s.outY, hub.inX, hub.midY),
-      color: pathToneColor(hub.kind),
-      dash: pathDashArray(hub.kind),
-      focused,
-      dimmed: hasFocus && !focused,
-      animated: focused || !hasFocus,
+      id: 'center-control',
+      d: topologyCable(s.outX, s.outY - 14, center.x, s.outY - 14),
+      color: 'var(--accent)',
+      dash: '4 5',
+      focused: false,
     });
+    for (const row of peerBoxes.value) {
+      if (!row.peer.online) continue;
+      list.push({
+        id: `center-control:${row.peer.name}`,
+        d: topologyCable(center.x + center.w, s.outY - 14, row.inX, row.inY - 12),
+        color: 'var(--accent)',
+        dash: '4 5',
+        focused: false,
+      });
+    }
   }
 
   for (const row of peerBoxes.value) {
+    if (!hasReportedRoute(row.kind)) continue;
     const focused = row.peer.name === f;
     const dimmed = hasFocus && !focused;
-    let d;
-    if (row.kind === 'mesh') {
-      const hub = hubById.value.get(`via:${row.viaName || 'mesh-relay'}`);
-      d = hub ? cubicPath(hub.outX, hub.midY, row.inX, row.inY) : cubicPath(s.outX, s.outY, row.inX, row.inY);
-    } else if (row.kind === 'relay') {
-      const hub = hubById.value.get('center-relay');
-      d = hub ? cubicPath(hub.outX, hub.midY, row.inX, row.inY) : cubicPath(s.outX, s.outY, row.inX, row.inY);
-    } else {
-      d = cubicPath(s.outX, s.outY, row.inX, row.inY);
-    }
+    const d = row.kind === 'relay' && center
+      ? `${topologyCable(s.outX, s.outY + 14, center.x, s.outY + 14)}
+         ${topologyCable(center.x + center.w, s.outY + 14, row.inX, row.inY)}`
+      : topologyCable(s.outX, s.outY, row.inX, row.inY, center);
 
     list.push({
       id: `peer:${row.peer.name}`,
+      peer: row.peer,
       d,
       color: pathToneColor(row.kind),
       dash: pathDashArray(row.kind),
-      offline: row.kind === 'offline',
       focused,
       dimmed,
       pinging: props.pingTarget === row.peer.name,
-      animated: row.peer.online && (focused || !hasFocus),
-    });
-  }
-
-  if (moreBox.value) {
-    list.push({
-      id: 'more-bundle',
-      d: cubicPath(s.outX, s.outY, moreBox.value.inX, moreBox.value.inY),
-      color: 'var(--border-strong)',
-      dash: '2 5',
-      focused: false,
-      dimmed: hasFocus,
-      animated: false,
     });
   }
 
   return list.sort((a, b) => Number(a.focused) - Number(b.focused));
 });
 
-function isHubFocused(hub) {
-  return Boolean(focusName.value) && hub.targetNames.includes(focusName.value);
-}
-
-function isHubDimmed(hub) {
-  return Boolean(focusName.value) && !hub.targetNames.includes(focusName.value);
-}
 </script>
 
 <template>
@@ -297,59 +236,45 @@ function isHubDimmed(hub) {
     <svg
       class="topo-svg"
       :viewBox="`0 0 ${VIEW_W} ${viewH}`"
-      role="img"
+      role="group"
       :aria-label="t.radarTitle"
     >
-      <defs>
-        <radialGradient :id="`hub-glow-${uid}`" cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stop-color="var(--status-ok)" stop-opacity="0.2" />
-          <stop offset="100%" stop-color="var(--status-ok)" stop-opacity="0" />
-        </radialGradient>
-        <filter :id="`edge-glow-${uid}`" x="-15%" y="-30%" width="130%" height="160%">
-          <feGaussianBlur stdDeviation="2.6" result="blur" />
-          <feMerge>
-            <feMergeNode in="blur" />
-            <feMergeNode in="SourceGraphic" />
-          </feMerge>
-        </filter>
-      </defs>
-
       <TopologyBackdrop :width="VIEW_W" :height="viewH" />
 
-      <!-- Soft ambient emerald glow behind OpenWrt Core Router -->
-      <ellipse
-        :cx="selfBox.x + selfBox.w * 0.55"
-        :cy="selfBox.outY"
-        rx="150"
-        ry="92"
-        :fill="`url(#hub-glow-${uid})`"
-      />
-
-      <!-- Layer 1: Smooth luminous route curves -->
       <g class="edge-layer">
         <path
           v-for="edge in edges"
           :key="edge.id"
+          :data-link="edge.id"
           :d="edge.d"
           fill="none"
           :stroke="edge.color"
           :stroke-width="edge.focused ? 2.8 : 1.6"
           :stroke-dasharray="edge.dash"
           stroke-linecap="round"
-          :filter="edge.focused && !edge.offline ? `url(#edge-glow-${uid})` : undefined"
           :class="[
             'topo-edge',
-            { focused: edge.focused, dimmed: edge.dimmed, offline: edge.offline, flow: edge.animated && Boolean(edge.dash) },
+            { focused: edge.focused, dimmed: edge.dimmed },
           ]"
+        />
+        <path
+          v-for="edge in edges.filter(edge => edge.peer)"
+          :key="`hit-${edge.id}`"
+          :d="edge.d"
+          fill="none"
+          stroke="transparent"
+          stroke-width="14"
+          class="edge-hit"
+          @click="emit('select', edge.peer.name)"
         />
         <template v-for="edge in edges" :key="`dot-${edge.id}`">
           <circle
-            v-if="edge.focused && !edge.offline"
-            :r="edge.pinging ? 4.4 : 3.4"
+            v-if="edge.pinging"
+            r="4"
             :fill="edge.color"
             class="edge-pulse-dot"
           >
-            <animateMotion :dur="edge.pinging ? '0.68s' : '2.0s'" repeatCount="indefinite" :path="edge.d" />
+            <animateMotion dur="0.68s" repeatCount="2" :path="edge.d" />
           </circle>
         </template>
       </g>
@@ -370,26 +295,19 @@ function isHubDimmed(hub) {
 
         <text x="66" y="29" class="self-kicker">{{ t.routerCoreLabel }}</text>
         <circle cx="70" cy="46" r="3.6" fill="var(--status-ok)" />
-        <text x="80" y="50" class="self-title">{{ selfNode.name || 'openwrt-core-gw' }}</text>
-        <text x="66" y="67" class="self-sub num">{{ selfNode.ipv4 || '10.77.0.1' }}</text>
+        <title>{{ selfNode.name }}</title>
+        <text x="80" y="50" class="self-title">{{ selfNode.name?.length > 13 ? selfNode.name.slice(0, 12) + '…' : selfNode.name }}</text>
+        <text x="66" y="67" class="self-sub num">{{ selfNode.ipv4 || '—' }}</text>
         <text x="66" y="82" class="self-meta num">● {{ transportCount }} {{ t.transportsTitle }}</text>
         <circle :cx="selfBox.w" :cy="selfBox.h / 2" r="4.5" class="self-port" />
       </g>
 
-      <!-- Layer 3: Intermediate Transit Hubs -->
-      <g
-        v-for="hub in transitHubs"
-        :key="hub.id"
-        class="node-hub"
-        :class="{ focused: isHubFocused(hub), dimmed: isHubDimmed(hub) }"
-        :transform="`translate(${hub.x}, ${hub.y})`"
-      >
-        <rect :width="hub.w" :height="hub.h" rx="11" class="hub-card" />
-        <circle cx="16" :cy="hub.h / 2" r="3.6" :fill="pathToneColor(hub.kind)" />
-        <text x="28" y="20" class="hub-title">{{ hub.title }}</text>
-        <text x="28" y="34" class="hub-sub num">{{ hub.sub }}</text>
-        <circle cx="0" :cy="hub.h / 2" r="3.2" :fill="pathToneColor(hub.kind)" />
-        <circle :cx="hub.w" :cy="hub.h / 2" r="3.2" :fill="pathToneColor(hub.kind)" />
+      <g v-if="centerBox" class="control-center" :transform="`translate(${centerBox.x}, ${centerBox.y})`">
+        <title>{{ centerAuthority }} · {{ centerState }}</title>
+        <rect :width="centerBox.w" :height="centerBox.h" rx="12" class="hub-card" />
+        <text x="88" y="22" text-anchor="middle" class="hub-title">{{ t.radarCenter }}</text>
+        <text x="88" y="40" text-anchor="middle" class="hub-sub num">{{ centerAuthority.length > 24 ? centerAuthority.slice(0, 23) + '…' : centerAuthority }}</text>
+        <text x="88" y="57" text-anchor="middle" class="hub-sub num">{{ centerState }}</text>
       </g>
 
       <!-- Layer 4: Peer Node Cards with Device Icons -->
@@ -405,13 +323,15 @@ function isHubDimmed(hub) {
         :transform="`translate(${row.x}, ${row.y})`"
         role="button"
         tabindex="0"
+        :aria-label="row.peer.name"
         @click="emit('select', row.peer.name)"
         @keydown.enter.prevent="emit('select', row.peer.name)"
+        @keydown.space.prevent="emit('select', row.peer.name)"
         @mouseenter="hoveredName = row.peer.name"
         @mouseleave="hoveredName = ''"
       >
         <rect :width="row.w" :height="row.h" rx="11" class="peer-card" />
-        <circle cx="0" :cy="row.h / 2" r="3.2" :fill="pathToneColor(row.kind)" />
+        <circle v-if="hasReportedRoute(row.kind)" cx="0" :cy="row.h / 2" r="3.2" :fill="pathToneColor(row.kind)" />
 
         <!-- Device icon -->
         <g transform="translate(12, 14)" stroke="var(--text-muted)" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
@@ -442,7 +362,7 @@ function isHubDimmed(hub) {
         <text x="46" y="34" class="peer-ip num">
           {{ row.peer.ipv4 }}<tspan v-if="exitNode === row.peer.name" class="exit-tag"> · EXIT</tspan>
         </text>
-        <text :x="row.w - 12" y="26" text-anchor="end" class="peer-rtt num">
+        <text :x="row.w - 12" y="35" text-anchor="end" class="peer-rtt num">
           {{ peerTransportTag(row.peer) }}
         </text>
       </g>
@@ -466,11 +386,16 @@ function isHubDimmed(hub) {
 
     <!-- Native Touch-Friendly Vertical Topology Flow on Mobile (< 600px) -->
     <div class="topo-mobile num">
+      <div v-if="centerBox" class="m-center-card" :class="{ connected: relayConnected }">
+        <strong>{{ t.radarCenter }}</strong>
+        <span v-if="centerAuthority">{{ centerAuthority }}</span>
+        <span>{{ centerState }}</span>
+      </div>
       <div class="m-self-card">
         <span class="m-self-bar"></span>
         <div class="m-self-main">
-          <strong>{{ selfNode.name || 'openwrt-core-gw' }}</strong>
-          <span class="m-self-sub">{{ selfNode.ipv4 || '10.77.0.1' }} · {{ transportCount }} {{ t.transportsTitle }}</span>
+          <strong>{{ selfNode.name }}</strong>
+          <span class="m-self-sub">{{ selfNode.ipv4 || '—' }} · {{ transportCount }} {{ t.transportsTitle }}</span>
         </div>
       </div>
 
@@ -483,7 +408,7 @@ function isHubDimmed(hub) {
           :class="{ active: selectedName === row.peer.name, [`kind-${row.kind}`]: true }"
           @click="emit('select', row.peer.name)"
         >
-          <span class="m-branch" :class="`kind-${row.kind}`" aria-hidden="true"></span>
+          <span v-if="hasReportedRoute(row.kind)" class="m-branch" :class="`kind-${row.kind}`" aria-hidden="true"></span>
           <span class="m-peer-body">
             <span class="m-peer-top">
               <span class="m-peer-name">
@@ -495,8 +420,9 @@ function isHubDimmed(hub) {
             </span>
             <span class="m-peer-sub">
               <span>{{ row.peer.ipv4 }}</span>
+              <span v-if="centerBox && relayConnected && row.peer.online" class="m-control">{{ t.radarCenterConnection }}</span>
               <span v-if="row.kind === 'mesh' && row.viaName" class="m-via">via {{ row.viaName }}</span>
-              <span v-else-if="row.kind === 'relay'" class="m-via">{{ t.radarLegendRelay }}</span>
+              <span v-else-if="row.kind === 'relay' && hasReportedRoute(row.kind)" class="m-via">{{ t.radarLegendRelay }}</span>
             </span>
           </span>
         </button>
@@ -512,12 +438,23 @@ function isHubDimmed(hub) {
 <style scoped>
 .topo-svg {
   width: 100%;
-  min-width: 640px;
   height: auto;
   display: block;
 }
 .topo-mobile {
   display: none;
+}
+.edge-hit { pointer-events: stroke; cursor: pointer; }
+.m-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-muted);
+}
+.m-control::before {
+  content: '';
+  inline-size: 12px;
+  border-block-start: 2px dashed var(--accent);
 }
 .topo-edge {
   opacity: 0.78;
@@ -525,13 +462,7 @@ function isHubDimmed(hub) {
 }
 .topo-edge.focused { opacity: 1; }
 .topo-edge.dimmed { opacity: 0.24; }
-.topo-edge.offline { opacity: 0.28; }
-.topo-edge.flow { animation: topoDash 2.6s linear infinite; }
-@keyframes topoDash {
-  to { stroke-dashoffset: -18; }
-}
 @media (prefers-reduced-motion: reduce) {
-  .topo-edge.flow { animation: none; }
   .edge-pulse-dot { display: none; }
 }
 .self-card {
@@ -562,17 +493,11 @@ function isHubDimmed(hub) {
 .self-port {
   fill: var(--status-ok);
 }
-.node-hub { transition: opacity 0.18s ease; }
-.node-hub.dimmed { opacity: 0.35; }
 .hub-card {
   fill: var(--bg-surface);
-  stroke: var(--border-strong);
+  stroke: var(--accent);
   stroke-width: 1.1;
   filter: drop-shadow(0 2px 6px rgba(15, 23, 42, 0.05));
-}
-.node-hub.focused .hub-card {
-  stroke: var(--status-mesh);
-  stroke-width: 1.6;
 }
 .hub-title { font-size: 11.5px; font-weight: 700; fill: var(--text-main); }
 .hub-sub { font-size: 10px; fill: var(--text-muted); }
@@ -614,6 +539,29 @@ function isHubDimmed(hub) {
 .more-label { font-size: 11.5px; font-weight: 600; fill: var(--accent); }
 
 /* Mobile vertical topology styles */
+.m-center-card {
+  position: relative;
+  align-self: center;
+  display: grid;
+  gap: 3px;
+  max-width: 100%;
+  padding: 8px 14px;
+  text-align: center;
+  overflow-wrap: anywhere;
+  color: var(--text-main);
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  background: var(--bg-surface);
+}
+.m-center-card span { font-size: var(--text-sm); color: var(--text-muted); }
+.m-center-card.connected::after {
+  content: '';
+  position: absolute;
+  height: 9px;
+  inset-block-end: -10px;
+  inset-inline-start: 50%;
+  border-inline-start: 2px dashed var(--accent);
+}
 .m-self-card {
   position: relative;
   display: flex;
@@ -640,7 +588,6 @@ function isHubDimmed(hub) {
   flex-direction: column;
   gap: 6px;
   padding-left: 14px;
-  border-left: 1.5px solid var(--border-strong);
   margin-left: 10px;
 }
 .m-peer-item {
@@ -690,7 +637,7 @@ function isHubDimmed(hub) {
   font-weight: 600;
   cursor: pointer;
 }
-@container (width < 600px) {
+@container (width < 660px) {
   .topo-stage { padding: 10px; overflow-x: visible; }
   .topo-svg { display: none; }
   .topo-mobile { display: flex; flex-direction: column; gap: 8px; }

@@ -203,6 +203,21 @@ class _TopBar extends StatelessWidget {
     final showStatus = connectedHost != null && width >= 1120;
     final showQuick = onQuickOpen != null && width >= 980;
     final showTheme = width >= 660;
+    final tabs = SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        spacing: desktop ? 4 : 6,
+        children: [
+          for (var i = 0; i < destinations.length; i++)
+            _TopNavTab(
+              label: tr(context, destinations[i].label(desktop)),
+              selected: i == selectedIndex,
+              onTap: () => onSelect(i),
+            ),
+        ],
+      ),
+    );
 
     return Material(
       color: p.card,
@@ -223,39 +238,29 @@ class _TopBar extends StatelessWidget {
                 ),
                 child: Row(
                   children: [
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      spacing: 12,
-                      children: [
-                        BrandLockup(markSize: desktop ? 26 : 28),
-                        if (showStatus)
-                          _ConnectionPill(
-                            host: connectedHost!,
-                            label: connectionLabel,
-                          ),
-                      ],
-                    ),
+                    BrandLockup(markSize: desktop ? 26 : 28),
                     const SizedBox(width: 12),
                     Expanded(
-                      child: Align(
-                        alignment: Alignment.center,
-                        child: SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            spacing: desktop ? 4 : 6,
-                            children: [
-                              for (var i = 0; i < destinations.length; i++)
-                                _TopNavTab(
-                                  label: tr(
-                                    context,
-                                    destinations[i].label(desktop),
-                                  ),
-                                  selected: i == selectedIndex,
-                                  onTap: () => onSelect(i),
-                                ),
-                            ],
-                          ),
+                      child: LayoutBuilder(
+                        // The equal gaps center the tabs independently of the address.
+                        builder: (context, size) => Row(
+                          children: [
+                            Expanded(
+                              child: showStatus
+                                  ? _ConnectionPill(
+                                      host: connectedHost!,
+                                      label: connectionLabel,
+                                    )
+                                  : const SizedBox.shrink(),
+                            ),
+                            ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxWidth: size.maxWidth,
+                              ),
+                              child: tabs,
+                            ),
+                            const Spacer(),
+                          ],
                         ),
                       ),
                     ),
@@ -295,35 +300,54 @@ class _ConnectionPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = CockpitPalette.of(context);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: p.okSoft,
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: p.ok.withValues(alpha: .26)),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          spacing: 6,
-          children: [
-            Container(
-              width: 7,
-              height: 7,
-              decoration: BoxDecoration(color: p.ok, shape: BoxShape.circle),
-            ),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 190),
-              child: Text(
-                '${tr(context, label)} · $host',
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.labelMedium
-                    ?.copyWith(color: p.ok, fontWeight: FontWeight.w600),
+    final description = '${tr(context, label)} · $host';
+    final badge = Tooltip(
+      message: description,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: p.okSoft,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: p.ok.withValues(alpha: .26)),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 6,
+            children: [
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(color: p.ok, shape: BoxShape.circle),
               ),
-            ),
-          ],
+              Flexible(
+                child: Text(
+                  description,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelMedium
+                      ?.copyWith(color: p.ok, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
+    );
+    return LayoutBuilder(
+      builder: (context, size) {
+        if (size.maxWidth < 48) return const SizedBox.shrink();
+        return Padding(
+          padding: const EdgeInsetsDirectional.only(end: 12),
+          child: Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 223),
+              child: badge,
+            ),
+          ),
+        );
+      },
     );
   }
 }

@@ -7,15 +7,70 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ackwrap/acktier/internal/daemon/trustednode"
 	"github.com/ackwrap/acktier/internal/owner"
 	"github.com/ackwrap/acktier/internal/server/control"
 	"github.com/ackwrap/acktier/pkg/client"
 	"github.com/ackwrap/acktier/pkg/types"
 )
+
+func TestTrustedNodePairsWithSignedSTUNDefaults(t *testing.T) {
+	const primary, alternate = "192.0.2.1:15662", "192.0.2.1:15663"
+	for _, custom := range []bool{false, true} {
+		name := "initial defaults"
+		wantPrimary, wantAlternate := primary, alternate
+		if custom {
+			name = "existing override"
+			wantPrimary, wantAlternate = "192.0.2.2:3478", ""
+		}
+		t.Run(name, func(t *testing.T) {
+			st, srv, web, _, _ := newTestManagedEnv(t, func(cfg *control.Config) {
+				cfg.STUNAddr, cfg.STUNAltAddr = primary, alternate
+			})
+			var pairing struct{ Code string }
+			web.doJSON(http.MethodPost, "/admin/api/setup/trusted-node", nil, http.StatusOK, &pairing)
+			dir := filepath.Join(t.TempDir(), "signer")
+			if err := trustednode.Prepare(dir); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, trustednode.PolicyFile)
+			if custom {
+				raw, err := json.Marshal(owner.Policy{STUNAddr: wantPrimary})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, raw, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			signer, trust, err := trustednode.LoadSigner(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hc := &http.Client{Transport: &handlerTransport{h: srv.Handler(), https: true}}
+			cc := client.NewTrustedNodeClient("https://center.test", trust.NetworkID(), ed25519.NewKeyFromSeed(signer.Seed), hc)
+			if version, err := trustednode.Pair(t.Context(), cc, dir, pairing.Code); err != nil || version != 1 {
+				t.Fatalf("pairing: v%d (%v)", version, err)
+			}
+			_, active, _ := st.OwnerTopology()
+			if active == nil || active.Snapshot.STUNAddr != wantPrimary || active.Snapshot.STUNAltAddr != wantAlternate {
+				t.Fatalf("signed STUN defaults: %+v", active)
+			}
+			var policy owner.Policy
+			if err := owner.ReadJSON(path, owner.MaxPayload, &policy); err != nil {
+				t.Fatal(err)
+			}
+			if policy.STUNAddr != wantPrimary || policy.STUNAltAddr != wantAlternate {
+				t.Fatalf("saved STUN addresses = %q, %q", policy.STUNAddr, policy.STUNAltAddr)
+			}
+		})
+	}
+}
 
 func TestTrustedNodePairingAndSignedPolicy(t *testing.T) {
 	st, srv, web, _, signerPath := newTestManagedEnv(t, nil)

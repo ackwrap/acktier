@@ -231,6 +231,11 @@ func (s *FileStore) RegisterNode(req types.RegisterRequest, token string,
 	if req.OS != "" {
 		sn.Node.OS = req.OS
 	}
+	sn.Node.IPv6Support = ""
+	switch req.IPv6Support {
+	case types.IPv6Supported, types.IPv6Unavailable:
+		sn.Node.IPv6Support = req.IPv6Support
+	}
 	if req.TransportPorts != nil {
 		sn.Node.TransportPorts = req.TransportPorts
 	}

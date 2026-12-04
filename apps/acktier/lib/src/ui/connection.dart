@@ -159,11 +159,11 @@ class _SignInPageState extends State<_SignInPage> {
         },
       );
       final session = await client.login(widget.password.text);
-      widget.password.clear();
       if (!mounted) {
         client.close();
         return;
       }
+      widget.password.clear();
       widget.onSignedIn(client, session);
     } catch (error) {
       client?.close();
@@ -178,7 +178,9 @@ class _SignInPageState extends State<_SignInPage> {
     final theme = Theme.of(context);
     final p = CockpitPalette.of(context);
     final error = _error ?? widget.notice;
+    final canGoBack = ModalRoute.of(context)?.isFirst == false;
     return SignInFrame(
+      onBack: canGoBack ? () => Navigator.of(context).maybePop() : null,
       form: Form(
         key: _form,
         child: Column(

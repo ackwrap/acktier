@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue';
+import { policyVersionText } from '../../../shared/policy_version.js';
 import CopyPill from './CopyPill.vue';
 import { api, downloadFile, draftRevisionPath, fmtTime, toast } from '../lib/api.js';
 import { readPublicArtifact } from '../lib/artifacts.js';
@@ -33,6 +34,7 @@ const snapDetail = ref(null);
 
 const activeEntry = computed(() => history.value.find((h) => h.active) || null);
 const diff = computed(() => props.analysis?.diff || null);
+const signedVersion = (entry) => policyVersionText(entry?.versionText ?? entry?.version);
 
 async function loadHistory() {
   loadingHist.value = true;
@@ -68,8 +70,8 @@ async function handleExportDraft() {
 async function handleRenew() {
   renewing.value = true;
   try {
-    const res = await api('authorization/renew', { method: 'POST' });
-    toast(t('Renewed signed authorization to v{0}.', res.version));
+    await api('authorization/renew', { method: 'POST' });
+    toast(t('Authorization renewed'));
     await loadHistory();
     emit('published');
   } catch (err) {
@@ -84,8 +86,8 @@ async function handleManagedPublish() {
   publishingDraft.value = true;
   publishErr.value = '';
   try {
-    const res = await api(draftRevisionPath(props.draft, '/publish'), { method: 'POST' });
-    toast(t('Signed and published authorization v{0}.', res.version));
+    await api(draftRevisionPath(props.draft, '/publish'), { method: 'POST' });
+    toast(t('Policy signed and published'));
     await loadHistory();
     emit('published');
   } catch (err) {
@@ -265,7 +267,7 @@ onMounted(loadHistory);
             </tr>
           </thead>
           <tbody>
-            <tr v-for="h in history" :key="h.version">
+            <tr v-for="h in history" :key="h.digest">
               <th scope="row">{{ fmtTime(h.publishedAt) }}</th>
               <td><CopyPill :text="h.digest" :label="t('Copy digest')" truncate /></td>
               <td>{{ t('{0} member(s) / {1} rule(s)', h.members, h.rules) }}</td>
@@ -276,7 +278,7 @@ onMounted(loadHistory);
                 </span>
               </td>
               <td>
-                <button type="button" class="btn-link accent" @click="inspectSnapshot(h.version)">{{ t('View snapshot') }}</button>
+                <button type="button" class="btn-link accent" :disabled="!signedVersion(h)" @click="inspectSnapshot(signedVersion(h))">{{ t('View snapshot') }}</button>
               </td>
             </tr>
           </tbody>
@@ -290,6 +292,7 @@ onMounted(loadHistory);
       <div v-if="snapDetail" class="dialog-inner num">
         <h1 class="dialog-title">{{ t('Signed authorization details') }}</h1>
         <dl class="kv-list">
+          <div v-if="signedVersion(snapDetail)" class="kv-row"><dt class="kv-key">{{ t('Signed version') }}</dt><dd class="kv-val"><CopyPill :text="signedVersion(snapDetail)" /></dd></div>
           <div class="kv-row"><dt class="kv-key">{{ t('Digest') }}</dt><dd class="kv-val"><CopyPill :text="snapDetail.digest" truncate /></dd></div>
           <div class="kv-row"><dt class="kv-key">{{ t('Published') }}</dt><dd class="kv-val">{{ fmtTime(snapDetail.publishedAt) }}</dd></div>
           <div class="kv-row"><dt class="kv-key">{{ t('Expires') }}</dt><dd class="kv-val">{{ fmtTime(snapDetail.expiresAt) }}</dd></div>

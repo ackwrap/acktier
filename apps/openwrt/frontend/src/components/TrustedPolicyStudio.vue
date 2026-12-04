@@ -1,7 +1,11 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue';
+import PolicyExitDialog from '../../../../../web/shared/PolicyExitDialog.vue';
+import { policyWithIPv4Exit } from '../../../../../web/shared/exit_policy.js';
+import { policyVersionText } from '../../../../../web/shared/policy_version.js';
 import AclSmartEditor from './AclSmartEditor.vue';
 import PolicyMemberModals from './PolicyMemberModals.vue';
+import PolicyMembersTable from './PolicyMembersTable.vue';
 import PolicyTopKpis from './PolicyTopKpis.vue';
 import { computePolicyDiff } from '../utils/aclPolicy.js';
 import { downloadText } from '../utils/download.js';
@@ -18,8 +22,10 @@ const emit = defineEmits(['notify', 'copy', 'published']);
 
 const loading = ref(false);
 const paired = ref(false);
-const version = ref(0);
+const version = ref('');
 const expiresAt = ref('');
+const hasSignedVersion = computed(() => version.value !== '' && version.value !== '0');
+const expired = computed(() => Boolean(expiresAt.value) && Date.parse(expiresAt.value) <= Date.now());
 const trustObj = ref(null);
 const subTab = ref('acl');
 const dirty = ref(false);
@@ -36,6 +42,7 @@ const policy = reactive({
   members: [],
   acl: { groups: {}, hosts: {}, acls: [] },
   dns: { enableMagicDNS: true, magicDNSSuffix: 'ack.internal', nameservers: [] },
+  autoIPv6: false,
   stunAddr: '',
   stunAltAddr: '',
 });
@@ -44,6 +51,8 @@ const rawJsonText = ref('');
 const jsonError = ref('');
 const publishedBaseline = ref(null);
 const memberModalsRef = ref(null);
+const exitDialogRef = ref(null);
+let reviewedPublish;
 
 const importFileRef = ref(null);
 const groupDialogRef = ref(null);
@@ -115,6 +124,7 @@ function buildCleanPolicy() {
       ...(policy.dns.nameservers?.length ? { nameservers: policy.dns.nameservers } : {}),
     },
   };
+  if (policy.autoIPv6) out.autoIPv6 = true;
   if (policy.stunAddr) out.stunAddr = policy.stunAddr;
   if (policy.stunAltAddr) out.stunAltAddr = policy.stunAltAddr;
   return out;
@@ -152,6 +162,7 @@ function hydratePolicy(src, { saveBaseline = false } = {}) {
     magicDNSSuffix: src.dns?.magicDNSSuffix || 'ack.internal',
     nameservers: Array.isArray(src.dns?.nameservers) ? [...src.dns.nameservers] : [],
   };
+  policy.autoIPv6 = src.autoIPv6 === true;
   policy.stunAddr = src.stunAddr || '';
   policy.stunAltAddr = src.stunAltAddr || '';
   dirty.value = false;
@@ -166,7 +177,7 @@ async function loadTrustedState() {
   try {
     const st = await props.bridge.trustedStatus();
     paired.value = Boolean(st?.paired);
-    version.value = Number(st?.version || 0);
+    version.value = policyVersionText(st?.versionText ?? st?.version);
     expiresAt.value = st?.expiresAt || '';
     trustObj.value = st?.trust || null;
     pairServer.value = st?.serverUrl || props.serverUrl || '';
@@ -333,6 +344,18 @@ function openEditMemberModal(member, idx) {
   memberModalsRef.value?.openEditMember(member, idx);
 }
 
+function openExitSetup(member) {
+  exitDialogRef.value?.open(member, policy.members, (selected) => {
+    const next = policyWithIPv4Exit(policy, member.nodeKey, selected);
+    if (!next) throw new Error(props.t.exitSetup.invalid);
+    if (next === policy) return;
+    policy.members = next.members;
+    policy.acl = next.acl;
+    dirty.value = true;
+    emit('notify', { text: props.t.exitSetup.saved });
+  });
+}
+
 function applyEditedMember({ idx, name, ipv4, ipv6, tags, routes }) {
   if (idx < 0 || idx >= policy.members.length) return;
   policy.members[idx] = { ...policy.members[idx], name, ipv4, ipv6, tags, routes };
@@ -357,6 +380,7 @@ const joinCommandSnippet = computed(() => {
 });
 
 function handlePublish() {
+  if (!hasSignedVersion.value) return;
   let nextPolicy;
   if (subTab.value === 'json') {
     try {
@@ -372,20 +396,23 @@ function handlePublish() {
     nextPolicy = buildCleanPolicy();
   }
   const diff = computePolicyDiff(publishedBaseline.value, nextPolicy);
-  memberModalsRef.value?.openPublishDiff(diff, version.value, validFor.value);
+  reviewedPublish = { json: JSON.stringify(nextPolicy), version: version.value, validFor: validFor.value };
+  memberModalsRef.value?.openPublishDiff(diff, validFor.value);
 }
 
 async function executePublish() {
-  const payloadStr = JSON.stringify(buildCleanPolicy(), null, 2);
+  if (!reviewedPublish || publishing.value) return;
+  const { json, version: base, validFor: ttl } = reviewedPublish;
+  reviewedPublish = null;
   publishing.value = true;
   try {
-    const res = await props.bridge.trustedApply(payloadStr, validFor.value, pairServer.value || props.serverUrl);
+    const res = await props.bridge.trustedApply(json, ttl, pairServer.value || props.serverUrl, base);
     if (!res?.ok) {
       emit('notify', { text: res?.error || 'Publish failed', err: true });
       return;
     }
     dirty.value = false;
-    emit('notify', { text: res.message || 'Policy signed and published' });
+    emit('notify', { text: props.t.tnPublishSuccess });
     await loadTrustedState();
     emit('published');
   } finally {
@@ -401,7 +428,7 @@ async function handleRenew() {
       emit('notify', { text: res?.error || 'Renew failed', err: true });
       return;
     }
-    emit('notify', { text: res.message || 'Authorization renewed' });
+    emit('notify', { text: props.t.tnRenewSuccess });
     await loadTrustedState();
   } finally {
     renewing.value = false;
@@ -416,7 +443,7 @@ function copyTrustJson() {
 function exportPolicyJsonFile() {
   downloadText(
     JSON.stringify(buildCleanPolicy(), null, 2),
-    `acktier-policy-v${version.value || 1}.json`,
+    'acktier-policy.json',
     'application/json',
   );
 }
@@ -481,8 +508,8 @@ onMounted(loadTrustedState);
       <!-- Top 5 Floating Policy KPI Cards -->
       <PolicyTopKpis
         :t="t"
-        :version="version"
-        :valid-for="validFor"
+        :signed="hasSignedVersion"
+        :expired="expired"
         :rule-count="policy.acl.acls.length"
         :allow-count="allowCount"
         :drop-count="dropCount"
@@ -518,10 +545,9 @@ onMounted(loadTrustedState);
               </div>
             </div>
 
-            <!-- Compact Ed25519 signing & version strip -->
+            <!-- Signing metadata and draft actions -->
             <div class="sign-strip num">
               <div class="sign-meta">
-                <span>{{ t.tnVersion }} <strong>v{{ version }}</strong></span>
                 <span v-if="trustObj?.publicKey">{{ t.tnPubKey }}: <strong>{{ trustObj.publicKey.slice(0, 18) }}…</strong></span>
                 <span v-if="expiresAt">{{ expiresAt.slice(0, 16).replace('T', ' ') }} UTC</span>
                 <span v-if="dirty" class="dirty-note">· {{ t.tnDirtyHint }}</span>
@@ -533,13 +559,14 @@ onMounted(loadTrustedState);
                   <option value="720h">30d</option>
                 </select>
                 <button type="button" class="btn-link" @click="copyTrustJson">{{ t.tnExportTrust }}</button>
-                <button type="button" class="btn-link" :disabled="renewing" @click="handleRenew">{{ t.tnRenew }}</button>
+                <button type="button" class="btn-link" :disabled="dirty || publishing || renewing" @click="handleRenew">{{ t.tnRenew }}</button>
                 <button v-if="dirty && publishedBaseline" type="button" class="btn-link danger" @click="discardChanges">{{ t.polDiscardBtn }}</button>
-                <button type="button" class="btn btn-primary btn-sm" :disabled="publishing" @click="handlePublish">
+                <button type="button" class="btn btn-primary btn-sm" :disabled="publishing || !hasSignedVersion" @click="handlePublish">
                   {{ publishing ? t.tnPublishing : t.tnPublish }}
                 </button>
               </div>
             </div>
+            <p v-if="paired && !loading && !version" class="pane-block sec-desc" role="status">{{ t.tnVersionUnavailable }}</p>
 
             <!-- SUB-TAB 1: CLEAN ACL TABLE -->
             <template v-if="subTab === 'acl'">
@@ -582,52 +609,13 @@ onMounted(loadTrustedState);
           <p v-else class="sec-desc" style="margin-top: 10px;">{{ t.tnPendingEmpty }}</p>
         </section>
 
-        <section class="pane-block">
-          <h3 class="sub-heading">{{ t.tnApprovedMembers }}</h3>
-          <div tabindex="0" role="region" aria-label="Authorized members" class="table-wrapper" style="margin-top: 12px;">
-            <table class="mesh-table num">
-              <thead>
-                <tr>
-                  <th scope="col">{{ t.colNode }}</th>
-                  <th scope="col">{{ t.colOverlay }}</th>
-                  <th scope="col">{{ t.tnTags }}</th>
-                  <th scope="col">{{ t.tnRoutes }}</th>
-                  <th scope="col">{{ t.colActions }}</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="(m, idx) in policy.members" :key="m.nodeKey + idx">
-                  <th scope="row">
-                    <div>{{ m.name }} (#{{ m.id }})</div>
-                    <div class="sub-muted mono">{{ String(m.nodeKey || '').slice(0, 22) }}…</div>
-                  </th>
-                  <td>
-                    <div>{{ m.ipv4 }}</div>
-                    <div v-if="m.ipv6" class="sub-muted">{{ m.ipv6 }}</div>
-                  </td>
-                  <td>
-                    <div v-if="m.tags?.length" class="chip-row">
-                      <code v-for="tg in m.tags" :key="tg" class="mini-chip">{{ tg }}</code>
-                    </div>
-                    <span v-else class="sub-muted">—</span>
-                  </td>
-                  <td>
-                    <div v-if="m.routes?.length" class="chip-row">
-                      <code v-for="rt in m.routes" :key="rt" class="mini-chip">{{ rt }}</code>
-                    </div>
-                    <span v-else class="sub-muted">—</span>
-                  </td>
-                  <td>
-                    <div class="mem-ops">
-                      <button type="button" class="btn-link accent" @click="openEditMemberModal(m, idx)">{{ t.tnEdit }}</button>
-                      <button type="button" class="btn-link danger" @click="removeMember(idx)">{{ t.tnRevoke }}</button>
-                    </div>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </section>
+        <PolicyMembersTable
+          :members="policy.members"
+          :t="t"
+          @edit="openEditMemberModal"
+          @revoke="removeMember"
+          @setup-exit="openExitSetup"
+        />
       </template>
 
       <!-- SUB-TAB 3: ENROLLMENT KEYS (CLEAN LIST + MODAL CREATE) -->
@@ -707,6 +695,15 @@ onMounted(loadTrustedState);
               <input ref="importFileRef" type="file" accept=".json,application/json" hidden @change="handleImportPolicyFile" />
             </div>
           </div>
+          <dl v-if="hasSignedVersion" class="kv-list num">
+            <div class="kv-row">
+              <dt class="kv-key">{{ t.tnVersion }}</dt>
+              <dd class="kv-val">
+                <code class="mono" style="overflow-wrap: anywhere;">{{ version }}</code>
+                <button type="button" class="btn-link accent" @click="emit('copy', version)">{{ t.logsCopy }}</button>
+              </dd>
+            </div>
+          </dl>
           <textarea v-model="rawJsonText" rows="18" class="field-textarea mono" @input="dirty = true"></textarea>
           <p v-if="jsonError" style="color: var(--status-err); margin: 8px 0 0; font-size: var(--text-sm);">{{ jsonError }}</p>
         </section>
@@ -841,6 +838,7 @@ onMounted(loadTrustedState);
       @confirm-publish="executePublish"
       @copy="(v) => emit('copy', v)"
     />
+    <PolicyExitDialog ref="exitDialogRef" :labels="t.exitSetup" />
   </div>
 </template>
 
@@ -978,7 +976,6 @@ onMounted(loadTrustedState);
   display: inline-block; padding: 1px 7px; border-radius: 5px; font-size: 0.72rem;
   background: var(--bg-subtle); border: 1px solid var(--border-hairline); color: var(--text-main);
 }
-.mem-ops { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .join-cmd-box {
   margin-top: 10px; padding-top: 10px;
   border-top: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);

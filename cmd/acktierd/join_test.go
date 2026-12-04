@@ -131,8 +131,16 @@ func TestJoinBeforeManagedDaemonStartup(t *testing.T) {
 	}
 
 	systemPath := filepath.Join(dir, "system", "state.json")
+	lock, err := lockExclusiveFile(path + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		_ = lock.Close()
+	}()
 	if err := importSavedEnrollment(path, systemPath); err != nil {
-		t.Fatalf("import enrollment for the system profile: %v", err)
+		t.Fatalf("import enrollment after the desktop releases its state lock: %v", err)
 	}
 	if err := importSavedEnrollment(path, systemPath); err != nil {
 		t.Fatalf("reuse the existing system enrollment: %v", err)
@@ -173,6 +181,9 @@ func TestJoinBeforeManagedDaemonStartup(t *testing.T) {
 		if status, err := daemon.Status(ctx); err == nil && status.NetworkAuthorized {
 			if status.IPv4 != "100.64.0.5" {
 				t.Fatalf("unexpected enrolled address: %v", status.IPv4)
+			}
+			if status.SelfNodePublicKey != nodeKey.String() {
+				t.Fatal("LocalAPI did not report the enrolled node identity")
 			}
 			cancel()
 			<-exited

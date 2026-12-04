@@ -3,14 +3,16 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import '../l10n.dart';
 import 'brand.dart';
 import 'cockpit_controls.dart';
 import 'theme.dart';
 
 class SignInFrame extends StatelessWidget {
-  const SignInFrame({super.key, required this.form});
+  const SignInFrame({super.key, required this.form, this.onBack});
 
   final Widget form;
+  final VoidCallback? onBack;
 
   @override
   Widget build(BuildContext context) {
@@ -22,14 +24,28 @@ class SignInFrame extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Wrap(
+        Wrap(
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
           spacing: 10,
           runSpacing: 8,
           children: [
-            BrandLockup(markSize: 28),
             Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 12,
+              runSpacing: 6,
+              children: [
+                if (onBack != null)
+                  OutlinedButton.icon(
+                    onPressed: onBack,
+                    style: compactCockpitButtonStyle(context),
+                    icon: const Icon(Icons.arrow_back_rounded, size: 16),
+                    label: Text(tr(context, 'Back')),
+                  ),
+                const BrandLockup(markSize: 28),
+              ],
+            ),
+            const Wrap(
               spacing: 6,
               runSpacing: 6,
               children: [

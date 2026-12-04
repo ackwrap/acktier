@@ -119,6 +119,7 @@ func ownerRequests(verified *owner.Verified, nodes []store.StoredNode) []types.O
 		}
 		out = append(out, types.OwnerJoinRequest{
 			NodeKey: n.NodeKey, Hostname: n.Hostname, OS: n.OS, LastSeen: n.LastSeen,
+			IPv6Support:    n.IPv6Support,
 			TransportPorts: n.TransportPorts, Endpoints: n.Endpoints, AdvertisedRoutes: n.AdvertisedRoutes,
 		})
 	}

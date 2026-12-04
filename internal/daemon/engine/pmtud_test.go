@@ -142,8 +142,13 @@ func TestDynamicPMTUDUpgradeEndpointBindingAndPTB(t *testing.T) {
 		t.Fatalf("post-PMTUD clamped MSS=%d, want %d", gotMSS, 1400-40)
 	}
 
-	// 4. Switching best endpoint to epB2 must NOT reuse epB1's probed 1400 MTU.
+	// 4. An unconfirmed challenger does not change the active path's MTU.
+	// Once the primary fails over, epB2 must not reuse epB1's probed 1400 MTU.
 	e.selector.RecordRx(pubB, epB2, 1*time.Millisecond)
+	if got := e.effectivePeerMTU(pr); got != 1400 {
+		t.Fatalf("unconfirmed challenger changed effectivePeerMTU=%d, want 1400", got)
+	}
+	e.selector.RecordSendFailure(pubB, epB1)
 	if got := e.effectivePeerMTU(pr); got != tun.MinPathMTU {
 		t.Fatalf("after endpoint switch effectivePeerMTU=%d, want %d", got, tun.MinPathMTU)
 	}

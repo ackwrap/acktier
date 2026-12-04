@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref, useId, watch } from 'vue';
+import { natLabels } from '../../../../../web/shared/nat.js';
 import { formatPeerRtt } from '../utils/peers.js';
 
 const props = defineProps({
@@ -49,10 +50,12 @@ watch(
   },
 );
 
-const natTypeText = computed(() => props.netcheckData?.nat?.type || props.netcheckData?.nat?.natType || 'Probing');
-const publicEp = computed(() => props.netcheckData?.nat?.publicEndpoint || props.netcheckData?.nat?.mappedAddr || '-');
-const upnpOk = computed(() => Boolean(props.netcheckData?.nat?.upnpMapped));
-const relayRtt = computed(() => Number(props.netcheckData?.centerRelayRttMs || 0));
+const authorized = computed(() => props.status?.state === 'Running' && props.status.networkAuthorized === true);
+const natReport = computed(() => authorized.value ? props.status.nat : null);
+const nat = computed(() => natLabels(natReport.value, (label) => props.t.nat?.[label] ?? label));
+const publicEp = computed(() => natReport.value?.publicUdpAddr || '—');
+const upnp = computed(() => natReport.value?.upnpMappedUdp || natReport.value?.upnpMappedTcp || props.t.labUnmapped);
+const relayRtt = computed(() => Number(authorized.value ? props.status.centerRelayRttMs || 0 : 0));
 
 const protoChecks = computed(() => {
   const cands = props.netcheckData?.candidates || [];
@@ -109,10 +112,9 @@ function runPingProbe() {
             <span class="dk-ico ico-blue" aria-hidden="true">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><rect x="3" y="11" width="18" height="10" rx="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" /></svg>
             </span>
-            <span class="dk-lbl">{{ t.labNatType }}</span>
+            <span class="dk-lbl">{{ t.labNatLocal }}</span>
           </div>
-          <strong class="dk-val">{{ natTypeText.includes('Cone') ? 'Cone' : natTypeText }}</strong>
-          <span class="dk-sub">{{ t.labUpnp }}: {{ upnpOk ? 'Active' : 'Disabled' }}</span>
+          <strong class="dk-val">{{ nat.type }}</strong>
         </div>
       </article>
 
@@ -236,24 +238,30 @@ function runPingProbe() {
           <h2 class="sec-heading">{{ t.labTitle }}</h2>
           <div class="lab-actions">
             <button type="button" class="btn btn-sm" @click="emit('trigger-roam')">{{ t.btnRoam }}</button>
-            <button type="button" class="btn btn-primary btn-sm" :disabled="scanning" @click="emit('run-netcheck')">
+            <button type="button" class="btn btn-primary btn-sm" :disabled="scanning || !authorized" @click="emit('run-netcheck')">
               {{ scanning ? t.labScanning : t.labRunCheck }}
             </button>
           </div>
         </div>
 
-        <div v-if="netcheckData" class="nat-banner">
-          <span class="nat-check-ico" aria-hidden="true">✓</span>
-          <div>
-            <strong>{{ t.labNatPassed }}</strong>
-            <p class="nat-banner-sub">{{ natTypeText }} · {{ t.labUpnp }} {{ upnpOk ? 'Active' : 'Disabled' }}</p>
-          </div>
-        </div>
+        <p role="status" class="sec-desc"><span v-if="netcheckData && !scanning && authorized">{{ t.labNatDone }}</span></p>
 
         <dl class="kv-list num">
           <div class="kv-row">
+            <dt class="kv-key">{{ t.labNatMapping }}</dt>
+            <dd class="kv-val">{{ nat.mapping }}</dd>
+          </div>
+          <div class="kv-row">
+            <dt class="kv-key">{{ t.labNatFiltering }}</dt>
+            <dd class="kv-val">{{ nat.filtering }}</dd>
+          </div>
+          <div class="kv-row">
             <dt class="kv-key">{{ t.labPublicEp }}</dt>
             <dd class="kv-val">{{ publicEp }}</dd>
+          </div>
+          <div class="kv-row">
+            <dt class="kv-key">{{ t.labUpnp }}</dt>
+            <dd class="kv-val">{{ authorized ? upnp : '—' }}</dd>
           </div>
           <div class="kv-row">
             <dt class="kv-key">{{ t.labRelayRtt }}</dt>
@@ -289,7 +297,7 @@ function runPingProbe() {
 .ico-teal { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
 .ico-indigo { background: color-mix(in srgb, var(--status-mesh) 14%, transparent); color: var(--status-mesh); }
 .dk-lbl { font-size: 0.74rem; color: var(--text-muted); font-weight: 500; }
-.dk-val { font-size: 1.18rem; font-weight: 800; color: var(--text-main); line-height: 1.2; }
+.dk-val { font-size: 1.18rem; font-weight: 800; color: var(--text-main); line-height: 1.2; overflow-wrap: anywhere; }
 .dk-val.ok { color: var(--status-ok); }
 .dk-sub { font-size: 0.72rem; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dk-spark { width: 72px; height: 30px; flex-shrink: 0; }
@@ -332,18 +340,6 @@ function runPingProbe() {
   background: color-mix(in srgb, var(--accent) 13%, transparent);
   color: var(--accent); font-size: 0.7rem; font-weight: 700;
 }
-.nat-banner {
-  margin-top: 12px; padding: 11px 14px; border-radius: 10px;
-  background: color-mix(in srgb, var(--status-ok) 10%, var(--bg-panel-alt));
-  border: 1px solid color-mix(in srgb, var(--status-ok) 25%, transparent);
-  display: flex; align-items: center; gap: 10px;
-}
-.nat-check-ico {
-  width: 24px; height: 24px; border-radius: 50%;
-  background: var(--status-ok); color: #ffffff;
-  font-size: 0.8rem; font-weight: 800; display: grid; place-items: center; flex-shrink: 0;
-}
-.nat-banner-sub { margin: 2px 0 0; font-size: 0.76rem; color: var(--text-muted); }
 .reach-pill { padding: 2px 8px; border-radius: 999px; font-size: 0.72rem; font-weight: 700; }
 .reach-pill.ok { background: color-mix(in srgb, var(--status-ok) 14%, transparent); color: var(--status-ok); }
 .reach-pill.off { background: var(--bg-subtle); color: var(--text-muted); }

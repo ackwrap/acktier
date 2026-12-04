@@ -36,16 +36,27 @@ func (d *linuxTUN) syncNetworkLocked(plan RoutePlan) error {
 	if plan.Exit {
 		desired[netip.PrefixFrom(netip.IPv4Unspecified(), 0)] = routeTarget{dev: d.name}
 		desired[netip.PrefixFrom(netip.IPv6Unspecified(), 0)] = routeTarget{dev: d.name}
-		if plan.AllowLAN {
-			for _, r := range plan.Physical {
-				if r.Prefix.Bits() <= 0 || !r.Connected() || plan.Overlay.OverlapsOrSpecial(r.Prefix) || desired[r.Prefix].dev != "" {
-					continue
+		for _, path := range exitLANPaths(plan) {
+			if _, exists := desired[path.Prefix]; exists {
+				continue
+			}
+			if iface, err := net.InterfaceByIndex(path.Interface); err == nil && iface.Name != d.name {
+				target := routeTarget{dev: iface.Name, index: iface.Index}
+				if !path.Connected() {
+					target.gateway = path.Gateway
 				}
-				if iface, err := net.InterfaceByIndex(r.Interface); err == nil && iface.Name != d.name {
-					desired[r.Prefix] = routeTarget{dev: iface.Name, index: iface.Index}
-				}
+				desired[path.Prefix] = target
 			}
 		}
+	}
+	if IPv6Disabled(d) {
+		// Still install both fail-closed policy rules below: a physical
+		// interface may support IPv6 even when this tunnel does not.
+		desired.removeIPv6()
+	}
+	familyFlags := []string{"-4", "-6"}
+	if ipv6StackUnavailable() {
+		familyFlags = familyFlags[:1]
 	}
 	var families [2]bool
 	for p := range desired {
@@ -75,7 +86,7 @@ func (d *linuxTUN) syncNetworkLocked(plan RoutePlan) error {
 	if plan.Exit {
 		// Do this before probing/flushing the old route table or running
 		// firewall commands. An absent capture route must not fall through.
-		for i, family := range []string{"-4", "-6"} {
+		for i, family := range familyFlags {
 			if err := installRule(family, failClosedRule); err != nil {
 				policyErr = errors.Join(policyErr, err)
 			} else {
@@ -85,7 +96,7 @@ func (d *linuxTUN) syncNetworkLocked(plan RoutePlan) error {
 		}
 	}
 	if !d.routeRecovered {
-		for i, family := range []string{"-4", "-6"} {
+		for i, family := range familyFlags {
 			var err error
 			d.rules[i], err = linuxnet.ExistingRule(family, rule)
 			if err != nil && families[i] {
@@ -115,7 +126,7 @@ func (d *linuxTUN) syncNetworkLocked(plan RoutePlan) error {
 	}
 	if plan.Exit {
 		// Re-verify live policy rules so externally deleted rules are detected and restored.
-		for i, family := range []string{"-4", "-6"} {
+		for i, family := range familyFlags {
 			for _, entry := range []struct {
 				spec      []string
 				installed *bool
@@ -145,12 +156,12 @@ func (d *linuxTUN) syncNetworkLocked(plan RoutePlan) error {
 		}
 	}
 	if d.addressChanged || plan.Exit {
-		if err := d.discardMissingRoutes(table); err != nil {
+		if err := d.discardMissingRoutes(table, familyFlags); err != nil {
 			return errors.Join(policyErr, dnsGuardErr, err)
 		}
 		d.addressChanged = false
 	}
-	for i, family := range []string{"-4", "-6"} {
+	for i, family := range familyFlags {
 		if !families[i] {
 			continue
 		}
@@ -172,7 +183,16 @@ func (d *linuxTUN) syncNetworkLocked(plan RoutePlan) error {
 		if p.Addr().Is6() {
 			family = "-6"
 		}
-		err := runRouteCommand("ip", family, "route", operation, p.String(), "dev", target.dev, "table", table, "proto", linuxRouteProtocol)
+		args := []string{family, "route", operation, p.String()}
+		if target.gateway.IsValid() {
+			args = append(args, "via", target.gateway.String())
+		}
+		args = append(args, "dev", target.dev, "table", table, "proto", linuxRouteProtocol)
+		if target.gateway.IsValid() && operation != "del" {
+			// The next hop was verified in the physical table, not the exit table.
+			args = append(args, "onlink")
+		}
+		err := runRouteCommand("ip", args...)
 		if operation == "del" && missingLinuxRoute(err) {
 			return nil
 		}
@@ -186,7 +206,7 @@ func (d *linuxTUN) syncNetworkLocked(plan RoutePlan) error {
 	}, func(p netip.Prefix, target routeTarget) error {
 		return mutate("del", p, target)
 	})
-	for i, family := range []string{"-4", "-6"} {
+	for i, family := range familyFlags {
 		if !plan.Exit {
 			errs = errors.Join(errs, removeRule(family, failClosedRule, &d.failClosed[i]))
 		}
@@ -207,19 +227,19 @@ func (d *linuxTUN) syncNetworkLocked(plan RoutePlan) error {
 	return errs
 }
 
-func (d *linuxTUN) discardMissingRoutes(table string) error {
-	for _, family := range []string{"-4", "-6"} {
+func (d *linuxTUN) discardMissingRoutes(table string, familyFlags []string) error {
+	for _, family := range familyFlags {
 		out, err := linuxnet.Command("", "ip", "-j", family, "route", "show", "table", table, "proto", linuxRouteProtocol)
 		if err != nil && !linuxnet.Missing(err) {
 			return err
 		}
-		var routes []struct{ Dst, Dev string }
+		var routes []struct{ Dst, Dev, Gateway string }
 		if out != "" {
 			if err := json.Unmarshal([]byte(out), &routes); err != nil {
 				return err
 			}
 		}
-		seen := make(map[netip.Prefix]string, len(routes))
+		seen := make(map[netip.Prefix]routeTarget, len(routes))
 		for _, route := range routes {
 			dst := route.Dst
 			if dst == "default" {
@@ -228,15 +248,23 @@ func (d *linuxTUN) discardMissingRoutes(table string) error {
 					dst = "::/0"
 				}
 			}
+			gateway, _ := netip.ParseAddr(route.Gateway)
+			target := routeTarget{dev: route.Dev, gateway: gateway}
 			if p, err := netip.ParsePrefix(dst); err == nil {
-				seen[p] = route.Dev
+				seen[p] = target
 			} else if addr, err := netip.ParseAddr(dst); err == nil {
-				seen[netip.PrefixFrom(addr, addr.BitLen())] = route.Dev
+				seen[netip.PrefixFrom(addr, addr.BitLen())] = target
 			}
 		}
 		for prefix, target := range d.routes {
-			if prefix.Addr().Is4() == (family == "-4") && seen[prefix] != target.dev {
+			if prefix.Addr().Is4() != (family == "-4") {
+				continue
+			}
+			live, exists := seen[prefix]
+			if !exists {
 				delete(d.routes, prefix)
+			} else if live.dev != target.dev || live.gateway != target.gateway {
+				d.routes[prefix] = live
 			}
 		}
 	}

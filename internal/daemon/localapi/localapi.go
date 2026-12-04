@@ -18,6 +18,7 @@ import (
 
 	"github.com/ackwrap/acktier/internal/daemon/engine"
 	"github.com/ackwrap/acktier/internal/secfile"
+	"github.com/ackwrap/acktier/pkg/types"
 )
 
 const (
@@ -170,6 +171,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /local/v1/logs", s.requireLocalAuth(s.handleLogs))
 	mux.HandleFunc("GET /local/v1/watch", s.requireLocalAuth(s.handleWatch))
 	mux.HandleFunc("POST /local/v1/exit-node", s.requireLocalAuth(s.handleSetExitNode))
+	mux.HandleFunc("POST /local/v1/transport", s.requireLocalAuth(s.handleSetPeerTransport))
 	mux.HandleFunc("POST /local/v1/network-change", s.requireLocalAuth(s.handleNetworkChange))
 	mux.HandleFunc("POST /local/v1/up", s.requireLocalAuth(s.handleUp))
 	mux.HandleFunc("POST /local/v1/down", s.requireLocalAuth(s.handleDown))
@@ -243,8 +245,9 @@ func snapshotFingerprint(st engine.StatusResponse, mesh engine.MeshStatusReport)
 		st.State, st.NetworkAuthorized, st.IPv4, st.IPv6, st.SelfName, st.Revision)
 	fmt.Fprintf(&b, "%s|%t|%t|%.1f|",
 		st.ServerURL, st.RelayConnected, st.CenterRelaySignalingOnly, st.CenterRelayRTTMs)
-	fmt.Fprintf(&b, "%s|%s|%s|%d|%d|",
-		st.NATType, st.ExitNode, st.ExitNodeState, len(st.Peers), len(mesh.Routes))
+	fmt.Fprintf(&b, "%s|%s|%s|%s|%s|%s|",
+		st.NAT.Type, st.NAT.Mapping, st.NAT.Filtering, st.NAT.PublicUDPAddr, st.NAT.UPnPMappedUDP, st.NAT.UPnPMappedTCP)
+	fmt.Fprintf(&b, "%s|%s|%d|%d|", st.ExitNode, st.ExitNodeState, len(st.Peers), len(mesh.Routes))
 	for _, p := range st.Peers {
 		fmt.Fprintf(&b, "%d:%t:%s:%.1f:%d:%d;",
 			p.ID, p.Online, p.ActivePath, p.RTTMillis, p.RxBytes, p.TxBytes)
@@ -368,20 +371,38 @@ func (s *Server) handleDNSLookup(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSetExitNode(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ExitNode string `json:"exitNode"`
-		AllowLAN *bool  `json:"allowLanAccess,omitempty"`
+		ExitNode string   `json:"exitNode"`
+		AllowLAN *bool    `json:"allowLanAccess,omitempty"`
+		Bypass   []string `json:"exitBypass,omitempty"`
 	}
 	if err := decodeLocalJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-	if err := s.eng.SetExitNodeOptions(req.ExitNode, req.AllowLAN); err != nil {
+	if err := s.eng.SetExitNodeWithBypass(req.ExitNode, req.AllowLAN, req.Bypass); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	s.logs.Add("INFO", "exit-node", fmt.Sprintf("exit node updated to %q", req.ExitNode))
 	s.NotifyWatchers()
 	writeJSON(w, http.StatusOK, map[string]string{"exitNode": req.ExitNode})
+}
+
+func (s *Server) handleSetPeerTransport(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Peer          string               `json:"peer"`
+		PeerTransport types.TransportProto `json:"peerTransport"`
+	}
+	if err := decodeLocalJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if err := s.eng.SetPeerTransport(req.Peer, req.PeerTransport); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.NotifyWatchers()
+	writeJSON(w, http.StatusOK, req)
 }
 
 func (s *Server) handleNetworkChange(w http.ResponseWriter, r *http.Request) {

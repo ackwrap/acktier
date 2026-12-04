@@ -8,6 +8,7 @@ import (
 	"github.com/ackwrap/acktier/internal/daemon/crypto"
 	"github.com/ackwrap/acktier/internal/daemon/kernelforward"
 	"github.com/ackwrap/acktier/internal/daemon/pktutil"
+	"github.com/ackwrap/acktier/internal/daemon/transport"
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
@@ -20,12 +21,19 @@ type inboundBatchCache struct {
 	lastPeerKey types.PublicKey
 	lastPeer    *peerRuntime
 	lastRxBytes uint64
+	directBytes uint64
+	directEP    types.Endpoint
+	selector    *transport.Selector
 	refreshed   bool
 	peerV4      netip.Addr
 	peerV6      netip.Addr
 }
 
 func (c *inboundBatchCache) flush() {
+	if c.lastPeer != nil && c.directBytes != 0 {
+		c.selector.RecordPathTraffic(c.lastPeerKey, c.directEP, 0, c.directBytes)
+		c.directBytes = 0
+	}
 	if c.lastPeer != nil && c.lastRxBytes > 0 {
 		c.lastPeer.rxBytes.Add(c.lastRxBytes)
 		c.lastRxBytes = 0
@@ -50,6 +58,7 @@ func (c *inboundBatchCache) peer(e *Engine, peerKey types.PublicKey) *peerRuntim
 	c.flush()
 	pr := e.getPeerRuntime(peerKey)
 	c.lastPeerKey = peerKey
+	c.selector = e.selector
 	c.lastPeer = pr
 	c.refreshed = false
 	if pr != nil {
@@ -102,6 +111,9 @@ func (e *Engine) acceptDecryptedInboundData(peerKey types.PublicKey, plainIP []b
 }
 
 func (e *Engine) acceptDecryptedInboundDataCached(peerKey types.PublicKey, plainIP []byte, err error, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey, cache *inboundBatchCache) []byte {
+	if !e.allowPeerTransport(peerKey, srcEp, srcMode) {
+		return nil
+	}
 	if errors.Is(err, crypto.ErrNoActiveSession) {
 		e.recoverMissingPeerSession(peerKey, srcEp, srcMode, relaySrc)
 		return nil
@@ -118,7 +130,17 @@ func (e *Engine) acceptDecryptedInboundDataCached(peerKey types.PublicKey, plain
 	if pr == nil {
 		return nil
 	}
-	if e.handleExitDNSFrame(pr, peerKey, plainIP) {
+	var reply types.Endpoint
+	if srcMode == sourceDirect {
+		reply = srcEp
+		if cache != nil {
+			cache.directEP = srcEp
+			cache.directBytes += uint64(len(plainIP))
+		} else {
+			e.selector.RecordPathTraffic(peerKey, srcEp, 0, uint64(len(plainIP)))
+		}
+	}
+	if e.handleExitDNSFrame(pr, peerKey, plainIP, reply) {
 		return nil
 	}
 
@@ -178,6 +200,7 @@ func (e *Engine) acceptDecryptedInboundDataCached(peerKey types.PublicKey, plain
 		e.mu.RUnlock()
 	}
 	if isSelf {
+		e.returnPaths.observe(pr, parsedPkt, reply)
 		if parsedPkt.Proto == pktutil.ProtoTCP && parsedPkt.TCPFlags&pktutil.TCPFlagSYN != 0 {
 			pktutil.ClampTCPMSS(plainIP, e.effectivePeerMTU(pr))
 		}
@@ -186,9 +209,11 @@ func (e *Engine) acceptDecryptedInboundDataCached(peerKey types.PublicKey, plain
 	if e.isSelfApprovedDestination(parsedPkt.DstIP) {
 		if e.kernelGateway != nil && e.kernelGateway.Active() {
 			if e.isAssignedPeerIP(pr, parsedPkt.SrcIP) && !e.gateway.IsForbiddenDestination(parsedPkt.DstIP) {
+				e.returnPaths.observe(pr, parsedPkt, reply)
 				e.kernelGateway.HandlePacket(plainIP)
 			}
 		} else if e.forwardingMode != kernelforward.ModeKernel {
+			e.returnPaths.observe(pr, parsedPkt, reply)
 			e.gateway.HandlePacket(plainIP)
 		}
 	}

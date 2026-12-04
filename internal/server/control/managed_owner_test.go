@@ -391,6 +391,41 @@ func TestManagedOwnerRejectsStaleDraftAndReviewedBase(t *testing.T) {
 	}
 }
 
+func TestManagedIPv6PreferenceFollowsPublication(t *testing.T) {
+	st, srv, cli, _, _ := newTestManagedEnv(t, nil)
+	if _, _, err := srv.InitializeManagedOwner(netip.Prefix{}, netip.Addr{}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	draft := st.ListDrafts()[0]
+	draft.Policy.AutoIPv6 = true
+	draft, err := st.UpdateDraft(draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkNewDraft := func(name string, enabled bool) {
+		t.Helper()
+		var reply struct{ Draft store.Draft }
+		cli.doJSON(http.MethodPost, "/admin/api/drafts", map[string]any{
+			"name": name, "fromActive": true,
+		}, http.StatusCreated, &reply)
+		if reply.Draft.Policy.AutoIPv6 != enabled {
+			t.Fatalf("new draft allocation=%v, want %v", reply.Draft.Policy.AutoIPv6, enabled)
+		}
+	}
+	checkNewDraft("before IPv6 publication", false)
+	active, err := srv.ManagedPublishDraft(draft, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, policyVersion := st.OwnerPolicyTopology(); policyVersion != active.Checkpoint.Version {
+		t.Fatal("changing only the allocation preference did not invalidate older drafts")
+	}
+	if _, _, renewed, err := srv.RenewManagedAuthorization("test", true); err != nil || !renewed {
+		t.Fatalf("renewal: renewed=%v err=%v", renewed, err)
+	}
+	checkNewDraft("after IPv6 publication and renewal", true)
+}
+
 func TestManagedOwnerAutoRenewalLoop(t *testing.T) {
 	st, err := store.NewFileStore("")
 	if err != nil {

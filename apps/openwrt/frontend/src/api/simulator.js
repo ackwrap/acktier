@@ -6,7 +6,9 @@ export function createSimulatorBridge() {
   let daemonRunning = true;
   let state = 'Running';
   let exitNode = 'tokyo-cn2-exit';
+  const peerTransports = new Map();
   let allowLanAccess = true;
+  let exitBypass = [];
   let revision = 48;
   let tick = 0;
 
@@ -246,7 +248,7 @@ export function createSimulatorBridge() {
       {
         id: 1,
         name: 'openwrt-core-gw',
-        nodeKey: 'nodekey:a0f491cc72eb019d8374a6619d02f88c31a5e904',
+        nodeKey: 'nodekey:a0f491cc72eb019d8374a6619d02f88c31a5e9043e129b6d4a82fd0052c34e6a',
         ipv4: '10.77.0.1',
         ipv6: 'fd7a:115c:a1e0::1',
         tags: ['tag:router', 'tag:admin'],
@@ -255,7 +257,7 @@ export function createSimulatorBridge() {
       {
         id: 2,
         name: 'hk-edge-gw',
-        nodeKey: 'nodekey:7f91c2e8a4b011d9f32044e8c92a7b1109e2f1aa',
+        nodeKey: 'nodekey:7f91c2e8a4b011d9f32044e8c92a7b1109e2f1aa3e129b6d4a82fd0052c34e6a',
         ipv4: '10.77.0.2',
         ipv6: 'fd7a:115c:a1e0::2',
         tags: ['tag:gateway', 'tag:relay'],
@@ -264,7 +266,7 @@ export function createSimulatorBridge() {
       {
         id: 5,
         name: 'tokyo-cn2-exit',
-        nodeKey: 'nodekey:3a82d1f49c01e6b5221849ac77d190ef88bc1022',
+        nodeKey: 'nodekey:3a82d1f49c01e6b5221849ac77d190ef88bc10223e129b6d4a82fd0052c34e6a',
         ipv4: '10.77.0.5',
         ipv6: 'fd7a:115c:a1e0::5',
         tags: ['tag:exit', 'tag:gateway'],
@@ -273,7 +275,7 @@ export function createSimulatorBridge() {
       {
         id: 12,
         name: 'us-west-studio',
-        nodeKey: 'nodekey:9b44e0a712df89103c5560be1124f790aa45d319',
+        nodeKey: 'nodekey:9b44e0a712df89103c5560be1124f790aa45d3193e129b6d4a82fd0052c34e6a',
         ipv4: '10.77.0.12',
         ipv6: 'fd7a:115c:a1e0::c',
         tags: ['tag:workstation'],
@@ -282,7 +284,7 @@ export function createSimulatorBridge() {
       {
         id: 21,
         name: 'macbook-pro-m4',
-        nodeKey: 'nodekey:1e07f5b288ca403199ed77012c489ba1ff209411',
+        nodeKey: 'nodekey:1e07f5b288ca403199ed77012c489ba1ff2094113e129b6d4a82fd0052c34e6a',
         ipv4: '10.77.0.21',
         ipv6: 'fd7a:115c:a1e0::15',
         tags: ['tag:admin'],
@@ -370,10 +372,21 @@ export function createSimulatorBridge() {
     }
   }
 
+  function sampleNat() {
+    return {
+      type: 'port-restricted',
+      mapping: 'unchanged-same-address',
+      filtering: 'port-restricted',
+      publicUdpAddr: '112.90.44.19:41641',
+      upnpMappedUdp: config.upnp ? '112.90.44.19:41641' : undefined,
+    };
+  }
+
   function buildStatus() {
     stepTelemetry();
     return {
       state,
+      networkAuthorized: state === 'Running',
       tunName: config.ifname || 'acktier0',
       selfName: config.hostname || 'openwrt-core-gw',
       selfNodeKey: 'nodekey:a0f491cc72eb019d8374a6619d02f88c31a5e904',
@@ -384,6 +397,7 @@ export function createSimulatorBridge() {
       exitNodeState: exitNode ? 'active' : 'off',
       exitSystemRoutes: Boolean(exitNode),
       allowLanAccess,
+      exitBypass,
       wantRunning: state === 'Running',
       relayMode: config.relay_mode,
       canRelay: config.relay_mode !== 'off',
@@ -397,7 +411,7 @@ export function createSimulatorBridge() {
       aclActiveRules: 14,
       aclDroppedIn: 23,
       aclDroppedOut: 4,
-      natType: 'Endpoint-Independent (Cone)',
+      nat: state === 'Running' ? sampleNat() : undefined,
       activeProtocols: {
         udp: config.udp_addr || '',
         tcp: config.tcp_addr || '',
@@ -406,7 +420,11 @@ export function createSimulatorBridge() {
       },
       magicDNSSuffix: 'acktier.internal',
       revision,
-      peers: peers.map((p) => ({ ...p })),
+      peers: peers.map((p) => ({
+        ...p,
+        nodePublicKey: p.nodeKey,
+        peerTransport: peerTransports.get(p.nodeKey) || 'first',
+      })),
     };
   }
 
@@ -461,13 +479,7 @@ export function createSimulatorBridge() {
     async netcheck() {
       await new Promise((r) => setTimeout(r, 420));
       return {
-        nat: {
-          type: 'Endpoint-Independent (Cone)',
-          publicEndpoint: '112.90.44.19:41641',
-          upnpMapped: config.upnp,
-          hairpinning: true,
-          ipv6Reachable: true,
-        },
+        nat: sampleNat(),
         relayConnected: state === 'Running',
         centerRelayRttMs: 32.1,
         localTransports: {
@@ -526,13 +538,19 @@ export function createSimulatorBridge() {
       pushLog('WARN', 'acktierd: tunnel brought DOWN by operator');
       return { state: 'Stopped' };
     },
-    async setExitNode(node, allowLan) {
+    async setExitNode(node, allowLan, bypass) {
       exitNode = node || '';
       allowLanAccess = allowLan !== false;
+      if (Array.isArray(bypass)) exitBypass = [...bypass];
       config.exit_node = exitNode;
       config.allow_lan_access = allowLanAccess;
       pushLog('MESH', `exit-node switched to "${exitNode || 'none'}" (allowLanAccess=${allowLanAccess})`);
       return { exitNode };
+    },
+    async setPeerTransport(peer, protocol) {
+      if (!['udp', 'tcp', 'hy2', 'anytls'].includes(protocol)) return { error: 'Invalid peer transport' };
+      peerTransports.set(peer, protocol);
+      return { peer, peerTransport: protocol };
     },
     async networkChange() {
       revision += 1;
@@ -575,6 +593,7 @@ export function createSimulatorBridge() {
         paired: trustedPaired,
         trustedDir: '/etc/acktier/trusted-node',
         version: trustedVersion,
+        versionText: String(trustedVersion),
         expiresAt: trustedExpiresAt,
         serverUrl: config.server_url,
         trust: trustedPaired ? { ...trustedTrust, minimumVersion: trustedVersion } : null,
@@ -592,7 +611,10 @@ export function createSimulatorBridge() {
       pushLog('INFO', `trusted-node: paired with ${config.server_url}, active signed policy v${trustedVersion}`);
       return { ok: true, message: `Trusted node paired; policy v${trustedVersion} is active.` };
     },
-    async trustedApply(policyJson, validFor) {
+    async trustedApply(policyJson, validFor, _serverUrl, expectedVersion) {
+      if (expectedVersion !== String(trustedVersion)) {
+        return { ok: false, error: 'Active policy changed; reload the draft before publishing.' };
+      }
       let parsed;
       try {
         parsed = JSON.parse(policyJson);

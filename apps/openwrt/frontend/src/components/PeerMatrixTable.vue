@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref, useId, watch } from 'vue';
 import { formatBytes } from '../utils/formatBytes.js';
-import { formatPeerRtt, matchesPeerQuery, pathKind, pathTone, peerBytes, peerPathFilters } from '../utils/peers.js';
+import { formatPeerRtt, matchesPeerQuery, pathKind, pathTone, peerBytes, peerPathFilters, unavailableTransport } from '../utils/peers.js';
 
 const props = defineProps({
   status: { type: Object, default: null },
@@ -10,9 +10,23 @@ const props = defineProps({
   t: { type: Object, required: true },
   pingBusy: { type: String, default: '' },
   pingMap: { type: Object, default: () => ({}) },
+  transports: { type: Array, default: () => [] },
+  canSetPeerTransport: Boolean,
+  transportBusy: Boolean,
 });
 
-const emit = defineEmits(['ping', 'set-exit']);
+const emit = defineEmits(['ping', 'set-exit', 'set-peer-transport']);
+
+function canLockDirectLink(peer) {
+  return props.canSetPeerTransport && props.status?.networkAuthorized &&
+    peer.nodePublicKey && peer.peerTransport && !['peer-relay', 'relay'].includes(peer.activePath);
+}
+
+function changePeerTransport(peer, event) {
+  const protocol = event.target.value;
+  event.target.value = peer.peerTransport;
+  if (protocol !== peer.peerTransport) emit('set-peer-transport', peer.nodePublicKey, protocol);
+}
 
 const uid = useId();
 const query = ref('');
@@ -281,11 +295,28 @@ function rttToneClass(rtt) {
                 <span class="path-cell">
                   <span class="dot" :class="pathTone(pathKind(p))"></span>
                   <span class="path-pill" :class="`tone-${pathTone(pathKind(p))}`">
-                    {{ p.online ? p.activePath : t.filterOffline }}
+                    {{ p.online ? (unavailableTransport(p, t) || p.activePath) : t.filterOffline }}
                   </span>
                 </span>
                 <div v-if="p.directAddr" class="sub-line">{{ p.directAddr }}</div>
                 <div v-else-if="p.meshHops" class="sub-line">{{ p.meshHops.replace(/->/g, '→') }}</div>
+                <div v-if="p.activePath === 'peer-relay'" class="sub-line">{{ t.peerTransportHops }}</div>
+                <label v-if="canLockDirectLink(p)" class="link-lock">
+                  <span>{{ t.peerTransport }}</span>
+                  <select
+                    :value="p.peerTransport"
+                    class="field-select"
+                    :aria-label="`${t.peerTransport}: ${p.name}`"
+                    :disabled="transportBusy"
+                    :title="t.peerTransportHint"
+                    @change="changePeerTransport(p, $event)"
+                  >
+                    <option v-if="!transports.some(tr => tr.key === p.peerTransport)" :value="p.peerTransport" disabled>
+                      {{ p.peerTransport === 'auto' ? t.peerTransportAuto : t.peerTransportFirst }}
+                    </option>
+                    <option v-for="tr in transports" :key="tr.key" :value="tr.key" :disabled="!tr.addr">{{ tr.label }}</option>
+                  </select>
+                </label>
               </td>
               <td>
                 <span v-if="p.online">{{ formatPeerRtt(p, 1) }} / {{ ((p.lossRate || 0) * 100).toFixed(1) }}%</span>
@@ -401,6 +432,21 @@ function rttToneClass(rtt) {
 </template>
 
 <style scoped>
+.link-lock {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-block-start: 6px;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+.link-lock .field-select {
+  inline-size: auto;
+  max-inline-size: 100%;
+  block-size: 32px;
+  line-height: 30px;
+}
 .peers-page {
   --peers-row-inset: 12px;
   --peers-row-radius: 10px;

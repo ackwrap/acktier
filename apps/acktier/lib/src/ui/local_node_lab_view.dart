@@ -8,6 +8,7 @@ import '../services/center.dart';
 import '../services/local_node.dart';
 import 'cockpit_charts.dart';
 import 'cockpit_widgets.dart';
+import 'nat_labels.dart';
 import 'shared.dart';
 import 'theme.dart';
 
@@ -59,11 +60,8 @@ class _LocalNodeDiagnosticsTabState extends State<LocalNodeDiagnosticsTab> {
   void didUpdateWidget(LocalNodeDiagnosticsTab oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.client != widget.client ||
-        (oldWidget.status != null && widget.status == null)) {
-      _netcheck = null;
-    }
-    if (oldWidget.client != widget.client ||
         !hasCenterAuthorization(widget.status)) {
+      _netcheck = null;
       _dnsResult = null;
       _pingHistory.clear();
     }
@@ -107,11 +105,9 @@ class _LocalNodeDiagnosticsTabState extends State<LocalNodeDiagnosticsTab> {
             .whereType<Json>()
             .toList();
     final online = _onlinePeers();
-    final natMap = _netcheck?['nat'] as Map?;
-    final natType = '${natMap?['natType'] ?? widget.status?['natType'] ?? ''}';
-    final natLabel = natType.isEmpty || natType == 'unknown'
-        ? tr(context, 'Unknown')
-        : natType;
+    final authorizedStatus = authorized ? widget.status : null;
+    final natMap = authorizedStatus?['nat'] as Map?;
+    final natLabel = natTypeLabel(context, natMap);
     final publicEp = '${natMap?['publicUdpAddr'] ?? '—'}';
     final upnp = switch (natMap) {
       null => '—',
@@ -178,7 +174,7 @@ class _LocalNodeDiagnosticsTabState extends State<LocalNodeDiagnosticsTab> {
             ),
             CockpitKpiCard(
               icon: Icons.shield_outlined,
-              label: tr(context, 'NAT traversal'),
+              label: tr(context, 'Local IPv4 NAT'),
               value: natLabel,
               tone: PillTone.info,
               subtitle: 'UPnP: $upnp',
@@ -252,50 +248,25 @@ class _LocalNodeDiagnosticsTabState extends State<LocalNodeDiagnosticsTab> {
                             label: tr(context, 'Run NetCheck'),
                             icon: Icons.play_arrow_rounded,
                             compact: true,
-                            onPressed: _busy
+                            onPressed: _busy || !authorized
                                 ? null
                                 : () => _run(() async {
                                     final client = widget.client;
                                     final res = await client.netCheck();
                                     if (!mounted ||
                                         widget.client != client ||
-                                        widget.status == null) {
+                                        !hasCenterAuthorization(
+                                          widget.status,
+                                        )) {
                                       return;
                                     }
                                     setState(() => _netcheck = res);
+                                    widget.onRefresh();
                                   }),
                           ),
                         ],
                       ),
                     ),
-                    if (_netcheck != null)
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: p.okSoft,
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: p.ok.withValues(alpha: .3)),
-                        ),
-                        child: Row(
-                          spacing: 10,
-                          children: [
-                            Icon(
-                              Icons.check_circle_rounded,
-                              size: 18,
-                              color: p.ok,
-                            ),
-                            Expanded(
-                              child: Text(
-                                '${tr(context, 'NAT probe completed')} · $natLabel',
-                                style: TextStyle(
-                                  color: p.ok,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
                     Wrap(
                       spacing: 8,
                       runSpacing: 8,
@@ -312,6 +283,16 @@ class _LocalNodeDiagnosticsTabState extends State<LocalNodeDiagnosticsTab> {
                             compact: true,
                           ),
                       ],
+                    ),
+                    KeyValueRow(
+                      label: 'UDP mapping',
+                      value: natMappingLabel(context, natMap),
+                      compact: true,
+                    ),
+                    KeyValueRow(
+                      label: 'UDP inbound filtering',
+                      value: natFilteringLabel(context, natMap),
+                      compact: true,
                     ),
                     KeyValueRow(
                       label: 'Public endpoint',

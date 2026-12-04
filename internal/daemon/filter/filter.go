@@ -27,6 +27,7 @@ type Engine struct {
 	mu    sync.RWMutex
 	rules []types.FilterRule
 	flows flowtrack.Table[flowKey, pktutil.ParsedPacket]
+	echo  overlayEcho
 
 	droppedIn  atomic.Uint64
 	droppedOut atomic.Uint64
@@ -39,8 +40,28 @@ func New() *Engine {
 // SetRules atomically replaces active FilterRules and immediately purges any established conntrack
 // entries whose originating packet is no longer authorized by the updated policy!
 func (f *Engine) SetRules(rules []types.FilterRule) {
+	f.setRules(rules, overlayEcho{})
+}
+
+// SetNodeRules also enables the default Echo rule for the current node and
+// the exact member addresses in its authorized map.
+func (f *Engine) SetNodeRules(rules []types.FilterRule, self types.PeerNode, peers []types.PeerNode) {
+	echo := overlayEcho{selfV4: self.IPv4, selfV6: self.IPv6, peers: make(map[netip.Addr]struct{}, len(peers))}
+	for _, peer := range peers {
+		if peer.IPv4.IsValid() {
+			echo.peers[peer.IPv4] = struct{}{}
+		}
+		if peer.IPv6.IsValid() {
+			echo.peers[peer.IPv6] = struct{}{}
+		}
+	}
+	f.setRules(rules, echo)
+}
+
+func (f *Engine) setRules(rules []types.FilterRule, echo overlayEcho) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.echo = echo
 	if reflect.DeepEqual(f.rules, rules) {
 		return
 	}
@@ -61,6 +82,7 @@ func (f *Engine) Reset() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.rules = nil
+	f.echo = overlayEcho{}
 	f.flows.Reset()
 }
 
@@ -140,6 +162,11 @@ func (f *Engine) allowParsedPacket(pkt pktutil.ParsedPacket, inbound bool) bool 
 	if len(f.rules) == 0 {
 		f.mu.RUnlock()
 		return true
+	}
+	if f.echo.matches(pkt, inbound) {
+		allowed := allowsOverlayEcho(f.rules, pkt)
+		f.mu.RUnlock()
+		return allowed
 	}
 	if matched, needsWrite := f.matchConntrackFastRLocked(pkt, inbound, now); matched && !needsWrite {
 		f.mu.RUnlock()

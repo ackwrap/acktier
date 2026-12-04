@@ -87,6 +87,7 @@ class CockpitKpiCard extends StatelessWidget {
     required this.label,
     required this.value,
     this.subtitle,
+    this.subtitleMaxLines = 1,
     this.badge,
     this.trailingVisual,
     this.tone = PillTone.neutral,
@@ -98,6 +99,7 @@ class CockpitKpiCard extends StatelessWidget {
   final String label;
   final String value;
   final String? subtitle;
+  final int subtitleMaxLines;
   final Widget? badge;
   final Widget? trailingVisual;
   final PillTone tone;
@@ -171,7 +173,7 @@ class CockpitKpiCard extends StatelessWidget {
         if (subtitle != null && subtitle!.isNotEmpty)
           Text(
             subtitle!,
-            maxLines: 1,
+            maxLines: subtitleMaxLines,
             overflow: TextOverflow.ellipsis,
             style: theme.textTheme.bodySmall?.copyWith(
               color: p.muted,
@@ -352,6 +354,48 @@ class CockpitPanelHeader extends StatelessWidget {
         ),
         ?trailing,
       ],
+    );
+  }
+}
+
+class ManageNetworkButton extends StatelessWidget {
+  const ManageNetworkButton({super.key, required this.onPressed});
+
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) => TextButton.icon(
+    onPressed: onPressed,
+    style: compactCockpitButtonStyle(context).copyWith(
+      minimumSize: const WidgetStatePropertyAll(Size(0, 26)),
+      padding: const WidgetStatePropertyAll(
+        EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+      ),
+      iconSize: const WidgetStatePropertyAll(13),
+      textStyle: WidgetStatePropertyAll(Theme.of(context).textTheme.labelSmall),
+    ),
+    icon: const Icon(Icons.policy_outlined),
+    label: Text(tr(context, 'Manage network')),
+  );
+}
+
+class LastPeerPing extends StatelessWidget {
+  const LastPeerPing({super.key, required this.result});
+
+  final String result;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = '${tr(context, 'Last Ping')}: $result';
+    return Tooltip(
+      message: label,
+      child: Text(
+        label,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: Theme.of(context).textTheme.bodySmall
+            ?.copyWith(color: CockpitPalette.of(context).muted),
+      ),
     );
   }
 }

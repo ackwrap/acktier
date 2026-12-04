@@ -2,8 +2,9 @@
 import { computed, ref, watch } from 'vue';
 import MeshTopologyGraph from './MeshTopologyGraph.vue';
 import TopologyPanel from '../../../../../web/shared/TopologyPanel.vue';
+import { formatPathDelivery, formatPathLoad } from '../../../../../web/shared/topology_edges.js';
 import { formatBytes } from '../utils/formatBytes.js';
-import { formatPeerRtt, matchesPeerQuery, pathTone, peerPathFilters, topologyPathKind } from '../utils/peers.js';
+import { formatPeerRtt, matchesPeerQuery, pathTone, peerPathFilters, pathKind, unavailableTransport } from '../utils/peers.js';
 import { useDialogClose } from '../utils/useDialog.js';
 
 const props = defineProps({
@@ -43,18 +44,10 @@ function protocolLabel(p) {
   return `${map[p.activePath] || p.activePath || '-'}${port}`;
 }
 
-function peerQualityScore(p) {
-  const kind = topologyPathKind(p);
-  if (kind === 'offline') return 0;
-  const rtt = Number(p.rttMillis || 0);
-  const lossPct = Number(p.lossRate || 0) * 100;
-  const pathBonus = kind === 'direct' ? 4 : kind === 'mesh' ? 0 : -4;
-  const score = Math.round(98 - Math.min(35, rtt * 0.08) - Math.min(30, lossPct * 8) + pathBonus);
-  return Math.max(20, Math.min(100, score));
-}
-
 function routeSummary(p) {
-  if (!p?.online) return '-';
+  const unavailable = unavailableTransport(p, props.t);
+  if (unavailable) return unavailable;
+  if (!p?.online || pathKind(p) === 'idle') return '—';
   if (p.meshHops) return p.meshHops.replace(/->/g, '→');
   const selfName = props.status?.selfName || 'openwrt-core-gw';
   if (p.activePath === 'relay') return `${selfName} → ${props.t.radarLegendRelay} → ${p.name}`;
@@ -63,12 +56,12 @@ function routeSummary(p) {
 
 const filteredTopoPeers = computed(() => {
   if (topoFilter.value === 'all') return peers.value;
-  return peers.value.filter((p) => topologyPathKind(p) === topoFilter.value);
+  return peers.value.filter((p) => pathKind(p) === topoFilter.value);
 });
 
 const filterCounts = computed(() => {
-  const { total, direct, mesh, relay, idle, offline } = props.peerMetrics;
-  return { all: total, direct, mesh, relay: relay + idle, offline };
+  const { total, direct, mesh, relay, offline } = props.peerMetrics;
+  return { all: total, direct, mesh, relay, offline };
 });
 
 const selectedPeer = computed(() => {
@@ -87,13 +80,22 @@ watch(
   { immediate: true },
 );
 
-const selectedScore = computed(() => peerQualityScore(selectedPeer.value));
+const pathTelemetry = computed(() => {
+  const peer = selectedPeer.value;
+  if (!peer?.online) return [];
+  return [
+    [props.t.radarPathDelivery, formatPathDelivery(peer.pathDelivery)],
+    [props.t.radarReverseDelivery, formatPathDelivery(peer.reversePathDelivery)],
+    [props.t.radarPathLoad, formatPathLoad(peer.pathLoad)],
+    [props.t.radarReverseLoad, formatPathLoad(peer.reversePathLoad)],
+  ].filter(([, value]) => value);
+});
 const activeTransportCount = computed(() => (props.transports || []).filter((tr) => Boolean(tr.addr)).length);
 
 const pickerMatches = computed(() => {
   const q = pickerQuery.value.trim().toLowerCase();
   return peers.value.filter((p) => {
-    if (pickerFilter.value !== 'all' && topologyPathKind(p) !== pickerFilter.value) return false;
+    if (pickerFilter.value !== 'all' && pathKind(p) !== pickerFilter.value) return false;
     if (!q) return true;
     return matchesPeerQuery(p, q) || (p.os || '').toLowerCase().includes(q);
   });
@@ -124,7 +126,7 @@ function lossToneClass(p) {
 function selectPeer(name) {
   selectedName.value = name;
   const target = peers.value.find((p) => p.name === name);
-  if (target && topoFilter.value !== 'all' && topologyPathKind(target) !== topoFilter.value) {
+  if (target && topoFilter.value !== 'all' && pathKind(target) !== topoFilter.value) {
     topoFilter.value = 'all';
   }
 }
@@ -173,13 +175,18 @@ function firePing(peer) {
                   </svg>
                 </span>
                 <h2 class="sec-heading">{{ t.radarTitle }}</h2>
-                <span class="live-chip">{{ t.rangeLive }}</span>
               </div>
               <p class="sec-desc">{{ t.radarHint }}</p>
             </div>
 
             <!-- Distinct 4 line-style legend swatches -->
             <div class="line-legend num" aria-hidden="true">
+              <span v-if="status?.relayConnected" class="line-legend-item">
+                <svg width="24" height="8" viewBox="0 0 24 8">
+                  <line x1="2" y1="4" x2="22" y2="4" stroke="var(--accent)" stroke-width="2.4" stroke-dasharray="4 5" />
+                </svg>
+                <span>{{ t.radarCenterConnection }}</span>
+              </span>
               <span class="line-legend-item">
                 <svg width="24" height="8" viewBox="0 0 24 8">
                   <line x1="2" y1="4" x2="22" y2="4" stroke="var(--status-ok)" stroke-width="2.4" stroke-linecap="round" />
@@ -192,17 +199,11 @@ function firePing(peer) {
                 </svg>
                 <span>{{ t.radarLegendMesh }}</span>
               </span>
-              <span class="line-legend-item">
+              <span v-if="!status?.centerRelaySignalingOnly" class="line-legend-item">
                 <svg width="24" height="8" viewBox="0 0 24 8">
                   <line x1="2" y1="4" x2="22" y2="4" stroke="var(--status-warn)" stroke-width="2.4" stroke-dasharray="3.5 3.5" stroke-linecap="round" />
                 </svg>
                 <span>{{ t.radarLegendRelay }}</span>
-              </span>
-              <span class="line-legend-item">
-                <svg width="24" height="8" viewBox="0 0 24 8">
-                  <line x1="2" y1="4" x2="22" y2="4" stroke="var(--status-off)" stroke-width="2.4" stroke-dasharray="1 5" stroke-linecap="round" />
-                </svg>
-                <span>{{ t.radarLegendOffline }}</span>
               </span>
             </div>
           </div>
@@ -232,13 +233,15 @@ function firePing(peer) {
           </div>
 
           <MeshTopologyGraph
-            :self-node="{ name: status?.selfName || 'openwrt-core-gw', ipv4: status?.ipv4 || '10.77.0.1' }"
+            :self-node="{ name: status?.selfName || t.routerCoreLabel, ipv4: status?.ipv4 || '' }"
             :peers="filteredTopoPeers"
             :selected-name="selectedPeer?.name || ''"
             :exit-node="status?.exitNode || ''"
             :ping-target="pulseTarget"
             :relay-rtt-ms="Number(status?.centerRelayRttMs || 0)"
             :relay-connected="Boolean(status?.relayConnected)"
+            :center-url="status?.serverUrl || ''"
+            :signaling-only="Boolean(status?.centerRelaySignalingOnly)"
             :transport-count="activeTransportCount"
             :t="t"
             @select="selectPeer"
@@ -260,32 +263,25 @@ function firePing(peer) {
             </span>
           </div>
 
-          <!-- 3-column mini KPI boxes: Latency / Loss / Link Quality -->
+          <!-- Measured path telemetry -->
           <div class="detail-kpi-trio num">
             <div class="detail-kpi-box">
               <span class="detail-kpi-label">{{ t.lblLatency }}</span>
               <strong class="detail-kpi-val" :class="rttToneClass(selectedPeer)">
                 {{ formatPeerRtt(selectedPeer) }}
               </strong>
-              <svg class="mini-wave" viewBox="0 0 48 10" aria-hidden="true">
-                <path d="M 1 8 Q 12 6 22 7 T 47 3" fill="none" stroke="var(--status-ok)" stroke-width="1.6" stroke-linecap="round" />
-              </svg>
             </div>
             <div class="detail-kpi-box">
-              <span class="detail-kpi-label">{{ t.lblPacketLoss }}</span>
+              <span class="detail-kpi-label">{{ t.radarProbeLoss }}</span>
               <strong class="detail-kpi-val" :class="lossToneClass(selectedPeer)">
-                {{ selectedPeer.online ? `${((selectedPeer.lossRate || 0) * 100).toFixed(2)}%` : '-' }}
+                {{ pathKind(selectedPeer) === 'direct' ? `${((selectedPeer.lossRate || 0) * 100).toFixed(1)}%` : '—' }}
               </strong>
-              <svg class="mini-wave" viewBox="0 0 48 10" aria-hidden="true">
-                <path d="M 1 6 L 47 6" fill="none" stroke="var(--status-ok)" stroke-width="1.4" stroke-linecap="round" opacity="0.55" />
-              </svg>
             </div>
             <div class="detail-kpi-box">
-              <span class="detail-kpi-label">{{ t.lblLinkQuality }}</span>
-              <strong class="detail-kpi-val" :class="selectedScore >= 85 ? 'val-ok' : selectedScore >= 60 ? 'val-warn' : 'val-off'">
-                {{ selectedPeer.online ? `${selectedScore} ${t.scoreUnit}` : '-' }}
+              <span class="detail-kpi-label">{{ t.radarPathCost }}</span>
+              <strong class="detail-kpi-val">
+                {{ selectedPeer.online && selectedPeer.effectiveCostMs > 0 ? `${selectedPeer.effectiveCostMs.toFixed(1)} ms` : '—' }}
               </strong>
-              <span class="mini-bar"><span class="mini-bar-fill" :style="{ width: `${selectedScore}%` }"></span></span>
             </div>
           </div>
 
@@ -306,7 +302,7 @@ function firePing(peer) {
             <div class="kv-row">
               <dt class="kv-key">{{ t.lblCurrentRoute }}</dt>
               <dd class="kv-val route-val" :title="routeSummary(selectedPeer)">
-                <span class="dot" :class="pathTone(topologyPathKind(selectedPeer))"></span>
+                <span class="dot" :class="pathTone(pathKind(selectedPeer))"></span>
                 <span>{{ routeSummary(selectedPeer) }}</span>
               </dd>
             </div>
@@ -317,12 +313,9 @@ function firePing(peer) {
                 <span class="rx-dn">↓ {{ formatBytes(selectedPeer.rxBytes, 0) }}</span>
               </dd>
             </div>
-            <div class="kv-row qos-row">
-              <dt class="kv-key">{{ t.lblQosScore }}</dt>
-              <dd class="kv-val qos-val">
-                <strong>{{ selectedPeer.online ? `${selectedScore} / 100` : '-' }}</strong>
-                <span class="qos-track"><span class="qos-fill" :style="{ width: `${selectedScore}%` }"></span></span>
-              </dd>
+            <div v-for="[label, value] in pathTelemetry" :key="label" class="kv-row">
+              <dt class="kv-key">{{ label }}</dt>
+              <dd class="kv-val">{{ value }}</dd>
             </div>
           </dl>
 
@@ -410,7 +403,7 @@ function firePing(peer) {
           @click="pickFromModal(p.name)"
         >
           <span class="picker-main">
-            <span class="dot" :class="pathTone(topologyPathKind(p))"></span>
+            <span class="dot" :class="pathTone(pathKind(p))"></span>
             <strong class="picker-name">{{ p.name }}</strong>
             <span v-if="status?.exitNode === p.name" class="picker-badge">EXIT</span>
             <span class="picker-ip">{{ p.ipv4 }}</span>
@@ -453,14 +446,6 @@ function firePing(peer) {
   color: var(--status-ok);
   display: grid;
   place-items: center;
-}
-.live-chip {
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--status-ok) 14%, transparent);
-  color: var(--status-ok);
-  font-size: 0.7rem;
-  font-weight: 700;
 }
 .line-legend {
   display: flex;
@@ -552,7 +537,7 @@ function firePing(peer) {
   font-weight: 800;
   letter-spacing: -0.02em;
   color: var(--text-main);
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
 .detail-badge {
   display: inline-flex;
@@ -592,53 +577,43 @@ function firePing(peer) {
 .detail-kpi-label {
   font-size: 0.69rem;
   color: var(--text-muted);
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .detail-kpi-val {
   font-size: 0.95rem;
   font-weight: 800;
   letter-spacing: -0.02em;
   color: var(--text-main);
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .detail-kpi-val.val-ok { color: var(--status-ok); }
 .detail-kpi-val.val-warn { color: var(--status-warn); }
 .detail-kpi-val.val-err { color: var(--status-err); }
 .detail-kpi-val.val-off { color: var(--status-off); }
-.mini-wave {
-  width: 44px;
-  height: 9px;
-}
-.mini-bar {
-  width: 78%;
-  height: 4px;
-  border-radius: 999px;
-  background: var(--border-hairline);
-  overflow: hidden;
-}
-.mini-bar-fill {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: var(--status-ok);
-}
 .kv-list.compact {
   margin-top: 0;
 }
 .kv-list.compact .kv-row {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  align-items: start;
+  gap: 8px;
   padding: 6px 0;
   font-size: 0.78rem;
 }
+.kv-list.compact :is(.kv-key, .kv-val) {
+  min-inline-size: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .route-val {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   justify-content: flex-end;
   gap: 5px;
-  max-width: 190px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
+.route-val .dot { flex: none; }
+.route-val span { min-inline-size: 0; }
 .tx-up {
   color: var(--status-ok);
   margin-right: 8px;
@@ -647,24 +622,6 @@ function firePing(peer) {
 .rx-dn {
   color: #3b82f6;
   font-weight: 600;
-}
-.qos-val {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-.qos-track {
-  width: 68px;
-  height: 5px;
-  border-radius: 999px;
-  background: var(--border-hairline);
-  overflow: hidden;
-}
-.qos-fill {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: linear-gradient(90deg, var(--status-ok), #2dd4bf);
 }
 .ping-result {
   margin: 0;
@@ -675,16 +632,18 @@ function firePing(peer) {
   color: var(--text-main);
 }
 .detail-actions {
-  display: grid;
-  grid-template-columns: 1.1fr 1fr 0.72fr;
+  display: flex;
+  flex-wrap: wrap;
   gap: 7px;
   margin-top: auto;
   padding-top: 6px;
 }
 .detail-actions .btn {
-  width: 100%;
+  flex: 1 1 auto;
+  min-inline-size: 0;
   padding: 7px 8px;
   font-size: 0.76rem;
+  white-space: normal;
 }
 @container (width < 480px) {
   .topo-subbar .seg-option { padding-inline: 6px; }

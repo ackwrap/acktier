@@ -464,6 +464,10 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 	if len(routes) > maxRoutesPerNode {
 		routes = routes[:maxRoutesPerNode]
 	}
+	var natReport types.NATReport
+	if req.NAT != (types.NATReport{}) {
+		natReport = types.ClassifyNAT(req.NAT.Mapping, req.NAT.Filtering)
+	}
 
 	var changed bool
 	var persisted bool
@@ -486,7 +490,8 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 		node.PreferredRelayID = req.PreferredRelayID
 		node.Online = true
 		node.LastSeen = now
-		persisted = changed || persistLastSeen
+		persisted = changed || persistLastSeen || node.NAT != natReport
+		node.NAT = natReport
 		return persisted
 	})
 	if err != nil {

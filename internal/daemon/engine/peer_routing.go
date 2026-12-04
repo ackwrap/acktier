@@ -20,33 +20,35 @@ const centerRelayPenaltyMs = 6.0
 const outboundPeerWriteTimeout = 5 * time.Second
 
 type peerRuntime struct {
-	nodeKey               types.PublicKey // Immutable; a new key gets a new peerRuntime.
-	mu                    sync.RWMutex
-	meta                  types.PeerNode
-	lastHandshake         time.Time
-	lastPunch             time.Time
-	lastDirectChallenge   time.Time
-	lastInboundPingWin    time.Time
-	inboundPingCount      int
-	lastPeerRelayRx       time.Time
-	lastRTTMicros         int64
-	lastExitProbe         time.Time
-	exitProbeMisses       int
-	hasExitV4             bool
-	hasExitV6             bool
-	nonDefaultSubnets     []netip.Prefix
-	rxBytes               atomic.Uint64
-	txBytes               atomic.Uint64
-	lastCenterRelayRTTUs  atomic.Int64
-	meshFastTxReady       atomic.Bool
-	lastMeshBindNano      atomic.Int64
-	tcpFlows              tcpFlowTable // Owned by the TUN read loop.
-	udpFallback           atomic.Pointer[directUDPFallback]
-	udpFallbackRetryUntil atomic.Int64
-	pathMTU               atomic.Pointer[probedPathMTU]
-	lastMTUProbeNano      atomic.Int64
-	mtuProbeMu            sync.Mutex
-	pendingMTUProbes      map[uint64]pendingMTUProbe
+	firstTransport       atomic.Pointer[types.TransportProto]
+	lastLoadTraffic      uint64          // Owned by maintenanceLoop.
+	lastLoadProbe        time.Time       // Owned by maintenanceLoop.
+	nodeKey              types.PublicKey // Immutable; a new key gets a new peerRuntime.
+	mu                   sync.RWMutex
+	meta                 types.PeerNode
+	lastHandshake        time.Time
+	lastPunch            time.Time
+	lastDirectChallenge  time.Time
+	lastInboundPingWin   time.Time
+	inboundPingCount     int
+	outboundProbeWindow  peerProbeWindow
+	lastPeerRelayRx      time.Time
+	lastRTTMicros        int64
+	lastExitProbe        time.Time
+	exitProbeMisses      int
+	hasExitV4            bool
+	hasExitV6            bool
+	nonDefaultSubnets    []netip.Prefix
+	rxBytes              atomic.Uint64
+	txBytes              atomic.Uint64
+	lastCenterRelayRTTUs atomic.Int64
+	meshFastTxReady      atomic.Bool
+	lastMeshBindNano     atomic.Int64
+	tcpFlows             tcpFlowTable // Owned by the TUN read loop.
+	pathMTU              atomic.Pointer[probedPathMTU]
+	lastMTUProbeNano     atomic.Int64
+	mtuProbeMu           sync.Mutex
+	pendingMTUProbes     map[uint64]pendingMTUProbe
 }
 
 type routeEntry struct {
@@ -108,28 +110,30 @@ func (e *Engine) recomputeMeshRoutes() {
 
 func (e *Engine) collectDirectLinks() []types.PeerLink {
 	e.mu.RLock()
-	keys := make([]types.PublicKey, 0, len(e.peersByKey))
-	for k := range e.peersByKey {
-		keys = append(keys, k)
+	peers := make([]*peerRuntime, 0, len(e.peersByKey))
+	for _, peer := range e.peersByKey {
+		peers = append(peers, peer)
 	}
 	e.mu.RUnlock()
 
 	var out []types.PeerLink
-	for _, k := range keys {
-		if q, ok := e.selector.BestQuality(k); ok {
-			if e.disableUDP && q.Endpoint.Proto.UsesUDP() {
-				continue
-			}
+	for _, peer := range peers {
+		k := peer.nodeKey
+		if q, ok := e.directPathQuality(peer, k); ok {
 			rttMs := q.RTTMillis
 			if rttMs <= 0 {
 				rttMs = 5.0
 			}
 			out = append(out, types.PeerLink{
-				Target:       k,
-				RTTMillis:    rttMs,
-				JitterMillis: q.JitterMillis,
-				LossRate:     q.LossRate,
-				Proto:        q.Endpoint.Proto,
+				Target:          k,
+				RTTMillis:       rttMs,
+				JitterMillis:    q.JitterMillis,
+				LossRate:        q.LossRate,
+				Proto:           q.Endpoint.Proto,
+				Delivery:        q.Delivery,
+				ReverseDelivery: q.ReverseDelivery,
+				Load:            q.Load,
+				ReverseLoad:     q.ReverseLoad,
 			})
 		}
 	}
@@ -166,9 +170,12 @@ func (e *Engine) estimateCenterRelayCostMs(pr *peerRuntime) (rttMs float64, cost
 }
 
 func (e *Engine) selectPathDecision(pr *peerRuntime, peerKey types.PublicKey) (pathDecisionKind, types.Endpoint, mesh.Route, float64) {
-	bestQ, hasDirect := e.selector.BestQuality(peerKey)
-	if hasDirect && e.disableUDP && bestQ.Endpoint.Proto.UsesUDP() {
-		hasDirect = false
+	bestQ, hasDirect := e.directPathQuality(pr, peerKey)
+	if e.fixedPeerTransport(pr) != "" {
+		if hasDirect {
+			return pathDecisionDirect, bestQ.Endpoint, mesh.Route{}, bestQ.RTTMillis
+		}
+		return pathDecisionNone, types.Endpoint{}, mesh.Route{}, 0
 	}
 
 	meshRt, hasPeerRelay := e.meshRouter.LookupRelay(peerKey)
@@ -209,7 +216,6 @@ func (e *Engine) selectPathDecision(pr *peerRuntime, peerKey types.PublicKey) (p
 		if bestRelayKind != pathDecisionNone && bestQ.EffectiveCostMs > 0 && bestRelayCost+10.0 < bestQ.EffectiveCostMs {
 			return bestRelayKind, types.Endpoint{}, meshRt, bestRelayRTT
 		}
-		bestQ = e.preferDirectUDPFallback(pr, bestQ)
 		return pathDecisionDirect, bestQ.Endpoint, mesh.Route{}, bestQ.RTTMillis
 	}
 
@@ -219,29 +225,36 @@ func (e *Engine) selectPathDecision(pr *peerRuntime, peerKey types.PublicKey) (p
 	return pathDecisionNone, types.Endpoint{}, mesh.Route{}, 0
 }
 
-func (e *Engine) sendWireToPeer(pr *peerRuntime, wirePkt []byte) {
-	e.sendWireBatch(pr, [][]byte{wirePkt}, nil)
-}
-
 func (e *Engine) sendWireBatch(pr *peerRuntime, wirePkts [][]byte, flows []uint64) {
 	peerKey := pr.nodeKey
-	decision, bestEp, _, rtt := e.selectPathDecision(pr, peerKey)
+	decision, bestEp, _, _ := e.selectPathDecision(pr, peerKey)
+	if decision == pathDecisionDirect {
+		e.rememberPeerTransport(pr, bestEp.Proto)
+		if p := e.fixedPeerTransport(pr); p != "" && p != bestEp.Proto {
+			decision, bestEp, _, _ = e.selectPathDecision(pr, peerKey)
+		}
+	}
 	if decision == pathDecisionDirect && bestEp.Proto == types.ProtoTCP && len(flows) != 0 {
 		now := time.Now()
 		concurrent := pr.tcpFlows.observe(flows, now)
-		if udp, ok := e.tryDirectUDPFallback(pr, bestEp, rtt, now, concurrent); ok {
-			bestEp = udp
-		} else if e.sendTCPFlowBatch(pr, bestEp, wirePkts, flows, now, concurrent) {
+		if e.sendTCPFlowBatch(pr, bestEp, wirePkts, flows, now, concurrent) {
 			return
 		}
 	}
-	e.sendWireBatchOnPath(context.Background(), pr, wirePkts, decision, bestEp)
+	e.sendWireBatchOnPath(context.Background(), pr, wirePkts, decision, bestEp, false)
 }
 
-func (e *Engine) sendWireBatchOnPath(ctx context.Context, pr *peerRuntime, wirePkts [][]byte, decision pathDecisionKind, bestEp types.Endpoint) {
+func (e *Engine) sendWireBatchOnPath(ctx context.Context, pr *peerRuntime, wirePkts [][]byte, decision pathDecisionKind, bestEp types.Endpoint, sameProtocol bool) {
 	peerKey := pr.nodeKey
 	_, hasDeadline := ctx.Deadline()
 	for attempts := 0; decision == pathDecisionDirect && ctx.Err() == nil && attempts < transport.MaxCandidatesPerPeer; attempts++ {
+		p := e.manualPeerTransport(peerKey)
+		if !sameProtocol {
+			p = e.fixedPeerTransport(pr)
+		}
+		if p != "" && bestEp.Proto != p {
+			return
+		}
 		// UDP does not need a timer. On the first stream attempt, TCPDriver
 		// already enforces a 5s write deadline (and 4s dial timeout) without
 		// allocating a timerCtx per batch; allocate a shared deadline only when
@@ -265,6 +278,7 @@ func (e *Engine) sendWireBatchOnPath(ctx context.Context, pr *peerRuntime, wireP
 			}
 		}
 		sent, err := e.sendSanitizedPeerBatch(ctx, bestEp, sendPkts)
+		e.recordDirectSent(peerKey, bestEp, sendPkts[:sent])
 		remaining := sendPkts[sent:]
 		if len(deferred) > 0 {
 			wirePkts = append(remaining, deferred...)
@@ -276,21 +290,30 @@ func (e *Engine) sendWireBatchOnPath(ctx context.Context, pr *peerRuntime, wireP
 			if len(wirePkts) == 0 {
 				return
 			}
+			if sameProtocol {
+				if bestEp = e.returnEndpoint(pr, bestEp); bestEp.Proto == "" {
+					return
+				}
+				continue
+			}
 			decision, bestEp, _, _ = e.selectPathDecision(pr, peerKey)
 			continue
 		}
 		if e.selector.RecordTx(peerKey, bestEp) {
-			e.probePeerCandidates(peerKey, []types.Endpoint{bestEp})
-		}
-		if sent > 0 && bestEp.Proto == types.ProtoUDP {
-			pr.refreshDirectUDPFallback(bestEp)
+			e.probePeerCandidates(peerKey, []types.Endpoint{bestEp}, false)
 		}
 		if len(wirePkts) == 0 {
 			return
 		}
 		break
 	}
-	if !e.isRunning() {
+	if sameProtocol || !e.isRunning() {
+		return
+	}
+	if e.fixedPeerTransport(pr) != "" {
+		if decision == pathDecisionNone {
+			e.triggerCoordinatedHolePunch(pr)
+		}
 		return
 	}
 
@@ -319,8 +342,18 @@ func (e *Engine) sendWireBatchOnPath(ctx context.Context, pr *peerRuntime, wireP
 	}
 }
 
+func (e *Engine) recordDirectSent(peer types.PublicKey, endpoint types.Endpoint, packets [][]byte) {
+	var bytes uint64
+	for _, pkt := range packets {
+		bytes += uint64(max(0, len(pkt)-protocol.DataWireOverhead))
+	}
+	if bytes != 0 {
+		e.selector.RecordPathTraffic(peer, endpoint, bytes, 0)
+	}
+}
+
 func (e *Engine) sendMeshHop(next types.PublicKey, frame protocol.MeshForward) error {
-	ep, _, ok := e.selector.BestEndpoint(next)
+	ep, ok := e.meshHopEndpoint(next)
 	if !ok {
 		return errors.New("next-hop direct endpoint unavailable")
 	}
@@ -335,7 +368,7 @@ func (e *Engine) sendMeshHop(next types.PublicKey, frame protocol.MeshForward) e
 		}
 		// Bound connection changed or closed; fall back to an authenticated frame on the new path.
 		e.selector.RecordSendFailure(next, ep)
-		ep, _, ok = e.selector.BestEndpoint(next)
+		ep, ok = e.meshHopEndpoint(next)
 		if !ok {
 			return err
 		}

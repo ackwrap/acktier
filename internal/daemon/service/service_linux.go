@@ -53,6 +53,7 @@ Type=simple
 ExecStart=%s
 RuntimeDirectory=acktier
 RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
 StateDirectory=acktier
 StateDirectoryMode=0700
 Restart=always

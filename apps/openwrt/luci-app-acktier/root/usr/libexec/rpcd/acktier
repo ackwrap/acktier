@@ -119,7 +119,8 @@ json_list_methods() {
 		"allowInsecureHttp": false
 	},
 	"down": {},
-	"set_exit_node": { "exitNode": "str", "allowLanAccess": true },
+	"set_exit_node": { "exitNode": "str", "allowLanAccess": true, "exitBypass": [] },
+	"set_peer_transport": { "peer": "str", "peerTransport": "str" },
 	"network_change": {},
 	"service": { "action": "str" },
 	"get_config": {},
@@ -153,7 +154,7 @@ json_list_methods() {
 	"logs": { "lines": 120 },
 	"trusted_status": {},
 	"trusted_pair": { "code": "str", "serverUrl": "str" },
-	"trusted_apply": { "policyJson": "str", "validFor": "str", "serverUrl": "str" },
+	"trusted_apply": { "policyJson": "str", "validFor": "str", "serverUrl": "str", "expectedVersion": "str" },
 	"trusted_renew": { "validFor": "str", "serverUrl": "str" },
 	"trusted_requests": { "serverUrl": "str" },
 	"trusted_keys": { "serverUrl": "str" },
@@ -374,20 +375,29 @@ run_trusted_cli() {
 }
 
 handle_trusted_status() {
-	local dir paired="0" trust_raw="null" policy_raw="null" ver="0"
+	local dir paired="0" trust_raw="null" policy_raw="null" ver="0" expires=""
+	local bin metadata exact_version
 	dir="$(get_trusted_dir)"
 	if [ -f "${dir}/signer.json" ] && [ -f "${dir}/trust.json" ]; then
 		paired="1"
 		trust_raw="$(cat "${dir}/trust.json" 2>/dev/null || echo null)"
-		ver="$(jsonfilter -i "${dir}/signer.json" -e '@.lastVersion' 2>/dev/null || echo 0)"
+		bin="$(get_binary)"
+		if [ -x "$bin" ] && metadata="$("$bin" trusted-node status --dir "$dir" 2>/dev/null)"; then
+			exact_version="$(printf '%s' "$metadata" | jsonfilter -e '@.versionText' 2>/dev/null)"
+			expires="$(printf '%s' "$metadata" | jsonfilter -e '@.expiresAt' 2>/dev/null)"
+		fi
+		ver="${exact_version:-$(jsonfilter -i "${dir}/signer.json" -e '@.lastVersion' 2>/dev/null)}"
+		case "$ver" in ''|*[!0-9]*) ver="0" ;; esac
 	fi
 	if [ -f "${dir}/policy.json" ]; then
 		policy_raw="$(cat "${dir}/policy.json" 2>/dev/null || echo null)"
 	fi
-	printf '{"ok":true,"paired":%s,"trustedDir":"%s","version":%s,"serverUrl":"%s","trust":%s,"policy":%s}' \
+	printf '{"ok":true,"paired":%s,"trustedDir":"%s","version":%s,"versionText":"%s","expiresAt":"%s","serverUrl":"%s","trust":%s,"policy":%s}' \
 		"$([ "$paired" = "1" ] && echo true || echo false)" \
 		"$dir" \
-		"${ver:-0}" \
+		"$ver" \
+		"$ver" \
+		"$expires" \
 		"$(uci_get server_url)" \
 		"${trust_raw:-null}" \
 		"${policy_raw:-null}"
@@ -433,11 +443,12 @@ handle_trusted_pair() {
 }
 
 handle_trusted_apply() {
-	local input="$1" pjson valid_for srv dir tmpfile out
+	local input="$1" pjson valid_for srv expected_version dir tmpfile out
 	json_load "$input"
 	json_get_var pjson policyJson
 	json_get_var valid_for validFor
 	json_get_var srv serverUrl
+	json_get_var expected_version expectedVersion
 	srv="$(get_server_for_trusted "$srv")"
 	dir="$(get_trusted_dir)"
 	valid_for="${valid_for:-168h}"
@@ -446,14 +457,22 @@ handle_trusted_apply() {
 		printf '{"ok":false,"error":"policyJson is required"}'
 		return 0
 	fi
+	case "$expected_version" in
+		''|0*|*[!0-9]*)
+			printf '{"ok":false,"error":"expectedVersion must be the active policy version"}'
+			return 0
+			;;
+	esac
 
 	mkdir -p "$dir"
 	chmod 700 "$dir"
-	tmpfile="${dir}/policy.json.tmp"
-	printf '%s\n' "$pjson" > "$tmpfile"
-	chmod 600 "$tmpfile"
+	if ! tmpfile="$(mktemp "${dir}/policy.json.XXXXXX")" || ! printf '%s\n' "$pjson" > "$tmpfile"; then
+		[ -z "$tmpfile" ] || rm -f "$tmpfile"
+		printf '{"ok":false,"error":"could not stage the policy draft"}'
+		return 0
+	fi
 
-	if out="$(run_trusted_cli apply "$srv" --policy "$tmpfile" --valid-for "$valid_for" 2>&1)"; then
+	if out="$(run_trusted_cli apply "$srv" --policy "$tmpfile" --valid-for "$valid_for" --if-version "$expected_version" 2>&1)"; then
 		mv "$tmpfile" "${dir}/policy.json"
 		json_init
 		json_add_boolean "ok" 1
@@ -566,6 +585,7 @@ case "$1" in
 			up) localapi_call POST /local/v1/up "$input" ;;
 			down) localapi_call POST /local/v1/down "{}" ;;
 			set_exit_node) localapi_call POST /local/v1/exit-node "$input" ;;
+			set_peer_transport) localapi_call POST /local/v1/transport "$input" ;;
 			network_change) localapi_call POST /local/v1/network-change "{}" ;;
 			service) handle_service "$input" ;;
 			get_config) handle_get_config ;;

@@ -317,11 +317,11 @@ func testPhase2StatefulNATHolePunchAndAnyTLS(t *testing.T, disableRelayData bool
 
 	ncA := engA.NetCheck(ctx)
 	ncB := engB.NetCheck(ctx)
-	if ncA.NAT.NATType != "cone" || ncA.NAT.PublicUDPAddr != "198.51.100.10:61001" {
-		t.Fatalf("expected cone-a NetCheck to detect cone NAT 198.51.100.10:61001, got %+v", ncA.NAT)
+	if ncA.NAT.Mapping != types.NATMappingSameAddress || ncA.NAT.PublicUDPAddr != "198.51.100.10:61001" {
+		t.Fatalf("expected cone-a NetCheck to observe stable mapping 198.51.100.10:61001, got %+v", ncA.NAT)
 	}
-	if ncB.NAT.NATType != "cone" || ncB.NAT.PublicUDPAddr != "192.0.2.20:62002" {
-		t.Fatalf("expected cone-b NetCheck to detect cone NAT 192.0.2.20:62002, got %+v", ncB.NAT)
+	if ncB.NAT.Mapping != types.NATMappingSameAddress || ncB.NAT.PublicUDPAddr != "192.0.2.20:62002" {
+		t.Fatalf("expected cone-b NetCheck to observe stable mapping 192.0.2.20:62002, got %+v", ncB.NAT)
 	}
 
 	// Send first L3 packet: triggers CallMeMaybe over Relay -> simultaneous UDP hole punch!

@@ -433,28 +433,15 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
   Future<void> _controlOsService(String action, String notice) async {
     await _runAction(
       () async {
-        await controlDaemonService(
-          _executable,
-          action,
-          extraArgs: action == 'install'
-              ? [
-                  '--import-enrollment=${desktopDaemonStatePath()}',
-                  '--require-joined',
-                ]
-              : const [],
-        );
-        await _refreshServiceStatus();
-        if (action == 'install') {
-          for (var i = 0; i < 8; i++) {
-            await Future<void>.delayed(const Duration(milliseconds: 300));
-            try {
-              await _client.status();
-              break;
-            } catch (_) {}
+        try {
+          if (action == 'install') {
+            await installLocalDaemonService(_client, _executable);
+          } else {
+            await controlDaemonService(_executable, action);
           }
-          if (widget.autoPoll) _startLiveWatch();
-        } else if (action == 'stop' || action == 'uninstall') {
-          await Future<void>.delayed(const Duration(milliseconds: 250));
+        } finally {
+          await _refreshServiceStatus();
+          if (widget.autoPoll && mounted) _startLiveWatch();
         }
       },
       notice: notice,
@@ -482,7 +469,11 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
     final request = Map<String, dynamic>.of(body)..remove('autoStart');
     _autoStartAfterApproval = wantAutoStart;
     final ok = await _joinCenter(request);
-    if (ok && wantAutoStart && mounted && _status == null && _enrollment?.ready == true) {
+    if (ok &&
+        wantAutoStart &&
+        mounted &&
+        _status == null &&
+        _enrollment?.ready == true) {
       _autoStartAfterApproval = false;
       await _startDaemon();
     }
@@ -522,7 +513,11 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
     final server = _savedCenterUrl;
     if (server == null || server.isEmpty) return;
     final ok = await _joinCenter({'serverUrl': server});
-    if (ok && _autoStartAfterApproval && mounted && _status == null && _enrollment?.ready == true) {
+    if (ok &&
+        _autoStartAfterApproval &&
+        mounted &&
+        _status == null &&
+        _enrollment?.ready == true) {
       _autoStartAfterApproval = false;
       await _startDaemon();
     }
@@ -634,8 +629,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
       _status?['ipv6'],
       _status?['selfName'],
     ].whereType<String>().where((value) => value.isNotEmpty).firstOrNull;
-    final virtualIpv4 =
-        authorized ? (_status?['ipv4'] as String? ?? '') : '';
+    final virtualIpv4 = authorized ? (_status?['ipv4'] as String? ?? '') : '';
     final trusted = _trustedNode;
     final ownsConnectedNetwork =
         authorized &&
@@ -744,14 +738,19 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
                       apiUrl: _client.activeEndpoint,
                       updateLabel: updateLabel,
                       onRefresh: () => unawaited(_refresh()),
-                      onApplyExitNode: (exitNode, allowLan) => _runAction(
-                        () => _client.setExitNode(
-                          exitNode,
-                          allowLanAccess: allowLan,
-                        ),
-                        notice: 'Exit node updated',
-                      ),
+                      onApplyExitNode: (exitNode, allowLan, bypass) =>
+                          _runAction(
+                            () => _client.setExitNode(
+                              exitNode,
+                              allowLanAccess: allowLan,
+                              exitBypass: bypass,
+                            ),
+                            notice: 'Exit node updated',
+                          ),
                       onStartDaemon: _startDaemon,
+                      onPeerTransport: (peer, protocol) => _runAction(
+                        () => _client.setPeerTransport(peer, protocol),
+                      ),
                       onOpenLogs: () {
                         final idx = trusted != null ? 5 : 4;
                         setState(() => _navIndex = idx);
@@ -829,10 +828,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
           nodeKey: _localNodeKey,
           pendingApproval: pendingApproval,
           canInstallService:
-              canControl &&
-              enrolled &&
-              !daemonRunning &&
-              _serviceStatus?.installed == false,
+              canControl && enrolled && _serviceStatus?.installed == false,
           busy: _busy,
           onApplyDaemonSettings: _applyDaemonSettings,
           onDetectTrustedDir: (dir) =>

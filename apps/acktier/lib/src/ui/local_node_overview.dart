@@ -6,7 +6,10 @@ import '../services/center.dart';
 import '../services/local_node.dart';
 import 'cockpit_charts.dart';
 import 'cockpit_widgets.dart';
+import 'exit_link_settings.dart';
+import 'nat_labels.dart';
 import 'overview_analytics_row.dart';
+import 'policy_acl_helpers.dart' show splitCsvTokens;
 import 'shared.dart';
 import 'theme.dart';
 import 'topology_preview.dart';
@@ -24,6 +27,7 @@ class LocalNodeOverview extends StatefulWidget {
     required this.onApplyExitNode,
     required this.onStartDaemon,
     required this.onOpenLogs,
+    this.onPeerTransport,
     this.updateLabel,
   });
 
@@ -35,9 +39,15 @@ class LocalNodeOverview extends StatefulWidget {
   final bool busy;
   final String apiUrl;
   final VoidCallback onRefresh;
-  final Future<void> Function(String exitNode, bool allowLan) onApplyExitNode;
+  final Future<void> Function(
+    String exitNode,
+    bool allowLan,
+    List<String>? bypass,
+  )
+  onApplyExitNode;
   final VoidCallback onStartDaemon;
   final VoidCallback onOpenLogs;
+  final Future<void> Function(String peer, String protocol)? onPeerTransport;
   final String? updateLabel;
 
   @override
@@ -45,30 +55,58 @@ class LocalNodeOverview extends StatefulWidget {
 }
 
 class _LocalNodeOverviewState extends State<LocalNodeOverview> {
+  final _exitBypass = TextEditingController();
   String _selectedExit = '';
   bool _allowLan = true;
-  bool _exitInitialized = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadExitSettings();
+  }
 
   @override
   void didUpdateWidget(covariant LocalNodeOverview oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final status = widget.status;
-    if (status != null && (!_exitInitialized || oldWidget.status == null)) {
-      _selectedExit = '${status['exitNode'] ?? ''}';
-      _allowLan = status['allowLanAccess'] != false;
-      _exitInitialized = true;
+    if (oldWidget.status == null) {
+      _loadExitSettings();
+    } else if (widget.status != null) {
+      if (_selectedExit == '${oldWidget.status?['exitNode'] ?? ''}') {
+        _selectedExit = '${widget.status?['exitNode'] ?? ''}';
+      }
+      if (_exitBypass.text == _savedBypass(oldWidget.status)) {
+        final saved = _savedBypass(widget.status);
+        if (_exitBypass.text != saved) _exitBypass.text = saved;
+      }
     }
+  }
+
+  void _loadExitSettings() {
+    final status = widget.status;
+    if (status == null) return;
+    _selectedExit = '${status['exitNode'] ?? ''}';
+    _allowLan = status['allowLanAccess'] != false;
+    _exitBypass.text = _savedBypass(status);
+  }
+
+  String _savedBypass(Json? status) =>
+      (status?['exitBypass'] as List? ?? const []).join(', ');
+
+  List<String>? _editedBypass() {
+    final bypass = splitCsvTokens(_exitBypass.text);
+    return bypass.join(', ') == _savedBypass(widget.status) ? null : bypass;
+  }
+
+  @override
+  void dispose() {
+    _exitBypass.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final status = widget.status;
     final daemonOnline = status != null;
-    if (daemonOnline && !_exitInitialized) {
-      _selectedExit = '${status['exitNode'] ?? ''}';
-      _allowLan = status['allowLanAccess'] != false;
-      _exitInitialized = true;
-    }
 
     final p = CockpitPalette.of(context);
     final peers = _listOfJson(status?['peers']);
@@ -95,12 +133,11 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
       totalBytes += rx + tx;
     }
 
-    final rtt = (status?['centerRelayRttMs'] as num?)?.toDouble();
-    final rawNat = status?['natType'];
-    final natType = rawNat is String && rawNat.isNotEmpty && rawNat != 'unknown'
-        ? rawNat
-        : tr(context, 'Unknown');
-    final relayConnected = status?['relayConnected'] == true;
+    final rtt = (status?['centerRelayRttMs'] as num?)?.toDouble() ?? 0;
+    final authorizedStatus = selfOnline ? status : null;
+    final nat = authorizedStatus?['nat'] as Map?;
+    final relayConnected = authorizedStatus?['relayConnected'] == true;
+    final hasRelayRtt = relayConnected && rtt > 0;
     final running = status?['state'] == 'Running';
     final aclRules = status?['aclActiveRules'] as int?;
     final droppedIn = status?['aclDroppedIn'] as int?;
@@ -115,6 +152,7 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
     final exitCandidates = _exitCandidates(peers, _selectedExit);
     final listeners = _activeListeners(status?['activeProtocols']);
     final topology = daemonOnline ? _buildLocalTopology(status) : null;
+
     final primaryPeer = onlinePeers.isNotEmpty
         ? onlinePeers.first
         : (peers.isNotEmpty ? peers.first : null);
@@ -156,18 +194,21 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
       ),
       CockpitKpiCard(
         icon: Icons.bolt_rounded,
-        label: tr(context, 'NAT / Relay RTT'),
-        value: rtt != null && rtt > 0 ? '${rtt.toStringAsFixed(1)} ms' : '—',
+        label: tr(context, 'Center relay RTT'),
+        value: hasRelayRtt ? '${rtt.toStringAsFixed(1)} ms' : '—',
         tone: relayConnected ? PillTone.info : PillTone.neutral,
         accentColor: p.indigo,
-        badge: rtt != null && rtt > 0 && rtt < 80
+        badge: hasRelayRtt && rtt < 80
             ? CockpitStatusPill(
                 label: tr(context, 'Low latency'),
                 tone: PillTone.ok,
                 compact: true,
               )
             : null,
-        subtitle: natType,
+        subtitle: nat == null
+            ? null
+            : '${tr(context, 'Local IPv4 NAT')}: ${natTypeLabel(context, nat)}',
+        subtitleMaxLines: 3,
       ),
       CockpitKpiCard(
         icon: Icons.compare_arrows_rounded,
@@ -198,11 +239,13 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
       selectedExit: _selectedExit,
       candidates: exitCandidates,
       allowLan: _allowLan,
+      exitBypass: _exitBypass,
       listeners: listeners,
       busy: widget.busy,
       onExitChanged: (v) => setState(() => _selectedExit = v),
       onAllowLanChanged: (v) => setState(() => _allowLan = v),
-      onApplyExit: () => widget.onApplyExitNode(_selectedExit, _allowLan),
+      onApplyExit: () =>
+          widget.onApplyExitNode(_selectedExit, _allowLan, _editedBypass()),
       onStartDaemon: widget.onStartDaemon,
       onRetry: widget.onRefresh,
     );
@@ -270,6 +313,12 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
             );
           },
         ),
+        if (authorizedStatus != null && _selectedExit.isNotEmpty)
+          ExitLinkSettings(
+            status: authorizedStatus,
+            exit: _selectedExit,
+            onPeerTransport: widget.onPeerTransport,
+          ),
         if (isDesktopConsole(context))
           TopologyPreview(
             topology,
@@ -325,6 +374,7 @@ class _ExitOrStartCard {
     required this.selectedExit,
     required this.candidates,
     required this.allowLan,
+    required this.exitBypass,
     required this.listeners,
     required this.busy,
     required this.onExitChanged,
@@ -341,6 +391,7 @@ class _ExitOrStartCard {
   final String selectedExit;
   final List<({String value, String label})> candidates;
   final bool allowLan;
+  final TextEditingController exitBypass;
   final List<({String proto, String addr})> listeners;
   final bool busy;
   final ValueChanged<String> onExitChanged;
@@ -348,6 +399,17 @@ class _ExitOrStartCard {
   final VoidCallback onApplyExit;
   final VoidCallback onStartDaemon;
   final VoidCallback onRetry;
+
+  Widget _bypassField(BuildContext context) => TextField(
+    controller: exitBypass,
+    enabled: !busy,
+    decoration: InputDecoration(
+      isDense: true,
+      labelText: tr(context, 'Direct destinations (IP/CIDR)'),
+      hintText: '192.168.100.0/24, 192.168.8.0/24',
+      helperText: tr(context, 'Other networks, separated by commas.'),
+    ),
+  );
 
   Widget buildGridTile(BuildContext context) {
     final p = CockpitPalette.of(context);
@@ -480,6 +542,7 @@ class _ExitOrStartCard {
                       if (v != null) onExitChanged(v);
                     },
             ),
+            _bypassField(context),
             Wrap(
               alignment: WrapAlignment.spaceBetween,
               crossAxisAlignment: WrapCrossAlignment.center,
@@ -587,27 +650,50 @@ class _ExitOrStartCard {
               runSpacing: 8,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                if (selfName.isNotEmpty)
-                  CockpitStatusPill(
-                    label: selfName,
-                    icon: Icons.laptop_windows_rounded,
-                    tone: PillTone.neutral,
-                    compact: true,
+                // Keep the exit controls and listeners in place as addresses change.
+                SizedBox(
+                  width: 260,
+                  child: Row(
+                    spacing: 10,
+                    children: [
+                      if (selfName.isNotEmpty)
+                        Flexible(
+                          child: Tooltip(
+                            message: selfName,
+                            child: CockpitStatusPill(
+                              label: selfName,
+                              icon: Icons.laptop_windows_rounded,
+                              tone: PillTone.neutral,
+                              compact: true,
+                            ),
+                          ),
+                        ),
+                      if (ipv4.isNotEmpty)
+                        Flexible(
+                          child: Tooltip(
+                            message: ipv4,
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(999),
+                              onTap: () async {
+                                await Clipboard.setData(
+                                  ClipboardData(text: ipv4),
+                                );
+                                if (context.mounted) {
+                                  showNotice(context, 'Copied');
+                                }
+                              },
+                              child: CockpitStatusPill(
+                                label: ipv4,
+                                icon: Icons.copy_rounded,
+                                tone: PillTone.ok,
+                                compact: true,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
-                if (ipv4.isNotEmpty)
-                  InkWell(
-                    borderRadius: BorderRadius.circular(999),
-                    onTap: () async {
-                      await Clipboard.setData(ClipboardData(text: ipv4));
-                      if (context.mounted) showNotice(context, 'Copied');
-                    },
-                    child: CockpitStatusPill(
-                      label: ipv4,
-                      icon: Icons.copy_rounded,
-                      tone: PillTone.ok,
-                      compact: true,
-                    ),
-                  ),
+                ),
                 Text(
                   tr(context, 'Global exit node'),
                   style: Theme.of(context).textTheme.titleSmall,
@@ -660,6 +746,7 @@ class _ExitOrStartCard {
                 ),
               ],
             ),
+            _bypassField(context),
             if (listeners.isNotEmpty)
               Wrap(
                 spacing: 8,
@@ -784,6 +871,7 @@ Json _buildLocalTopology(Json status) {
       'online': peer['online'] == true,
       'ip': '${peer['ipv4'] ?? ''}',
       'canRelay': peer['canRelay'] == true,
+      'activePath': peer['activePath'],
     });
     final path = '${peer['activePath'] ?? ''}';
     if (peer['online'] == true &&
@@ -796,7 +884,11 @@ Json _buildLocalTopology(Json status) {
         'b': key,
         'proto': proto,
         'rttMs': peer['rttMillis'],
-        'loss': peer['lossRate'],
+        'loss': peer['lossRate'] ?? (path.startsWith('direct-') ? 0 : null),
+        'pathDelivery': peer['pathDelivery'],
+        'reversePathDelivery': peer['reversePathDelivery'],
+        'pathLoad': peer['pathLoad'],
+        'reversePathLoad': peer['reversePathLoad'],
       });
     }
   }

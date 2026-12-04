@@ -138,6 +138,10 @@ func (e *Engine) clearAuthorizationLocked() {
 	e.relayQueues.reset()
 	e.mu.Unlock()
 
+	e.natDetector.SetSTUNServers("", "")
+	e.stunMu.Lock()
+	clear(e.pendingSTUN)
+	e.stunMu.Unlock()
 	e.cryptoMgr.ResetSessions()
 	e.selector.Reset()
 	e.hub.ResetConnections()
@@ -158,5 +162,6 @@ func (e *Engine) clearAuthorizationLocked() {
 		}
 	}
 	e.exitFlows.Reset()
+	e.returnPaths.reset()
 	e.meshRouter.Recompute(nil, nil)
 }

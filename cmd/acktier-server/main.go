@@ -22,7 +22,6 @@ import (
 	"github.com/ackwrap/acktier/internal/owner"
 	"github.com/ackwrap/acktier/internal/secfile"
 	"github.com/ackwrap/acktier/internal/server/control"
-	"github.com/ackwrap/acktier/internal/server/relay"
 	"github.com/ackwrap/acktier/internal/server/store"
 )
 
@@ -175,6 +174,7 @@ func main() {
 		adminListenAddr    = flag.String("admin-listen", defaultAdminListenAddr, "Separate Web console & management API listen address (empty disables; non-loopback always requires TLS)")
 		stunAddr           = flag.String("stun", "0.0.0.0:3478", "Primary UDP STUN listen address (empty to disable)")
 		stunAltAddr        = flag.String("stun-alt", "0.0.0.0:3479", "Secondary UDP STUN listen address for NAT type detection")
+		stunAltPublicHost  = flag.String("stun-alt-public-host", "", "Public IPv4 of the secondary STUN listener when it differs from -public-host")
 		publicHost         = flag.String("public-host", "127.0.0.1", "Public host/IP advertised to clients for Relay & STUN")
 		disableRelayData   = flag.Bool("disable-relay-data", false, "Disable center data relay while preserving peer signaling")
 		dataPath           = flag.String("data", defaultCenterDB, "Path to persistent SQLite center state (empty for in-memory testing)")
@@ -280,17 +280,20 @@ func main() {
 		stunConn = uConn
 		_, sPort, _ := net.SplitHostPort(uConn.LocalAddr().String())
 		advSTUNAddr = net.JoinHostPort(*publicHost, sPort)
-		go relay.ServeSTUNLoop(stunConn)
 	}
 	if *stunAltAddr != "" {
 		uAlt, err := net.ListenPacket("udp", *stunAltAddr)
 		if err == nil {
 			stunAltConn = uAlt
 			_, sAltPort, _ := net.SplitHostPort(uAlt.LocalAddr().String())
-			advSTUNAltAddr = net.JoinHostPort(*publicHost, sAltPort)
-			go relay.ServeSTUNLoop(stunAltConn)
+			altHost := *stunAltPublicHost
+			if altHost == "" {
+				altHost = *publicHost
+			}
+			advSTUNAltAddr = net.JoinHostPort(altHost, sAltPort)
 		}
 	}
+	startSTUNLoops(stunConn, stunAltConn, *stunAltPublicHost != "" && *stunAltPublicHost != *publicHost)
 
 	ctrl := control.NewServer(control.Config{
 		PublicHost:        *publicHost,

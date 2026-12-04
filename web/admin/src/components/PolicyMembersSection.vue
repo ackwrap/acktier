@@ -1,5 +1,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue';
+import PolicyExitDialog from '../../../shared/PolicyExitDialog.vue';
+import { policyWithIPv4Exit } from '../../../shared/exit_policy.js';
 import CopyPill from './CopyPill.vue';
 import NodeActionModals from './NodeActionModals.vue';
 import { api, confirmAction, draftRevisionPath, fmtRelative, toast } from '../lib/api.js';
@@ -14,6 +16,14 @@ const emit = defineEmits(['saved', 'nav']);
 
 const modalsRef = ref(null);
 const editDlg = ref(null);
+const exitDlg = ref(null);
+const exitLabels = computed(() => ({
+  title: t('Set up IPv4 exit'),
+  hint: t('Adds public Internet access through approved exits and DNS for this device. Existing ACL rules still apply.'),
+  sources: t('Devices to grant access'),
+  cancel: t('Cancel'),
+  add: t('Add to draft'),
+}));
 
 // Pending Join Requests
 const reqList = ref([]);
@@ -76,6 +86,21 @@ function addExitToMember() {
     parts.push('0.0.0.0/0');
     memForm.routes = parts.join(', ');
   }
+}
+
+function openExitSetup(member) {
+  const draft = props.draft;
+  exitDlg.value?.open(member, draft.policy.members, async (selected) => {
+    const policy = policyWithIPv4Exit(draft.policy, member.nodeKey, selected);
+    if (!policy) throw new Error(t('Check the selected devices and any conflicting host aliases in the draft.'));
+    if (policy === draft.policy) return;
+    const saved = await api(draftRevisionPath(draft), {
+      method: 'PUT',
+      body: { policy, note: draft.note || '', requireValid: true },
+    });
+    emit('saved', saved);
+    toast(t('IPv4 exit added to draft. Review and publish it to apply.'));
+  });
 }
 
 async function submitEditMember() {
@@ -208,7 +233,10 @@ async function removeDraftMember(member) {
             <tr v-for="m in draft.policy.members" :key="m.nodeKey">
               <th scope="row">
                 <div>{{ m.name }} (#{{ m.id }})</div>
-                <code class="mono sec-desc">{{ String(m.nodeKey || '').slice(0, 22) }}…</code>
+                  <code class="mono sec-desc">{{ String(m.nodeKey || '').slice(0, 22) }}…</code>
+                  <div v-if="m.ipv4 && draft.policy.members.length > 1">
+                    <button type="button" class="btn-link accent" @click="openExitSetup(m)">{{ exitLabels.title }}</button>
+                  </div>
               </th>
               <td>
                 <div>{{ m.ipv4 }}</div>
@@ -265,6 +293,7 @@ async function removeDraftMember(member) {
       </form>
     </dialog>
 
+    <PolicyExitDialog ref="exitDlg" :labels="exitLabels" />
     <NodeActionModals ref="modalsRef" @nav="(r) => emit('nav', r)" @saved="loadRequests(); emit('saved')" />
   </div>
 </template>

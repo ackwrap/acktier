@@ -52,6 +52,7 @@ type Options struct {
 	AllowInsecureHTTP      bool                    // Explicitly allow plaintext HTTP/Relay to non-loopback servers (lab testing only)
 	LocalAPIAddr           string                  // Optional LocalAPI bind address protected from Gateway SSRF
 	DisableUDP             bool                    // Force disable UDP-based direct transports.
+	HoldPeerTransport      bool                    // Keep the first direct carrier chosen for outbound traffic to a peer.
 	EnableLANDiscovery     bool                    // Broadcast/listen for L2 LAN peer discovery beacons
 	EnablePortMap          bool                    // Attempt UPnP IGD / NAT-PMP automatic router port mapping
 	EnableNetMonitor       bool                    // Watch host NIC/IP changes for instant roaming notification
@@ -93,6 +94,8 @@ type systemDNSController interface {
 
 // Engine coordinates Control Plane sync, E2EE Crypto sessions, Multi-Transport, NAT Traversal, Smart Mesh Relay, and TUN I/O.
 type Engine struct {
+	exitCenter exitCenterRoutes // Guarded by sessionMu.
+
 	stateMgr            *state.Manager
 	tunDev              tun.Device
 	acceptsBorrowed     bool
@@ -114,6 +117,9 @@ type Engine struct {
 	kernelGateway       kernelforward.Forwarder
 	forwardingMode      kernelforward.Mode
 	exitFlows           exitFlowTracker
+	returnPaths         returnPathTable
+	peerTransports      atomic.Pointer[map[types.PublicKey]types.TransportProto]
+	holdPeerTransport   bool
 	underlay            *underlay.Network
 	unmanagedUnderlay   bool
 	httpClient          *http.Client
@@ -174,7 +180,7 @@ type Engine struct {
 	rlLastRefill      time.Time
 
 	stunMu      sync.Mutex
-	pendingSTUN map[uint64]stunProbeEntry
+	pendingSTUN map[[16]byte]stunProbeEntry
 
 	pingMu      sync.Mutex
 	pingWaiters map[uint64]pingWaiter
@@ -253,21 +259,22 @@ func New(opts Options) (*Engine, error) {
 	}
 
 	e := &Engine{
-		stateMgr:        opts.State,
-		tunDev:          opts.TUN,
-		acceptsBorrowed: tun.AcceptsBorrowedPackets(opts.TUN),
-		hub:             opts.Hub,
-		selector:        transport.NewSelector(),
-		meshRouter:      mesh.NewRouter(st.NodeKey.Public()),
-		natDetector:     nat.NewDetector(),
-		portMapper:      nat.NewPortMapper(),
-		pktFilter:       filter.New(),
-		dnsResolver:     dns.NewResolver(),
-		systemDNS:       &dns.SystemDNS{},
-		exitDNSQuery:    opts.ExitDNSQuery,
-		dnsSlots:        make(chan struct{}, 128),
-		dnsQueries:      make(map[uint64]*exitDNSWait),
-		underlay:        physical,
+		stateMgr:          opts.State,
+		tunDev:            opts.TUN,
+		acceptsBorrowed:   tun.AcceptsBorrowedPackets(opts.TUN),
+		hub:               opts.Hub,
+		selector:          transport.NewSelector(),
+		holdPeerTransport: opts.HoldPeerTransport,
+		meshRouter:        mesh.NewRouter(st.NodeKey.Public()),
+		natDetector:       nat.NewDetector(),
+		portMapper:        nat.NewPortMapper(),
+		pktFilter:         filter.New(),
+		dnsResolver:       dns.NewResolver(),
+		systemDNS:         &dns.SystemDNS{},
+		exitDNSQuery:      opts.ExitDNSQuery,
+		dnsSlots:          make(chan struct{}, 128),
+		dnsQueries:        make(map[uint64]*exitDNSWait),
+		underlay:          physical,
 		unmanagedUnderlay: opts.UnmanagedUnderlay || opts.UDPConn != nil || opts.HTTPClient != nil || opts.RelayDial != nil ||
 			opts.GatewayTCPDial != nil || opts.GatewayUDPDial != nil,
 		httpClient:         securehttp.NoRedirects(httpCli),
@@ -288,10 +295,11 @@ func New(opts Options) (*Engine, error) {
 		peersByKey:         make(map[types.PublicKey]*peerRuntime),
 		peersByIP:          make(map[netip.Addr]*peerRuntime),
 		hbTriggerCh:        make(chan struct{}, 1),
-		pendingSTUN:        make(map[uint64]stunProbeEntry),
+		pendingSTUN:        make(map[[16]byte]stunProbeEntry),
 		pingWaiters:        make(map[uint64]pingWaiter),
 		closedCh:           make(chan struct{}),
 	}
+	e.loadPeerTransports(st.PeerTransports)
 	if trust != nil {
 		e.ownerNetworkID = trust.NetworkID()
 		plan := trust.Overlay
@@ -486,6 +494,7 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 		AuthKey:          authKey,
 		Hostname:         hostname,
 		OS:               runtime.GOOS,
+		IPv6Support:      tun.EnrollmentIPv6Support(e.tunDev),
 		TransportPorts:   e.collectLocalTransportPorts(),
 		Endpoints:        endpoints,
 		AdvertisedRoutes: routes,
@@ -624,7 +633,7 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 		ld := nat.NewLANDiscovery(cur.NodeKey.Public(), e.hub.LocalPorts, func(peerKey types.PublicKey, eps []types.Endpoint) {
 			if e.getPeerRuntime(peerKey) != nil {
 				e.selector.SetCandidates(peerKey, eps)
-				e.probePeerCandidates(peerKey, eps)
+				e.probePeerCandidates(peerKey, eps, false)
 			}
 		})
 		if e.underlay != nil {

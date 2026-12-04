@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"time"
 
 	"github.com/ackwrap/acktier/internal/daemon/crypto"
 	"github.com/ackwrap/acktier/internal/daemon/nat"
+	"github.com/ackwrap/acktier/internal/daemon/pktutil"
 	"github.com/ackwrap/acktier/internal/daemon/transport"
 	"github.com/ackwrap/acktier/internal/daemon/tun"
 	"github.com/ackwrap/acktier/pkg/protocol"
@@ -37,15 +39,16 @@ func (e *Engine) sendPlainPacketToOverlay(plainPkt []byte) {
 	if pr == nil {
 		return
 	}
-	if !e.pktFilter.AllowOutbound(plainPkt) {
+	parsed, ok := e.pktFilter.ParseAllowedOutbound(plainPkt)
+	if !ok {
 		return
 	}
-	e.encryptAndDispatchToPeer(pr, plainPkt)
+	e.encryptAndDispatchToPeer(pr, plainPkt, e.returnPaths.outbound(pr, parsed))
 }
 
-func (e *Engine) encryptAndDispatchToPeer(pr *peerRuntime, pkt []byte) {
+func (e *Engine) encryptAndDispatchToPeer(pr *peerRuntime, pkt []byte, reply types.Endpoint) {
 	if wirePkt := e.sealOutboundPacket(nil, pr, pkt); wirePkt != nil {
-		e.sendWireToPeer(pr, wirePkt)
+		e.sendDataBatch(pr, [][]byte{wirePkt}, nil, reply)
 	}
 }
 
@@ -127,7 +130,11 @@ func (e *Engine) flushQueuedPackets(pr *peerRuntime, peerKey types.PublicKey, qu
 		}
 		if wirePkt, err := e.cryptoMgr.SealPacket(peerKey, ipPkt); err == nil {
 			pr.txBytes.Add(uint64(len(ipPkt)))
-			e.sendWireToPeer(pr, wirePkt)
+			var reply types.Endpoint
+			if parsed, parseErr := pktutil.Parse(ipPkt); parseErr == nil {
+				reply = e.returnPaths.outbound(pr, parsed)
+			}
+			e.sendDataBatch(pr, [][]byte{wirePkt}, nil, reply)
 		}
 	}
 }
@@ -187,6 +194,11 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 
 	case protocol.PacketMTUProbeAck:
 		e.handleIncomingMTUProbeAck(pkt, srcEp, srcMode)
+
+	case protocol.PacketPathLoad:
+		if srcMode == sourceDirect {
+			e.handlePathLoadFrame(pkt, srcEp)
+		}
 
 	case protocol.PacketHandshakeInit:
 		if srcMode != sourceDirect && !handshakeMatchesRelay(pkt, relaySrc) {
@@ -285,7 +297,7 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 
 	case protocol.PacketPing:
 		localPub := e.cryptoMgr.LocalPublicKey()
-		_, sender, probeID, txNano, _, authOK, err := protocol.DecodeAndVerifyProbePacket(pkt, localPub, e.cryptoMgr.VerifyControl)
+		_, sender, probeID, txNano, request, authOK, err := protocol.DecodeAndVerifyProbePacket(pkt, localPub, e.cryptoMgr.VerifyControl)
 		if err != nil || !authOK {
 			// Silently drop unauthenticated Ping packets to prevent amplification and state pollution!
 			return
@@ -301,10 +313,24 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 		if pr == nil || !e.allowInboundPeerPing(pr) {
 			return
 		}
+		if request == peerDiagnosticRequest && !e.allowPeerTransport(sender, srcEp, srcMode) {
+			return
+		}
+		if request == pathLoadRequest {
+			if srcMode == sourceDirect && srcEp.Addr != "" {
+				e.replyPathLoad(srcEp, sender, probeID, txNano)
+			}
+			return
+		}
 		obs := ""
 		if srcMode == sourceDirect && srcEp.Addr != "" {
 			obs = srcEp.Addr
 			e.onAuthenticatedInboundDirectRx(pr, sender, srcEp)
+			if request == pathDeliveryRequest || request == pathDeliveryLegacyRequest {
+				report := e.selector.PathDeliveryReport(sender, srcEp)
+				report.HasSent = request == pathDeliveryRequest
+				obs = encodePathDeliveryReport(obs, report)
+			}
 		}
 		pong, err := e.buildAuthProbe(protocol.PacketPong, sender, probeID, txNano, obs)
 		if err != nil {
@@ -317,30 +343,35 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 			e.sendReplyOverMeshOrRelay(sender, pong, srcMode)
 		}
 
+	case protocol.PacketNATProbeReply:
+		if srcMode != sourceDirect || srcEp.Proto != types.ProtoUDP {
+			return
+		}
+		reply, ok := protocol.DecodeNATProbeReply(pkt)
+		source, err := netip.ParseAddrPort(srcEp.Addr)
+		if !ok || err != nil || reply.FromAlternate || reply.AlternateSent {
+			return
+		}
+		source = netip.AddrPortFrom(source.Addr().Unmap(), source.Port())
+		rtt, target, ok := e.consumePendingSTUN(reply.Token, source)
+		if !ok {
+			return
+		}
+		wasRelay := e.effectiveCanRelay()
+		_, _, prevWAN, _ := e.natDetector.Snapshot()
+		e.natDetector.RecordObservation(target, source, reply.Mapped, rtt, localInterfaceIPs(), e.hub.LocalPortNums()[types.ProtoUDP])
+		_, _, newWAN, _ := e.natDetector.Snapshot()
+		if newWAN != prevWAN || (!wasRelay && e.effectiveCanRelay()) {
+			e.requestImmediateHeartbeat()
+		}
+
 	case protocol.PacketPong:
 		localPub := e.cryptoMgr.LocalPublicKey()
-		_, sender, probeID, txNano, obs, authOK, err := protocol.DecodeAndVerifyProbePacket(pkt, localPub, e.cryptoMgr.VerifyControl)
-		if err != nil {
+		_, sender, probeID, txNano, observation, authOK, err := protocol.DecodeAndVerifyProbePacket(pkt, localPub, e.cryptoMgr.VerifyControl)
+		if err != nil || !authOK {
 			return
 		}
-
-		// Case A: Unauthenticated STUN Server Pong — ONLY accepted if probeID & srcEp.Addr match an unconsumed STUN probe!
-		if !authOK {
-			if srcMode == sourceDirect && sender == localPub && obs != "" {
-				if rtt, ok := e.consumePendingSTUN(probeID, srcEp.Addr); ok {
-					wasRelay := e.effectiveCanRelay()
-					_, _, prevWAN, _ := e.natDetector.Snapshot()
-					e.natDetector.RecordObservation(srcEp.Addr, obs, rtt, localInterfaceIPs())
-					_, _, newWAN, _ := e.natDetector.Snapshot()
-					if newWAN != prevWAN || (!wasRelay && e.effectiveCanRelay()) {
-						e.requestImmediateHeartbeat()
-					}
-				}
-			}
-			return
-		}
-
-		// Case B: HMAC-Authenticated Peer Pong — MUST bind to an active outbound probeID!
+		// A peer Pong must bind to an active outbound probe ID.
 		if srcMode != sourceDirect && relaySrc != sender {
 			return
 		}
@@ -355,8 +386,12 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 		}
 
 		if srcMode == sourceDirect && srcEp.Addr != "" {
+			if count, span, ok := decodePathLoadReport(observation); ok {
+				e.selector.CompletePathLoad(sender, srcEp, probeID, count, span)
+				return
+			}
 			_, hadBefore := e.selector.BestQuality(sender)
-			boundRTT, validProbe, exactMatch := e.selector.ValidateAndRecordProbeRxExact(sender, srcEp, probeID, connID, 15*time.Second)
+			boundRTT, validProbe, exactMatch := e.selector.ValidateProbeDelivery(sender, srcEp, probeID, connID, 15*time.Second, decodePathDeliveryReport(observation))
 			if !validProbe {
 				return // Reject unsolicited or replayed Pong that does not match an outbound probe!
 			}

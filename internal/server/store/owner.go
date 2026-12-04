@@ -35,6 +35,7 @@ type storedOwner struct {
 	Trust          owner.Trust               `json:"trust"`
 	Mode           OwnerMode                 `json:"mode,omitempty"`
 	PolicyVersion  uint64                    `json:"policyVersion,omitempty"`
+	AutoIPv6       bool                      `json:"autoIPv6,omitempty"`
 	Authorization  *types.OwnerAuthorization `json:"authorization,omitempty"`
 	MemberGrantEnd map[string]time.Time      `json:"memberGrantEnd,omitempty"`
 	PairingHash    string                    `json:"pairingHash,omitempty"`
@@ -203,6 +204,17 @@ func (s *FileStore) OwnerPolicyTopology() (*owner.Verified, []StoredNode, uint64
 	return s.owner.verified, s.listNodesLocked(), s.policyVersionLocked()
 }
 
+// ManagedAutoIPv6 reports the allocation preference published at version.
+func (s *FileStore) ManagedAutoIPv6(version uint64) (enabled, current bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	v := s.owner.verified
+	if v == nil || v.Checkpoint.Version != version || s.data.Owner.Mode != OwnerManaged {
+		return false, false
+	}
+	return s.data.Owner.AutoIPv6, true
+}
+
 func (s *FileStore) policyVersionLocked() uint64 {
 	if s.owner.verified == nil {
 		return 0
@@ -337,7 +349,10 @@ func (s *FileStore) publishOwnerLocked(pinned *storedOwner, env types.OwnerAutho
 	recordMemberGrants(grants, next)
 	nextOwner.MemberGrantEnd = grants
 	nextOwner.Authorization = copyEnv
-	if prev.verified == nil || !prev.verified.Snapshot.SamePolicy(next.Snapshot) {
+	if draft != nil {
+		nextOwner.AutoIPv6 = draft.Policy.AutoIPv6
+	}
+	if prev.verified == nil || !prev.verified.Snapshot.SamePolicy(next.Snapshot) || nextOwner.AutoIPv6 != pinned.AutoIPv6 {
 		nextOwner.PolicyVersion = next.Checkpoint.Version
 	}
 	s.data.Owner = &nextOwner

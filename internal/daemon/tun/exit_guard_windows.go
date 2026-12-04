@@ -47,19 +47,13 @@ type windowsExitLAN struct {
 }
 
 func (d *windowsTUN) windowsExitLANs(plan RoutePlan) ([]windowsExitLAN, error) {
-	if !plan.AllowLAN {
-		return nil, nil
-	}
 	resolve := d.exitLANLUIDFn
 	if resolve == nil {
 		resolve = winipcfg.LUIDFromIndex
 	}
 	var allowed []windowsExitLAN
-	for _, route := range plan.Physical {
-		p := route.Prefix.Masked()
-		if p.Bits() <= 0 || !route.Connected() || plan.Overlay.OverlapsOrSpecial(p) {
-			continue
-		}
+	for _, route := range exitLANPaths(plan) {
+		p := route.Prefix
 		luid, err := resolve(uint32(route.Interface))
 		if err != nil {
 			return nil, fmt.Errorf("resolve LAN interface for %s: %w", p, err)

@@ -16,6 +16,7 @@ type Policy struct {
 	ACL         types.ACLPolicy `json:"acl"`
 	DNS         types.DNSConfig `json:"dns"`
 	Overlay     types.Overlay   `json:"overlay,omitzero"`
+	AutoIPv6    bool            `json:"autoIPv6,omitempty"` // Automatically assign IPv6 to new members that support it.
 	STUNAddr    string          `json:"stunAddr,omitempty"`
 	STUNAltAddr string          `json:"stunAltAddr,omitempty"`
 }

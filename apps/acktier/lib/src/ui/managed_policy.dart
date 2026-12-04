@@ -14,233 +14,240 @@ class ManagedPolicyPage extends StatelessWidget {
   final ManagedNetwork api;
 
   @override
-  Widget build(BuildContext context) =>
-      DataPage<({List<Json> drafts, Json active})>(
-        title: 'Policy',
-        description: 'Review drafts before publishing signed network changes.',
-        desktopPanel: false,
-        load: () async {
-          final results = await Future.wait<Object?>([
-            api.client.call('GET', '/drafts'),
-            api.client.call('GET', '/policy/active'),
-          ]);
-          return (
-            drafts: rows(results[0]),
-            active: results[1] as Json? ?? const {},
-          );
-        },
-        builder: (context, bundle, run, busy) {
-          final drafts = bundle.drafts;
-          final snapshot = bundle.active['snapshot'] as Json? ?? const {};
-          final version = snapshot['version'];
-          final members = readPolicyMembers(snapshot);
-          final acls = readAclRules(snapshot);
-          final expires = localTimestamp(context, snapshot['expiresAt']);
+  Widget build(
+    BuildContext context,
+  ) => DataPage<({List<Json> drafts, Json active})>(
+    title: 'Policy',
+    description: 'Review drafts before publishing signed network changes.',
+    desktopPanel: false,
+    load: () async {
+      final results = await Future.wait<Object?>([
+        api.client.call('GET', '/drafts'),
+        api.client.call('GET', '/policy/active'),
+      ]);
+      return (
+        drafts: rows(results[0]),
+        active: results[1] as Json? ?? const {},
+      );
+    },
+    builder: (context, bundle, run, busy) {
+      final drafts = bundle.drafts;
+      final snapshot = bundle.active['snapshot'] as Json? ?? const {};
+      final authorization = bundle.active['authorization'] as Json?;
+      final version = authorization?['versionText'] ?? snapshot['version'];
+      final expired = authorization?['expired'] == true;
+      final members = readPolicyMembers(snapshot);
+      final acls = readAclRules(snapshot);
+      final expires = localTimestamp(context, snapshot['expiresAt']);
 
-          return [
-            CockpitResponsiveGrid(
-              minItemWidth: 195,
-              maxColumns: 4,
-              children: [
-                CockpitKpiCard(
-                  icon: Icons.verified_user_outlined,
-                  label: tr(context, 'Policy version'),
-                  value: version == null ? '—' : 'v$version',
-                  tone: version == null ? PillTone.neutral : PillTone.ok,
-                  subtitle: expires != null
-                      ? '${tr(context, 'Expires')} · $expires'
-                      : tr(context, 'Active signed policy'),
-                ),
-                CockpitKpiCard(
-                  icon: Icons.edit_document,
-                  label: tr(context, 'Unsigned drafts'),
-                  value: '${drafts.length}',
-                  tone: drafts.isNotEmpty ? PillTone.warn : PillTone.neutral,
-                  subtitle: tr(context, 'Pending review & signing'),
-                ),
-                CockpitKpiCard(
-                  icon: Icons.rule_rounded,
-                  label: tr(context, 'ACL rules'),
-                  value: '${acls.length}',
-                  tone: PillTone.info,
-                  subtitle: tr(context, 'Compiled mesh access rules'),
-                ),
-                CockpitKpiCard(
-                  icon: Icons.devices_outlined,
-                  label: tr(context, 'Members'),
-                  value: '${members.length}',
-                  tone: PillTone.ok,
-                  subtitle: tr(context, 'Signed mesh members'),
-                ),
-              ],
+      return [
+        CockpitResponsiveGrid(
+          minItemWidth: 195,
+          maxColumns: 4,
+          children: [
+            CockpitKpiCard(
+              icon: Icons.verified_user_outlined,
+              label: tr(context, 'Policy status'),
+              value: tr(
+                context,
+                expired
+                    ? 'Expired'
+                    : (version == null ? 'No signed policy' : 'Signed'),
+              ),
+              tone: expired
+                  ? PillTone.danger
+                  : (version == null ? PillTone.neutral : PillTone.ok),
+              subtitle: expires != null
+                  ? '${tr(context, 'Expires')} · $expires'
+                  : null,
             ),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(18),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  spacing: 14,
-                  children: [
-                    CockpitPanelHeader(
-                      icon: Icons.policy_outlined,
-                      title: 'Drafts & signed policy',
-                      trailing: Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          CockpitActionButton(
-                            label: tr(context, 'New draft'),
-                            icon: Icons.add_rounded,
-                            compact: true,
+            CockpitKpiCard(
+              icon: Icons.edit_document,
+              label: tr(context, 'Unsigned drafts'),
+              value: '${drafts.length}',
+              tone: drafts.isNotEmpty ? PillTone.warn : PillTone.neutral,
+              subtitle: tr(context, 'Pending review & signing'),
+            ),
+            CockpitKpiCard(
+              icon: Icons.rule_rounded,
+              label: tr(context, 'ACL rules'),
+              value: '${acls.length}',
+              tone: PillTone.info,
+              subtitle: tr(context, 'Compiled mesh access rules'),
+            ),
+            CockpitKpiCard(
+              icon: Icons.devices_outlined,
+              label: tr(context, 'Members'),
+              value: '${members.length}',
+              tone: PillTone.ok,
+              subtitle: tr(context, 'Signed mesh members'),
+            ),
+          ],
+        ),
+        if (version != null)
+          ExpansionTile(
+            title: Text(tr(context, 'Signed version')),
+            children: [SelectableText('$version')],
+          ),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 14,
+              children: [
+                CockpitPanelHeader(
+                  icon: Icons.policy_outlined,
+                  title: 'Drafts & signed policy',
+                  trailing: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      CockpitActionButton(
+                        label: tr(context, 'New draft'),
+                        icon: Icons.add_rounded,
+                        compact: true,
+                        onPressed: busy
+                            ? null
+                            : () => run(() async {
+                                final name = await _askText(
+                                  context,
+                                  'Draft name',
+                                );
+                                if (name == null || !context.mounted) return;
+                                final draft = await api.createDraft(name);
+                                if (context.mounted) {
+                                  await reviewDraft(context, api, draft);
+                                }
+                              }),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: busy
+                            ? null
+                            : () => run(() async {
+                                final imported = await _askImport(context);
+                                if (imported == null || !context.mounted) {
+                                  return;
+                                }
+                                final draft = await api.createDraft(
+                                  imported.name,
+                                  policy: imported.policy,
+                                );
+                                if (context.mounted) {
+                                  await reviewDraft(context, api, draft);
+                                }
+                              }),
+                        icon: const Icon(Icons.upload_file_outlined, size: 16),
+                        label: Text(tr(context, 'Import policy')),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: busy
+                            ? null
+                            : () => run(() async {
+                                if (await confirm(
+                                  context,
+                                  'Renew authorization',
+                                )) {
+                                  await api.client.call(
+                                    'POST',
+                                    '/policy/renew',
+                                  );
+                                }
+                              }),
+                        icon: const Icon(Icons.autorenew_rounded, size: 16),
+                        label: Text(tr(context, 'Renew authorization')),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: busy
+                            ? null
+                            : () => run(() async {
+                                final trust = await api.client.call(
+                                  'GET',
+                                  '/trust',
+                                );
+                                if (!context.mounted) return;
+                                await showValue(
+                                  context,
+                                  'Trust document',
+                                  prettyJson(trust),
+                                );
+                              }, reload: false),
+                        icon: const Icon(Icons.verified_outlined, size: 16),
+                        label: Text(tr(context, 'Trust document')),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: busy
+                            ? null
+                            : () => run(() async {
+                                await showValue(
+                                  context,
+                                  'Active signed policy',
+                                  prettyJson(bundle.active),
+                                );
+                              }, reload: false),
+                        icon: const Icon(Icons.description_outlined, size: 16),
+                        label: Text(tr(context, 'Active signed policy')),
+                      ),
+                    ],
+                  ),
+                ),
+                if (drafts.isEmpty)
+                  const EmptyState(icon: Icons.policy_outlined)
+                else
+                  Column(
+                    children: [
+                      for (final draft in drafts) ...[
+                        const Divider(height: 1),
+                        ListTile(
+                          contentPadding: const EdgeInsets.symmetric(
+                            vertical: 4,
+                          ),
+                          leading: const RecordIcon(Icons.policy_outlined),
+                          title: Text(
+                            '${draft['name']}',
+                            style: Theme.of(context).textTheme.titleSmall,
+                          ),
+                          subtitle: Text(
+                            localTimestamp(context, draft['updatedAt']) ?? '—',
+                          ),
+                          trailing: FilledButton.tonalIcon(
                             onPressed: busy
                                 ? null
                                 : () => run(() async {
-                                    final name = await _askText(
-                                      context,
-                                      'Draft name',
+                                    final loaded = await api.loadDraft(
+                                      draft['id'] as String,
                                     );
-                                    if (name == null || !context.mounted) return;
-                                    final draft = await api.createDraft(name);
                                     if (context.mounted) {
-                                      await reviewDraft(context, api, draft);
+                                      await reviewDraft(context, api, loaded);
                                     }
                                   }),
-                          ),
-                          OutlinedButton.icon(
-                            onPressed: busy
-                                ? null
-                                : () => run(() async {
-                                    final imported = await _askImport(context);
-                                    if (imported == null || !context.mounted) {
-                                      return;
-                                    }
-                                    final draft = await api.createDraft(
-                                      imported.name,
-                                      policy: imported.policy,
-                                    );
-                                    if (context.mounted) {
-                                      await reviewDraft(context, api, draft);
-                                    }
-                                  }),
-                            icon: const Icon(Icons.upload_file_outlined, size: 16),
-                            label: Text(tr(context, 'Import policy')),
-                          ),
-                          OutlinedButton.icon(
-                            onPressed: busy
-                                ? null
-                                : () => run(() async {
-                                    if (await confirm(
-                                      context,
-                                      'Renew authorization',
-                                    )) {
-                                      await api.client.call(
-                                        'POST',
-                                        '/policy/renew',
-                                      );
-                                    }
-                                  }),
-                            icon: const Icon(Icons.autorenew_rounded, size: 16),
-                            label: Text(tr(context, 'Renew authorization')),
-                          ),
-                          OutlinedButton.icon(
-                            onPressed: busy
-                                ? null
-                                : () => run(() async {
-                                    final trust = await api.client.call(
-                                      'GET',
-                                      '/trust',
-                                    );
-                                    if (!context.mounted) return;
-                                    await showValue(
-                                      context,
-                                      'Trust document',
-                                      prettyJson(trust),
-                                    );
-                                  }, reload: false),
-                            icon: const Icon(Icons.verified_outlined, size: 16),
-                            label: Text(tr(context, 'Trust document')),
-                          ),
-                          OutlinedButton.icon(
-                            onPressed: busy
-                                ? null
-                                : () => run(() async {
-                                    await showValue(
-                                      context,
-                                      'Active signed policy',
-                                      prettyJson(bundle.active),
-                                    );
-                                  }, reload: false),
                             icon: const Icon(
-                              Icons.description_outlined,
+                              Icons.open_in_new_rounded,
                               size: 16,
                             ),
-                            label: Text(tr(context, 'Active signed policy')),
+                            label: Text(tr(context, 'Review draft')),
                           ),
-                        ],
-                      ),
-                    ),
-                    if (drafts.isEmpty)
-                      const EmptyState(icon: Icons.policy_outlined)
-                    else
-                      Column(
-                        children: [
-                          for (final draft in drafts) ...[
-                            const Divider(height: 1),
-                            ListTile(
-                              contentPadding: const EdgeInsets.symmetric(
-                                vertical: 4,
-                              ),
-                              leading: const RecordIcon(Icons.policy_outlined),
-                              title: Text(
-                                '${draft['name']}',
-                                style: Theme.of(context).textTheme.titleSmall,
-                              ),
-                              subtitle: Text(
-                                localTimestamp(context, draft['updatedAt']) ??
-                                    '—',
-                              ),
-                              trailing: FilledButton.tonalIcon(
-                                onPressed: busy
-                                    ? null
-                                    : () => run(() async {
-                                        final loaded = await api.loadDraft(
-                                          draft['id'] as String,
-                                        );
-                                        if (context.mounted) {
-                                          await reviewDraft(
-                                            context,
-                                            api,
-                                            loaded,
-                                          );
-                                        }
-                                      }),
-                                icon: const Icon(
-                                  Icons.open_in_new_rounded,
-                                  size: 16,
-                                ),
-                                label: Text(tr(context, 'Review draft')),
-                              ),
-                              onTap: busy
-                                  ? null
-                                  : () => run(() async {
-                                      final loaded = await api.loadDraft(
-                                        draft['id'] as String,
-                                      );
-                                      if (context.mounted) {
-                                        await reviewDraft(context, api, loaded);
-                                      }
-                                    }),
-                            ),
-                          ],
-                        ],
-                      ),
-                  ],
-                ),
-              ),
+                          onTap: busy
+                              ? null
+                              : () => run(() async {
+                                  final loaded = await api.loadDraft(
+                                    draft['id'] as String,
+                                  );
+                                  if (context.mounted) {
+                                    await reviewDraft(context, api, loaded);
+                                  }
+                                }),
+                        ),
+                      ],
+                    ],
+                  ),
+              ],
             ),
-          ];
-        },
-      );
+          ),
+        ),
+      ];
+    },
+  );
 }
 
 Future<void> reviewDraft(
@@ -248,7 +255,9 @@ Future<void> reviewDraft(
   ManagedNetwork api,
   PolicyDraft draft,
 ) => Navigator.of(context).push<void>(
-  MaterialPageRoute(builder: (_) => PolicyDraftStudio(api: api, draft: draft)),
+  MaterialPageRoute(
+    builder: (_) => PolicyDraftStudio(api: api, draft: draft),
+  ),
 );
 
 class PolicySourceField extends StatelessWidget {

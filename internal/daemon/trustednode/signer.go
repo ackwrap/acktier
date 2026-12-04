@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,15 +43,16 @@ type connectionMeta struct {
 }
 
 type Status struct {
-	Paired    bool   `json:"paired"`
-	Directory string `json:"directory,omitempty"`
-	Version   uint64 `json:"version,omitempty"`
-	NetworkID string `json:"networkId,omitempty"`
-	PublicKey string `json:"publicKey,omitempty"`
-	CenterURL string `json:"centerUrl,omitempty"`
-	ExpiresAt string `json:"expiresAt,omitempty"`
-	TrustJSON string `json:"trustJson,omitempty"`
-	Policy    any    `json:"policy,omitempty"`
+	Paired      bool   `json:"paired"`
+	Directory   string `json:"directory,omitempty"`
+	Version     uint64 `json:"version,omitempty"`
+	VersionText string `json:"versionText,omitempty"`
+	NetworkID   string `json:"networkId,omitempty"`
+	PublicKey   string `json:"publicKey,omitempty"`
+	CenterURL   string `json:"centerUrl,omitempty"`
+	ExpiresAt   string `json:"expiresAt,omitempty"`
+	TrustJSON   string `json:"trustJson,omitempty"`
+	Policy      any    `json:"policy,omitempty"`
 }
 
 func Prepare(dir string) error {
@@ -186,12 +188,13 @@ func Inspect(dir string) (Status, error) {
 		return Status{}, err
 	}
 	out := Status{
-		Paired:    true,
-		Directory: clean,
-		Version:   version,
-		NetworkID: trust.NetworkID(),
-		PublicKey: trust.PublicKey,
-		TrustJSON: string(trustRaw) + "\n",
+		Paired:      true,
+		Directory:   clean,
+		Version:     version,
+		VersionText: strconv.FormatUint(version, 10),
+		NetworkID:   trust.NetworkID(),
+		PublicKey:   trust.PublicKey,
+		TrustJSON:   string(trustRaw) + "\n",
 	}
 	var conn connectionMeta
 	if owner.ReadJSON(filepath.Join(clean, ConnectionFile), 4096, &conn) == nil {
@@ -232,11 +235,27 @@ func Pair(ctx context.Context, cc *client.ControllerClient, dir, code string) (u
 	if signer.LastVersion == 0 {
 		signer.PairingPending = true
 	}
-	signer, env, err := IssuePolicy(dir, signer, trust, filepath.Join(dir, PolicyFile), nil, DefaultSignedTTL, false)
-	if err != nil {
-		return 0, err
-	}
-	version, err := cc.PairTrustedNode(ctx, code, trust, env)
+	version, err := cc.PairTrustedNodeWithPolicy(ctx, code, trust, func(ch owner.AdminChallenge) (types.OwnerAuthorization, error) {
+		path := filepath.Join(dir, PolicyFile)
+		var source []byte
+		if signer.PairingPending && (ch.STUNAddr != "" || ch.STUNAltAddr != "") {
+			var policy owner.Policy
+			if err := owner.ReadJSON(path, owner.MaxPayload, &policy); err != nil {
+				return types.OwnerAuthorization{}, err
+			}
+			if policy.STUNAddr == "" && policy.STUNAltAddr == "" {
+				policy.STUNAddr, policy.STUNAltAddr = ch.STUNAddr, ch.STUNAltAddr
+				raw, err := json.Marshal(policy)
+				if err != nil {
+					return types.OwnerAuthorization{}, err
+				}
+				source = raw
+			}
+		}
+		next, env, err := IssuePolicy(dir, signer, trust, path, source, DefaultSignedTTL, false)
+		signer = next
+		return env, err
+	})
 	if err != nil {
 		return 0, err
 	}

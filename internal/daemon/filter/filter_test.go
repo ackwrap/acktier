@@ -60,3 +60,67 @@ func TestRelatedICMPFollowsTCPPolicy(t *testing.T) {
 		t.Fatal("ICMP error survived flow revocation")
 	}
 }
+
+func TestAuthorizedMembersCanPingByDefault(t *testing.T) {
+	ip := netip.MustParseAddr
+	self := types.PeerNode{IPv4: ip("10.77.77.1"), IPv6: ip("fd7a:115c:a1e0::1")}
+	peer := types.PeerNode{IPv4: ip("10.77.77.2"), IPv6: ip("fd7a:115c:a1e0::2")}
+	all := []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")}
+	fallback := types.FilterRule{Action: types.FilterDrop, SrcPrefixes: all, DstPrefixes: all}
+	f := New()
+	f.SetNodeRules([]types.FilterRule{fallback}, self, []types.PeerNode{peer})
+
+	for _, tc := range []struct {
+		local, remote netip.Addr
+		request       byte
+		reply         byte
+	}{
+		{self.IPv4, peer.IPv4, 8, 0},
+		{self.IPv6, peer.IPv6, 128, 129},
+	} {
+		if !f.AllowOutbound(icmpTestPacket(tc.local, tc.remote, tc.request)) ||
+			!f.AllowInbound(icmpTestPacket(tc.remote, tc.local, tc.reply)) ||
+			!f.AllowInbound(icmpTestPacket(tc.remote, tc.local, tc.request)) ||
+			!f.AllowOutbound(icmpTestPacket(tc.local, tc.remote, tc.reply)) {
+			t.Fatalf("default Echo should work both ways for %s and %s", tc.local, tc.remote)
+		}
+	}
+	if f.AllowOutbound(icmpTestPacket(self.IPv4, ip("10.77.77.3"), 8)) ||
+		f.AllowOutbound(icmpTestPacket(self.IPv4, ip("192.168.100.1"), 8)) ||
+		f.AllowOutbound(icmpTestPacket(self.IPv4, ip("1.1.1.1"), 8)) ||
+		f.AllowInbound(icmpTestPacket(peer.IPv4, self.IPv4, 5)) ||
+		f.AllowOutbound(pktutil.BuildUDPPacket(self.IPv4, peer.IPv4, 42000, 53, nil)) {
+		t.Fatal("the default Echo rule matched unrelated traffic")
+	}
+
+	deny := fallback
+	deny.DstPortEnd = 65535 // An authored wildcard followed by the compiler's fallback.
+	f.SetNodeRules([]types.FilterRule{deny, fallback}, self, []types.PeerNode{peer})
+	if f.AllowOutbound(icmpTestPacket(self.IPv4, peer.IPv4, 8)) ||
+		f.AllowInbound(icmpTestPacket(peer.IPv4, self.IPv4, 0)) {
+		t.Fatal("default Echo bypassed an explicit deny")
+	}
+	f.SetNodeRules([]types.FilterRule{fallback}, self, []types.PeerNode{peer})
+	f.SetNodeRules([]types.FilterRule{fallback}, self, nil)
+	if f.AllowInbound(icmpTestPacket(peer.IPv4, self.IPv4, 8)) {
+		t.Fatal("default Echo survived peer revocation with unchanged ACLs")
+	}
+	f.SetRules([]types.FilterRule{fallback})
+	if f.AllowOutbound(icmpTestPacket(self.IPv4, peer.IPv4, 8)) {
+		t.Fatal("a bare deny-all policy should not enable default Echo")
+	}
+}
+
+func icmpTestPacket(src, dst netip.Addr, kind byte) []byte {
+	raw := pktutil.BuildUDPPacket(src, dst, 42, 43, nil)
+	offset := 20
+	if src.Is4() {
+		raw[9] = pktutil.ProtoICMPv4
+	} else {
+		offset = 40
+		raw[6] = pktutil.ProtoICMPv6
+	}
+	clear(raw[offset:])
+	raw[offset] = kind
+	return raw
+}

@@ -5,7 +5,6 @@ import '../services/center.dart';
 import '../services/managed.dart';
 import 'cockpit_widgets.dart';
 import 'policy_acl_helpers.dart';
-import 'policy_acl_modals.dart';
 import 'policy_studio_acl.dart';
 import 'policy_studio_chrome.dart';
 import 'policy_studio_tabs.dart';
@@ -116,34 +115,6 @@ class _PolicyDraftStudioState extends State<PolicyDraftStudio>
       if (name.isNotEmpty && !out.contains(name)) out.add(name);
     }
     return out;
-  }
-
-  Future<void> _addRuleDialog() async {
-    _tabs.animateTo(0);
-    final created = await showAclRuleDialog(
-      context,
-      suggestions: _selectorSuggestions(),
-    );
-    if (created == null) return;
-    _mutatePolicy((policy) {
-      final acl = ensureAclMap(policy);
-      final list = readAclRules(policy)..add(created);
-      acl['acls'] = list;
-    });
-  }
-
-  Future<void> _quickWizardDialog() async {
-    _tabs.animateTo(0);
-    final added = await showQuickRuleWizardDialog(
-      context,
-      suggestions: _selectorSuggestions(),
-    );
-    if (added == null || added.isEmpty) return;
-    _mutatePolicy((policy) {
-      final acl = ensureAclMap(policy);
-      final list = readAclRules(policy)..addAll(added);
-      acl['acls'] = list;
-    });
   }
 
   Future<void> _save() async {
@@ -312,9 +283,13 @@ class _PolicyDraftStudioState extends State<PolicyDraftStudio>
                 suggestions: _selectorSuggestions(),
                 mutatePolicy: _mutatePolicy,
               ),
-              StudioMembersTab(members: members, mutatePolicy: _mutatePolicy),
+              StudioMembersTab(
+                readDraft: () => _working,
+                mutatePolicy: _mutatePolicy,
+              ),
               StudioDnsStunTab(
                 magicDns: dns['magicDNS'] == true,
+                autoIPv6: _working['autoIPv6'] == true,
                 dnsDomain: _dnsDomain,
                 dnsServers: _dnsServers,
                 stunPrimary: _stunPrimary,
@@ -465,40 +440,11 @@ class _PolicyDraftStudioState extends State<PolicyDraftStudio>
               ),
             ),
             Expanded(
-              child: PolicyThreeColumnFrame(
-                selectedIndex: _tabs.index,
-                navItems: [
-                  (
-                    icon: Icons.shield_outlined,
-                    label: tr(context, 'ACL rules'),
-                  ),
-                  (
-                    icon: Icons.groups_outlined,
-                    label: tr(context, 'Members & routes'),
-                  ),
-                  (
-                    icon: Icons.language_rounded,
-                    label: tr(context, 'DNS & STUN'),
-                  ),
-                  (
-                    icon: Icons.troubleshoot_rounded,
-                    label: tr(context, 'Access preview'),
-                  ),
-                  (
-                    icon: Icons.code_rounded,
-                    label: tr(context, 'Raw JSON & diff'),
-                  ),
-                ],
-                onSelectIndex: _tabs.animateTo,
-                onAddRule: _addRuleDialog,
-                onQuickWizard: _quickWizardDialog,
-                onPrimaryPublish: canPublish ? _publish : null,
-                primaryPublishLabel: 'Publish saved draft',
+              child: PolicyStudioFrame(
                 centerStage: centerStage,
                 rules: rules,
                 totalHits: 0,
                 dropHits: 0,
-                version: 1,
               ),
             ),
             DecoratedBox(

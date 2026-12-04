@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"github.com/ackwrap/acktier/internal/owner"
@@ -128,8 +129,12 @@ func (s *Server) captureTopologyWave(revision uint64) *topologyWave {
 	allPeerNodes := make([]types.PeerNode, 0, len(all))
 	for _, sn := range all {
 		n := sn.Node
+		n.NAT = types.NATReport{}
 		if n.KeyRevoked {
 			continue
+		}
+		if n.IPv6Support == types.IPv6Unavailable {
+			n.IPv6 = netip.Addr{}
 		}
 		n.AllowedIPs = buildAllowedIPs(n)
 		allPeerNodes = append(allPeerNodes, n)

@@ -169,6 +169,80 @@ Future<void> completeTrustedLocalSetup(
   });
 }
 
+/// Moves an enrolled desktop daemon to the OS service without running both.
+Future<void> installLocalDaemonService(
+  LocalNodeClient client,
+  String executable,
+) async {
+  if (!client.targetsLocalDaemon) throw const AppFailure('daemon_local_only');
+  final service = await queryDaemonServiceStatus(executable);
+  if (service == null) throw const AppFailure('daemon_service_status_unknown');
+  if (service.installed) return;
+
+  final path = desktopDaemonStatePath();
+  final enrollment = await querySavedEnrollment(executable, path);
+  if (enrollment == null || !enrollment.ready) {
+    throw const AppFailure('daemon_join_required');
+  }
+  final running = await _daemonStatusIfReachable(client);
+  if (running != null) {
+    final instance = await client.daemonInstance();
+    if (instance == null) throw const AppFailure('daemon_shutdown_unsupported');
+    if (instance.systemService || !_matchesEnrollment(running, enrollment)) {
+      throw const AppFailure('daemon_service_profile_mismatch');
+    }
+    await client.shutdown();
+    await _waitForDaemon(DaemonAction.stop, () async {
+      return !await _daemonReachable(client);
+    });
+  }
+
+  try {
+    await controlDaemonService(
+      executable,
+      'install',
+      extraArgs: ['--import-enrollment=$path', '--require-joined'],
+    );
+  } catch (error) {
+    // A timed-out elevation may still complete. Restart only after a definite
+    // failure when the service manager confirms there is no installed unit.
+    if (running != null &&
+        !(error is AppFailure && error.code == 'timeout') &&
+        (await queryDaemonServiceStatus(executable))?.installed == false) {
+      try {
+        await changeLocalDaemon(client, executable, DaemonAction.start);
+      } catch (recoveryError) {
+        throw AppFailure(
+          'daemon_service_recovery_failed',
+          '$error; $recoveryError',
+        );
+      }
+    }
+    rethrow;
+  }
+
+  await _waitForDaemon(DaemonAction.start, () async {
+    final installed = await queryDaemonServiceStatus(executable);
+    if (installed?.installed != true || installed?.running != true) return false;
+    if (!serviceMatchesEndpoint(client, installed)) return true;
+    final status = await _daemonStatusIfReachable(client);
+    if (status == null || !_matchesEnrollment(status, enrollment)) return false;
+    final instance = await client.daemonInstance();
+    return instance?.systemService == true && instance?.pid == installed?.pid;
+  });
+}
+
+bool _matchesEnrollment(Json status, SavedEnrollment enrollment) {
+  if (status['serverUrl'] != enrollment.serverUrl) return false;
+  if (status['selfNodePublicKey'] case final String key) {
+    return key == enrollment.nodeKey;
+  }
+  // Older cores report the nodekey: prefix and only the first four bytes.
+  const shortKeyLength = 16;
+  return enrollment.nodeKey.length > shortKeyLength &&
+      status['selfNodeKey'] == enrollment.nodeKey.substring(0, shortKeyLength);
+}
+
 /// Controls the local daemon selected in the desktop console.
 Future<void> changeLocalDaemon(
   LocalNodeClient client,
@@ -452,7 +526,11 @@ Future<void> _runElevatedServiceCommand(
     if (res.exitCode != 0) {
       final detail = '${res.stderr}'.trim();
       throw _serviceEnrollmentFailure(detail, exitCode: res.exitCode) ??
-          AppFailure('service_elevation_failed', detail);
+          switch (res.exitCode) {
+            126 => AppFailure('service_authorization_cancelled', detail),
+            127 => AppFailure('service_authorization_unavailable', detail),
+            _ => AppFailure('service_control_failed', detail),
+          };
     }
     return;
   }

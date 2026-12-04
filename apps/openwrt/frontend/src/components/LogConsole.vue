@@ -312,6 +312,9 @@ function exportLogsFile() {
 
 .log-viewport {
   --log-row-inset: 8px;
+  block-size: min(460px, 55dvh);
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: stable;
   padding-inline: calc(var(--panel-inset) - var(--log-row-inset));
   container: log-stream / inline-size;
 }

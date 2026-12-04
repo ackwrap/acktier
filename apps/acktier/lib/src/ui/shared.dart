@@ -6,37 +6,45 @@ import '../services/center.dart';
 import 'theme.dart';
 
 class AppPage extends StatelessWidget {
-  const AppPage({super.key, required this.children});
+  const AppPage({super.key, required this.children}) : body = null;
+
+  const AppPage.fill({super.key, required Widget this.body})
+    : children = const [];
 
   final List<Widget> children;
+  final Widget? body;
 
   @override
   Widget build(BuildContext context) {
     final desktop = isDesktopConsole(context);
     return SafeArea(
       child: LayoutBuilder(
-        builder: (context, constraints) => ListView(
-          padding: EdgeInsets.symmetric(
+        builder: (context, constraints) {
+          final padding = EdgeInsets.symmetric(
             horizontal: constraints.maxWidth >= 800
                 ? (desktop ? desktopGutter : 24)
                 : 14,
-            vertical: desktop ? 16 : 16,
-          ),
-          children: [
-            Center(
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxWidth: desktop ? desktopContentWidth : 1280,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  spacing: 14,
-                  children: children,
-                ),
+            vertical: 16,
+          );
+          final content = Center(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: desktop ? desktopContentWidth : 1280,
               ),
+              child:
+                  body ??
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: 14,
+                    children: children,
+                  ),
             ),
-          ],
-        ),
+          );
+          if (body != null) {
+            return Padding(padding: padding, child: content);
+          }
+          return ListView(padding: padding, children: [content]);
+        },
       ),
     );
   }

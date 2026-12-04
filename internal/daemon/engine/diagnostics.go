@@ -10,31 +10,38 @@ import (
 
 	"github.com/ackwrap/acktier/internal/daemon/kernelforward"
 	"github.com/ackwrap/acktier/internal/daemon/nat"
+	"github.com/ackwrap/acktier/internal/daemon/tun"
 	"github.com/ackwrap/acktier/pkg/protocol"
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
 // PeerStatus summarizes live connectivity and traffic telemetry for CLI / GUI display.
 type PeerStatus struct {
-	ID              types.NodeID   `json:"id"`
-	Name            string         `json:"name"`
-	Hostname        string         `json:"hostname"`
-	OS              string         `json:"os"`
-	NodeKey         string         `json:"nodeKey"`
-	IPv4            string         `json:"ipv4"`
-	IPv6            string         `json:"ipv6"`
-	Online          bool           `json:"online"`
-	CanRelay        bool           `json:"canRelay,omitempty"`
-	ActivePath      string         `json:"activePath"` // "direct-*" | "peer-relay" | "relay" | "idle"
-	DirectAddr      string         `json:"directAddr,omitempty"`
-	MeshHops        string         `json:"meshHops,omitempty"`
-	RTTMillis       float64        `json:"rttMillis,omitempty"`
-	LossRate        float64        `json:"lossRate,omitempty"`
-	EffectiveCostMs float64        `json:"effectiveCostMs,omitempty"`
-	RxBytes         uint64         `json:"rxBytes"`
-	TxBytes         uint64         `json:"txBytes"`
-	AllowedIPs      []netip.Prefix `json:"allowedIPs,omitempty"`
-	ApprovedRoutes  []netip.Prefix `json:"approvedRoutes,omitempty"`
+	ID              types.NodeID       `json:"id"`
+	Name            string             `json:"name"`
+	Hostname        string             `json:"hostname"`
+	OS              string             `json:"os"`
+	NodeKey         string             `json:"nodeKey"`
+	NodePublicKey   string             `json:"nodePublicKey"`
+	PeerTransport   string             `json:"peerTransport"`
+	IPv4            string             `json:"ipv4"`
+	IPv6            string             `json:"ipv6"`
+	Online          bool               `json:"online"`
+	CanRelay        bool               `json:"canRelay,omitempty"`
+	ActivePath      string             `json:"activePath"` // "direct-*" | "unavailable-*" | "peer-relay" | "relay" | "idle"
+	DirectAddr      string             `json:"directAddr,omitempty"`
+	MeshHops        string             `json:"meshHops,omitempty"`
+	RTTMillis       float64            `json:"rttMillis,omitempty"`
+	LossRate        float64            `json:"lossRate,omitempty"`
+	EffectiveCostMs float64            `json:"effectiveCostMs,omitempty"`
+	PathDelivery    types.PathDelivery `json:"pathDelivery,omitzero"`
+	ReverseDelivery types.PathDelivery `json:"reversePathDelivery,omitzero"`
+	PathLoad        types.PathLoad     `json:"pathLoad,omitzero"`
+	ReverseLoad     types.PathLoad     `json:"reversePathLoad,omitzero"`
+	RxBytes         uint64             `json:"rxBytes"`
+	TxBytes         uint64             `json:"txBytes"`
+	AllowedIPs      []netip.Prefix     `json:"allowedIPs,omitempty"`
+	ApprovedRoutes  []netip.Prefix     `json:"approvedRoutes,omitempty"`
 }
 
 // StatusResponse represents the full local daemon status returned over LocalAPI.
@@ -44,6 +51,7 @@ type StatusResponse struct {
 	TUNName            string                          `json:"tunName"`
 	SelfName           string                          `json:"selfName,omitempty"`
 	SelfNodeKey        string                          `json:"selfNodeKey"`
+	SelfNodePublicKey  string                          `json:"selfNodePublicKey"`
 	IPv4               string                          `json:"ipv4,omitempty"`
 	IPv6               string                          `json:"ipv6,omitempty"`
 	ServerURL          string                          `json:"serverUrl,omitempty"`
@@ -52,6 +60,7 @@ type StatusResponse struct {
 	ExitNodeWarning    string                          `json:"exitNodeWarning,omitempty"`
 	ExitSystemRoutes   bool                            `json:"exitSystemRoutes"`
 	AllowLANAccess     bool                            `json:"allowLanAccess"`
+	ExitBypass         []netip.Prefix                  `json:"exitBypass,omitempty"`
 	NetworkError       string                          `json:"networkError,omitempty"`
 	NetworkWarning     string                          `json:"networkWarning,omitempty"`
 	WantRunning        bool                            `json:"wantRunning"`
@@ -67,7 +76,7 @@ type StatusResponse struct {
 	ACLActiveRules     int                             `json:"aclActiveRules"`
 	ACLDroppedIn       uint64                          `json:"aclDroppedIn"`
 	ACLDroppedOut      uint64                          `json:"aclDroppedOut"`
-	NATType            string                          `json:"natType"`
+	NAT                nat.Summary                     `json:"nat,omitzero"`
 	ActiveProtocols    map[types.TransportProto]string `json:"activeProtocols,omitempty"`
 	MagicDNSSuffix     string                          `json:"magicDNSSuffix,omitempty"`
 	Revision           uint64                          `json:"revision"`
@@ -140,7 +149,6 @@ func (e *Engine) LookupDNS(name string) (ipv4, ipv6 string, fqdn string, ok bool
 
 func (e *Engine) Status() StatusResponse {
 	st := e.stateMgr.Get()
-	natKind, _, _, _ := e.natDetector.Snapshot()
 	_, namesMap := e.meshRouter.AllRoutes()
 
 	e.mu.RLock()
@@ -160,6 +168,8 @@ func (e *Engine) Status() StatusResponse {
 			Hostname:       p.Hostname,
 			OS:             p.OS,
 			NodeKey:        p.NodeKey.ShortString(),
+			NodePublicKey:  p.NodeKey.String(),
+			PeerTransport:  e.peerTransportMode(p.NodeKey),
 			Online:         p.Online,
 			CanRelay:       p.CanRelay,
 			AllowedIPs:     p.AllowedIPs,
@@ -175,6 +185,10 @@ func (e *Engine) Status() StatusResponse {
 		if pr != nil {
 			mode, bestEp, meshRt, effRTT := e.selectPathDecision(pr, p.NodeKey)
 			switch mode {
+			case pathDecisionNone:
+				if p := e.fixedPeerTransport(pr); p != "" {
+					ps.ActivePath = "unavailable-" + string(p)
+				}
 			case pathDecisionPeerMesh:
 				ps.ActivePath = "peer-relay"
 				ps.MeshHops = formatHopNames(meshRt.Hops, namesMap)
@@ -187,6 +201,9 @@ func (e *Engine) Status() StatusResponse {
 				if bq, ok := e.selector.EndpointQuality(p.NodeKey, bestEp); ok {
 					ps.LossRate = bq.LossRate
 					ps.EffectiveCostMs = bq.EffectiveCostMs
+					ps.PathDelivery = bq.Delivery
+					ps.ReverseDelivery = bq.ReverseDelivery
+					ps.PathLoad, ps.ReverseLoad = bq.Load, bq.ReverseLoad
 				}
 			case pathDecisionCenterRelay:
 				if e.cryptoMgr.HasActiveSession(p.NodeKey) {
@@ -195,7 +212,7 @@ func (e *Engine) Status() StatusResponse {
 				}
 			}
 			pr.mu.RLock()
-			if ps.RTTMillis == 0 && pr.lastRTTMicros > 0 {
+			if ps.RTTMillis == 0 && e.fixedPeerTransport(pr) == "" && pr.lastRTTMicros > 0 {
 				ps.RTTMillis = float64(pr.lastRTTMicros) / 1000.0
 			}
 			pr.mu.RUnlock()
@@ -230,16 +247,24 @@ func (e *Engine) Status() StatusResponse {
 		relayMode = types.RelayModeAuto
 	}
 	centerMode := e.relayCli.mode.Load()
+	publicKey := st.NodeKey.Public()
+	var natReport nat.Summary
+	if authorized {
+		udp, tcp := e.portMapper.MappedAddrs()
+		natReport = e.natDetector.FullSummary(udp, tcp)
+	}
 	res := StatusResponse{
 		State:              stateStr,
 		NetworkAuthorized:  authorized,
 		TUNName:            e.tunDev.Name(),
 		SelfName:           nm.Self.Name,
-		SelfNodeKey:        st.NodeKey.Public().ShortString(),
+		SelfNodeKey:        publicKey.ShortString(),
+		SelfNodePublicKey:  publicKey.String(),
 		ServerURL:          st.ServerURL,
 		ExitNode:           st.ExitNode,
 		ExitSystemRoutes:   systemExit,
 		AllowLANAccess:     st.AllowLANAccess,
+		ExitBypass:         st.ExitBypass,
 		NetworkError:       networkErr,
 		NetworkWarning:     networkWarn,
 		WantRunning:        st.WantRunning,
@@ -255,7 +280,7 @@ func (e *Engine) Status() StatusResponse {
 		ACLActiveRules:     aclRules,
 		ACLDroppedIn:       aclDropIn,
 		ACLDroppedOut:      aclDropOut,
-		NATType:            natKind.String(),
+		NAT:                natReport,
 		ActiveProtocols:    e.hub.LocalPorts(),
 		MagicDNSSuffix:     nm.DNS.MagicDNSSuffix,
 		Revision:           nm.Revision,
@@ -282,7 +307,7 @@ func (e *Engine) Status() StatusResponse {
 	if nm.Self.IPv4.IsValid() {
 		res.IPv4 = nm.Self.IPv4.String()
 	}
-	if nm.Self.IPv6.IsValid() {
+	if nm.Self.IPv6.IsValid() && !tun.IPv6Disabled(e.tunDev) {
 		res.IPv6 = nm.Self.IPv6.String()
 	}
 	return res
@@ -342,22 +367,23 @@ func (e *Engine) MeshStatus() MeshStatusReport {
 
 // NetCheck executes active STUN probes and compiles a local network & NAT diagnostic report.
 func (e *Engine) NetCheck(ctx context.Context) NetCheckReport {
-	e.sendSTUNProbes()
+	if !e.isRunning() {
+		return NetCheckReport{}
+	}
+	e.sendSTUNProbes(ctx)
 	e.relayCli.SendServerPing()
+	wait := time.NewTimer(250 * time.Millisecond)
+	defer wait.Stop()
+	e.refreshNATBehavior(ctx, true)
 	select {
 	case <-ctx.Done():
-	case <-time.After(250 * time.Millisecond):
+	case <-wait.C:
 	}
-	if !e.disableUDP && e.hub.HasProto(types.ProtoUDP) {
-		kind, _, _, _ := e.natDetector.Snapshot()
-		if kind == nat.KindUnknown {
-			e.mu.RLock()
-			hasSTUN := len(e.netMap.Relays) > 0 && e.netMap.Relays[0].STUNAddr != ""
-			e.mu.RUnlock()
-			if hasSTUN {
-				e.natDetector.MarkUDPBlockedIfNoObservation()
-			}
-		}
+	if !e.isRunning() {
+		return NetCheckReport{}
+	}
+	if ctx.Err() == nil && !e.disableUDP && e.hub.HasProto(types.ProtoUDP) {
+		e.natDetector.MarkUDPBlockedIfNoObservation()
 	}
 	uUDP, uTCP := e.portMapper.MappedAddrs()
 	cands := e.collectLocalEndpoints()
@@ -398,44 +424,51 @@ func (e *Engine) PingPeer(ctx context.Context, target string) (*PingResult, erro
 	}()
 
 	start := time.Now()
-	pkt, err := e.buildAuthProbe(protocol.PacketPing, peerKey, probeID, start.UnixNano(), "")
+	pkt, err := e.buildAuthProbe(protocol.PacketPing, peerKey, probeID, start.UnixNano(), peerDiagnosticRequest)
 	if err != nil {
 		return nil, err
 	}
 
-	// 1. Probe direct candidate transports first (recording probeID so Pong is cryptographically bound!)
+	// Race direct candidates for an interactive response without scoring this burst.
+	fixed := e.fixedPeerTransport(pr)
 	cands := e.selector.AllCandidates(peerKey)
 	for _, ep := range cands {
-		if ep.Proto == types.ProtoUDP {
-			if !e.disableUDP && e.hub.HasProto(types.ProtoUDP) {
-				e.selector.RecordProbeSent(peerKey, ep, probeID)
-				_ = e.sendPeerPacket(ctx, ep, pkt)
-			}
+		if fixed != "" && ep.Proto != fixed {
 			continue
 		}
-		if e.hub.HasProto(ep.Proto) {
-			e.selector.RecordProbeSent(peerKey, ep, probeID)
-			go func(targetEp types.Endpoint) {
-				sCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-				defer cancel()
-				_ = e.sendPeerPacket(sCtx, targetEp, pkt)
-			}(ep)
+		if ep.Proto == types.ProtoUDP {
+			e.sendPeerProbe(ctx, pr, ep, probeID, pkt, false)
+			continue
 		}
+		go func(targetEp types.Endpoint) {
+			sCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			e.sendPeerProbe(sCtx, pr, targetEp, probeID, pkt, false)
+		}(ep)
 	}
 
-	meshTimer := time.NewTimer(40 * time.Millisecond)
-	defer meshTimer.Stop()
-	relayTimer := time.NewTimer(95 * time.Millisecond)
-	defer relayTimer.Stop()
+	var meshTimer, relayTimer <-chan time.Time
+	if fixed == "" {
+		mesh := time.NewTimer(40 * time.Millisecond)
+		relay := time.NewTimer(95 * time.Millisecond)
+		defer mesh.Stop()
+		defer relay.Stop()
+		meshTimer, relayTimer = mesh.C, relay.C
+	}
 
 	for {
 		select {
 		case <-ctx.Done():
+			if fixed != "" {
+				return nil, fmt.Errorf("%s peer transport unavailable for %q: %w", fixed, target, ctx.Err())
+			}
 			return nil, ctx.Err()
-		case <-meshTimer.C:
-			_ = e.sendViaPeerMesh(peerKey, pkt)
-		case <-relayTimer.C:
-			if e.relayCli.canRelayData() {
+		case <-meshTimer:
+			if pr.allowOutboundPeerProbe(false) {
+				_ = e.sendViaPeerMesh(peerKey, pkt)
+			}
+		case <-relayTimer:
+			if e.relayCli.canRelayData() && pr.allowOutboundPeerProbe(false) {
 				_ = e.relayCli.Send(peerKey, pkt)
 			}
 			e.triggerCoordinatedHolePunch(pr)
@@ -460,6 +493,14 @@ func (e *Engine) resolvePeer(target string) (*peerRuntime, error) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 
+	if target == "" {
+		return nil, errors.New("peer is required")
+	}
+	if key, err := types.ParsePublicKey(target); err == nil {
+		if pr := e.peersByKey[key]; pr != nil {
+			return pr, nil
+		}
+	}
 	if ip, err := netip.ParseAddr(target); err == nil {
 		if pr, ok := e.peersByIP[ip]; ok {
 			return pr, nil
@@ -467,15 +508,25 @@ func (e *Engine) resolvePeer(target string) (*peerRuntime, error) {
 	}
 	suffix := "." + strings.ToLower(e.netMap.DNS.MagicDNSSuffix)
 	cleanName := strings.TrimSuffix(target, suffix)
+	var prefixMatch *peerRuntime
+	var ambiguous bool
 	for _, pr := range e.peersByKey {
 		pr.mu.RLock()
-		// Match ONLY server-assigned unique Name or NodeKey (never untrusted self-reported Hostname!)
-		match := strings.EqualFold(pr.meta.Name, cleanName) ||
-			strings.HasPrefix(strings.ToLower(pr.meta.NodeKey.String()), target)
+		match := strings.EqualFold(pr.meta.Name, cleanName)
 		pr.mu.RUnlock()
 		if match {
 			return pr, nil
 		}
+		if strings.HasPrefix(pr.nodeKey.String(), target) {
+			ambiguous = prefixMatch != nil
+			prefixMatch = pr
+		}
+	}
+	if ambiguous {
+		return nil, fmt.Errorf("peer key prefix %q is ambiguous", target)
+	}
+	if prefixMatch != nil {
+		return prefixMatch, nil
 	}
 	return nil, fmt.Errorf("peer %q not found in NetMap", target)
 }

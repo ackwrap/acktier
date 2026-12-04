@@ -406,8 +406,12 @@ func nextMember(p owner.Policy, active *owner.Verified, rec *types.PeerNode, req
 	} else if usedNames[m.Name] {
 		return owner.Member{}, fmt.Errorf("名称 %s 已被占用", m.Name)
 	}
+	if rec != nil && rec.IPv6Support == types.IPv6Unavailable && m.IPv6.IsValid() {
+		return owner.Member{}, fmt.Errorf("该节点报告 IPv6 不可用")
+	}
+	autoIPv6 := p.AutoIPv6 && rec != nil && rec.IPv6Support == types.IPv6Supported
 	if p.Overlay != (types.Overlay{}) {
-		if err := assignMemberAddrs(p.Overlay, &m, usedIPs); err != nil {
+		if err := assignMemberAddrs(p.Overlay, &m, usedIPs, autoIPv6); err != nil {
 			return owner.Member{}, err
 		}
 		return m, nil
@@ -427,13 +431,13 @@ func nextMember(p owner.Policy, active *owner.Verified, rec *types.PeerNode, req
 	} else if usedIPs[m.IPv4] {
 		return owner.Member{}, fmt.Errorf("地址 %s 已被占用", m.IPv4)
 	}
-	if !m.IPv6.IsValid() && rec != nil && types.OverlayIPv6Prefix.Contains(rec.IPv6) && !usedIPs[rec.IPv6] {
+	if autoIPv6 && !m.IPv6.IsValid() && types.OverlayIPv6Prefix.Contains(rec.IPv6) && !usedIPs[rec.IPv6] {
 		m.IPv6 = rec.IPv6
 	}
 	return m, nil
 }
 
-func assignMemberAddrs(overlay types.Overlay, m *owner.Member, used map[netip.Addr]bool) error {
+func assignMemberAddrs(overlay types.Overlay, m *owner.Member, used map[netip.Addr]bool, autoIPv6 bool) error {
 	if err := overlay.Validate(); err != nil {
 		return err
 	}
@@ -445,7 +449,7 @@ func assignMemberAddrs(overlay types.Overlay, m *owner.Member, used map[netip.Ad
 	}
 	if !m.IPv4.IsValid() {
 		for ip := overlay.IPv4Pool.Addr().Next(); overlay.Contains(ip); ip = ip.Next() {
-			if overlay.IsMemberAddr(ip) && !used[ip] && (m.IPv6.IsValid() || !used[overlay.PairedIPv6(ip)]) {
+			if overlay.IsMemberAddr(ip) && !used[ip] && (!autoIPv6 || m.IPv6.IsValid() || !used[overlay.PairedIPv6(ip)]) {
 				m.IPv4 = ip
 				break
 			}
@@ -454,7 +458,7 @@ func assignMemberAddrs(overlay types.Overlay, m *owner.Member, used map[netip.Ad
 			return errors.New("虚拟 IPv4 地址池已用尽")
 		}
 	}
-	if !m.IPv6.IsValid() {
+	if autoIPv6 && !m.IPv6.IsValid() {
 		m.IPv6 = overlay.PairedIPv6(m.IPv4)
 		if used[m.IPv6] {
 			return fmt.Errorf("配对 IPv6 地址 %s 已被占用，请手动指定", m.IPv6)

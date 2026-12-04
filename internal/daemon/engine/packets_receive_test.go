@@ -91,15 +91,31 @@ func TestInboundPacketBatchVerifiesEveryFrame(t *testing.T) {
 	replay := bytes.Clone(wire)
 	_, tampered := packet(from, 48080, "tampered")
 	tampered[len(tampered)-1] ^= 1
-	_, spoofed := packet(netip.MustParseAddr("100.64.0.99"), 48080, "spoofed")
-	_, denied := packet(from, 48081, "denied")
+	spoofedIP, spoofed := packet(netip.MustParseAddr("100.64.0.99"), 48080, "spoofed")
+	deniedIP, denied := packet(from, 48081, "denied")
 	last, finalWire := packet(from, 48080, "last")
-	e.OnTransportPacketBatch([][]byte{wire, replay, tampered, spoofed, denied, finalWire}, types.Endpoint{Proto: types.ProtoUDP}, 0)
+	endpoint := types.Endpoint{Proto: types.ProtoUDP, Addr: "192.0.2.31:51820"}
+	e.selector.RecordRx(sender, endpoint, time.Millisecond)
+	e.OnTransportPacketBatch([][]byte{wire, replay, tampered, spoofed, denied, finalWire}, endpoint, 0)
 	if len(dev.batches) != 1 || len(dev.batches[0]) != 2 {
 		t.Fatalf("unexpected local delivery batches: %x", dev.batches)
 	}
 	if !bytes.Equal(dev.batches[0][0], first) || !bytes.Equal(dev.batches[0][1], last) {
 		t.Fatal("local delivery contents or order changed")
+	}
+	if got, want := e.selector.PathDeliveryReport(sender, endpoint).Bytes, uint64(len(first)+len(last)+len(spoofedIP)+len(deniedIP)); got != want {
+		t.Fatalf("transport delivery must count authenticated frames once: got %d, want %d", got, want)
+	}
+
+	pr := e.getPeerRuntime(sender)
+	for port, want := range map[uint16]types.Endpoint{48080: endpoint, 48081: {}} {
+		reply, err := pktutil.Parse(pktutil.BuildUDPPacket(to, from, port, 44000, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := e.returnPaths.outbound(pr, reply); got != want {
+			t.Fatalf("reply from port %d: got %v, want %v", port, got, want)
+		}
 	}
 }
 
@@ -112,7 +128,7 @@ type asyncOrderedSystemTUN struct {
 	wantCount  int
 }
 
-func (d *asyncOrderedSystemTUN) AcceptsBorrowedPackets(dev tun.Device) bool { return dev == d }
+func (d *asyncOrderedSystemTUN) AcceptsBorrowedPackets(dev tun.Device) bool          { return dev == d }
 func (d *asyncOrderedSystemTUN) ConfigureAddresses(netip.Prefix, netip.Prefix) error { return nil }
 func (d *asyncOrderedSystemTUN) SyncRoutes([]netip.Prefix) error                     { return nil }
 func (d *asyncOrderedSystemTUN) SyncNetwork(tun.RoutePlan) error                     { return nil }

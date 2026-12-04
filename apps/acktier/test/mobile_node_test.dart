@@ -170,6 +170,7 @@ void main() {
         const center = 'https://mesh.example.com:8443';
         String? importedTrust;
         var pingTargets = <String>[];
+        final transportUpdates = <(String, String)>[];
         var publishedPolicies = <String>[];
         Map<String, Object?> status = {
           'ready': true,
@@ -189,15 +190,26 @@ void main() {
             'ipv4': '10.77.0.8',
             'centerRelayRttMs': 19.2,
             'relayConnected': true,
+            'activeProtocols': {'hy2': '41641', 'tcp': '41642'},
+            'nat': {
+              'type': 'port-restricted-cone',
+              'mapping': 'endpoint-independent',
+              'filtering': 'port-restricted',
+              'publicUdpAddr': '198.51.100.8:41641',
+            },
             'peerRelayedBytes': 1024,
             'peers': [
               {
                 'nodeKey': 'nodekey:peer1',
+                'nodePublicKey': 'nodekey:${'a' * 64}',
+                'peerTransport': 'hy2',
                 'name': 'tokyo-gw',
                 'ipv4': '10.77.0.2',
                 'online': true,
                 'activePath': 'direct-hy2',
                 'rttMillis': 22.5,
+                'lossRate': 0.0625,
+                'pathDelivery': {'sentMbps': 16, 'deliveredMbps': 1.6},
                 'rxBytes': 4096,
                 'txBytes': 2048,
               },
@@ -215,9 +227,15 @@ void main() {
             'policy': {
               'members': [
                 {
-                  'nodeKey': 'nodekey:peer1',
+                  'nodeKey': 'nodekey:${'a' * 64}',
                   'name': 'tokyo-gw',
                   'ipv4': '10.77.0.2',
+                  'routes': ['192.168.40.0/24'],
+                },
+                {
+                  'nodeKey': 'nodekey:${'b' * 64}',
+                  'name': 'mobile-owner',
+                  'ipv4': '10.77.0.8',
                 },
               ],
               'acl': {'acls': <Object?>[]},
@@ -243,8 +261,14 @@ void main() {
                   pingTargets.add(args['target'] as String);
                   return jsonEncode({
                     'status': status,
-                    'data': {'rttMillis': 18.6, 'via': 'direct-hy2'},
+                    'data': {'rttMillis': 146.8, 'via': 'relay'},
                   });
+                case 'setPeerTransport':
+                  transportUpdates.add((
+                    args['target'] as String,
+                    args['peerTransport'] as String,
+                  ));
+                  return jsonEncode({'status': status});
                 case 'trustedRequests':
                   return jsonEncode({'status': status, 'data': <Object?>[]});
                 case 'trustedNodes':
@@ -280,22 +304,72 @@ void main() {
         expect(find.text('IPv4: 10.77.0.8'), findsOneWidget);
         expect(find.text('1 subnets'), findsOneWidget);
         expect(find.text('Policy'), findsOneWidget);
+        expect(find.text('Center relay RTT'), findsOneWidget);
+        expect(find.text('19.2 ms'), findsWidgets);
+        expect(
+          find.text('Local IPv4 NAT: Port-restricted cone NAT'),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.text('Diagnostics'));
+        await tester.pumpAndSettle();
+        expect(find.text('Source port restricted'), findsOneWidget);
 
         // Switch to Nodes tab and ping peer
         await tester.tap(find.text('Nodes'));
         await tester.pumpAndSettle();
         expect(find.text('tokyo-gw'), findsOneWidget);
         expect(find.text('Hysteria 2'), findsOneWidget);
+        expect(
+          find.text('Sent / delivered: 16.00 / 1.60 Mbps'),
+          findsOneWidget,
+        );
         await tester.tap(find.text('Ping'));
         await tester.pumpAndSettle();
         expect(pingTargets, ['10.77.0.2']);
-        expect(find.textContaining('direct-hy2 · 18.6 ms'), findsOneWidget);
+        expect(find.text('22.5 ms'), findsOneWidget);
+        expect(find.text('Last Ping: relay · 146.8 ms'), findsOneWidget);
+        final protocol = find.byKey(const ValueKey('peer-transport'));
+        await tester.ensureVisible(protocol);
+        await tester.pumpAndSettle();
+        await tester.tap(protocol);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('TCP').last);
+        await tester.pumpAndSettle();
+        expect(transportUpdates, [('nodekey:${'a' * 64}', 'tcp')]);
 
         // Switch to Policy tab on mobile (Trusted Node unlocked!) and publish policy
         await tester.tap(find.text('Policy'));
         await tester.pumpAndSettle();
-        expect(find.text('v4'), findsWidgets);
+        expect(find.text('Signed'), findsOneWidget);
+        expect(find.text('v4'), findsNothing);
         expect(find.text('Copy trust.json'), findsOneWidget);
+        final members = find.descendant(
+          of: find.byType(TabBar),
+          matching: find.textContaining('Members & routes'),
+        );
+        await tester.ensureVisible(members);
+        await tester.tap(members);
+        await tester.pumpAndSettle();
+        final exitSetup = find
+            .widgetWithText(TextButton, 'Set up IPv4 exit')
+            .first;
+        await Scrollable.ensureVisible(
+          tester.element(exitSetup),
+          alignment: .3,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(exitSetup);
+        await tester.pumpAndSettle();
+        final add = find.widgetWithText(FilledButton, 'Add to draft');
+        expect(tester.widget<FilledButton>(add).onPressed, isNull);
+        expect(find.widgetWithText(CheckboxListTile, 'tokyo-gw'), findsNothing);
+        await tester.tap(find.widgetWithText(CheckboxListTile, 'mobile-owner'));
+        await tester.pumpAndSettle();
+        await tester.tap(add);
+        await tester.pumpAndSettle();
+        expect(publishedPolicies, isEmpty);
+
         Future<void> openDns() async {
           final tab = find.widgetWithText(Tab, 'DNS & STUN');
           await tester.ensureVisible(tab);
@@ -320,6 +394,25 @@ void main() {
         await tester.pumpAndSettle();
         expect(publishedPolicies, hasLength(1));
         expect(publishedPolicies.single, contains('draft.test'));
+        final published = jsonDecode(publishedPolicies.single) as Map;
+        expect(published['members'][0]['routes'], [
+          '192.168.40.0/24',
+          '0.0.0.0/0',
+        ]);
+        expect(published['acl']['acls'], [
+          {
+            'action': 'accept',
+            'proto': '*',
+            'src': ['nodekey:${'b' * 64}'],
+            'dst': ['autogroup:internet:*'],
+          },
+          {
+            'action': 'accept',
+            'proto': 'udp',
+            'src': ['nodekey:${'b' * 64}'],
+            'dst': ['10.77.0.2:53'],
+          },
+        ]);
 
         // Verify invite helper round-trip
         final invite = formatClientInvite(

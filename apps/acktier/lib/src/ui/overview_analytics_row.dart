@@ -166,8 +166,11 @@ class OverviewAnalyticsRow extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               spacing: 10,
               children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 6,
                   children: [
                     Row(
                       mainAxisSize: MainAxisSize.min,
@@ -177,9 +180,11 @@ class OverviewAnalyticsRow extends StatelessWidget {
                           icon: Icons.schedule_rounded,
                           color: p.indigo,
                         ),
-                        Text(
-                          tr(context, 'Recent events'),
-                          style: Theme.of(context).textTheme.titleSmall,
+                        Flexible(
+                          child: Text(
+                            tr(context, 'Recent events'),
+                            style: Theme.of(context).textTheme.titleSmall,
+                          ),
                         ),
                       ],
                     ),

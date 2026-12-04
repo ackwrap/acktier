@@ -1,9 +1,44 @@
 package linuxnet
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
+
+func TestLockInSystemServiceRuntimeDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "acktier")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const name = "kernel-egress.lock"
+	lock, err := lockRuntimeFile(dir, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	info, err := lock.Stat()
+	if err != nil || info.Mode().Perm()&0o077 != 0 {
+		t.Fatalf("runtime lock is not private: %v, %v", info, err)
+	}
+	if other, err := lockRuntimeFile(dir, name); !errors.Is(err, unix.EWOULDBLOCK) {
+		if other != nil {
+			_ = other.Close()
+		}
+		t.Fatalf("second owner acquired the same runtime lock: %v", err)
+	}
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if other, err := lockRuntimeFile(dir, "other.lock"); err == nil {
+		_ = other.Close()
+		t.Fatal("accepted a directory writable by other users")
+	}
+}
 
 func TestExistingUnreachableRuleUsesSelectorAndChecksAction(t *testing.T) {
 	spec := []string{"pref", "10522", "not", "fwmark", "0x40000/0x40000", "unreachable", "protocol", "186"}

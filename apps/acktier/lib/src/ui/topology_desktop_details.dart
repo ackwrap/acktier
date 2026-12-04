@@ -134,24 +134,6 @@ class _TopologyCenterTile extends StatelessWidget {
   }
 }
 
-class _StageLabel extends StatelessWidget {
-  const _StageLabel(this.label, {this.suffix = ''});
-
-  final String label;
-  final String suffix;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Text(
-      '${tr(context, label)}$suffix',
-      style: theme.textTheme.bodySmall?.copyWith(
-        color: theme.colorScheme.onSurfaceVariant,
-      ),
-    );
-  }
-}
-
 class _TopologyPicker extends StatefulWidget {
   const _TopologyPicker({required this.nodes, required this.selectedKey});
 
@@ -222,18 +204,17 @@ class _TopologyPickerState extends State<_TopologyPicker> {
 
 class _TopologyDetails extends StatelessWidget {
   const _TopologyDetails({
+    super.key,
     required this.node,
     required this.nodes,
     required this.links,
     required this.focusKey,
-    required this.stretch,
   });
 
   final Json? node;
   final Map<Object?, Json> nodes;
   final List<Json> links;
   final Object? focusKey;
-  final bool stretch;
 
   @override
   Widget build(BuildContext context) {
@@ -252,8 +233,9 @@ class _TopologyDetails extends StatelessWidget {
         : null;
     final peer = report == null ? null : nodes[otherKey(report)];
     final ip = node?['ip'] as String? ?? '';
+    final activePath = node?['activePath'];
     final body = Padding(
-      padding: const EdgeInsets.fromLTRB(20, 18, 20, 12),
+      padding: const EdgeInsets.fromLTRB(18, 14, 18, 8),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -312,17 +294,25 @@ class _TopologyDetails extends StatelessWidget {
                 ),
                 Expanded(
                   child: _DetailMetric(
-                    label: 'Packet loss',
+                    label: 'Probe loss',
                     value: _linkLoss(report),
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
             KeyValueRow(
               label: 'Virtual address',
               value: ip.isEmpty ? '—' : ip,
               selectable: ip.isNotEmpty,
+              compact: true,
+            ),
+            KeyValueRow(
+              label: 'Link protocol',
+              value:
+                  activePath is String && activePath.startsWith('unavailable-')
+                  ? unavailablePeerTransport(context, activePath)
+                  : _linkProtocol(report) ?? '—',
               compact: true,
             ),
             if (peer != null)
@@ -331,11 +321,9 @@ class _TopologyDetails extends StatelessWidget {
                 value: _nodeLabel(peer),
                 compact: true,
               ),
-            KeyValueRow(
-              label: 'Link protocol',
-              value: _linkProtocol(report) ?? '—',
-              compact: true,
-            ),
+            for (final metric in pathTelemetry)
+              if (metric.format(report?[metric.key]) case final value?)
+                KeyValueRow(label: metric.label, value: value, compact: true),
             KeyValueRow(
               label: 'Reported links',
               value: '${related.length}',
@@ -354,7 +342,7 @@ class _TopologyDetails extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
           child: Semantics(
             header: true,
             child: Text(
@@ -366,13 +354,10 @@ class _TopologyDetails extends StatelessWidget {
           ),
         ),
         const Divider(height: 1),
-        if (stretch)
-          Expanded(child: SingleChildScrollView(child: body))
-        else
-          body,
+        body,
         if (node != null)
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 18),
+            padding: const EdgeInsets.fromLTRB(18, 6, 18, 16),
             child: ButtonRow(
               children: [
                 FilledButton.icon(

@@ -66,8 +66,8 @@ func TestDirectTCPFlowPathsAndFallback(t *testing.T) {
 	a, b := engines[0], engines[1]
 	bKey := peers[1].NodeKey
 	probe := func() {
-		a.probePeerCandidates(bKey, []types.Endpoint{endpoints[1]})
-		b.probePeerCandidates(peers[0].NodeKey, []types.Endpoint{endpoints[0]})
+		a.probePeerCandidates(bKey, []types.Endpoint{endpoints[1]}, false)
+		b.probePeerCandidates(peers[0].NodeKey, []types.Endpoint{endpoints[0]}, false)
 	}
 	probe()
 	refresh := time.NewTicker(100 * time.Millisecond)

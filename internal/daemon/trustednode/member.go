@@ -16,6 +16,7 @@ import (
 
 	"github.com/ackwrap/acktier/internal/daemon/enrollment"
 	"github.com/ackwrap/acktier/internal/daemon/state"
+	"github.com/ackwrap/acktier/internal/daemon/tun"
 	"github.com/ackwrap/acktier/internal/owner"
 	"github.com/ackwrap/acktier/pkg/client"
 	"github.com/ackwrap/acktier/pkg/types"
@@ -158,7 +159,7 @@ func authorizeLocalMember(
 	if !base.SamePolicy(current.Snapshot) {
 		return trust, errors.New("local policy source does not match the active policy; review it before adding this device")
 	}
-	member, err := NextMember(policy, nil, key, "trusted-node")
+	member, err := NextMember(policy, nil, key, "trusted-node", tun.EnrollmentIPv6Support(nil))
 	if err != nil {
 		return trust, err
 	}
@@ -214,7 +215,8 @@ func PrepareMember(
 	if err != nil {
 		return owner.Member{}, err
 	}
-	if !slices.ContainsFunc(pending, func(record types.OwnerJoinRequest) bool { return record.NodeKey == req.NodeKey }) {
+	index := slices.IndexFunc(pending, func(record types.OwnerJoinRequest) bool { return record.NodeKey == req.NodeKey })
+	if index < 0 {
 		return owner.Member{}, errors.New("this join request is no longer pending")
 	}
 	if req.Draft.Overlay == (types.Overlay{}) {
@@ -224,7 +226,7 @@ func PrepareMember(
 	if name == "" {
 		name = "device"
 	}
-	member, err := NextMember(req.Draft, active.Snapshot.Members, req.NodeKey, name)
+	member, err := NextMember(req.Draft, active.Snapshot.Members, req.NodeKey, name, pending[index].IPv6Support)
 	if err != nil {
 		return owner.Member{}, err
 	}
@@ -235,7 +237,7 @@ func PrepareMember(
 	return member, nil
 }
 
-func NextMember(policy owner.Policy, current []owner.Member, key types.PublicKey, baseName string) (owner.Member, error) {
+func NextMember(policy owner.Policy, current []owner.Member, key types.PublicKey, baseName string, ipv6Support types.IPv6Support) (owner.Member, error) {
 	var maxID types.NodeID
 	count := len(policy.Members) + len(current)
 	usedNames := make(map[string]bool, count)
@@ -262,11 +264,19 @@ func NextMember(policy owner.Policy, current []owner.Member, key types.PublicKey
 		name = fmt.Sprintf("%s-%d", baseName, suffix)
 	}
 	pool, _ := policy.Overlay.Pools()
+	autoIPv6 := policy.AutoIPv6 && ipv6Support == types.IPv6Supported
 	for ip := pool.Addr().Next(); policy.Overlay.Contains(ip); ip = ip.Next() {
-		pair := policy.Overlay.PairedIPv6(ip)
-		if policy.Overlay.IsMemberAddr(ip) && !usedIPs[ip] && !usedIPs[pair] {
-			return owner.Member{ID: maxID + 1, NodeKey: key, Name: name, IPv4: ip, IPv6: pair}, nil
+		if !policy.Overlay.IsMemberAddr(ip) || usedIPs[ip] {
+			continue
 		}
+		var pair netip.Addr
+		if autoIPv6 {
+			pair = policy.Overlay.PairedIPv6(ip)
+			if usedIPs[pair] {
+				continue
+			}
+		}
+		return owner.Member{ID: maxID + 1, NodeKey: key, Name: name, IPv4: ip, IPv6: pair}, nil
 	}
 	return owner.Member{}, errors.New("virtual IPv4 pool is exhausted")
 }

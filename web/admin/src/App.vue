@@ -224,14 +224,18 @@ onBeforeUnmount(() => {
       <!-- 3. Main Center Console -->
       <template v-else>
         <header class="topbar">
-          <div class="topbar-inner">
+          <div class="topbar-inner topbar-with-nav">
             <div class="brand-lockup">
               <AckTierLogo :size="30" />
               <h1 class="brand-wordmark">AckTier</h1>
-              <span class="brand-badge">{{ ownerBadge }}</span>
+            </div>
+            <div class="topbar-status">
+              <span class="brand-badge" :title="ownerBadge">
+                <span class="topbar-status-label">{{ ownerBadge }}</span>
+              </span>
             </div>
 
-            <nav class="main-nav" role="tablist" aria-label="AckTier Center Console Navigation">
+            <nav class="main-nav" aria-label="AckTier Center Console Navigation">
               <a
                 v-for="tab in navTabs"
                 :key="tab.id"

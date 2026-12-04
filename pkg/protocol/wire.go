@@ -41,7 +41,7 @@ const (
 	PacketMeshForward  PacketType = 0x13 // Authenticated peer hop (full-frame HMAC-SHA256); legacy/fallback.
 	PacketMeshBound    PacketType = 0x14 // Stream-bound peer hop on mutually EKM-bound HY2/AnyTLS connections (no per-frame MAC).
 	PacketMeshFast     PacketType = 0x15 // Full-frame hardware AES-256-GMAC peer hop with directional per-boot session key.
-	PacketMeshBind PacketType = 0x16 // Authenticated Mesh session-salt & TLS EKM channel-binding handshake.
+	PacketMeshBind     PacketType = 0x16 // Authenticated Mesh session-salt & TLS EKM channel-binding handshake.
 )
 
 const (
@@ -135,7 +135,7 @@ func DecodeHandshakePacket(pkt []byte) (pktType PacketType, staticPub, ephPub ty
 	return pType, staticPub, ephPub, tsNano, body[72:], nil
 }
 
-// ProbePacket is used for STUN/Relay RTT measurement (unauthenticated) and Peer Ping/Pong (HMAC-authenticated).
+// ProbePacket is used for relay RTT measurement and HMAC-authenticated peer Ping/Pong.
 // Wire layout: Header(4) + SenderPub(32) + ProbeID(8) + TxUnixNano(8) + ObservedAddrLen(1) + ObservedAddr(...) [+ AuthTag(16)]
 func EncodeProbePacket(pktType PacketType, sender types.PublicKey, probeID uint64, txNano int64, observedAddr string) []byte {
 	if len(observedAddr) > 255 {

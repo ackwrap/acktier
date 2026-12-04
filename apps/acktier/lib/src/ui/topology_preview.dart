@@ -4,12 +4,14 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../l10n.dart';
+import 'peer_transport_control.dart';
 import '../services/center.dart';
 import 'cockpit_controls.dart';
 import 'shared.dart';
 import 'theme.dart';
 
 part 'topology_desktop_details.dart';
+part 'topology_layout.dart';
 
 typedef TopologyCenter = ({
   Uri origin,
@@ -24,8 +26,46 @@ String centerRelayStatusLabel(TopologyCenter center) =>
       true when center.signalingOnly => 'Signaling only',
       true => 'Relay connected',
       false => 'Relay disconnected',
+      null when center.localNodeKey.isEmpty =>
+        center.signalingOnly ? 'Signaling only' : 'Control plane',
       null => 'Relay status unknown',
     };
+
+String? formatPathDelivery(Object? value) {
+  if (value is! Map) return null;
+  final sent = value['sentMbps'];
+  final delivered = value['deliveredMbps'];
+  if (sent is! num ||
+      delivered is! num ||
+      !sent.isFinite ||
+      !delivered.isFinite ||
+      sent <= 0 ||
+      delivered < 0) {
+    return null;
+  }
+  return '${sent.toStringAsFixed(2)} / ${delivered.toStringAsFixed(2)} Mbps';
+}
+
+String? formatPathLoad(Object? value) {
+  if (value is! Map) return null;
+  final mbps = value['mbps'];
+  final loss = value['loss'];
+  if (mbps is! num || loss is! num || !mbps.isFinite || !loss.isFinite) {
+    return null;
+  }
+  return '${mbps.toStringAsFixed(2)} Mbps · ${(100 * loss).toStringAsFixed(1)}%';
+}
+
+const pathTelemetry = [
+  (key: 'pathDelivery', label: 'Sent / delivered', format: formatPathDelivery),
+  (
+    key: 'reversePathDelivery',
+    label: 'Peer sent / received',
+    format: formatPathDelivery,
+  ),
+  (key: 'pathLoad', label: 'Outbound load probe', format: formatPathLoad),
+  (key: 'reversePathLoad', label: 'Inbound load probe', format: formatPathLoad),
+];
 
 class TopologyPreview extends StatelessWidget {
   const TopologyPreview(
@@ -223,7 +263,7 @@ class _DesktopTopologyState extends State<_DesktopTopology> {
       (node) => node['key'] == selectedKey,
     );
     final nodesByKey = {for (final node in widget.nodes) node['key']: node};
-    final focusKey = visible.firstOrNull?['key'];
+    final focusKey = _topologyAnchor(visible, center);
     void step(int offset) {
       final index = selectedIndex + offset;
       setState(() {
@@ -279,10 +319,9 @@ class _DesktopTopologyState extends State<_DesktopTopology> {
                 spacing: 12,
                 runSpacing: 6,
                 children: [
-                  if (center?.relayConnected == true &&
-                      visible.any(
-                        (node) => node['key'] == center?.localNodeKey,
-                      ))
+                  if (visible.any(
+                    (node) => _hasCenterControlLink(center, node),
+                  ))
                     _TopologyLineLegend(
                       label: 'Center connection',
                       color: centerColor,
@@ -376,6 +415,7 @@ class _DesktopTopologyState extends State<_DesktopTopology> {
       ),
     );
     return Card(
+      key: const ValueKey('mesh-topology-panel'),
       clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -385,11 +425,11 @@ class _DesktopTopologyState extends State<_DesktopTopology> {
               final scale = MediaQuery.textScalerOf(context).scale(15) / 15;
               final split = size.maxWidth >= 1000 * scale;
               final detail = _TopologyDetails(
+                key: const ValueKey('mesh-topology-detail'),
                 node: selected,
                 nodes: nodesByKey,
                 links: widget.links,
                 focusKey: focusKey,
-                stretch: split,
               );
               if (!split) {
                 return Column(
@@ -397,26 +437,22 @@ class _DesktopTopologyState extends State<_DesktopTopology> {
                   children: [content, const Divider(height: 1), detail],
                 );
               }
-              final detailWidth = math.max(275.0, size.maxWidth * .215);
+              final detailWidth = (size.maxWidth * .28).clamp(300.0, 380.0);
               return Stack(
                 children: [
-                  Padding(
-                    padding: EdgeInsetsDirectional.only(end: detailWidth),
-                    child: content,
-                  ),
                   PositionedDirectional(
                     top: 0,
                     bottom: 0,
-                    end: 0,
-                    width: detailWidth,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        border: BorderDirectional(
-                          start: BorderSide(color: colors.outlineVariant),
-                        ),
-                      ),
-                      child: detail,
-                    ),
+                    end: detailWidth,
+                    width: 1,
+                    child: ColoredBox(color: colors.outlineVariant),
+                  ),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(child: content),
+                      SizedBox(width: detailWidth, child: detail),
+                    ],
                   ),
                 ],
               );
@@ -503,31 +539,14 @@ class _DesktopTopologyCanvas extends StatelessWidget {
             )
           : LayoutBuilder(
               builder: (context, size) {
-                final width = math.max(440.0, size.maxWidth);
                 final scale = MediaQuery.textScalerOf(context).scale(15) / 15;
-                final nodeHeight = math.max(46.0, 38 * scale);
-                final nodeWidth = (width * .275).clamp(148.0, 270.0);
-                final focusWidth = (width * .205).clamp(140.0, 222.0);
-                final focusHeight = math.max(88.0, 66 * scale);
-                final inset = width >= 650 ? 30.0 : 16.0;
-                final stride = nodeHeight + 10;
-                final peers = math.max(0, nodes.length - 1);
-                final centerHeight = math.max(78.0, 58 * scale + 14);
-                final centerTile = center == null
-                    ? null
-                    : Rect.fromLTWH(inset, 12, focusWidth, centerHeight);
-                final stageTop = centerTile == null
-                    ? 0.0
-                    : centerTile.bottom + 8;
-                final stageHeight = math.max(
-                  396.0 - stageTop,
-                  math.max(peers * stride + 60, focusHeight + 28 + 32 * scale),
+                final layout = _TopologyLayout(
+                  size.maxWidth,
+                  scale,
+                  nodes,
+                  center,
                 );
-                final height = stageTop + stageHeight;
-                final groupTop =
-                    stageTop + (stageHeight - peers * stride + 10) / 2;
-                final peerX = width - nodeWidth - inset;
-                final focusKey = nodes.firstOrNull?['key'];
+                final focusKey = layout.anchor;
                 final focusLinks = {
                   for (final link in links)
                     if (link['a'] == focusKey)
@@ -535,90 +554,84 @@ class _DesktopTopologyCanvas extends StatelessWidget {
                     else if (link['b'] == focusKey)
                       link['a']: link,
                 };
-                final bounds = {
-                  for (final (index, node) in nodes.indexed)
-                    node['key']: Rect.fromLTWH(
-                      index == 0 ? inset : peerX,
-                      index == 0
-                          ? stageTop + (stageHeight - focusHeight) / 2
-                          : groupTop + (index - 1) * stride,
-                      index == 0 ? focusWidth : nodeWidth,
-                      index == 0 ? focusHeight : nodeHeight,
-                    ),
-                };
-                final localTile = bounds[center?.localNodeKey];
-                final centerLink =
-                    center?.relayConnected == true &&
-                        centerTile != null &&
-                        localTile != null
-                    ? (from: centerTile.bottomCenter, to: localTile.topCenter)
-                    : null;
-                return SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
+                final centerMembers = nodes
+                    .where((node) => _hasCenterControlLink(center, node))
+                    .map(_nodeLabel)
+                    .join(', ');
+                return Align(
+                  alignment: Alignment.topCenter,
                   child: SizedBox(
-                    width: width,
-                    height: height,
-                    child: CustomPaint(
-                      painter: _DesktopTopologyLinks(
-                        links,
-                        bounds,
-                        selectedKey,
-                        colors.primary,
-                        colors.outline,
-                        {
-                          for (final node in nodes)
-                            if (node['online'] == true) node['key'],
-                        },
-                        centerLink: centerLink,
-                        centerColor: centerColor,
-                      ),
-                      child: Stack(
-                        children: [
-                          if (centerTile != null)
-                            Positioned.fromRect(
-                              rect: centerTile,
-                              child: _TopologyCenterTile(
-                                center: center!,
-                                color: centerColor,
-                              ),
-                            ),
-                          if (nodes.isNotEmpty)
-                            PositionedDirectional(
-                              start: inset,
-                              top: centerLink == null
-                                  ? stageTop + 12
-                                  : bounds[focusKey]!.bottom + 8,
-                              child: _StageLabel('Reference node'),
-                            )
-                          else
-                            Center(
-                              child: Text(
-                                tr(
-                                  context,
-                                  'No devices in the current topology',
+                    key: const ValueKey('mesh-topology-canvas'),
+                    width: layout.width,
+                    height: layout.height,
+                    child: Semantics(
+                      label: centerMembers.isEmpty
+                          ? null
+                          : '${tr(context, 'Center connection')}: $centerMembers',
+                      child: CustomPaint(
+                        painter: _DesktopTopologyLinks(
+                          links,
+                          layout.nodes,
+                          selectedKey,
+                          colors.primary,
+                          colors.outline,
+                          {
+                            for (final node in nodes)
+                              if (node['online'] == true) node['key'],
+                          },
+                          centerLinks: layout.centerLinks,
+                          centerObstacle: layout.centerObstacle,
+                          centerColor: centerColor,
+                        ),
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.translucent,
+                          onTapUp: (event) {
+                            final otherKey = layout.businessPeerAt(
+                              links,
+                              event.localPosition,
+                            );
+                            final node = nodes
+                                .where((n) => n['key'] == otherKey)
+                                .firstOrNull;
+                            if (node != null) select(node);
+                          },
+                          child: Stack(
+                            children: [
+                              if (layout.centerTile case final centerTile?)
+                                Positioned.fromRect(
+                                  rect: centerTile,
+                                  child: _TopologyCenterTile(
+                                    center: center!,
+                                    color: centerColor,
+                                  ),
                                 ),
-                              ),
-                            ),
-                          if (peers > 0)
-                            PositionedDirectional(
-                              start: peerX,
-                              top: stageTop + 12,
-                              child: _StageLabel('Nodes', suffix: ' ($peers)'),
-                            ),
-                          for (final (index, node) in nodes.indexed)
-                            Positioned.fromRect(
-                              rect: bounds[node['key']]!,
-                              child: _TopologyNodeTile(
-                                node: node,
-                                selected: selectedKey == node['key'],
-                                anchor: index == 0,
-                                report: nodeWidth >= 210
-                                    ? focusLinks[node['key']]
-                                    : null,
-                                onTap: () => select(node),
-                              ),
-                            ),
-                        ],
+                              if (nodes.isEmpty)
+                                Positioned(
+                                  left: 12,
+                                  right: 12,
+                                  bottom: 12,
+                                  child: Text(
+                                    tr(
+                                      context,
+                                      'No devices in the current topology',
+                                    ),
+                                    textAlign: TextAlign.center,
+                                  ),
+                                ),
+                              for (final node in nodes)
+                                Positioned.fromRect(
+                                  rect: layout.nodes[node['key']]!,
+                                  child: _TopologyNodeTile(
+                                    node: node,
+                                    selected: selectedKey == node['key'],
+                                    local: node['key'] == center?.localNodeKey,
+                                    report: focusLinks[node['key']],
+                                    onTap: () => select(node),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -633,14 +646,14 @@ class _TopologyNodeTile extends StatelessWidget {
   const _TopologyNodeTile({
     required this.node,
     required this.selected,
-    required this.anchor,
+    required this.local,
     required this.report,
     required this.onTap,
   });
 
   final Json node;
   final bool selected;
-  final bool anchor;
+  final bool local;
   final Json? report;
   final VoidCallback onTap;
 
@@ -650,9 +663,12 @@ class _TopologyNodeTile extends StatelessWidget {
     final colors = theme.colorScheme;
     final online = node['online'] == true;
     final ip = node['ip'];
-    final highlighted = selected || anchor;
-    final meta = online ? _linkSummary(report) : tr(context, 'Offline');
-    final relay = anchor && node['canRelay'] == true;
+    final highlighted = selected || local;
+    final meta = local
+        ? tr(context, 'This device')
+        : online
+        ? _linkSummary(report)
+        : tr(context, 'Offline');
     final address = ip is String ? ip : '';
     return Material(
       color: highlighted ? colors.surface : colors.surfaceContainerLow,
@@ -667,7 +683,7 @@ class _TopologyNodeTile extends StatelessWidget {
       child: Stack(
         alignment: AlignmentDirectional.centerStart,
         children: [
-          if (anchor)
+          if (local)
             PositionedDirectional(
               top: 14,
               bottom: 14,
@@ -676,9 +692,8 @@ class _TopologyNodeTile extends StatelessWidget {
               child: ColoredBox(color: colors.primary),
             ),
           ListTile(
-            dense: !anchor,
-            isThreeLine: relay && address.isNotEmpty,
-            titleAlignment: anchor ? ListTileTitleAlignment.threeLine : null,
+            dense: true,
+            isThreeLine: address.isNotEmpty && meta.isNotEmpty,
             selected: selected,
             selectedColor: colors.onSurface,
             minVerticalPadding: 0,
@@ -695,7 +710,7 @@ class _TopologyNodeTile extends StatelessWidget {
               _nodeLabel(node),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: anchor || selected
+              style: highlighted
                   ? theme.textTheme.bodySmall?.copyWith(
                       fontWeight: FontWeight.w700,
                     )
@@ -703,7 +718,7 @@ class _TopologyNodeTile extends StatelessWidget {
                       color: colors.onSurfaceVariant,
                     ),
             ),
-            subtitle: address.isNotEmpty || relay
+            subtitle: address.isNotEmpty || meta.isNotEmpty
                 ? Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -714,14 +729,12 @@ class _TopologyNodeTile extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.bodySmall?.copyWith(
-                            color: anchor
-                                ? colors.primary
-                                : colors.onSurfaceVariant,
+                            color: colors.onSurfaceVariant,
                           ),
                         ),
-                      if (relay)
+                      if (meta.isNotEmpty)
                         Text(
-                          tr(context, 'Relay-capable'),
+                          meta,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.bodySmall?.copyWith(
@@ -729,14 +742,6 @@ class _TopologyNodeTile extends StatelessWidget {
                           ),
                         ),
                     ],
-                  )
-                : null,
-            trailing: !anchor && meta.isNotEmpty
-                ? Text(
-                    meta,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colors.onSurfaceVariant,
-                    ),
                   )
                 : null,
             onTap: onTap,
@@ -755,7 +760,8 @@ class _DesktopTopologyLinks extends CustomPainter {
     this.color,
     this.offlineColor,
     this.online, {
-    this.centerLink,
+    required this.centerLinks,
+    this.centerObstacle,
     required this.centerColor,
   });
 
@@ -765,7 +771,8 @@ class _DesktopTopologyLinks extends CustomPainter {
   final Color color;
   final Color offlineColor;
   final Set<Object?> online;
-  final ({Offset from, Offset to})? centerLink;
+  final List<({Offset from, Offset to})> centerLinks;
+  final Rect? centerObstacle;
   final Color centerColor;
 
   @override
@@ -773,11 +780,15 @@ class _DesktopTopologyLinks extends CustomPainter {
     final stroke = Paint()
       ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round;
-    if (centerLink case (:final from, :final to)) {
-      final mid = (from.dy + to.dy) / 2;
-      final path = Path()
-        ..moveTo(from.dx, from.dy)
-        ..cubicTo(from.dx, mid, to.dx, mid, to.dx, to.dy);
+    for (final (:from, :to) in centerLinks) {
+      final midX = (from.dx + to.dx) / 2;
+      final midY = (from.dy + to.dy) / 2;
+      final path = Path()..moveTo(from.dx, from.dy);
+      if (centerObstacle != null) {
+        path.cubicTo(midX, from.dy, midX, to.dy, to.dx, to.dy);
+      } else {
+        path.cubicTo(from.dx, midY, to.dx, midY, to.dx, to.dy);
+      }
       stroke
         ..color = centerColor
         ..strokeWidth = 1.5;
@@ -785,23 +796,12 @@ class _DesktopTopologyLinks extends CustomPainter {
     }
     final marker = Paint();
     for (final link in links) {
-      final a = bounds[link['a']];
-      final b = bounds[link['b']];
-      if (a == null || b == null || a == b) continue;
-      final left = a.left <= b.left ? a : b;
-      final right = identical(left, a) ? b : a;
-      final sameColumn = left.left == right.left;
-      final start = sameColumn ? left.centerLeft : left.centerRight;
-      final end = right.centerLeft;
-      final bend = sameColumn
-          ? start.dx - math.min(120, 30 + (end.dy - start.dy).abs() * .45)
-          : (start.dx + end.dx) / 2;
+      final cable = _businessCableFor(link, bounds, centerObstacle);
+      if (cable == null) continue;
+      final (:path, :start, :end) = cable;
       final focused = link['a'] == selected || link['b'] == selected;
       final offline =
           !online.contains(link['a']) || !online.contains(link['b']);
-      final path = Path()
-        ..moveTo(start.dx, start.dy)
-        ..cubicTo(bend, start.dy, bend, end.dy, end.dx, end.dy);
       stroke
         ..strokeWidth = focused ? 2 : 1.5
         ..color = (offline ? offlineColor : color).withValues(
@@ -846,33 +846,9 @@ class _DesktopTopologyLinks extends CustomPainter {
       oldDelegate.color != color ||
       oldDelegate.offlineColor != offlineColor ||
       oldDelegate.online != online ||
-      oldDelegate.centerLink != centerLink ||
+      oldDelegate.centerLinks != centerLinks ||
+      oldDelegate.centerObstacle != centerObstacle ||
       oldDelegate.centerColor != centerColor;
-}
-
-class _Legend extends StatelessWidget {
-  const _Legend({required this.label, required this.icon, this.online = false});
-
-  final String label;
-  final IconData icon;
-  final bool online;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      spacing: 7,
-      children: [
-        Icon(
-          icon,
-          size: 12,
-          color: online ? theme.colorScheme.primary : theme.colorScheme.outline,
-        ),
-        Text(tr(context, label), style: theme.textTheme.bodySmall),
-      ],
-    );
-  }
 }
 
 const _mapBackground = Color(0xff142139);

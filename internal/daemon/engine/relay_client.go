@@ -147,6 +147,13 @@ func (rc *RelayClient) Run(ctx context.Context, relayAddr, nodeToken string, tls
 	}
 	rc.run = ctx
 	rc.mu.Unlock()
+	defer func() {
+		rc.mu.Lock()
+		if rc.run == ctx {
+			rc.run = nil
+		}
+		rc.mu.Unlock()
+	}()
 
 	backoff := 200 * time.Millisecond
 	for {
@@ -470,11 +477,11 @@ func (rc *RelayClient) SendBatch(dst types.PublicKey, packets [][]byte) (int, er
 	return totalSent, policyErr
 }
 
+// CloseCurrent drops the current connection. Run will reconnect until canceled.
 func (rc *RelayClient) CloseCurrent() {
 	rc.mu.Lock()
 	conn := rc.conn
 	rc.conn = nil
-	rc.run = nil
 	rc.mode.Store(centerRelayDisconnected)
 	rc.rttMicros.Store(0)
 	rc.lastPingID.Store(0)

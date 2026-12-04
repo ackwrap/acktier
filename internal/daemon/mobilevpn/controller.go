@@ -41,34 +41,34 @@ type UIPreferences struct {
 }
 
 type Status struct {
-	Ready          bool                   `json:"ready"`
-	Pending        bool                   `json:"pending"`
-	ServerURL      string                 `json:"serverUrl,omitempty"`
-	NodeKey        string                 `json:"nodeKey,omitempty"`
-	Hostname       string                 `json:"hostname,omitempty"`
-	TrustImported  bool                   `json:"trustImported"`
-	TrustPublicKey string                 `json:"trustPublicKey,omitempty"`
-	TrustNetworkID string                 `json:"trustNetworkId,omitempty"`
-	Running        bool                   `json:"running"`
-	Authorized     bool                   `json:"authorized"`
-	Connected      bool                   `json:"connected"`
-	Interface      *Interface             `json:"interface,omitempty"`
-	MTU            int                    `json:"mtu,omitempty"`
-	NodeStatus     *client.StatusResponse `json:"nodeStatus,omitempty"`
+	Ready          bool                     `json:"ready"`
+	Pending        bool                     `json:"pending"`
+	ServerURL      string                   `json:"serverUrl,omitempty"`
+	NodeKey        string                   `json:"nodeKey,omitempty"`
+	Hostname       string                   `json:"hostname,omitempty"`
+	TrustImported  bool                     `json:"trustImported"`
+	TrustPublicKey string                   `json:"trustPublicKey,omitempty"`
+	TrustNetworkID string                   `json:"trustNetworkId,omitempty"`
+	Running        bool                     `json:"running"`
+	Authorized     bool                     `json:"authorized"`
+	Connected      bool                     `json:"connected"`
+	Interface      *Interface               `json:"interface,omitempty"`
+	MTU            int                      `json:"mtu,omitempty"`
+	NodeStatus     *client.StatusResponse   `json:"nodeStatus,omitempty"`
 	Mesh           *client.MeshStatusReport `json:"mesh,omitempty"`
-	Trusted        *trustednode.Status    `json:"trusted,omitempty"`
-	Preferences    *UIPreferences         `json:"preferences,omitempty"`
+	Trusted        *trustednode.Status      `json:"trusted,omitempty"`
+	Preferences    *UIPreferences           `json:"preferences,omitempty"`
 }
 
 type Controller struct {
-	mu          sync.Mutex
-	dir         string
-	statePath   string
-	trustPath   string
-	trustedDir  string
-	prefsPath   string
-	node        *client.Node
-	tunnel      *tunnel
+	mu         sync.Mutex
+	dir        string
+	statePath  string
+	trustPath  string
+	trustedDir string
+	prefsPath  string
+	node       *client.Node
+	tunnel     *tunnel
 }
 
 func New(dir string) *Controller {
@@ -200,6 +200,7 @@ func (c *Controller) Start(ctx context.Context) error {
 	}
 	device := newTunnel()
 	cfg := client.DefaultNodeConfig(c.statePath)
+	cfg.HoldPeerTransport = true
 	cfg.TUNMode, cfg.CustomTUN = client.TUNCustom, device
 	cfg.RequireOwner = true
 	cfg.EnableUPnP, cfg.EnableLANDiscovery = false, false
@@ -278,6 +279,15 @@ func (c *Controller) LookupDNS(host string) (map[string]string, error) {
 		out["ipv6"] = v6.String()
 	}
 	return out, nil
+}
+
+func (c *Controller) SetPeerTransport(peer string, proto types.TransportProto) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.node == nil {
+		return ErrNotRunning
+	}
+	return c.node.SetPeerTransport(peer, proto)
 }
 
 func (c *Controller) Roam() error {

@@ -202,6 +202,16 @@ func (a *webAdmin) createDraft(w http.ResponseWriter, r *http.Request, actorID s
 				"中心没有与当前签名快照相符的策略源文件。请导入所有者当时签发用的完整 policy.json，再修改或加入节点。")
 			return
 		}
+		pol.AutoIPv6 = false
+		if a.server.ManagedOwnerEnabled() {
+			enabled, current := a.server.store.ManagedAutoIPv6(baseVer)
+			if !current {
+				status, code, reason := explainPublishError(store.ErrDraftBaseChanged)
+				apiError(w, status, code, reason)
+				return
+			}
+			pol.AutoIPv6 = enabled
+		}
 	}
 	normalizePolicySlices(&pol)
 
@@ -645,6 +655,7 @@ func (a *webAdmin) publishAuthorization(w http.ResponseWriter, r *http.Request, 
 
 type publicationSummary struct {
 	Version     uint64    `json:"version"`
+	VersionText string    `json:"versionText"`
 	Digest      string    `json:"digest"`
 	ExpiresAt   time.Time `json:"expiresAt"`
 	Expired     bool      `json:"expired"`
@@ -665,7 +676,7 @@ func (a *webAdmin) authorizationHistory(w http.ResponseWriter, r *http.Request, 
 	out := make([]publicationSummary, 0, len(recs))
 	for _, rec := range recs {
 		out = append(out, publicationSummary{
-			Version: rec.Version, Digest: rec.Digest,
+			Version: rec.Version, VersionText: strconv.FormatUint(rec.Version, 10), Digest: rec.Digest,
 			ExpiresAt: rec.ExpiresAt, Expired: !now.Before(rec.ExpiresAt),
 			PublishedAt: rec.PublishedAt, Members: rec.Members, Rules: rec.Rules,
 			Active: rec.Version == activeVer,
@@ -692,6 +703,7 @@ func (a *webAdmin) authorizationByVersion(w http.ResponseWriter, r *http.Request
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"version":     rec.Version,
+			"versionText": strconv.FormatUint(rec.Version, 10),
 			"digest":      rec.Digest,
 			"publishedAt": rec.PublishedAt,
 			"expiresAt":   rec.ExpiresAt,

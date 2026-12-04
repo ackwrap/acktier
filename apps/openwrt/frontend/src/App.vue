@@ -10,6 +10,7 @@ import MeshTopologyCanvas from './components/MeshTopologyCanvas.vue';
 
 // Lazy-loaded tabs: only fetched on demand when clicked (ordinary nodes never download TrustedPolicyStudio)
 const PeerMatrixTable = defineAsyncComponent(() => import('./components/PeerMatrixTable.vue'));
+const ExitLinkSettings = defineAsyncComponent(() => import('./components/ExitLinkSettings.vue'));
 const TrustedPolicyStudio = defineAsyncComponent(() => import('./components/TrustedPolicyStudio.vue'));
 const NetCheckLab = defineAsyncComponent(() => import('./components/NetCheckLab.vue'));
 const ConfigStudio = defineAsyncComponent(() => import('./components/ConfigStudio.vue'));
@@ -49,6 +50,9 @@ const pingMap = reactive({});
 
 const selectedExit = ref('');
 const allowLan = ref(true);
+const exitBypass = ref('');
+
+const savedExitBypass = (data) => (data?.exitBypass || []).join(', ');
 
 const POLL_MS = 2500;
 const rxSeries = ref(bridge.mode === 'sim' ? [1.8, 3.2, 4.5, 4.1, 5.8, 7.1, 6.4, 8.2] : []);
@@ -77,6 +81,10 @@ const stateMeta = computed(() => {
   if (s === 'WaitingForControl') return { label: t.value.stateWaiting, dot: 'warn' };
   return { label: t.value.stateStopped, dot: 'err' };
 });
+
+const stateLabel = computed(() =>
+  [stateMeta.value.label, status.value?.ipv4].filter(Boolean).join(' · '),
+);
 
 const peerMetrics = computed(() => summarizePeers(status.value?.peers || []));
 
@@ -128,13 +136,16 @@ async function loadOverview() {
   try {
     const res = await bridge.overview();
     daemonRunning.value = Boolean(res?.daemonRunning);
-    if (res?.status && !res.status.error) {
+    if (daemonRunning.value && res?.status && !res.status.error) {
       // Keep unsaved exit changes while the server snapshot is being refreshed.
       if (selectedExit.value === (status.value?.exitNode || '')) {
         selectedExit.value = res.status.exitNode || '';
       }
       if (allowLan.value === (status.value?.allowLanAccess !== false)) {
         allowLan.value = res.status.allowLanAccess !== false;
+      }
+      if (exitBypass.value === savedExitBypass(status.value)) {
+        exitBypass.value = savedExitBypass(res.status);
       }
       status.value = res.status;
 
@@ -150,11 +161,16 @@ async function loadOverview() {
       if (res.status.centerRelayRttMs) {
         rttSeries.value = [...rttSeries.value.slice(-15), Number(res.status.centerRelayRttMs)];
       }
+    } else {
+      status.value = null;
     }
+    if (!status.value?.networkAuthorized) netcheckData.value = null;
     if (res?.mesh && !res.mesh.error) {
       mesh.value = res.mesh;
     }
   } catch (err) {
+    status.value = null;
+    netcheckData.value = null;
     notify(String(err?.message || err), true);
   }
 }
@@ -252,17 +268,17 @@ function handleRestart() {
   return runDaemonAction(() => bridge.service('restart'), t.value.toastSaved);
 }
 
-async function handleSetExit(nodeName) {
+function handleSetExit(nodeName) {
   const target = nodeName !== undefined ? nodeName : selectedExit.value;
+  const bypass = nodeName === undefined && exitBypass.value !== savedExitBypass(status.value)
+    ? exitBypass.value.split(/[,;\n]+/).map((value) => value.trim()).filter(Boolean)
+    : undefined;
   selectedExit.value = target;
-  try {
-    const res = await bridge.setExitNode(target, allowLan.value);
-    if (res?.error) notify(res.error, true);
-    else notify(t.value.toastExitUpdated);
-    await refreshOverviewAfterAction();
-  } catch (err) {
-    notify(String(err), true);
-  }
+  return runDaemonAction(() => bridge.setExitNode(target, allowLan.value, bypass), t.value.toastExitUpdated);
+}
+
+function handlePeerTransport(peer, protocol) {
+  return runDaemonAction(() => bridge.setPeerTransport(peer, protocol), t.value.peerTransportSaved);
 }
 
 async function handlePing(target) {
@@ -282,12 +298,15 @@ async function handlePing(target) {
 }
 
 async function handleNetCheck() {
-  if (scanning.value) return;
+  if (scanning.value || status.value?.networkAuthorized !== true) return;
   scanning.value = true;
   try {
     const res = await bridge.netcheck();
     if (res?.error) notify(res.error, true);
-    else netcheckData.value = res;
+    else {
+      await refreshOverviewAfterAction();
+      if (status.value?.networkAuthorized === true) netcheckData.value = res;
+    }
   } catch (err) {
     notify(String(err?.message || err), true);
   } finally {
@@ -441,16 +460,19 @@ onBeforeUnmount(() => {
   <div class="cockpit-root" :data-theme="theme">
     <!-- Single-line architectural top bar -->
     <header class="topbar">
-      <div class="topbar-inner">
+      <div class="topbar-inner topbar-with-nav">
         <div class="brand-lockup">
           <AckTierLogo :size="30" />
           <h1 class="brand-wordmark">{{ t.brandTitle }}</h1>
-          <span class="status-inline">
+        </div>
+        <div class="topbar-status">
+          <span class="status-inline" :title="stateLabel">
             <span class="dot" :class="stateMeta.dot"></span>
-            <span>{{ stateMeta.label }}</span>
-            <span v-if="status?.ipv4">· {{ status.ipv4 }}</span>
+            <span class="topbar-status-label">{{ stateLabel }}</span>
           </span>
-          <span class="brand-badge">{{ t.brandBadge }}</span>
+          <span class="brand-badge" :title="t.brandBadge">
+            <span class="topbar-status-label">{{ t.brandBadge }}</span>
+          </span>
         </div>
 
         <nav class="main-nav" role="tablist" aria-label="AckTier OpenWrt Navigation">
@@ -521,10 +543,21 @@ onBeforeUnmount(() => {
                   <input v-model="allowLan" type="checkbox" />
                   <span>{{ t.allowLan }}</span>
                 </label>
-                <button type="button" class="btn btn-primary btn-sm cmd-apply" @click="handleSetExit()">
+                <button type="button" class="btn btn-primary btn-sm cmd-apply" :disabled="busyAction" @click="handleSetExit()">
                   {{ t.applyExit }}
                 </button>
               </div>
+
+              <label class="field-group cmd-bypass">
+                <span class="field-label">{{ t.exitBypass }}</span>
+                <input
+                  v-model="exitBypass"
+                  class="field-input num"
+                  placeholder="192.168.100.0/24, 192.168.8.0/24"
+                  :title="t.exitBypassHint"
+                  :disabled="busyAction"
+                />
+              </label>
 
               <div class="cmd-listeners" :aria-label="t.transportsTitle">
                 <span
@@ -541,6 +574,17 @@ onBeforeUnmount(() => {
             </div>
           </section>
         </OverviewKpiRow>
+
+        <ExitLinkSettings
+          v-if="status?.networkAuthorized && selectedExit"
+          :status="status"
+          :exit="selectedExit"
+          :transports="transportList"
+          :can-set-peer-transport="typeof bridge.setPeerTransport === 'function'"
+          :transport-busy="busyAction"
+          :t="t"
+          @set-peer-transport="handlePeerTransport"
+        />
 
         <!-- Band 3: Unified Seamless Mesh Topology | Node Detail Card -->
         <MeshTopologyCanvas
@@ -613,8 +657,12 @@ onBeforeUnmount(() => {
         :t="t"
         :ping-busy="pingBusy"
         :ping-map="pingMap"
+        :transports="transportList"
+        :can-set-peer-transport="typeof bridge.setPeerTransport === 'function'"
+        :transport-busy="busyAction"
         @ping="handlePing"
         @set-exit="handleSetExit"
+        @set-peer-transport="handlePeerTransport"
       />
 
       <TrustedPolicyStudio
@@ -766,6 +814,13 @@ onBeforeUnmount(() => {
   grid-column: 1 / -1;
 }
 
+.command-slot .cmd-bypass {
+  flex: 1 1 210px;
+  align-self: stretch;
+  min-width: 0;
+  margin: 0;
+}
+
 @container (min-width: 680px) and (max-width: 1119px) {
   .command-slot {
     grid-column: auto;
@@ -819,6 +874,7 @@ onBeforeUnmount(() => {
     font-size: 0.65rem;
     justify-content: space-between;
   }
+  .command-slot .cmd-bypass { flex: 0 0 auto; }
   .command-slot .cmd-tr { gap: 3px; }
   .command-slot .dot { width: 5px; height: 5px; }
 }

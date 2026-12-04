@@ -173,6 +173,7 @@ func serveDaemon(runCtx context.Context, opts *daemonFlags, asService bool) erro
 		return err
 	}
 	cfg := client.DefaultNodeConfig(opts.statePath)
+	cfg.HoldPeerTransport = true
 	cfg.TUNMode = client.TUNMode(opts.tunMode)
 	cfg.InterfaceName = opts.ifName
 	cfg.MTU = opts.mtu

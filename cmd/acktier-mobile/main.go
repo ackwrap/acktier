@@ -23,19 +23,21 @@ import (
 	"github.com/ackwrap/acktier/internal/daemon/mobilevpn"
 	"github.com/ackwrap/acktier/internal/owner"
 	"github.com/ackwrap/acktier/internal/secfile"
+	"github.com/ackwrap/acktier/pkg/types"
 	"golang.org/x/sys/unix"
 )
 
 type command struct {
-	Action      string                   `json:"action"`
-	Directory   string                   `json:"directory"`
-	Join        mobilevpn.JoinRequest    `json:"join"`
-	Trusted     mobilevpn.TrustedRequest `json:"trusted"`
-	Preferences mobilevpn.UIPreferences  `json:"preferences"`
-	Trust       string                   `json:"trust"`
-	Target      string                   `json:"target"`
-	FD          *int                     `json:"fd"`
-	Generation  uint64                   `json:"generation"`
+	PeerTransport types.TransportProto     `json:"peerTransport"`
+	Action        string                   `json:"action"`
+	Directory     string                   `json:"directory"`
+	Join          mobilevpn.JoinRequest    `json:"join"`
+	Trusted       mobilevpn.TrustedRequest `json:"trusted"`
+	Preferences   mobilevpn.UIPreferences  `json:"preferences"`
+	Trust         string                   `json:"trust"`
+	Target        string                   `json:"target"`
+	FD            *int                     `json:"fd"`
+	Generation    uint64                   `json:"generation"`
 }
 
 type reply struct {
@@ -97,7 +99,7 @@ func run(cmd command) reply {
 		return failure(err)
 	}
 	switch cmd.Action {
-	case "ping", "netcheck", "dns", "roam":
+	case "ping", "netcheck", "dns", "roam", "setPeerTransport":
 		mobile.Unlock()
 		return runDiagnostic(core, cmd)
 	}
@@ -184,6 +186,8 @@ func runDiagnostic(core *mobilevpn.Controller, cmd command) reply {
 		data, err = core.LookupDNS(cmd.Target)
 	case "roam":
 		err = core.Roam()
+	case "setPeerTransport":
+		err = core.SetPeerTransport(cmd.Target, cmd.PeerTransport)
 	}
 	return commandReply(core, data, err)
 }

@@ -25,6 +25,7 @@
 					"up",
 					"down",
 					"set_exit_node",
+					"set_peer_transport",
 					"network_change",
 					"service",
 					"set_config",

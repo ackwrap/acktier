@@ -15,7 +15,6 @@ import 'cockpit_widgets.dart';
 import 'enrollment.dart';
 import 'managed_policy.dart';
 import 'policy_acl_helpers.dart';
-import 'policy_acl_modals.dart';
 import 'policy_studio_acl.dart';
 import 'policy_studio_chrome.dart';
 import 'policy_studio_tabs.dart';
@@ -80,7 +79,6 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
   bool _busy = false;
   bool _dirty = false;
   Object? _error;
-  String? _lastOutput;
 
   @override
   void initState() {
@@ -113,7 +111,6 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
       _expiresAt = null;
       _trustJson = null;
       _error = null;
-      _lastOutput = null;
       _pendingRequests = 0;
       _replaceDraft(
         widget.initialPolicy ??
@@ -311,34 +308,6 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
     }
   }
 
-  Future<void> _addRuleDialog() async {
-    _tabs.animateTo(0);
-    final created = await showAclRuleDialog(
-      context,
-      suggestions: _selectorSuggestions(),
-    );
-    if (created == null) return;
-    _mutatePolicy((policy) {
-      final acl = ensureAclMap(policy);
-      final list = readAclRules(policy)..add(created);
-      acl['acls'] = list;
-    });
-  }
-
-  Future<void> _quickWizardDialog() async {
-    _tabs.animateTo(0);
-    final added = await showQuickRuleWizardDialog(
-      context,
-      suggestions: _selectorSuggestions(),
-    );
-    if (added == null || added.isEmpty) return;
-    _mutatePolicy((policy) {
-      final acl = ensureAclMap(policy);
-      final list = readAclRules(policy)..addAll(added);
-      acl['acls'] = list;
-    });
-  }
-
   Future<void> _publish({bool skipConfirm = false}) async {
     final node = _node;
     final publish = widget.onPublishOverride;
@@ -368,12 +337,13 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
       _error = null;
     });
     try {
-      final out = publish != null
-          ? await publish(source)
-          : await node!.apply(source, expectedVersion: version);
+      if (publish != null) {
+        await publish(source);
+      } else {
+        await node!.apply(source, expectedVersion: version);
+      }
       if (!mounted) return;
       setState(() {
-        _lastOutput = out.trim();
         _dirty = _rawJson.text != source;
       });
       await _refreshSignerMetadata();
@@ -445,11 +415,12 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
       _error = null;
     });
     try {
-      final out = widget.onRenewOverride != null
-          ? await widget.onRenewOverride!()
-          : await node!.renew();
+      if (widget.onRenewOverride != null) {
+        await widget.onRenewOverride!();
+      } else {
+        await node!.renew();
+      }
       if (!mounted) return;
-      setState(() => _lastOutput = out.trim());
       await _refreshSignerMetadata();
       widget.onPolicyPublished?.call();
       if (mounted) showNotice(context, 'Authorization renewed');
@@ -491,6 +462,13 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
         leaseRemaining != null &&
         !leaseExpired &&
         leaseRemaining < const Duration(hours: 48);
+    final statusLabel = tr(
+      context,
+      leaseExpired ? 'Expired' : (version > 0 ? 'Signed' : 'Paired'),
+    );
+    final statusTone = leaseExpired ? PillTone.danger : PillTone.ok;
+    final screen = MediaQuery.sizeOf(context);
+    final showKpis = screen.width >= 720 && screen.height >= 620;
 
     final hasTrust = _trustJson != null && _trustJson!.trim().isNotEmpty;
     final membersTabLabel = _pendingRequests > 0
@@ -530,29 +508,25 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                       runSpacing: 6,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        CockpitStatusPill(
-                          label: version > 0
-                              ? 'v$version'
-                              : tr(context, 'Paired'),
-                          tone: PillTone.ok,
-                          dot: true,
-                          compact: true,
-                        ),
+                        if (!showKpis)
+                          CockpitStatusPill(
+                            label: statusLabel,
+                            tone: statusTone,
+                            dot: true,
+                            compact: true,
+                          ),
                         Text(
                           tr(context, 'Network owner'),
                           style: Theme.of(context).textTheme.bodySmall
                               ?.copyWith(color: p.muted),
                         ),
-                        if (expiresAt != null)
+                        if (expiresAt != null && !leaseExpired)
                           CockpitStatusPill(
-                            label: leaseExpired
-                                ? tr(context, 'Authorization expired')
-                                : '${tr(context, 'Expires')}: ${localTimestamp(context, expiresAt.toIso8601String()) ?? ''}',
-                            tone: leaseExpired
-                                ? PillTone.danger
-                                : (leaseExpiringSoon
-                                      ? PillTone.warn
-                                      : PillTone.info),
+                            label:
+                                '${tr(context, 'Expires')}: ${localTimestamp(context, expiresAt.toIso8601String()) ?? ''}',
+                            tone: leaseExpiringSoon
+                                ? PillTone.warn
+                                : PillTone.info,
                             compact: true,
                           ),
                         if (_dirty)
@@ -629,7 +603,7 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                 mutatePolicy: _mutatePolicy,
               ),
               StudioMembersTab(
-                members: members,
+                readDraft: () => _working,
                 mutatePolicy: _mutatePolicy,
                 confirmRevocation: true,
                 deviceRecords: node == null
@@ -658,6 +632,7 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
               ),
               StudioDnsStunTab(
                 magicDns: dns['enableMagicDNS'] == true,
+                autoIPv6: _working['autoIPv6'] == true,
                 dnsDomain: _dnsDomain,
                 dnsServers: _dnsServers,
                 stunPrimary: _stunPrimary,
@@ -696,6 +671,11 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                             icon: Icons.code_rounded,
                             title: 'Full policy JSON',
                           ),
+                          if (version > 0)
+                            SelectableText(
+                              '${tr(context, 'Signed version')}: $version',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
                           PolicySourceField(
                             controller: _rawJson,
                             readOnly: _busy,
@@ -780,16 +760,11 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                         ),
                       ],
                     ),
-                  if (_lastOutput case final out? when out.isNotEmpty)
-                    StudioBannerNote(tone: PillTone.ok, text: out),
-                  if (MediaQuery.sizeOf(context).width >= 720 &&
-                      MediaQuery.sizeOf(context).height >= 620)
+                  if (showKpis)
                     PolicyTopKpisBar(
-                      statusLabel: version > 0
-                          ? 'v$version'
-                          : tr(context, 'Paired'),
+                      statusLabel: statusLabel,
                       statusSubtitle: tr(context, 'Network owner'),
-                      statusTone: leaseExpired ? PillTone.danger : PillTone.ok,
+                      statusTone: statusTone,
                       ruleCount: rules.length,
                       allowCount: allowCount,
                       denyCount: denyCount,
@@ -805,30 +780,11 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
           ),
         ),
         Expanded(
-          child: PolicyThreeColumnFrame(
-            selectedIndex: _tabs.index,
-            navItems: [
-              (icon: Icons.shield_outlined, label: tr(context, 'ACL rules')),
-              (
-                icon: Icons.groups_outlined,
-                label: _pendingRequests > 0
-                    ? '${tr(context, 'Members & routes')} ($_pendingRequests)'
-                    : tr(context, 'Members & routes'),
-              ),
-              (icon: Icons.language_rounded, label: tr(context, 'DNS & STUN')),
-              (icon: Icons.vpn_key_outlined, label: tr(context, 'Enrollment')),
-              (icon: Icons.code_rounded, label: tr(context, 'Policy source')),
-            ],
-            onSelectIndex: _tabs.animateTo,
-            onAddRule: _addRuleDialog,
-            onQuickWizard: _quickWizardDialog,
-            onPrimaryPublish: canPublish ? _publish : null,
-            primaryPublishLabel: 'Publish network policy',
+          child: PolicyStudioFrame(
             centerStage: centerStage,
             rules: rules,
             totalHits: totalHits,
             dropHits: dropHits,
-            version: version,
           ),
         ),
       ],

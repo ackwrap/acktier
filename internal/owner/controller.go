@@ -23,8 +23,10 @@ const (
 
 // AdminChallenge is returned by GET /api/v1/admin/challenge for one-time signed controller requests.
 type AdminChallenge struct {
-	Challenge string `json:"challenge"`
-	NetworkID string `json:"networkId"`
+	Challenge   string `json:"challenge"`
+	NetworkID   string `json:"networkId"`
+	STUNAddr    string `json:"stunAddr,omitempty"` // Suggested defaults during trusted-node pairing.
+	STUNAltAddr string `json:"stunAltAddr,omitempty"`
 }
 
 // ControllerTrust binds a dedicated Ed25519 management public key (distinct from

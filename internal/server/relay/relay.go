@@ -589,22 +589,20 @@ func (s *Server) ServeConnWithPreAuth(conn net.Conn, releasePreAuth func()) {
 	}
 }
 
-// ServeSTUNLoop processes UDP STUN-like Probe packets and reflects the caller's public IP:Port.
+// ServeSTUNLoop reflects the caller's UDP endpoint on a single listener.
 func ServeSTUNLoop(conn net.PacketConn) {
+	ServeSTUNWithAlternates(conn, STUNAlternates{})
+}
+
+// ServeSTUNWithAlternates also supports tests from other configured sources.
+func ServeSTUNWithAlternates(conn net.PacketConn, alternates STUNAlternates) {
+	probeKey := newNATProbeKey()
 	buf := make([]byte, 2048)
 	for {
 		n, raddr, err := conn.ReadFrom(buf)
 		if err != nil {
 			return
 		}
-		if n > 160 {
-			continue // Reject oversized amplification attempts
-		}
-		pType, sender, probeID, txNano, obsIn, err := protocol.DecodeProbePacket(buf[:n])
-		if err != nil || pType != protocol.PacketPing || obsIn != "" || sender.IsZero() {
-			continue
-		}
-		pong := protocol.EncodeProbePacket(protocol.PacketPong, sender, probeID, txNano, raddr.String())
-		_, _ = conn.WriteTo(pong, raddr)
+		serveNATProbe(conn, alternates, probeKey, buf[:n], raddr)
 	}
 }

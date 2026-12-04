@@ -128,6 +128,10 @@ func cString(b []byte) string {
 func (d *linuxTUN) Name() string { return d.name }
 func (d *linuxTUN) MTU() int     { return d.mtu }
 
+func (d *linuxTUN) ipv6Disabled() bool {
+	return linuxInterfaceIPv6Disabled(d.name) || ipv6StackUnavailable()
+}
+
 func (d *linuxTUN) ReadPacket(buf []byte) (int, error) {
 	if d.offload != nil {
 		return d.offload.readPacket(buf, true)
@@ -206,6 +210,12 @@ func (d *linuxTUN) ConfigureAddresses(ipv4, ipv6 netip.Prefix) error {
 	defer d.routeMu.Unlock()
 	if err := runRouteCommand("ip", "link", "set", "dev", d.name, "mtu", strconv.Itoa(d.mtu), "up"); err != nil {
 		return err
+	}
+	if IPv6Disabled(d) {
+		// Linux removes the interface's IPv6 addresses when it is disabled.
+		d.addressChanged = d.addressChanged || d.v6.IsValid()
+		d.v6 = netip.Prefix{}
+		return d.updateAddress("-4", &d.v4, ipv4)
 	}
 	return errors.Join(d.updateAddress("-4", &d.v4, ipv4), d.updateAddress("-6", &d.v6, ipv6))
 }

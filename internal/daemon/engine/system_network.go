@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ackwrap/acktier/internal/daemon/nat"
+	"github.com/ackwrap/acktier/internal/daemon/state"
 	"github.com/ackwrap/acktier/internal/daemon/tun"
 	"github.com/ackwrap/acktier/pkg/types"
 )
@@ -120,7 +121,7 @@ func (e *Engine) syncNetworkWithBootstrapLocked(nm types.NetMap, subnets []netip
 		}
 	}
 	if system, ok := e.tunDev.(tun.SystemDevice); ok {
-		err := e.syncSystemRoutesLocked(system, nm, subnets, cfg.ExitNode != "", cfg.AllowLANAccess)
+		err := e.syncSystemRoutesLocked(system, nm, subnets, cfg)
 		err = errors.Join(err, kernelErr)
 		if err != nil && e.isAcceptedDegradedGuard(err, needsUnderlayDNS) {
 			log.Printf("[engine] system exit active under fallback DNS guard: %v", err)
@@ -156,7 +157,8 @@ func overlayAddresses(nm types.NetMap) (v4, v6 netip.Prefix) {
 	return v4, v6
 }
 
-func (e *Engine) syncSystemRoutesLocked(system tun.SystemDevice, nm types.NetMap, subnets []netip.Prefix, capture, lan bool) error {
+func (e *Engine) syncSystemRoutesLocked(system tun.SystemDevice, nm types.NetMap, subnets []netip.Prefix, cfg state.ConfigState) error {
+	capture := cfg.ExitNode != ""
 	addressPlan := e.overlayPlan()
 	var conflict error
 	if nm.Self.ID != 0 && addressPlan != (types.Overlay{}) && e.underlay != nil {
@@ -184,6 +186,9 @@ func (e *Engine) syncSystemRoutesLocked(system tun.SystemDevice, nm types.NetMap
 		// Keep the address and routes while control authorization is absent.
 		v4, v6 = e.configuredV4, e.configuredV6
 	}
+	if tun.IPv6Disabled(system) {
+		v6 = netip.Prefix{}
+	}
 	var addrErr error
 	if v4 != e.configuredV4 || v6 != e.configuredV6 || (capture && !e.exitCaptured && !v4.IsValid() && !v6.IsValid()) {
 		if err := system.ConfigureAddresses(v4, v6); err != nil {
@@ -197,6 +202,7 @@ func (e *Engine) syncSystemRoutesLocked(system tun.SystemDevice, nm types.NetMap
 		}
 	}
 	if !capture {
+		e.exitCenter = exitCenterRoutes{}
 		dnsErr := e.systemDNS.Disable()
 		if err := system.SyncRoutes(desired); err != nil {
 			return errors.Join(dnsErr, err)
@@ -208,7 +214,9 @@ func (e *Engine) syncSystemRoutesLocked(system tun.SystemDevice, nm types.NetMap
 		return conflict
 	}
 
-	plan := tun.RoutePlan{Prefixes: desired, Exit: true, AllowLAN: lan, Overlay: addressPlan}
+	plan := tun.RoutePlan{
+		Prefixes: desired, Exit: true, AllowLAN: cfg.AllowLANAccess, ExitBypass: cfg.ExitBypass, Overlay: addressPlan,
+	}
 	var underlayErr error
 	if !e.exitCaptured || !e.underlay.Active() || e.needsPhysicalDiscovery() {
 		if e.unmanagedUnderlay {
@@ -221,6 +229,7 @@ func (e *Engine) syncSystemRoutesLocked(system tun.SystemDevice, nm types.NetMap
 			if err != nil {
 				// Cannot safely exclude physical LAN routes without verified underlay routes.
 				plan.AllowLAN = false
+				plan.ExitBypass = nil
 				underlayErr = errors.Join(underlayErr, fmt.Errorf("discover physical routes: %w", err))
 			}
 		}
@@ -232,8 +241,15 @@ func (e *Engine) syncSystemRoutesLocked(system tun.SystemDevice, nm types.NetMap
 	}
 	if physical := e.underlay.Snapshot(); physical != nil {
 		plan.Physical = physical.Routes
+		if underlayErr == nil && e.underlay.Active() {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			center := e.exitCenter.resolve(ctx, cfg.ServerURL, e.underlay.LookupNetIP)
+			cancel()
+			plan.ExitBypass = slices.Concat(plan.ExitBypass, center)
+		}
 	} else {
 		plan.AllowLAN = false
+		plan.ExitBypass = nil
 	}
 	syncErr := system.SyncNetwork(plan)
 	if syncErr == nil {
@@ -250,6 +266,7 @@ func (e *Engine) syncSystemRoutesLocked(system tun.SystemDevice, nm types.NetMap
 }
 
 func (e *Engine) clearSystemNetworkLocked() error {
+	e.exitCenter = exitCenterRoutes{}
 	if system, ok := e.tunDev.(tun.SystemDevice); ok {
 		dnsErr := e.systemDNS.Disable()
 		err := system.SyncRoutes(nil)
@@ -302,10 +319,13 @@ func (e *Engine) exitGuardVerifyInterval() time.Duration {
 func (e *Engine) watchSystemNetwork(runCtx context.Context) {
 	go e.watchExitDNSGuard(runCtx)
 	fingerprint := nat.SnapshotInterfaceFingerprint(e.tunDev.Name())
+	ipv6Disabled := tun.IPv6Disabled(e.tunDev)
 	e.underlay.Watch(runCtx, e.netMonInterval, func() {
 		now := nat.SnapshotInterfaceFingerprint(e.tunDev.Name())
-		e.refreshSystemNetwork(runCtx, false, now != fingerprint)
+		nowIPv6Disabled := tun.IPv6Disabled(e.tunDev)
+		e.refreshSystemNetwork(runCtx, false, now != fingerprint || nowIPv6Disabled != ipv6Disabled)
 		fingerprint = now
+		ipv6Disabled = nowIPv6Disabled
 	})
 }
 
@@ -366,6 +386,9 @@ func (e *Engine) refreshSystemNetwork(runCtx context.Context, force, addressesCh
 	stream := e.mapStreamCancel
 	e.mu.RUnlock()
 	if err == nil && (changed || force || addressesChanged || e.networkStatusError() != nil || e.networkStatusWarning() != "") {
+		if changed || force || addressesChanged {
+			e.exitCenter = exitCenterRoutes{}
+		}
 		if err := e.syncNetworkLocked(nm, subnets); err != nil {
 			log.Printf("[engine] synchronize network after roaming: %v", err)
 		}

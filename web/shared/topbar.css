@@ -1,0 +1,30 @@
+.topbar-inner.topbar-with-nav {
+  display: grid;
+  /* Equal space on both sides keeps navigation centered independently of status. */
+  grid-template-columns: max-content minmax(0, 1fr) minmax(0, max-content) minmax(0, 1fr) max-content;
+  column-gap: 10px;
+}
+
+.topbar-with-nav > .main-nav { grid-column: 3; }
+.topbar-with-nav > .topbar-right { grid-column: 5; }
+
+.topbar-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+  overflow: clip;
+}
+
+.topbar-status > * { min-inline-size: 0; }
+
+.topbar-status-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@container (width < 760px) {
+  .topbar-inner.topbar-with-nav { display: flex; }
+  .topbar-with-nav > .topbar-status { display: none; }
+}

@@ -1,0 +1,234 @@
+import 'package:acktier_app/src/services/local_node.dart';
+import 'package:acktier_app/src/ui/local_node_overview.dart';
+import 'package:acktier_app/src/ui/local_node_peers_view.dart';
+import 'package:acktier_app/src/ui/peer_transport_control.dart';
+import 'package:acktier_app/src/ui/theme.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+void main() {
+  testWidgets('shows the saved protocol and sends an enabled selection', (
+    tester,
+  ) async {
+    String? selection;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: PeerTransportControl(
+            current: 'udp',
+            listeners: const {'udp': '0.0.0.0:41641', 'tcp': '0.0.0.0:41642'},
+            onSelected: (value) async => selection = value,
+          ),
+        ),
+      ),
+    );
+    final dropdown = find.byKey(const ValueKey('peer-transport'));
+    expect(tester.widget<DropdownButton<String>>(dropdown).value, 'udp');
+    final items = tester.widget<DropdownButton<String>>(dropdown).items!;
+    expect(items.firstWhere((item) => item.value == 'hy2').enabled, isFalse);
+    await tester.tap(dropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('TCP').last);
+    await tester.pumpAndSettle();
+    expect(selection, 'tcp');
+  });
+
+  for (final width in [1100.0, 860.0]) {
+    testWidgets('topology keeps full node details at $width', (tester) async {
+      final semantics = tester.ensureSemantics();
+      await tester.binding.setSurfaceSize(Size(width, 730));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ackTierTheme(Brightness.light, platform: TargetPlatform.linux),
+          home: Scaffold(
+            body: LocalNodeOverview(
+              status: {
+                'state': 'Running',
+                'networkAuthorized': true,
+                'selfNodeKey': 'home',
+                'selfName': 'trusted-node',
+                'ipv4': '10.77.77.1',
+                'serverUrl': 'https://center.example:15662',
+                'relayConnected': true,
+                'centerRelaySignalingOnly': true,
+                'activeProtocols': {
+                  'udp': '127.0.0.1:2000',
+                  'tcp': '127.0.0.1:2001',
+                },
+                'peers': [
+                  {
+                    'nodeKey': 'hk',
+                    'nodePublicKey': 'nodekey:hong-kong',
+                    'peerTransport': 'tcp',
+                    'name': 'yecao-hk',
+                    'online': true,
+                    'ipv4': '10.77.77.2',
+                    'activePath': 'direct-tcp',
+                    'rttMillis': 153.2,
+                    'lossRate': .01,
+                    'pathDelivery': {'sentMbps': 1, 'deliveredMbps': .9},
+                    'reversePathLoad': {'mbps': 15, 'loss': .01},
+                  },
+                ],
+              },
+              rxSeries: const [],
+              txSeries: const [],
+              events: const [],
+              busy: false,
+              apiUrl: 'unix:///run/acktier/acktierd.sock',
+              onRefresh: () {},
+              onApplyExitNode: (_, _, _) async {},
+              onStartDaemon: () {},
+              onOpenLogs: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final dropdown = find.byKey(const ValueKey('peer-transport'));
+      final detail = find.byKey(const ValueKey('mesh-topology-detail'));
+      final graph = find.byKey(const ValueKey('mesh-topology-canvas'));
+      try {
+        expect(
+          find.bySemanticsLabel(
+            RegExp('Center connection: trusted-node, yecao-hk'),
+          ),
+          findsOneWidget,
+        );
+      } finally {
+        semantics.dispose();
+      }
+      expect(dropdown, findsNothing);
+      await tester.ensureVisible(graph);
+      await tester.pumpAndSettle();
+      // The business cable runs below the centered signaling card.
+      await tester.tapAt(
+        tester.getRect(graph).bottomCenter - const Offset(0, 16),
+      );
+      await tester.pumpAndSettle();
+      expect(dropdown, findsNothing);
+      expect(
+        find.descendant(
+          of: detail,
+          matching: find.byType(SingleChildScrollView),
+        ),
+        findsNothing,
+      );
+      if (width >= 1000) {
+        expect(
+          tester.getRect(detail).left,
+          greaterThan(tester.getRect(graph).right),
+        );
+      } else {
+        expect(
+          tester.getRect(detail).top,
+          greaterThan(tester.getRect(graph).bottom),
+        );
+      }
+      final copy = find.descendant(
+        of: detail,
+        matching: find.text('Copy address'),
+      );
+      for (final label in [
+        'Virtual address',
+        'Link protocol',
+        'Inbound load probe',
+      ]) {
+        final item = find.descendant(of: detail, matching: find.text(label));
+        expect(item, findsOneWidget);
+        expect(tester.getRect(item).bottom, lessThan(tester.getRect(copy).top));
+      }
+      await tester.ensureVisible(copy);
+      await tester.pumpAndSettle();
+      expect(copy.hitTestable(), findsOneWidget);
+
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('nodes edit separate direct links and show relay hops', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1100, 810));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final client = _LinkClient();
+    addTearDown(client.close);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ackTierTheme(Brightness.light, platform: TargetPlatform.linux),
+        home: Scaffold(
+          body: LocalNodePeersTab(
+            client: client,
+            mesh: null,
+            status: {
+              'state': 'Running',
+              'networkAuthorized': true,
+              'activeProtocols': {
+                'udp': '1000',
+                'tcp': '1001',
+                'anytls': '1002',
+              },
+              'peers': [
+                {
+                  'name': 'edge-a',
+                  'nodePublicKey': 'nodekey:a',
+                  'online': true,
+                  'activePath': 'direct-anytls',
+                  'peerTransport': 'anytls',
+                },
+                {
+                  'name': 'edge-c',
+                  'nodePublicKey': 'nodekey:c',
+                  'online': false,
+                  'activePath': 'unavailable-udp',
+                  'peerTransport': 'udp',
+                },
+                {
+                  'name': 'edge-d',
+                  'nodePublicKey': 'nodekey:d',
+                  'online': true,
+                  'activePath': 'peer-relay',
+                  'peerTransport': 'first',
+                  'meshHops': 'local -> edge-a -> edge-d',
+                },
+              ],
+            },
+            onRefresh: () {},
+            onSetExitNode: (_) async {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    Finder linkPicker(String key) => find.descendant(
+      of: find.byKey(ValueKey('nodekey:$key')),
+      matching: find.byKey(const ValueKey('peer-transport')),
+    );
+    final first = linkPicker('a');
+    final second = linkPicker('c');
+    expect(tester.widget<DropdownButton<String>>(first).value, 'anytls');
+    expect(tester.widget<DropdownButton<String>>(second).value, 'udp');
+    expect(linkPicker('d'), findsNothing);
+    expect(find.textContaining('local → edge-a → edge-d'), findsOneWidget);
+    await tester.ensureVisible(second);
+    await tester.pumpAndSettle();
+    await tester.tap(second);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('TCP').last);
+    await tester.pumpAndSettle();
+    expect(client.changes, [('nodekey:c', 'tcp')]);
+    expect(tester.widget<DropdownButton<String>>(first).value, 'anytls');
+  });
+}
+
+class _LinkClient extends LocalNodeClient {
+  final changes = <(String, String)>[];
+
+  @override
+  Future<void> setPeerTransport(String peer, String protocol) async {
+    changes.add((peer, protocol));
+  }
+}

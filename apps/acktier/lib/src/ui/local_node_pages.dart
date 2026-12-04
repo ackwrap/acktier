@@ -164,6 +164,9 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
     final useSigningCenter = signing?.usesCenter(widget.joinUrl) == true;
     final embeddedTrust = hasEmbeddedTrustSuffix(_authKeyCtrl.text);
     final nodeKey = widget.nodeKey;
+    final serviceInstalled = widget.serviceStatus?.installed == true;
+    final canChangeService =
+        serviceInstalled ? !widget.busy : widget.canInstallService;
 
     return AppPage(
       children: [
@@ -431,23 +434,33 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
                                 spacing: 8,
                                 runSpacing: 8,
                                 children: [
-                                  if (widget.serviceStatus?.installed != true)
-                                    OutlinedButton.icon(
-                                      onPressed: widget.canInstallService
-                                          ? () => widget.onServiceAction(
-                                              'install',
-                                              'System service installed',
-                                            )
-                                          : null,
-                                      icon: const Icon(
-                                        Icons.install_desktop_rounded,
-                                        size: 15,
-                                      ),
-                                      label: Text(
-                                        tr(context, 'Install system service'),
+                                  OutlinedButton.icon(
+                                    onPressed: canChangeService
+                                        ? () => widget.onServiceAction(
+                                            serviceInstalled
+                                                ? 'uninstall'
+                                                : 'install',
+                                            serviceInstalled
+                                                ? 'System service uninstalled'
+                                                : 'System service installed',
+                                          )
+                                        : null,
+                                    icon: Icon(
+                                      serviceInstalled
+                                          ? Icons.delete_outline_rounded
+                                          : Icons.install_desktop_rounded,
+                                      size: 15,
+                                    ),
+                                    label: Text(
+                                      tr(
+                                        context,
+                                        serviceInstalled
+                                            ? 'Uninstall system service'
+                                            : 'Install system service',
                                       ),
                                     ),
-                                  if (widget.serviceStatus?.installed == true &&
+                                  ),
+                                  if (serviceInstalled &&
                                       widget.serviceStatus?.running != true)
                                     OutlinedButton.icon(
                                       onPressed: widget.onStartDaemon,
@@ -481,22 +494,6 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
                                       tr(context, 'Restart acktierd'),
                                     ),
                                   ),
-                                  if (widget.serviceStatus?.installed == true)
-                                    TextButton.icon(
-                                      onPressed: widget.busy
-                                          ? null
-                                          : () => widget.onServiceAction(
-                                              'uninstall',
-                                              'System service uninstalled',
-                                            ),
-                                      icon: const Icon(
-                                        Icons.delete_outline_rounded,
-                                        size: 16,
-                                      ),
-                                      label: Text(
-                                        tr(context, 'Uninstall service'),
-                                      ),
-                                    ),
                                 ],
                               ),
                             ],

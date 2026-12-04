@@ -6,6 +6,7 @@ import 'cockpit_widgets.dart';
 import 'managed_policy.dart';
 import 'policy_acl_helpers.dart';
 import 'policy_acl_modals.dart';
+import 'policy_exit_setup.dart';
 import 'shared.dart';
 import 'theme.dart';
 
@@ -14,20 +15,46 @@ typedef PolicyMutator = void Function(void Function(Json policy) fn);
 class StudioMembersTab extends StatelessWidget {
   const StudioMembersTab({
     super.key,
-    required this.members,
+    required this.readDraft,
     required this.mutatePolicy,
     this.deviceRecords,
     this.confirmRevocation = false,
   });
 
-  final List<Json> members;
+  final Json Function() readDraft;
   final PolicyMutator mutatePolicy;
   final Widget? deviceRecords;
   final bool confirmRevocation;
 
+  Future<void> _setUpExit(BuildContext context, Json member) async {
+    final draft = readDraft();
+    final selected = await showIPv4ExitSetup(
+      context,
+      gateway: member,
+      members: readPolicyMembers(draft),
+    );
+    if (!context.mounted || selected == null) return;
+    final next = identical(readDraft(), draft)
+        ? policyWithIPv4Exit(draft, member['nodeKey'] as String, selected)
+        : null;
+    if (next == null) {
+      showNotice(
+        context,
+        'Check the selected devices and any conflicting host aliases in the draft.',
+      );
+    } else if (!identical(next, draft)) {
+      mutatePolicy((policy) => policy.addAll(next));
+      showNotice(
+        context,
+        'IPv4 exit added to draft. Review and publish it to apply.',
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = CockpitPalette.of(context);
+    final members = readPolicyMembers(readDraft());
     return AppPage(
       children: [
         ?deviceRecords,
@@ -51,6 +78,12 @@ class StudioMembersTab extends StatelessWidget {
                     _MemberRow(
                       member: members[i],
                       dangerColor: p.danger,
+                      onSetUpExit:
+                          members.length > 1 &&
+                              members[i]['nodeKey'] is String &&
+                              (members[i]['ipv4'] as String? ?? '').isNotEmpty
+                          ? () => _setUpExit(context, members[i])
+                          : null,
                       onEdit: () async {
                         final updated = await showMemberEditDialog(
                           context,
@@ -110,6 +143,7 @@ class StudioDnsStunTab extends StatelessWidget {
   const StudioDnsStunTab({
     super.key,
     required this.magicDns,
+    required this.autoIPv6,
     required this.dnsDomain,
     required this.dnsServers,
     required this.stunPrimary,
@@ -119,6 +153,7 @@ class StudioDnsStunTab extends StatelessWidget {
   });
 
   final bool magicDns;
+  final bool autoIPv6;
   final TextEditingController dnsDomain;
   final TextEditingController dnsServers;
   final TextEditingController stunPrimary;
@@ -246,6 +281,27 @@ class StudioDnsStunTab extends StatelessWidget {
                         'stunAltAddr',
                         v.trim(),
                       );
+                    }),
+                  ),
+                  const Divider(),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      tr(context, 'Automatically assign IPv6 to new devices'),
+                    ),
+                    subtitle: Text(
+                      tr(
+                        context,
+                        'Only devices that report IPv6 support receive an address. Existing addresses stay the same.',
+                      ),
+                    ),
+                    value: autoIPv6,
+                    onChanged: (enabled) => mutatePolicy((policy) {
+                      if (enabled) {
+                        policy['autoIPv6'] = true;
+                      } else {
+                        policy.remove('autoIPv6');
+                      }
                     }),
                   ),
                 ],
@@ -524,6 +580,7 @@ class StudioBannerNote extends StatelessWidget {
 class _MemberRow extends StatelessWidget {
   const _MemberRow({
     required this.member,
+    required this.onSetUpExit,
     required this.onEdit,
     required this.onRemove,
     required this.dangerColor,
@@ -531,6 +588,7 @@ class _MemberRow extends StatelessWidget {
   });
 
   final Json member;
+  final VoidCallback? onSetUpExit;
   final VoidCallback onEdit;
   final VoidCallback onRemove;
   final Color dangerColor;
@@ -570,6 +628,12 @@ class _MemberRow extends StatelessWidget {
               label: tag,
               tone: PillTone.neutral,
               compact: true,
+            ),
+          if (onSetUpExit != null)
+            TextButton(
+              onPressed: onSetUpExit,
+              style: compactCockpitButtonStyle(context),
+              child: Text(tr(context, 'Set up IPv4 exit')),
             ),
         ],
       ),

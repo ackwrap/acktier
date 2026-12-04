@@ -113,6 +113,11 @@ func TestRestoreExitNodeKeepsFailClosedBlockWhenDNSInitFails(t *testing.T) {
 	}
 	defer eng.Close()
 	eng.systemDNS = dnsStub
+	if err := st.Update(func(c *state.ConfigState) {
+		c.ServerURL = "https://203.0.113.9:15662"
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	// Restore selected exit node while system DNS initialization fails.
 	sysDev.mu.Lock()
@@ -128,8 +133,12 @@ func TestRestoreExitNodeKeepsFailClosedBlockWhenDNSInitFails(t *testing.T) {
 	sysDev.mu.Lock()
 	exitCapturedOnDev := sysDev.lastExit
 	clearCalls := sysDev.clearCalls
+	centerBypass := sysDev.plans[len(sysDev.plans)-1].ExitBypass
 	sysDev.mu.Unlock()
 
+	if len(centerBypass) != 1 || centerBypass[0] != netip.MustParsePrefix("203.0.113.9/32") || len(st.Get().ExitBypass) != 0 {
+		t.Fatalf("center must be a runtime-only direct route, got %v", centerBypass)
+	}
 	if !exitCapturedOnDev {
 		t.Fatal("default exit capture routes were torn down after DNS init failure, risking physical NIC leak")
 	}

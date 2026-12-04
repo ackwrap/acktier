@@ -7,6 +7,7 @@ import '../services/local_node.dart';
 import 'cockpit_controls.dart';
 import 'cockpit_widgets.dart';
 import 'local_node_overview.dart';
+import 'peer_transport_control.dart';
 import 'shared.dart';
 import 'theme.dart';
 import 'topology_preview.dart';
@@ -67,6 +68,24 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
     if (path.startsWith('direct')) return 'direct';
     if (path == 'peer-relay') return 'mesh';
     return path == 'relay' ? 'relay' : 'idle';
+  }
+
+  Widget? _transportControl(Json peer, Json? status) {
+    if (!hasCenterAuthorization(status) ||
+        isRelayedPeerPath(peer['activePath'])) {
+      return null;
+    }
+    final key = peer['nodePublicKey'];
+    final current = peer['peerTransport'];
+    if (key is! String || key.isEmpty || current is! String) return null;
+    return PeerTransportControl(
+      current: current,
+      listeners: status?['activeProtocols'],
+      onSelected: (protocol) async {
+        await widget.client.setPeerTransport(key, protocol);
+        if (mounted) widget.onRefresh();
+      },
+    );
   }
 
   @override
@@ -191,11 +210,8 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
                     title: 'Network status',
                     trailing: widget.onManageNetwork == null
                         ? null
-                        : OutlinedButton.icon(
+                        : ManageNetworkButton(
                             onPressed: widget.onManageNetwork,
-                            style: compactCockpitButtonStyle(context),
-                            icon: const Icon(Icons.policy_outlined, size: 16),
-                            label: Text(tr(context, 'Manage network')),
                           ),
                   ),
                   KeyValueRow(
@@ -303,7 +319,11 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
                           for (final peer in filtered) ...[
                             const Divider(height: 1),
                             _PeerMatrixRow(
+                              key: ValueKey<String>(
+                                '${peer['nodePublicKey'] ?? peer['nodeKey'] ?? peer['name']}',
+                              ),
                               peer: peer,
+                              transportControl: _transportControl(peer, status),
                               wide: wideTable,
                               currentExit:
                                   '${widget.status?['exitNode'] ?? ''}',
@@ -409,7 +429,7 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
           ),
           Expanded(
             flex: 2,
-            child: Text(tr(context, 'Link protocol'), style: style),
+            child: Text(tr(context, 'Current path'), style: style),
           ),
           Expanded(flex: 2, child: Text(tr(context, 'Latency'), style: style)),
           Expanded(flex: 2, child: Text(tr(context, 'Traffic'), style: style)),
@@ -447,6 +467,7 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
 
 class _PeerMatrixRow extends StatelessWidget {
   const _PeerMatrixRow({
+    super.key,
     required this.peer,
     required this.wide,
     required this.currentExit,
@@ -454,6 +475,7 @@ class _PeerMatrixRow extends StatelessWidget {
     required this.pingNote,
     required this.onPing,
     required this.onSetExit,
+    this.transportControl,
   });
 
   final Json peer;
@@ -463,6 +485,7 @@ class _PeerMatrixRow extends StatelessWidget {
   final String? pingNote;
   final VoidCallback onPing;
   final VoidCallback onSetExit;
+  final Widget? transportControl;
 
   @override
   Widget build(BuildContext context) {
@@ -501,6 +524,10 @@ class _PeerMatrixRow extends StatelessWidget {
             'direct-tcp' => 'TCP Direct',
             'peer-relay' => tr(context, 'Multi-hop'),
             'relay' => tr(context, 'Relay'),
+            _ when path.startsWith('unavailable-') => unavailablePeerTransport(
+              context,
+              path,
+            ),
             _ => path,
           };
     final pathTone = !online
@@ -508,6 +535,22 @@ class _PeerMatrixRow extends StatelessWidget {
         : (path.startsWith('direct')
               ? PillTone.ok
               : (path == 'peer-relay' ? PillTone.info : PillTone.warn));
+    final pathPill = CockpitStatusPill(
+      label: pathLabel,
+      tone: pathTone,
+      dot: true,
+      compact: true,
+    );
+    final hops = peer['meshHops'];
+    final guidance = path == 'peer-relay'
+        ? Text(
+            [
+              if (hops is String && hops.isNotEmpty) hops.replaceAll('->', '→'),
+              tr(context, 'Configure each hop on its two nodes.'),
+            ].join('\n'),
+            style: Theme.of(context).textTheme.bodySmall,
+          )
+        : null;
 
     final nodeCell = Row(
       spacing: 10,
@@ -600,13 +643,13 @@ class _PeerMatrixRow extends StatelessWidget {
       spacing: 4,
       children: [
         Text(
-          pingNote ?? (online && latencyLabel.isNotEmpty ? latencyLabel : '—'),
+          online && latencyLabel.isNotEmpty ? latencyLabel : '—',
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(
             fontSize: 12.2,
             fontWeight: FontWeight.w700,
-            color: pingNote != null ? p.teal : rttColor,
+            color: rttColor,
             fontFeatures: const [FontFeature.tabularFigures()],
           ),
         ),
@@ -620,6 +663,7 @@ class _PeerMatrixRow extends StatelessWidget {
               color: rttColor,
             ),
           ),
+        if (pingNote case final note?) LastPeerPing(result: note),
       ],
     );
 
@@ -674,13 +718,12 @@ class _PeerMatrixRow extends StatelessWidget {
             Expanded(flex: 3, child: ipCell),
             Expanded(
               flex: 2,
-              child: Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: CockpitStatusPill(
-                  label: pathLabel,
-                  tone: pathTone,
-                  dot: true,
-                  compact: true,
+              child: Padding(
+                padding: const EdgeInsetsDirectional.only(end: 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 6,
+                  children: [pathPill, ?transportControl, ?guidance],
                 ),
               ),
             ),
@@ -707,14 +750,12 @@ class _PeerMatrixRow extends StatelessWidget {
           Row(
             children: [
               Expanded(child: nodeCell),
-              CockpitStatusPill(
-                label: pathLabel,
-                tone: pathTone,
-                dot: true,
-                compact: true,
-              ),
+              pathPill,
             ],
           ),
+          if (transportControl case final control?)
+            Align(alignment: AlignmentDirectional.centerStart, child: control),
+          ?guidance,
           Wrap(
             alignment: WrapAlignment.spaceBetween,
             crossAxisAlignment: WrapCrossAlignment.center,

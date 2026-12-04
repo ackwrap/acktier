@@ -12,7 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 class _FakeTrustedDriver implements TrustedNodeDriver {
-  _FakeTrustedDriver({required this.expiresAt});
+  _FakeTrustedDriver({required this.expiresAt, this.baseVersion = 2});
 
   @override
   final Uri center = Uri.parse('https://mesh.example.com:8443');
@@ -21,6 +21,7 @@ class _FakeTrustedDriver implements TrustedNodeDriver {
   final String directory = '/fake/trusted';
 
   final DateTime expiresAt;
+  final int baseVersion;
   final List<Json> pending = [
     {'nodeKey': 'nodekey:${'d' * 64}', 'hostname': 'office-laptop'},
   ];
@@ -29,7 +30,8 @@ class _FakeTrustedDriver implements TrustedNodeDriver {
   int externalUpdates = 0;
   int renewed = 0;
 
-  int get activeVersion => 2 + published.length + renewed + externalUpdates;
+  int get activeVersion =>
+      baseVersion + published.length + renewed + externalUpdates;
 
   @override
   Future<void> pair(String code) async {}
@@ -182,8 +184,10 @@ void main() {
   testWidgets(
     'a dirty policy keeps its original version and a new approval stays staged',
     (tester) async {
+      const baseVersion = 1000000000000000001;
       final driver = _FakeTrustedDriver(
         expiresAt: DateTime.now().add(const Duration(days: 7)),
+        baseVersion: baseVersion,
       );
       await tester.binding.setSurfaceSize(const Size(1280, 900));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -195,7 +199,7 @@ void main() {
               body: TrustedAclStudio(
                 identity: const TrustedNodeIdentity(
                   directory: '/fake/trusted',
-                  version: 2,
+                  version: baseVersion,
                 ),
                 driver: driver,
                 visible: visible,
@@ -207,6 +211,23 @@ void main() {
       }
 
       await setVisible(true);
+      expect(find.text('Signed'), findsOneWidget);
+      expect(find.textContaining('$baseVersion'), findsNothing);
+      expect(find.text('Quick rule wizard'), findsOneWidget);
+      final sourceTab = find.widgetWithText(Tab, 'Policy source');
+      await tester.ensureVisible(sourceTab);
+      await tester.tap(sourceTab);
+      await tester.pumpAndSettle();
+      expect(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is SelectableText &&
+              widget.data == 'Signed version: $baseVersion',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Policy and ACL'), findsNothing);
+      expect(find.text('Quick actions'), findsNothing);
       final dnsTab = find.widgetWithText(Tab, 'DNS & STUN');
       await tester.ensureVisible(dnsTab);
       await tester.tap(dnsTab);
@@ -243,7 +264,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Continue'));
       await tester.pumpAndSettle();
-      expect(driver.submittedVersions, [2]);
+      expect(driver.submittedVersions, [baseVersion]);
       expect(driver.published, isEmpty);
       await tester.pumpWidget(const SizedBox.shrink());
     },
@@ -299,6 +320,21 @@ void main() {
 
       expect(driver.published, hasLength(1));
       expect(driver.published.single, contains('office-laptop'));
+      expect(find.text('Published'), findsOneWidget);
+      expect(find.textContaining('Published signed policy v'), findsNothing);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(find.text('Published'), findsNothing);
+
+      await tester.tap(find.text('Renew authorization').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle();
+      expect(driver.renewed, 1);
+      expect(find.text('Authorization renewed'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(find.text('Authorization renewed'), findsNothing);
 
       await tester.pumpWidget(const SizedBox.shrink());
     },

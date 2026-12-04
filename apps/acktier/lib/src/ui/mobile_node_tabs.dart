@@ -11,8 +11,11 @@ import 'cockpit_controls.dart';
 import 'cockpit_widgets.dart';
 import 'local_node_enrollment.dart';
 import 'local_node_overview.dart';
+import 'nat_labels.dart';
+import 'peer_transport_control.dart';
 import 'shared.dart';
 import 'theme.dart';
+import 'topology_preview.dart' show pathTelemetry;
 
 class MobilePeersTab extends StatefulWidget {
   const MobilePeersTab({
@@ -95,10 +98,8 @@ class _MobilePeersTabState extends State<MobilePeersTab> {
                   if (widget.onOpenPolicy != null)
                     Align(
                       alignment: AlignmentDirectional.centerStart,
-                      child: OutlinedButton.icon(
+                      child: ManageNetworkButton(
                         onPressed: widget.onOpenPolicy,
-                        icon: const Icon(Icons.policy_outlined, size: 16),
-                        label: Text(tr(context, 'Manage network')),
                       ),
                     ),
                 ],
@@ -200,12 +201,32 @@ class _MobilePeersTabState extends State<MobilePeersTab> {
                   for (final peer in filtered) ...[
                     const Divider(height: 1),
                     _MobilePeerTile(
+                      key: ValueKey(peer['nodePublicKey'] ?? peer['nodeKey']),
                       peer: peer,
                       pinging:
                           _pingingKey == '${peer['nodeKey'] ?? peer['ipv4']}',
                       pingNote:
                           _pingNotes['${peer['nodeKey'] ?? peer['ipv4']}'],
                       onPing: () => _ping(peer),
+                      transportControl: switch ((
+                        peer['nodePublicKey'],
+                        peer['peerTransport'],
+                      )) {
+                        (final String key, final String current)
+                            when !isRelayedPeerPath(peer['activePath']) =>
+                          PeerTransportControl(
+                            current: current,
+                            listeners: widget.nodeStatus?['activeProtocols'],
+                            onSelected: (protocol) async {
+                              await widget.bridge.rpc('setPeerTransport', {
+                                'target': key,
+                                'peerTransport': protocol,
+                              });
+                              if (mounted) widget.onRefresh();
+                            },
+                          ),
+                        _ => null,
+                      },
                       palette: p,
                     ),
                   ],
@@ -220,11 +241,13 @@ class _MobilePeersTabState extends State<MobilePeersTab> {
 
 class _MobilePeerTile extends StatelessWidget {
   const _MobilePeerTile({
+    super.key,
     required this.peer,
     required this.pinging,
     required this.pingNote,
     required this.onPing,
     required this.palette,
+    this.transportControl,
   });
 
   final Json peer;
@@ -232,6 +255,7 @@ class _MobilePeerTile extends StatelessWidget {
   final String? pingNote;
   final VoidCallback onPing;
   final CockpitPalette palette;
+  final Widget? transportControl;
 
   @override
   Widget build(BuildContext context) {
@@ -252,6 +276,10 @@ class _MobilePeerTile extends StatelessWidget {
             'direct-tcp' => 'TCP Direct',
             'peer-relay' => tr(context, 'Multi-hop'),
             'relay' => tr(context, 'Relay'),
+            _ when path.startsWith('unavailable-') => unavailablePeerTransport(
+              context,
+              path,
+            ),
             _ => path,
           };
     final tone = !online
@@ -307,12 +335,11 @@ class _MobilePeerTile extends StatelessWidget {
             runSpacing: 6,
             children: [
               Text(
-                pingNote ??
-                    (online && rtt > 0 ? '${rtt.toStringAsFixed(1)} ms' : '—'),
+                online && rtt > 0 ? '${rtt.toStringAsFixed(1)} ms' : '—',
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w700,
-                  color: pingNote != null ? palette.teal : palette.ink,
+                  color: palette.ink,
                 ),
               ),
               Text(
@@ -326,6 +353,31 @@ class _MobilePeerTile extends StatelessWidget {
               ),
             ],
           ),
+          if (transportControl case final control?)
+            Align(alignment: AlignmentDirectional.centerStart, child: control),
+          if (path == 'peer-relay')
+            Text(
+              [
+                if (peer['meshHops'] case final String hops
+                    when hops.isNotEmpty)
+                  hops.replaceAll('->', '→'),
+                tr(context, 'Configure each hop on its two nodes.'),
+              ].join('\n'),
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          if (online && path.startsWith('direct-'))
+            Text(
+              '${tr(context, 'Probe loss')}: ${(((peer['lossRate'] as num?) ?? 0) * 100).toStringAsFixed(1)}%',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          if (online)
+            for (final metric in pathTelemetry)
+              if (metric.format(peer[metric.key]) case final value?)
+                Text(
+                  '${tr(context, metric.label)}: $value',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+          if (pingNote case final note?) LastPeerPing(result: note),
         ],
       ),
     );
@@ -353,7 +405,6 @@ class MobileDiagnosticsTab extends StatefulWidget {
 class _MobileDiagnosticsTabState extends State<MobileDiagnosticsTab> {
   final _pingTarget = TextEditingController();
   final _dnsQuery = TextEditingController();
-  Json? _netcheck;
   Json? _dnsResult;
   final List<({String name, double rtt, String via})> _pings = [];
   Object? _error;
@@ -384,21 +435,14 @@ class _MobileDiagnosticsTabState extends State<MobileDiagnosticsTab> {
   @override
   Widget build(BuildContext context) {
     final p = CockpitPalette.of(context);
-    final st = widget.nodeStatus;
+    final st = widget.authorized ? widget.nodeStatus : null;
     final onlinePeers = (st?['peers'] as List? ?? const [])
         .whereType<Json>()
         .where((e) => e['online'] == true)
         .toList(growable: false);
-    final natMap = _netcheck?['nat'] as Map?;
-    final natRaw = '${natMap?['natType'] ?? st?['natType'] ?? ''}';
-    final natLabel = natRaw.isEmpty || natRaw == 'unknown'
-        ? tr(context, 'Unknown')
-        : natRaw;
-    final relayRtt =
-        (_netcheck?['centerRelayRttMs'] as num? ??
-                st?['centerRelayRttMs'] as num? ??
-                0)
-            .toDouble();
+    final natMap = st?['nat'] as Map?;
+    final natLabel = natTypeLabel(context, natMap);
+    final relayRtt = (st?['centerRelayRttMs'] as num?)?.toDouble();
     final relayConnected = st?['relayConnected'] == true;
 
     return AppPage(
@@ -424,15 +468,19 @@ class _MobileDiagnosticsTabState extends State<MobileDiagnosticsTab> {
             ),
             CockpitKpiCard(
               icon: Icons.shield_outlined,
-              label: tr(context, 'NAT traversal'),
+              label: tr(context, 'Local IPv4 NAT'),
               value: natLabel,
               tone: PillTone.info,
             ),
             CockpitKpiCard(
               icon: Icons.schedule_rounded,
               label: tr(context, 'Center relay RTT'),
-              value: relayRtt > 0 ? '${relayRtt.toStringAsFixed(1)} ms' : '—',
-              tone: relayRtt > 0 ? PillTone.info : PillTone.neutral,
+              value: relayRtt != null && relayRtt > 0
+                  ? '${relayRtt.toStringAsFixed(1)} ms'
+                  : '—',
+              tone: relayRtt != null && relayRtt > 0
+                  ? PillTone.info
+                  : PillTone.neutral,
             ),
           ],
         ),
@@ -473,9 +521,9 @@ class _MobileDiagnosticsTabState extends State<MobileDiagnosticsTab> {
                         onPressed: _busy || !widget.authorized
                             ? null
                             : () => _run(() async {
-                                final res = await widget.bridge.rpc('netcheck');
-                                if (mounted && res.data is Json) {
-                                  setState(() => _netcheck = res.data as Json);
+                                await widget.bridge.rpc('netcheck');
+                                if (mounted && widget.authorized) {
+                                  widget.onRefresh();
                                 }
                               }),
                       ),
@@ -491,13 +539,24 @@ class _MobileDiagnosticsTabState extends State<MobileDiagnosticsTab> {
                     style: Theme.of(context).textTheme.bodySmall
                         ?.copyWith(color: p.muted),
                   ),
-                if (_netcheck != null)
+                if (widget.authorized) ...[
+                  KeyValueRow(
+                    label: 'UDP mapping',
+                    value: natMappingLabel(context, natMap),
+                    compact: true,
+                  ),
+                  KeyValueRow(
+                    label: 'UDP inbound filtering',
+                    value: natFilteringLabel(context, natMap),
+                    compact: true,
+                  ),
                   KeyValueRow(
                     label: 'Public endpoint',
                     value: '${natMap?['publicUdpAddr'] ?? '—'}',
                     compact: true,
                     selectable: true,
                   ),
+                ],
               ],
             ),
           ),

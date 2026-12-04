@@ -1,4 +1,5 @@
 @layer base, theme, components;
+@import './topbar.css' layer(components);
 
 @layer theme {
   :host {

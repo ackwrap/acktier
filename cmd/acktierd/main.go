@@ -35,7 +35,7 @@ func classifyCommand(args []string) (dispatchKind, string, []string) {
 		return dispatchHelp, "", args[1:]
 	case "daemon", "run":
 		return dispatchDaemon, "", args[1:]
-	case "join", "trust-import", "up", "down", "status", "mesh", "netcheck", "dns", "exit-node", "ping", "service", "key", "route", "acl", "node-key", "trusted-node":
+	case "join", "trust-import", "up", "down", "status", "mesh", "netcheck", "dns", "exit-node", "transport", "ping", "service", "key", "route", "acl", "node-key", "trusted-node":
 		return dispatchSubcommand, first, args[1:]
 	}
 	if strings.HasPrefix(first, "-") {
@@ -80,6 +80,8 @@ func main() {
 		runDNS(apiBase, args)
 	case "exit-node":
 		runExitNode(apiBase, args)
+	case "transport":
+		runPeerTransport(apiBase, args)
 	case "ping":
 		runPing(apiBase, args)
 	case "service":
@@ -113,7 +115,8 @@ Usage:
     acktierd mesh [--json]
     acktierd netcheck [--json]
     acktierd dns <hostname>
-    acktierd exit-node [--allow-lan-access[=true|false]] <peer-name-or-none>
+    acktierd exit-node [--allow-lan-access[=true|false]] [--exit-bypass <ip-or-cidr,...>] <peer-name-or-none>
+    acktierd transport [<peer> <udp|tcp|hy2|anytls>]
     acktierd ping <peer-name-or-ip> [-c <count>]
     acktierd service install|uninstall|start|stop|restart|status [flags]
 
@@ -139,7 +142,7 @@ func runUp(apiBase string, args []string) {
 	routesCSV := fs.String("advertise-routes", "", "Comma-separated subnet CIDRs to advertise")
 	advExit := fs.Bool("advertise-exit-node", false, "Offer this node as a global Exit Node (0.0.0.0/0, ::/0)")
 	exitNode := fs.String("exit-node", "", "Select peer name or IP as global Exit Node (or 'none')")
-	allowLAN := fs.Bool("allow-lan-access", false, "Keep directly connected physical LAN routes outside the exit tunnel")
+	allowLAN := fs.Bool("allow-lan-access", true, "Keep directly connected physical LAN routes outside the exit tunnel (omit to keep the saved setting)")
 	relayMode := fs.String("relay-mode", "auto", "Peer relay mode: auto (public IP auto-enables) | on | off")
 	maxRelayMbps := fs.Float64("relay-max-mbps", 0, "Optional transit relay bandwidth limit in Mbps")
 	canRelay := fs.Bool("can-relay", false, "Force enable peer relay (alias for --relay-mode=on)")
@@ -213,7 +216,7 @@ func runStatus(apiBase string, args []string) {
 	}
 
 	fmt.Printf("State: %s | TUN: %s | NAT: %s | AutoRelay: %v (%s) | Relay Connected: %v\n",
-		st.State, st.TUNName, st.NATType, st.CanRelay, st.RelayMode, st.RelayConnected)
+		st.State, st.TUNName, st.NAT.Type, st.CanRelay, st.RelayMode, st.RelayConnected)
 	if st.CenterRelaySignalingOnly {
 		fmt.Println("Center relay: signaling only")
 	}
@@ -314,7 +317,13 @@ func runNetCheck(apiBase string, args []string) {
 
 	fmt.Println("AckTier NetCheck Report")
 	fmt.Println("------------------------------------------------")
-	fmt.Printf("  NAT Type          : %s\n", rep.NAT.NATType)
+	fmt.Printf("  Local IPv4 NAT    : %s\n", rep.NAT.Type)
+	if rep.NAT.Mapping != "" {
+		fmt.Printf("  UDP Mapping       : %s\n", rep.NAT.Mapping)
+	}
+	if rep.NAT.Filtering != "" {
+		fmt.Printf("  Inbound Filtering : %s\n", rep.NAT.Filtering)
+	}
 	if rep.NAT.PublicUDPAddr != "" {
 		fmt.Printf("  STUN Public UDP   : %s (RTT %.2f ms)\n", rep.NAT.PublicUDPAddr, rep.NAT.STUNLatencyMs)
 	}
@@ -368,8 +377,9 @@ func runDNS(apiBase string, args []string) {
 
 func runExitNode(apiBase string, args []string) {
 	fs := flag.NewFlagSet("exit-node", flag.ExitOnError)
-	allowLAN := fs.Bool("allow-lan-access", false, "Keep directly connected physical LAN routes outside the exit tunnel")
-	// Accept the flag before or after the peer name.
+	allowLAN := fs.Bool("allow-lan-access", true, "Keep directly connected physical LAN routes outside the exit tunnel (omit to keep the saved setting)")
+	bypassFlag := fs.String("exit-bypass", "", "Comma-separated IPs or CIDRs to route directly (an empty value clears the list)")
+	// Accept flags before or after the peer name.
 	var target string
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		target, args = args[0], args[1:]
@@ -378,10 +388,16 @@ func runExitNode(apiBase string, args []string) {
 	if target == "" && fs.NArg() == 1 {
 		target = fs.Arg(0)
 	} else if target == "" || fs.NArg() != 0 {
-		fatalf("usage: acktierd exit-node [--allow-lan-access[=true|false]] <peer-name-or-none>")
+		fatalf("usage: acktierd exit-node [--allow-lan-access[=true|false]] [--exit-bypass <ip-or-cidr,...>] <peer-name-or-none>")
 	}
+	var bypass []string
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "exit-bypass" {
+			bypass = strings.Split(*bypassFlag, ",")
+		}
+	})
 	dc := client.NewDaemonClient(apiBase, nil)
-	if err := dc.SetExitNodeOptions(context.Background(), target, optionalBoolFlag(fs, "allow-lan-access", allowLAN)); err != nil {
+	if err := dc.SetExitNodeWithBypass(context.Background(), target, optionalBoolFlag(fs, "allow-lan-access", allowLAN), bypass); err != nil {
 		fatalf("%v", err)
 	}
 	fmt.Printf("Exit node updated to: %s\n", target)

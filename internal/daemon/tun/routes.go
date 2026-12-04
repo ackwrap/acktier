@@ -25,19 +25,29 @@ type SystemDevice interface {
 }
 
 type RoutePlan struct {
-	Prefixes []netip.Prefix
-	Exit     bool
-	AllowLAN bool
-	Physical []underlay.Route
-	Overlay  types.Overlay
+	Prefixes   []netip.Prefix
+	Exit       bool
+	AllowLAN   bool
+	ExitBypass []netip.Prefix
+	Physical   []underlay.Route
+	Overlay    types.Overlay
 }
 
 type routeTarget struct {
-	dev   string
-	index int
+	dev     string
+	index   int
+	gateway netip.Addr
 }
 
 type routeSet map[netip.Prefix]routeTarget
+
+func (s routeSet) removeIPv6() {
+	for prefix := range s {
+		if prefix.Addr().Is6() {
+			delete(s, prefix)
+		}
+	}
+}
 
 func (s *routeSet) sync(desired routeSet, add func(netip.Prefix, routeTarget, bool) error, remove func(netip.Prefix, routeTarget) error) error {
 	if *s == nil {
@@ -76,37 +86,54 @@ func (s *routeSet) sync(desired routeSet, add func(netip.Prefix, routeTarget, bo
 }
 
 func captureRoutes(plan RoutePlan) routeSet {
-	desired := baseRoutes(plan.Prefixes, "")
 	if !plan.Exit {
-		return desired
+		return baseRoutes(plan.Prefixes, "")
+	}
+	physical := make(map[netip.Prefix]bool, len(plan.Physical))
+	for _, route := range plan.Physical {
+		if p := route.Prefix.Masked(); p.Bits() > 0 {
+			physical[p] = true
+		}
+	}
+	bypass := exitLANPrefixes(plan)
+	explicit := bypass
+	if plan.AllowLAN {
+		plan.AllowLAN = false
+		explicit = exitLANPrefixes(plan)
+	}
+	desired := make(routeSet)
+	capture := func(p netip.Prefix, excluded []netip.Prefix) {
+		for _, part := range prefixOutside(p, excluded) {
+			addCaptureRoute(desired, physical, part)
+		}
+	}
+	for _, p := range plan.Prefixes {
+		if p.IsValid() {
+			addCaptureRoute(desired, physical, p.Masked())
+		}
 	}
 	for _, cidr := range []string{"0.0.0.0/1", "128.0.0.0/1", "::/1", "8000::/1"} {
-		desired[netip.MustParsePrefix(cidr)] = routeTarget{}
+		// Connected routes outrank the capture defaults on their own. Keep
+		// the default capture in place if a physical LAN disappears.
+		capture(netip.MustParsePrefix(cidr), explicit)
 	}
-	lan := make(map[netip.Prefix]bool)
-	if plan.AllowLAN {
-		for _, physical := range plan.Physical {
-			if physical.Connected() && physical.Prefix.Bits() > 0 {
-				lan[physical.Prefix] = true
-			}
-		}
-	}
-	for _, physical := range plan.Physical {
-		p := physical.Prefix
-		if p.Bits() <= 0 || types.IsSpecialNonRoutableAddr(p.Addr()) || plan.Overlay.Contains(p.Addr()) || lan[p] {
-			continue
-		}
-		if p.IsSingleIP() {
-			desired[p] = routeTarget{}
-			continue
-		}
-		for _, half := range splitPrefix(p) {
-			if !lan[half] {
-				desired[half] = routeTarget{}
-			}
+	for p := range physical {
+		if !types.IsSpecialNonRoutableAddr(p.Addr()) {
+			capture(p, bypass)
 		}
 	}
 	return desired
+}
+
+// Split routes that would otherwise tie or conflict with a physical route.
+func addCaptureRoute(desired routeSet, physical map[netip.Prefix]bool, prefix netip.Prefix) {
+	if !physical[prefix] || prefix.IsSingleIP() {
+		desired[prefix] = routeTarget{}
+		return
+	}
+	for _, half := range splitPrefix(prefix) {
+		addCaptureRoute(desired, physical, half)
+	}
 }
 
 func baseRoutes(prefixes []netip.Prefix, device string) routeSet {

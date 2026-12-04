@@ -256,13 +256,23 @@ func (n *Network) ProtectOutbound(raw syscall.RawConn, dst netip.Addr) error {
 }
 
 func (n *Network) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	d := net.Dialer{Timeout: 10 * time.Second, Control: n.control}
-	if n.active.Load() {
-		d.Resolver = &net.Resolver{PreferGo: true, Dial: n.dialDNS}
-	}
+	d := net.Dialer{Timeout: 10 * time.Second, Control: n.control, Resolver: n.resolver()}
 	return d.DialContext(ctx, network, address)
 }
 
+// LookupNetIP uses the same physical DNS path as the control dialer.
+func (n *Network) LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error) {
+	return n.resolver().LookupNetIP(ctx, network, host)
+}
+
+func (n *Network) resolver() *net.Resolver {
+	if n != nil && n.active.Load() {
+		return &net.Resolver{PreferGo: true, Dial: n.dialDNS}
+	}
+	return net.DefaultResolver
+}
+
+// ResolveUDP4 resolves a UDP endpoint using system DNS if no underlay is installed.
 func (n *Network) ResolveUDP4(ctx context.Context, address string) (string, error) {
 	if _, err := netip.ParseAddrPort(address); err == nil {
 		return address, nil
@@ -271,11 +281,7 @@ func (n *Network) ResolveUDP4(ctx context.Context, address string) (string, erro
 	if err != nil {
 		return "", err
 	}
-	resolver := net.DefaultResolver
-	if n.active.Load() {
-		resolver = &net.Resolver{PreferGo: true, Dial: n.dialDNS}
-	}
-	addrs, err := resolver.LookupNetIP(ctx, "ip4", host)
+	addrs, err := n.LookupNetIP(ctx, "ip4", host)
 	if err != nil {
 		return "", err
 	}

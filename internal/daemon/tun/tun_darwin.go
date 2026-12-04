@@ -184,6 +184,10 @@ func (d *darwinTUN) ConfigureAddresses(ipv4, ipv6 netip.Prefix) error {
 	return errors.Join(update("inet", &d.v4, ipv4), update("inet6", &d.v6, ipv6))
 }
 
+func (d *darwinTUN) ipv6Disabled() bool {
+	return ipv6StackUnavailable()
+}
+
 func (d *darwinTUN) Close() error {
 	return errors.Join(d.SyncRoutes(nil), d.file.Close())
 }

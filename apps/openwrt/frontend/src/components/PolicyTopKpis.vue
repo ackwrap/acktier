@@ -3,8 +3,8 @@ import { computed, useId } from 'vue';
 
 const props = defineProps({
   t: { type: Object, required: true },
-  version: { type: Number, default: 1 },
-  validFor: { type: String, default: '168h' },
+  signed: Boolean,
+  expired: Boolean,
   ruleCount: { type: Number, default: 0 },
   allowCount: { type: Number, default: 0 },
   dropCount: { type: Number, default: 0 },
@@ -40,19 +40,10 @@ const hitBars = [36, 48, 42, 66, 78, 52, 86, 60, 74, 92, 68, 82, 56, 70, 88, 64]
           </span>
           <span class="pol5-lbl">{{ t.polStatus }}</span>
         </div>
-        <strong class="pol5-val ok">{{ t.polActive }}</strong>
-        <span class="pol5-sub">v{{ version }} · {{ validFor }}</span>
+        <strong class="pol5-val" :class="{ ok: signed && !expired, expired }">
+          {{ expired ? t.polExpired : signed ? t.polActive : t.polNoSigned }}
+        </strong>
       </div>
-      <svg class="pol5-spark" viewBox="0 0 84 32" preserveAspectRatio="none" aria-hidden="true">
-        <defs>
-          <linearGradient :id="`ps1-${uid}`" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="var(--status-ok)" stop-opacity="0.34" />
-            <stop offset="100%" stop-color="var(--status-ok)" stop-opacity="0.02" />
-          </linearGradient>
-        </defs>
-        <path d="M0,26 C12,24 18,16 30,18 C42,20 50,10 62,12 C72,14 78,7 84,10 L84,32 L0,32 Z" :fill="`url(#ps1-${uid})`" />
-        <path d="M0,26 C12,24 18,16 30,18 C42,20 50,10 62,12 C72,14 78,7 84,10" fill="none" stroke="var(--status-ok)" stroke-width="1.8" stroke-linecap="round" />
-      </svg>
     </article>
 
     <!-- 2. ACL Rule Count -->
@@ -172,6 +163,7 @@ const hitBars = [36, 48, 42, 66, 78, 52, 86, 60, 74, 92, 68, 82, 56, 70, 88, 64]
 .pol5-lbl { font-size: 0.74rem; font-weight: 500; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pol5-val { font-size: 1.18rem; font-weight: 800; letter-spacing: -0.025em; line-height: 1.2; color: var(--text-main); white-space: nowrap; }
 .pol5-val.ok { color: var(--status-ok); }
+.pol5-val.expired { color: var(--status-err); }
 .pol5-sub { font-size: 0.71rem; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pol5-spark { width: 66px; height: 32px; flex-shrink: 0; }
 .pol5-bars { height: 28px; display: flex; align-items: flex-end; gap: 2px; flex-shrink: 0; }

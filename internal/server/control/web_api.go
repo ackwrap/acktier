@@ -37,12 +37,13 @@ func (a *webAdmin) mountConsoleAPI(mux *http.ServeMux) {
 }
 
 type authorizationMeta struct {
-	Version   uint64    `json:"version"`
-	Digest    string    `json:"digest"`
-	ExpiresAt time.Time `json:"expiresAt"`
-	Expired   bool      `json:"expired"`
-	Members   int       `json:"members"`
-	Rules     int       `json:"rules"`
+	Version     uint64    `json:"version"`
+	VersionText string    `json:"versionText"`
+	Digest      string    `json:"digest"`
+	ExpiresAt   time.Time `json:"expiresAt"`
+	Expired     bool      `json:"expired"`
+	Members     int       `json:"members"`
+	Rules       int       `json:"rules"`
 }
 
 func authMeta(v *owner.Verified, now time.Time) *authorizationMeta {
@@ -50,27 +51,33 @@ func authMeta(v *owner.Verified, now time.Time) *authorizationMeta {
 		return nil
 	}
 	return &authorizationMeta{
-		Version: v.Checkpoint.Version, Digest: v.Checkpoint.Digest, ExpiresAt: v.Snapshot.ExpiresAt,
+		Version: v.Checkpoint.Version, VersionText: strconv.FormatUint(v.Checkpoint.Version, 10),
+		Digest: v.Checkpoint.Digest, ExpiresAt: v.Snapshot.ExpiresAt,
 		Expired: !now.Before(v.Snapshot.ExpiresAt), Members: len(v.Snapshot.Members), Rules: len(v.Snapshot.PacketFilter),
 	}
 }
 
 type topoNode struct {
-	Key      string `json:"key"`
-	Name     string `json:"name"`
-	IP       string `json:"ip"`
-	Online   bool   `json:"online"`
-	CanRelay bool   `json:"canRelay"`
+	Key      string          `json:"key"`
+	Name     string          `json:"name"`
+	IP       string          `json:"ip"`
+	Online   bool            `json:"online"`
+	CanRelay bool            `json:"canRelay"`
+	NAT      types.NATReport `json:"nat,omitzero"`
 }
 
 type topoLink struct {
-	A       string  `json:"a"`
-	B       string  `json:"b"`
-	RTTMs   float64 `json:"rttMs"`
-	Loss    float64 `json:"loss"`
-	Proto   string  `json:"proto,omitempty"`
-	CostMs  float64 `json:"costMs"`
-	Reverse bool    `json:"-"`
+	A               string             `json:"a"`
+	B               string             `json:"b"`
+	RTTMs           float64            `json:"rttMs"`
+	Loss            float64            `json:"loss"`
+	Proto           string             `json:"proto,omitempty"`
+	CostMs          float64            `json:"costMs"`
+	Delivery        types.PathDelivery `json:"pathDelivery,omitzero"`
+	ReverseDelivery types.PathDelivery `json:"reversePathDelivery,omitzero"`
+	Load            types.PathLoad     `json:"pathLoad,omitzero"`
+	ReverseLoad     types.PathLoad     `json:"reversePathLoad,omitzero"`
+	Reverse         bool               `json:"-"`
 }
 
 func (a *webAdmin) overview(w http.ResponseWriter, r *http.Request, s webSession) {
@@ -82,12 +89,21 @@ func (a *webAdmin) overview(w http.ResponseWriter, r *http.Request, s webSession
 	online := 0
 	nodes := make([]topoNode, 0, len(members))
 	inTopo := make(map[types.PublicKey]bool, len(members))
+	natReports := make(map[types.PublicKey]types.NATReport)
+	for _, record := range records {
+		if record.Node.Online && !record.Node.KeyRevoked && record.Node.NAT.Type != "" {
+			natReports[record.Node.NodeKey] = record.Node.NAT
+		}
+	}
 	for _, m := range members {
 		if m.Online {
 			online++
 		}
 		inTopo[m.NodeKey] = true
-		nodes = append(nodes, topoNode{Key: m.NodeKey.String(), Name: m.Name, IP: m.IPv4.String(), Online: m.Online, CanRelay: m.CanRelay})
+		nodes = append(nodes, topoNode{
+			Key: m.NodeKey.String(), Name: m.Name, IP: m.IPv4.String(), Online: m.Online,
+			CanRelay: m.CanRelay, NAT: natReports[m.NodeKey],
+		})
 	}
 	links := make([]topoLink, 0)
 	seen := make(map[[2]string]bool)
@@ -102,7 +118,10 @@ func (a *webAdmin) overview(w http.ResponseWriter, r *http.Request, s webSession
 				continue
 			}
 			seen[pair] = true
-			links = append(links, topoLink{A: ka, B: kb, RTTMs: l.RTTMillis, Loss: l.LossRate, Proto: string(l.Proto), CostMs: l.EffectiveCostMs()})
+			links = append(links, topoLink{
+				A: ka, B: kb, RTTMs: l.RTTMillis, Loss: l.LossRate, Proto: string(l.Proto), CostMs: l.EffectiveCostMs(),
+				Delivery: l.Delivery, ReverseDelivery: l.ReverseDelivery, Load: l.Load, ReverseLoad: l.ReverseLoad,
+			})
 		}
 	}
 	activeKeys := 0
@@ -125,7 +144,7 @@ func (a *webAdmin) overview(w http.ResponseWriter, r *http.Request, s webSession
 			"requests": len(ownerRequests(verified, records)), "members": len(members), "membersOnline": online,
 			"records": len(records), "drafts": len(st.DraftSummaries()), "keysActive": activeKeys,
 		},
-		"relay":       map[string]any{"clients": relayClients, "frames": frames, "bytes": bytes},
+		"relay":       map[string]any{"clients": relayClients, "frames": frames, "bytes": bytes, "signalingOnly": a.server.cfg.DisableRelayData},
 		"revision":    a.server.revision.Load(),
 		"topology":    map[string]any{"nodes": nodes, "links": links},
 		"recentAudit": audit,
@@ -360,6 +379,7 @@ type reportedView struct {
 	CreatedAt        time.Time            `json:"createdAt,omitzero"`
 	CanRelay         bool                 `json:"canRelay"`
 	TransportPorts   types.TransportPorts `json:"transportPorts,omitempty"`
+	NAT              types.NATReport      `json:"nat,omitzero"`
 	Endpoints        []types.Endpoint     `json:"endpoints"`
 	Transports       []string             `json:"transports"`
 	AdvertisedRoutes []string             `json:"advertisedRoutes"`
@@ -410,6 +430,7 @@ func (a *webAdmin) nodeDetail(w http.ResponseWriter, r *http.Request, s webSessi
 		rv := reportedView{
 			Hostname: n.Hostname, OS: n.OS, Online: n.Online, KeyRevoked: n.KeyRevoked, LastSeen: n.LastSeen,
 			CreatedAt: n.CreatedAt, CanRelay: n.CanRelay, TransportPorts: n.TransportPorts,
+			NAT:       n.NAT,
 			Endpoints: n.Endpoints, Transports: transportsOf(n.Endpoints, n.TransportPorts),
 			AdvertisedRoutes: prefixStrings(n.AdvertisedRoutes), Links: []linkView{},
 		}

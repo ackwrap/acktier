@@ -17,20 +17,25 @@ import (
 
 // applyNetMap is called under sessionMu.
 func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) error {
+	nm.Peers = activeMapPeers(nm.Peers)
+	cfg := e.stateMgr.Get()
+	if err := e.migratePeerTransport(cfg.PeerTransport, cfg.PeerTransports, nm.Peers); err != nil {
+		log.Printf("[engine] %v", err)
+		return err
+	}
 	if e.ownerTrust == nil {
 		nm.Overlay = types.Overlay{}
 	}
 	e.setOverlay(nm.Overlay)
-	nm.Peers = activeMapPeers(nm.Peers)
 	authKeys := make([]types.PublicKey, 0, len(nm.Peers))
 	for _, p := range nm.Peers {
 		authKeys = append(authKeys, p.NodeKey)
 	}
 	e.cryptoMgr.SetAuthorizedPeers(authKeys)
-	e.pktFilter.SetRules(nm.PacketFilter)
+	e.pktFilter.SetNodeRules(nm.PacketFilter, nm.Self, nm.Peers)
 	e.dnsResolver.UpdateNetMap(nm)
 
-	wantExit := strings.ToLower(strings.TrimSpace(e.stateMgr.Get().ExitNode))
+	wantExit := strings.ToLower(strings.TrimSpace(cfg.ExitNode))
 	var extraRoutes []netip.Prefix
 	var peersToProbe []types.PeerNode
 
@@ -133,6 +138,8 @@ func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) error {
 
 	if len(nm.Relays) > 0 {
 		e.natDetector.SetSTUNServers(nm.Relays[0].STUNAddr, nm.Relays[0].STUNAltAddr)
+	} else {
+		e.natDetector.SetSTUNServers("", "")
 	}
 
 	for _, p := range peersToProbe {
@@ -230,6 +237,7 @@ func (e *Engine) sendHeartbeatOnce(ctx context.Context, serverURL, token string)
 		AdvertisedRoutes: st.AdvertisedRoutes,
 		CanRelay:         e.effectiveCanRelay(),
 		OwnerNetworkID:   e.ownerNetworkID,
+		NAT:              e.natDetector.Report(),
 	}
 	raw, _ := json.Marshal(hb)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, serverURL+"/api/v1/node/heartbeat", bytes.NewReader(raw))
@@ -247,8 +255,10 @@ func (e *Engine) sendHeartbeatOnce(ctx context.Context, serverURL, token string)
 func (e *Engine) maintenanceLoop(ctx context.Context, serverURL, token string) {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
+	go e.probeBusyPaths(ctx)
 
-	e.sendSTUNProbes()
+	e.sendSTUNProbes(ctx)
+	go e.refreshNATBehavior(ctx, false)
 	for {
 		select {
 		case <-ctx.Done():
@@ -266,7 +276,8 @@ func (e *Engine) maintenanceLoop(ctx context.Context, serverURL, token string) {
 			e.sendHeartbeatOnce(ctx, serverURL, token)
 
 		case <-ticker.C:
-			e.sendSTUNProbes()
+			e.sendSTUNProbes(ctx)
+			go e.refreshNATBehavior(ctx, false)
 			if e.enablePortMap {
 				e.refreshPortMappings(ctx)
 			}
@@ -282,7 +293,11 @@ func (e *Engine) maintenanceLoop(ctx context.Context, serverURL, token string) {
 			}
 			e.mu.RUnlock()
 			for _, pk := range peers {
-				e.probePeerCandidates(pk, e.selector.AllCandidates(pk))
+				e.probePeerCandidates(pk, e.selector.AllCandidates(pk), true)
+			}
+			if len(peers) != 0 {
+				go e.recheckDegradedPaths(ctx, peers)
+				e.schedulePathLoadProbe(ctx, peers)
 			}
 			e.sendHeartbeatOnce(ctx, serverURL, token)
 		}

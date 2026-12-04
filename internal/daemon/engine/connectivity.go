@@ -16,7 +16,8 @@ import (
 )
 
 type stunProbeEntry struct {
-	serverAddr string
+	serverAddr netip.AddrPort
+	target     nat.STUNTarget
 	sentAt     time.Time
 }
 
@@ -53,9 +54,13 @@ func (e *Engine) restartEndpointDiscovery() {
 	e.mu.RUnlock()
 
 	e.natDetector.ResetObservations()
+	e.stunMu.Lock()
+	clear(e.pendingSTUN)
+	e.stunMu.Unlock()
 	e.portMapper.Reset()
 	e.selector.OnLocalNetworkChange()
-	e.sendSTUNProbes()
+	e.sendSTUNProbes(context.Background())
+	go e.refreshNATBehavior(context.Background(), false)
 	e.relayCli.SendServerPing()
 
 	go func() {
@@ -73,7 +78,7 @@ func (e *Engine) restartEndpointDiscovery() {
 				continue
 			}
 			e.triggerCoordinatedHolePunch(pr)
-			e.probePeerCandidates(peerKey, e.selector.AllCandidates(peerKey))
+			e.probePeerCandidates(peerKey, e.selector.AllCandidates(peerKey), false)
 		}
 	}()
 }
@@ -109,6 +114,10 @@ func (e *Engine) executePunchBurst(peerKey types.PublicKey, cands []types.Endpoi
 	if !e.isRunning() {
 		return
 	}
+	pr := e.getPeerRuntime(peerKey)
+	if pr == nil {
+		return
+	}
 	cands = e.safePeerCandidates(cands)
 	if !e.disableUDP && e.hub.HasProto(types.ProtoUDP) {
 		udpTargets := nat.BuildUDPPunchTargets(cands, peerKind, peerStep)
@@ -116,15 +125,9 @@ func (e *Engine) executePunchBurst(peerKey types.PublicKey, cands []types.Endpoi
 			udpTargets = udpTargets[:12]
 		}
 		for round := 0; round < 3; round++ {
-			now := time.Now().UnixNano()
 			for _, addr := range udpTargets {
 				ep := types.Endpoint{Proto: types.ProtoUDP, Addr: addr}
-				probeID := cryptoRandUint64()
-				e.selector.RecordProbeSent(peerKey, ep, probeID)
-				probe, err := e.buildAuthProbe(protocol.PacketPing, peerKey, probeID, now, "")
-				if err == nil {
-					_ = e.sendPeerPacket(context.Background(), ep, probe)
-				}
+				e.sendNewPeerProbe(context.Background(), pr, ep, false)
 			}
 			if round < 2 && len(udpTargets) > 0 {
 				time.Sleep(40 * time.Millisecond)
@@ -132,7 +135,7 @@ func (e *Engine) executePunchBurst(peerKey types.PublicKey, cands []types.Endpoi
 		}
 	}
 
-	e.probePeerCandidates(peerKey, cands)
+	e.probePeerCandidates(peerKey, cands, false)
 }
 
 func (e *Engine) buildAuthProbe(pktType protocol.PacketType, peerKey types.PublicKey, probeID uint64, txNano int64, obs string) ([]byte, error) {
@@ -165,13 +168,7 @@ func (e *Engine) onAuthenticatedInboundDirectRx(pr *peerRuntime, peerKey types.P
 	pr.mu.Unlock()
 	if canChallenge {
 		// Send first bound challenge probe synchronously for instant 1-RTT verification, then calibrate!
-		if !(srcEp.Proto.UsesUDP() && e.disableUDP) && e.hub.HasProto(srcEp.Proto) {
-			probeID := cryptoRandUint64()
-			e.selector.RecordProbeSent(peerKey, srcEp, probeID)
-			if probe, err := e.buildAuthProbe(protocol.PacketPing, peerKey, probeID, time.Now().UnixNano(), ""); err == nil {
-				_ = e.sendPeerPacket(context.Background(), srcEp, probe)
-			}
-		}
+		e.sendNewPeerProbe(context.Background(), pr, srcEp, false)
 		go e.probePeerCalibrationBurst(peerKey, []types.Endpoint{srcEp})
 	}
 }
@@ -180,12 +177,12 @@ func (e *Engine) allowInboundPeerPing(pr *peerRuntime) bool {
 	now := time.Now()
 	pr.mu.Lock()
 	defer pr.mu.Unlock()
-	if now.Sub(pr.lastInboundPingWin) >= time.Second {
+	if now.Sub(pr.lastInboundPingWin) >= peerProbePeriod {
 		pr.lastInboundPingWin = now
 		pr.inboundPingCount = 1
 		return true
 	}
-	if pr.inboundPingCount >= 32 {
+	if pr.inboundPingCount >= peerInboundProbeLimit {
 		return false
 	}
 	pr.inboundPingCount++
@@ -193,13 +190,14 @@ func (e *Engine) allowInboundPeerPing(pr *peerRuntime) bool {
 }
 
 func (e *Engine) probePeerCalibrationBurst(peerKey types.PublicKey, cands []types.Endpoint) {
-	for i := 0; i < 6; i++ {
+	const rounds = 3
+	for i := range rounds {
 		if !e.isRunning() {
 			return
 		}
-		e.probePeerCandidates(peerKey, cands)
-		if i < 5 {
-			time.Sleep(35 * time.Millisecond)
+		e.probePeerCandidates(peerKey, cands, true)
+		if i+1 < rounds {
+			time.Sleep(peerProbePeriod)
 		}
 	}
 	time.Sleep(270 * time.Millisecond)
@@ -209,26 +207,19 @@ func (e *Engine) probePeerCalibrationBurst(peerKey types.PublicKey, cands []type
 	}
 }
 
-func (e *Engine) probePeerCandidates(peerKey types.PublicKey, cands []types.Endpoint) {
+func (e *Engine) probePeerCandidates(peerKey types.PublicKey, cands []types.Endpoint, measure bool) {
 	if !e.isRunning() {
 		return
 	}
+	pr := e.getPeerRuntime(peerKey)
+	if pr == nil {
+		return
+	}
 	for _, ep := range e.safePeerCandidates(cands) {
-		if ep.Proto.UsesUDP() && e.disableUDP {
-			continue
-		}
-		if !e.hub.HasProto(ep.Proto) {
-			continue
-		}
 		go func(targetEp types.Endpoint) {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
-			probeID := cryptoRandUint64()
-			e.selector.RecordProbeSent(peerKey, targetEp, probeID)
-			probe, err := e.buildAuthProbe(protocol.PacketPing, peerKey, probeID, time.Now().UnixNano(), "")
-			if err == nil {
-				_ = e.sendPeerPacket(ctx, targetEp, probe)
-			}
+			e.sendNewPeerProbe(ctx, pr, targetEp, measure)
 		}(ep)
 	}
 }
@@ -343,7 +334,7 @@ func (e *Engine) collectLocalTransportPorts() types.TransportPorts {
 	return ports
 }
 
-func (e *Engine) recordPendingSTUN(probeID uint64, serverAddr string) {
+func (e *Engine) recordPendingSTUN(token [16]byte, serverAddr netip.AddrPort, target nat.STUNTarget) {
 	now := time.Now()
 	e.stunMu.Lock()
 	for k, v := range e.pendingSTUN {
@@ -352,55 +343,45 @@ func (e *Engine) recordPendingSTUN(probeID uint64, serverAddr string) {
 		}
 	}
 	if len(e.pendingSTUN) < 64 {
-		e.pendingSTUN[probeID] = stunProbeEntry{serverAddr: serverAddr, sentAt: now}
+		e.pendingSTUN[token] = stunProbeEntry{serverAddr: serverAddr, target: target, sentAt: now}
 	}
 	e.stunMu.Unlock()
 }
 
-func (e *Engine) consumePendingSTUN(probeID uint64, fromAddr string) (time.Duration, bool) {
+func (e *Engine) consumePendingSTUN(token [16]byte, fromAddr netip.AddrPort) (time.Duration, nat.STUNTarget, bool) {
 	now := time.Now()
 	e.stunMu.Lock()
 	defer e.stunMu.Unlock()
-	ent, ok := e.pendingSTUN[probeID]
-	if !ok {
-		return 0, false
+	ent, ok := e.pendingSTUN[token]
+	if !ok || ent.serverAddr != fromAddr {
+		return 0, nat.STUNTarget{}, false
 	}
-	delete(e.pendingSTUN, probeID)
+	delete(e.pendingSTUN, token)
 	age := now.Sub(ent.sentAt)
-	if age < 0 || age > 5*time.Second || ent.serverAddr != fromAddr {
-		return 0, false
+	if age < 0 || age > 5*time.Second {
+		return 0, nat.STUNTarget{}, false
 	}
-	return age, true
+	return age, ent.target, true
 }
 
-func (e *Engine) sendSTUNProbes() {
-	if e.disableUDP || !e.hub.HasProto(types.ProtoUDP) {
+func (e *Engine) sendSTUNProbes(ctx context.Context) {
+	if !e.isRunning() || e.disableUDP || !e.hub.HasProto(types.ProtoUDP) {
 		return
 	}
-	e.mu.RLock()
-	relays := e.netMap.Relays
-	e.mu.RUnlock()
-	if len(relays) == 0 {
-		return
-	}
-	r0 := relays[0]
-	for _, addr := range []string{r0.STUNAddr, r0.STUNAltAddr} {
-		if addr == "" {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	for _, target := range e.natDetector.STUNTargets() {
+		if target.Address == "" || ctx.Err() != nil {
 			continue
 		}
-		if e.underlay != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			resolved, err := e.underlay.ResolveUDP4(ctx, addr)
-			cancel()
-			if err != nil {
-				continue
-			}
-			addr = resolved
+		addr, ok := e.resolveNATProbeAddr(ctx, target.Address)
+		if !ok {
+			continue
 		}
-		probeID := cryptoRandUint64()
-		e.recordPendingSTUN(probeID, addr)
-		pkt := protocol.EncodeProbePacket(protocol.PacketPing, e.cryptoMgr.LocalPublicKey(), probeID, time.Now().UnixNano(), "")
-		_ = e.hub.Send(context.Background(), types.Endpoint{Proto: types.ProtoUDP, Addr: addr}, pkt)
+		var req protocol.NATProbeRequest
+		rand.Read(req.Token[:])
+		e.recordPendingSTUN(req.Token, addr, target)
+		_ = e.hub.Send(ctx, types.Endpoint{Proto: types.ProtoUDP, Addr: addr.String()}, protocol.EncodeNATProbeRequest(req))
 	}
 }
 

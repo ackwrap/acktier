@@ -220,14 +220,16 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('v7'), findsOneWidget);
+      expect(find.text('Signed'), findsOneWidget);
+      expect(find.text('v7'), findsNothing);
       expect(find.text('3 / 4'), findsOneWidget);
       expect(find.text('Center-managed signing'), findsOneWidget);
       expect(tester.takeException(), isNull);
 
       await tester.binding.setSurfaceSize(const Size(1440, 900));
       await tester.pumpAndSettle();
-      expect(find.text('v7'), findsOneWidget);
+      expect(find.text('Signed'), findsOneWidget);
+      expect(find.text('v7'), findsNothing);
       expect(find.text('Active signed policy'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
@@ -296,9 +298,11 @@ void main() {
 
       expect(find.text('ACL rules (1)'), findsOneWidget);
       expect(find.text('tag:gateway:22,443'), findsOneWidget);
+      expect(find.text('Policy and ACL'), findsNothing);
+      expect(find.text('Quick actions'), findsNothing);
 
       // Run Quick rule wizard -> Allow internet via exit
-      await tester.tap(find.text('Quick rule wizard').first);
+      await tester.tap(find.text('Quick rule wizard'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Allow internet via exit'));
       await tester.pumpAndSettle();
@@ -309,8 +313,8 @@ void main() {
       expect(find.text('autogroup:internet:*'), findsOneWidget);
       expect(find.text('Unsaved changes'), findsOneWidget);
 
-      // Switch to Access preview tab via left rail and invoke mocked server preview
-      await tester.tap(find.text('Access preview').first);
+      // Switch to Access preview via the tab and invoke the mocked server.
+      await tester.tap(find.widgetWithText(Tab, 'Access preview'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Test connectivity'));
       await tester.pumpAndSettle();
@@ -345,20 +349,25 @@ void main() {
       expect(find.text('Policy and ACL'), findsNothing);
       expect(find.text('10.77.0.10'), findsOneWidget);
       expect(find.text('Global exit node'), findsWidgets);
+      expect(find.text('Center relay RTT'), findsOneWidget);
+      expect(find.text('24.5 ms'), findsWidgets);
+      expect(
+        find.text('Local IPv4 NAT: Inbound port-restricted'),
+        findsOneWidget,
+      );
 
-      // Apply exit node settings
       await tester.tap(find.text('Apply'));
       await tester.pumpAndSettle();
       expect(local.exitCalls, 1);
 
-      // Navigate to Nodes tab and ping a peer
       await tester.tap(find.text('Nodes'));
       await tester.pumpAndSettle();
       expect(find.text('tokyo-exit'), findsOneWidget);
       await tester.tap(find.text('Ping').first);
       await tester.pumpAndSettle();
       expect(local.pingCalls, 1);
-      expect(find.textContaining('direct-hy2 · 28.4 ms'), findsOneWidget);
+      expect(find.text('28.4 ms'), findsOneWidget);
+      expect(find.text('Last Ping: relay · 146.8 ms'), findsOneWidget);
 
       // Navigate to Diagnostics tab and run NetCheck
       await tester.tap(find.text('Diagnostics'));
@@ -368,6 +377,7 @@ void main() {
       await tester.tap(find.text('Run NetCheck'));
       await tester.pumpAndSettle();
       expect(local.netcheckCalls, 1);
+      expect(find.text('Source port restricted'), findsOneWidget);
 
       await tester.tap(find.text('Config'));
       await tester.pumpAndSettle();
@@ -421,9 +431,74 @@ void main() {
       expect(find.text('Relay disconnected'), findsOneWidget);
       expect(find.text('Center connection'), findsNothing);
       expect(find.text('mesh.example.com:8443'), findsOneWidget);
+
+      local.includePeer = true;
+      local.relayConnected = true;
+      local.signalingOnly = true;
+      await tester.tap(find.byTooltip('Refresh'));
+      await tester.pumpAndSettle();
+      final canvas = find.byKey(const ValueKey('mesh-topology-canvas'));
+      final centerTile = find.descendant(
+        of: canvas,
+        matching: find.byTooltip('https://mesh.example.com:8443'),
+      );
+      Rect nodeRect(String name) => tester.getRect(
+        find.descendant(
+          of: canvas,
+          matching: find.widgetWithText(ListTile, name),
+        ),
+      );
+      expect(
+        tester.getCenter(centerTile).dx,
+        closeTo(tester.getCenter(canvas).dx, 1),
+      );
+      expect(
+        nodeRect('desktop-node').right,
+        lessThan(tester.getRect(centerTile).left),
+      );
+      expect(
+        nodeRect('tokyo-exit').left,
+        greaterThan(tester.getRect(centerTile).right),
+      );
+      expect(tester.getSize(canvas).height, lessThan(175));
+      expect(find.text('Reference node'), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('desktop IP changes leave the controls to its right in place', (
+    tester,
+  ) async {
+    final local = _FakeLocalNodeClient()..ipv4 = '10.0.0.1';
+    addTearDown(local.close);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(1440, 900));
+    await tester.pumpWidget(
+      _Harness(
+        child: LocalNodeConsole(
+          client: local,
+          autoPoll: false,
+          detectTrustedOnDisk: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final controls = [
+      find.text('Global exit node'),
+      find.text('Apply'),
+      find.text('UDP :41641'),
+    ];
+    final initialPositions = controls.map(tester.getRect).toList();
+
+    local.ipv4 = '100.127.255.254';
+    await tester.tap(find.byTooltip('Refresh'));
+    await tester.pumpAndSettle();
+
+    expect(find.byTooltip(local.ipv4), findsOneWidget);
+    expect(controls.map(tester.getRect), initialPositions);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'desktop updates the signed member count from the live status stream',
@@ -552,7 +627,8 @@ void main() {
       await tester.tap(find.text('Policy and ACL'));
       await tester.pumpAndSettle();
 
-      expect(find.text('v5'), findsWidgets);
+      expect(find.text('Signed'), findsOneWidget);
+      expect(find.text('v5'), findsNothing);
       expect(find.text('ACL rules (1)'), findsOneWidget);
       expect(find.text('tag:exit:443'), findsOneWidget);
       expect(find.text('Rule protocol breakdown'), findsOneWidget);
@@ -648,6 +724,31 @@ void main() {
         nodeUrl,
       );
       await tester.pumpAndSettle();
+      final centerAdmin = find.text('Center administration');
+      await tester.ensureVisible(centerAdmin);
+      await tester.pumpAndSettle();
+      await tester.tap(centerAdmin.hitTestable());
+      await tester.pumpAndSettle();
+      expect(find.text('Connect to center'), findsOneWidget);
+      final back = find.widgetWithText(OutlinedButton, 'Back');
+      expect(back, findsOneWidget);
+      expect(
+        tester.getBottomLeft(back).dy,
+        lessThan(tester.getTopLeft(find.text('Connect to center')).dy),
+      );
+      await tester.tap(back);
+      await tester.pumpAndSettle();
+      expect(find.text('Connect to center'), findsNothing);
+      expect(
+        tester
+            .widget<TextField>(
+              find.widgetWithText(TextField, 'Node control URL'),
+            )
+            .controller
+            ?.text,
+        nodeUrl,
+      );
+
       final pairButton = find.widgetWithText(OutlinedButton, 'Pair this node');
       await tester.ensureVisible(pairButton);
       await tester.pumpAndSettle();
@@ -835,6 +936,7 @@ class _FakeLocalNodeClient extends LocalNodeClient {
   bool peerOnline = true;
   bool relayConnected = true;
   bool signalingOnly = false;
+  String ipv4 = '10.77.0.10';
   Stream<Json>? watchEvents;
 
   @override
@@ -847,14 +949,19 @@ class _FakeLocalNodeClient extends LocalNodeClient {
     'tunName': 'acktier0',
     'selfName': 'desktop-node',
     'selfNodeKey': 'nk-self',
-    'ipv4': '10.77.0.10',
+    'ipv4': ipv4,
     'serverUrl': 'https://mesh.example.com:8443',
     'exitNode': 'tokyo-exit',
     'allowLanAccess': true,
     'relayConnected': relayConnected,
     if (signalingOnly) 'centerRelaySignalingOnly': true,
     'centerRelayRttMs': 24.5,
-    'natType': 'Endpoint-Independent (Cone)',
+    'nat': {
+      'type': 'port-restricted',
+      'mapping': 'unchanged-same-address',
+      'filtering': 'port-restricted',
+      'publicUdpAddr': '198.51.100.4:41641',
+    },
     'gatewayProxiedPkts': 1240,
     'aclActiveRules': 6,
     'aclDroppedIn': 2,
@@ -883,7 +990,11 @@ class _FakeLocalNodeClient extends LocalNodeClient {
   Future<Json> mesh() async => {'canRelay': false, 'routes': <Json>[]};
 
   @override
-  Future<void> setExitNode(String exitNode, {bool? allowLanAccess}) async {
+  Future<void> setExitNode(
+    String exitNode, {
+    bool? allowLanAccess,
+    List<String>? exitBypass,
+  }) async {
     exitCalls++;
   }
 
@@ -893,8 +1004,8 @@ class _FakeLocalNodeClient extends LocalNodeClient {
     return {
       'targetName': 'tokyo-exit',
       'targetIP': '10.77.0.5',
-      'rttMillis': 28.4,
-      'via': 'direct-hy2',
+      'rttMillis': 146.8,
+      'via': 'relay',
     };
   }
 
@@ -904,7 +1015,7 @@ class _FakeLocalNodeClient extends LocalNodeClient {
     return {
       'relayConnected': true,
       'centerRelayRttMs': 24.5,
-      'nat': {'natType': 'cone', 'publicUdpAddr': '198.51.100.4:41641'},
+      'nat': (await status())['nat'],
       'localTransports': {'udp': ':41641', 'hy2': ':41643'},
       'candidateCount': 1,
       'candidates': [

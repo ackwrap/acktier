@@ -191,11 +191,27 @@ class LocalNodeClient {
     return _callEndpoint(_resolvedEndpoint, method, path);
   }
 
-  Future<void> setExitNode(String exitNode, {bool? allowLanAccess}) async {
+  Future<void> setExitNode(
+    String exitNode, {
+    bool? allowLanAccess,
+    List<String>? exitBypass,
+  }) async {
     await _call(
       'POST',
       '/local/v1/exit-node',
-      body: {'exitNode': exitNode, 'allowLanAccess': ?allowLanAccess},
+      body: {
+        'exitNode': exitNode,
+        'allowLanAccess': ?allowLanAccess,
+        'exitBypass': ?exitBypass,
+      },
+    );
+  }
+
+  Future<void> setPeerTransport(String peer, String protocol) async {
+    await _call(
+      'POST',
+      '/local/v1/transport',
+      body: {'peer': peer, 'peerTransport': protocol},
     );
   }
 

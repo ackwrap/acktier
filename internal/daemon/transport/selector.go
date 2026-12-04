@@ -1,7 +1,6 @@
 package transport
 
 import (
-	"math"
 	"net"
 	"net/netip"
 	"strconv"
@@ -91,13 +90,22 @@ type PathQuality struct {
 	RTTMillis       float64
 	JitterMillis    float64
 	LossRate        float64 // 0.0 .. 1.0 over sliding 16-probe window
-	EffectiveCostMs float64 // RTT + 2*Jitter + 300*LossRate + ProtoPenalty + LANBonus
+	Delivery        types.PathDelivery
+	ReverseDelivery types.PathDelivery
+	Load            types.PathLoad
+	ReverseLoad     types.PathLoad
+	probeBlocked    bool
+	EffectiveCostMs float64
 }
 
-type probeSlot struct {
-	id     uint64
-	sentAt time.Time
-	acked  bool
+// RoutingLossRate also accounts for a sustained deficit in peer-confirmed
+// delivery under load. Small differences can be due to packets in flight.
+func (q PathQuality) RoutingLossRate() float64 {
+	return q.ReverseDelivery.LossForRouting(q.Delivery.LossForRouting(max(q.LossRate, q.Load.Loss, q.ReverseLoad.Loss)))
+}
+
+func (q PathQuality) loadPenaltyMs() float64 {
+	return max(q.Load.PenaltyMs(), q.ReverseLoad.PenaltyMs())
 }
 
 // PathMetrics tracks live latency, jitter, 16-slot RTT-aware probe loss, and blackhole state for a (Peer, Endpoint).
@@ -112,13 +120,20 @@ type PathMetrics struct {
 	unansweredTxNano  atomic.Int64
 	rxPackets         atomic.Uint64
 
-	probeSlots [16]probeSlot
-	probeIdx   uint8
-	tcpConnID  uint64 // Exact stream on which an authenticated probe was answered.
+	measurements       probeHistory
+	verification       probeHistory
+	pendingMeasurement probeSlot
+	lastMeasuredTx     time.Time
+	hasMeasuredRTT     bool
+	tcpConnID          uint64 // Exact stream on which an authenticated probe was answered.
+	delivery           pathDelivery
+	load               pathLoad
+	probeBlockedUntil  time.Time
 }
 
 func newPathMetrics(ep types.Endpoint) *PathMetrics {
 	pm := &PathMetrics{Endpoint: ep}
+	pm.delivery.epoch = nextDeliveryEpoch.Add(1)
 	if ep.IsLAN {
 		pm.isLAN.Store(true)
 	}
@@ -140,8 +155,8 @@ func (pm *PathMetrics) lossRateLocked(now time.Time) float64 {
 	}
 	eligible := 0
 	acked := 0
-	for i := range pm.probeSlots {
-		sl := pm.probeSlots[i]
+	for i := range pm.measurements.slots {
+		sl := &pm.measurements.slots[i]
 		if sl.id == 0 {
 			continue
 		}
@@ -158,7 +173,7 @@ func (pm *PathMetrics) lossRateLocked(now time.Time) float64 {
 	return float64(eligible-acked) / float64(eligible)
 }
 
-// Quality computes quality-adjusted path cost (RTT + 2*Jitter + 300ms*LossRate + ProtoPenalty + LANBonus).
+// Quality computes cost from RTT, jitter, loss, and the existing LAN preference.
 func (pm *PathMetrics) Quality(now time.Time, blackholeTimeout time.Duration) (PathQuality, bool) {
 	nowNano := now.UnixNano()
 	lastRx := pm.lastRxNano.Load()
@@ -177,36 +192,39 @@ func (pm *PathMetrics) Quality(now time.Time, blackholeTimeout time.Duration) (P
 	loss := pm.lossRateLocked(now)
 
 	ep := pm.endpointSnapshot()
-	var protoAdjust float64
-	switch ep.Proto {
-	case types.ProtoUDP:
-		protoAdjust = 0.0
-	case types.ProtoHY2:
-		protoAdjust = 1.0
-	case types.ProtoTCP:
-		protoAdjust = 3.0
-	case types.ProtoAnyTLS:
-		protoAdjust = 5.0
+	quality := PathQuality{
+		Endpoint:     ep,
+		RTTMillis:    rttMs,
+		JitterMillis: jitterMs,
+		LossRate:     loss,
+	}
+	if now.Before(pm.delivery.validUntil) {
+		quality.Delivery = pm.delivery.quality
+	}
+	if now.Before(pm.delivery.reverseUntil) {
+		quality.ReverseDelivery = pm.delivery.reverse
+	}
+	quality.Load = pm.load.quality(now)
+	quality.probeBlocked = now.Before(pm.probeBlockedUntil)
+	if now.Sub(pm.delivery.lastProbe) < 30*time.Second {
+		quality.ReverseLoad = pm.delivery.lastReport.Load
+	}
+	quality.EffectiveCostMs = rttMs + 2*jitterMs + 300*quality.RoutingLossRate() + quality.loadPenaltyMs()
+	if quality.probeBlocked {
+		quality.EffectiveCostMs += 300
 	}
 	if ep.IsLAN {
-		protoAdjust -= 4.0
+		quality.EffectiveCostMs -= 4
 	}
-
-	effCost := rttMs + 2.0*jitterMs + 300.0*loss + protoAdjust
-	return PathQuality{
-		Endpoint:        ep,
-		RTTMillis:       rttMs,
-		JitterMillis:    jitterMs,
-		LossRate:        loss,
-		EffectiveCostMs: effCost,
-	}, true
+	return quality, true
 }
 
-// Selector maintains multi-protocol candidate endpoints per peer and dynamically chooses the lowest-cost active path.
+// Selector maintains multi-protocol candidate endpoints and a preferred direct path per peer.
 type Selector struct {
 	mu               sync.RWMutex
 	peers            map[types.PublicKey]map[endpointKey]*PathMetrics
 	advertised       map[types.PublicKey]map[endpointKey]bool
+	preferred        map[types.PublicKey]directPathSelection
 	fastProbeAfter   time.Duration
 	blackholeTimeout time.Duration
 	allowLoopback    bool
@@ -217,6 +235,7 @@ func NewSelector() *Selector {
 	return &Selector{
 		peers:            make(map[types.PublicKey]map[endpointKey]*PathMetrics),
 		advertised:       make(map[types.PublicKey]map[endpointKey]bool),
+		preferred:        make(map[types.PublicKey]directPathSelection),
 		fastProbeAfter:   DefaultFastProbeAfter,
 		blackholeTimeout: DefaultBlackholeTimeout,
 	}
@@ -234,6 +253,7 @@ func (s *Selector) SetOverlay(overlay types.Overlay) {
 	s.overlay = overlay
 	s.peers = make(map[types.PublicKey]map[endpointKey]*PathMetrics)
 	s.advertised = make(map[types.PublicKey]map[endpointKey]bool)
+	clear(s.preferred)
 }
 
 func (s *Selector) SanitizeEndpoint(ep types.Endpoint) (types.Endpoint, bool) {
@@ -247,6 +267,7 @@ func (s *Selector) Reset() {
 	s.mu.Lock()
 	s.peers = make(map[types.PublicKey]map[endpointKey]*PathMetrics)
 	s.advertised = make(map[types.PublicKey]map[endpointKey]bool)
+	clear(s.preferred)
 	s.mu.Unlock()
 }
 
@@ -377,39 +398,6 @@ func (s *Selector) SetCandidates(peer types.PublicKey, endpoints []types.Endpoin
 	}
 }
 
-// RecordProbeSent tracks an outbound CSPRNG Ping probeID so Pong responses can be bound to in-flight requests
-// and unanswered probes are factored into packet loss rate.
-func (s *Selector) RecordProbeSent(peer types.PublicKey, rawEp types.Endpoint, probeID uint64) {
-	if probeID == 0 {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ep, ok := sanitizeCandidateEndpoint(rawEp, s.allowLoopback, s.overlay)
-	if !ok {
-		return
-	}
-	now := time.Now()
-	k := keyFor(ep)
-	m := s.peers[peer]
-	if m == nil {
-		m = make(map[endpointKey]*PathMetrics)
-		s.peers[peer] = m
-	}
-	pm := m[k]
-	if pm == nil {
-		trimCandidatesLocked(m)
-		pm = newPathMetrics(ep)
-		m[k] = pm
-	}
-	pm.probeSlots[pm.probeIdx%16] = probeSlot{
-		id:     probeID,
-		sentAt: now,
-		acked:  false,
-	}
-	pm.probeIdx++
-}
-
 // RecordTx records an outbound data transmission on ep and returns shouldFastProbe=true when
 // continuous outbound traffic has gone unanswered for >= fastProbeAfter.
 func (s *Selector) RecordTx(peer types.PublicKey, ep types.Endpoint) (shouldFastProbe bool) {
@@ -486,7 +474,7 @@ func (s *Selector) RecordRx(peer types.PublicKey, rawEp types.Endpoint, rttSampl
 	if !ok {
 		return
 	}
-	s.recordVerifiedLocked(peer, ep, rttSample)
+	s.applyMetricsLocked(s.ensurePathLocked(peer, ep), ep, time.Now(), rttSample)
 }
 
 // RecordSendFailure makes a failed path ineligible until a new verified reply.
@@ -494,95 +482,11 @@ func (s *Selector) RecordSendFailure(peer types.PublicKey, ep types.Endpoint) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if pm := s.peers[peer][keyFor(ep)]; pm != nil {
-		pm.invalidate()
+		s.invalidatePathLocked(peer, pm)
 	}
 }
 
-func (pm *PathMetrics) invalidate() {
-	pm.lastRxNano.Store(0)
-	pm.unansweredTxNano.Store(0)
-	pm.tcpConnID = 0
-}
-
-// ValidateAndRecordProbeRx verifies that probeID matches an unacknowledged outbound probe sent to peer on rawEp
-// (or another candidate of peer when NAT translates source port), consumes it once, and records RTT/Jitter
-// and the verified TCP connection instance, if available.
-func (s *Selector) ValidateAndRecordProbeRx(peer types.PublicKey, rawEp types.Endpoint, probeID, connID uint64, maxAge time.Duration) (rtt time.Duration, accepted bool) {
-	age, ok, _ := s.ValidateAndRecordProbeRxExact(peer, rawEp, probeID, connID, maxAge)
-	return age, ok
-}
-
-// ValidateAndRecordProbeRxExact matches an authenticated Pong and additionally
-// reports exact=true only when the reply came from the exact IP:Port to which
-// the outbound Ping was transmitted (excluding NAT-rebound fallback matches).
-func (s *Selector) ValidateAndRecordProbeRxExact(peer types.PublicKey, rawEp types.Endpoint, probeID, connID uint64, maxAge time.Duration) (rtt time.Duration, accepted bool, exact bool) {
-	if probeID == 0 {
-		return 0, false, false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ep, ok := sanitizeCandidateEndpoint(rawEp, s.allowLoopback, s.overlay)
-	if !ok {
-		return 0, false, false
-	}
-	if ep.Proto != types.ProtoTCP {
-		connID = 0
-	}
-	m := s.peers[peer]
-	if m == nil {
-		return 0, false, false
-	}
-	now := time.Now()
-	k := keyFor(ep)
-
-	// 1. Exact endpoint match first
-	if pm := m[k]; pm != nil {
-		for i := range pm.probeSlots {
-			if pm.probeSlots[i].id == probeID && !pm.probeSlots[i].acked {
-				age := now.Sub(pm.probeSlots[i].sentAt)
-				if age < 0 || (maxAge > 0 && age > maxAge) {
-					return 0, false, false
-				}
-				pm.probeSlots[i].acked = true
-				s.applyMetricsLocked(pm, ep, now, age)
-				pm.tcpConnID = connID
-				return age, true, true
-			}
-		}
-	}
-
-	// 2. Fallback: symmetric/port-translated NAT reply from the same protocol where we probed another port of peer
-	for _, otherPM := range m {
-		if otherPM.Endpoint.Proto != ep.Proto {
-			continue
-		}
-		for i := range otherPM.probeSlots {
-			if otherPM.probeSlots[i].id == probeID && !otherPM.probeSlots[i].acked {
-				age := now.Sub(otherPM.probeSlots[i].sentAt)
-				if age < 0 || (maxAge > 0 && age > maxAge) {
-					return 0, false, false
-				}
-				otherPM.probeSlots[i].acked = true
-				s.recordVerifiedLocked(peer, ep, age).tcpConnID = connID
-				return age, true, false
-			}
-		}
-	}
-	return 0, false, false
-}
-
-// RecordProbeRx preserves compatibility for unit tests that explicitly record a probe sample.
-func (s *Selector) RecordProbeRx(peer types.PublicKey, rawEp types.Endpoint, probeID uint64, rttSample time.Duration) {
-	if probeID != 0 {
-		if _, ok := s.ValidateAndRecordProbeRx(peer, rawEp, probeID, 0, 15*time.Second); ok {
-			return
-		}
-	}
-	s.RecordRx(peer, rawEp, rttSample)
-}
-
-func (s *Selector) recordVerifiedLocked(peer types.PublicKey, ep types.Endpoint, rttSample time.Duration) *PathMetrics {
-	now := time.Now()
+func (s *Selector) ensurePathLocked(peer types.PublicKey, ep types.Endpoint) *PathMetrics {
 	k := keyFor(ep)
 	m := s.peers[peer]
 	if m == nil {
@@ -595,7 +499,6 @@ func (s *Selector) recordVerifiedLocked(peer types.PublicKey, ep types.Endpoint,
 		pm = newPathMetrics(ep)
 		m[k] = pm
 	}
-	s.applyMetricsLocked(pm, ep, now, rttSample)
 	return pm
 }
 
@@ -629,46 +532,25 @@ func (s *Selector) applyMetricsLocked(pm *PathMetrics, ep types.Endpoint, now ti
 func (s *Selector) OnLocalNetworkChange() {
 	s.mu.Lock()
 	backdated := time.Now().Add(-s.fastProbeAfter).UnixNano()
+	clear(s.preferred)
 	for _, m := range s.peers {
 		for _, pm := range m {
+			pm.measurements = probeHistory{}
+			pm.pendingMeasurement = probeSlot{}
+			pm.lastMeasuredTx = time.Time{}
+			pm.hasMeasuredRTT = false
+			pm.delivery.lastProbe = time.Time{}
+			pm.delivery.lastReport = PathDeliveryReport{}
+			pm.delivery.validUntil = time.Time{}
+			pm.delivery.reverseUntil = time.Time{}
+			pm.load = pathLoad{}
+			pm.probeBlockedUntil = time.Time{}
 			if pm.lastRxNano.Load() != 0 && pm.unansweredTxNano.Load() == 0 {
 				pm.unansweredTxNano.Store(backdated)
 			}
 		}
 	}
 	s.mu.Unlock()
-}
-
-// BestQuality returns the lowest-cost verified direct PathQuality for peer.
-func (s *Selector) BestQuality(peer types.PublicKey) (PathQuality, bool) {
-	return s.BestQualityForProto(peer, "")
-}
-
-// BestQualityForProto limits the normal verified-path search to one protocol.
-// An empty protocol allows every transport.
-func (s *Selector) BestQualityForProto(peer types.PublicKey, proto types.TransportProto) (PathQuality, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	m := s.peers[peer]
-	if len(m) == 0 {
-		return PathQuality{}, false
-	}
-	now := time.Now()
-	bestCost := math.MaxFloat64
-	var bestQ PathQuality
-	found := false
-	for _, pm := range m {
-		if proto != "" && pm.Endpoint.Proto != proto {
-			continue
-		}
-		q, alive := pm.Quality(now, s.blackholeTimeout)
-		if alive && q.EffectiveCostMs < bestCost {
-			bestCost = q.EffectiveCostMs
-			bestQ = q
-			found = true
-		}
-	}
-	return bestQ, found
 }
 
 // EndpointQuality reports the quality of an exact verified direct endpoint.

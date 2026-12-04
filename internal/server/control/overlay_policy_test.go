@@ -10,6 +10,38 @@ import (
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
+func TestMemberIPv6AllocationRequiresOptInAndSupport(t *testing.T) {
+	overlay := types.Overlay{
+		IPv4Pool: types.DefaultPrivateIPv4Pool,
+		IPv6Pool: netip.MustParsePrefix("fd4a:9d2e:7c81:77::/64"),
+	}
+	request := owner.Member{NodeKey: types.PublicKey{1}}
+	for _, tc := range []struct {
+		name    string
+		auto    bool
+		support types.IPv6Support
+		want    bool
+	}{
+		{name: "default", support: types.IPv6Supported},
+		{name: "supported", auto: true, support: types.IPv6Supported, want: true},
+		{name: "unavailable", auto: true, support: types.IPv6Unavailable},
+		{name: "unreported", auto: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := owner.Policy{Overlay: overlay, AutoIPv6: tc.auto}
+			record := &types.PeerNode{IPv6Support: tc.support}
+			member, err := nextMember(policy, nil, record, request)
+			want := netip.Addr{}
+			if tc.want {
+				want = overlay.PairedIPv6(member.IPv4)
+			}
+			if err != nil || !member.IPv4.Is4() || member.IPv6 != want {
+				t.Fatalf("unexpected allocation: %+v, %v", member, err)
+			}
+		})
+	}
+}
+
 func TestSignedPolicyExtendsIPv4AllocationBeyondOneSubnet(t *testing.T) {
 	p := owner.Policy{Overlay: types.Overlay{
 		IPv4Pool: types.DefaultPrivateIPv4Pool,

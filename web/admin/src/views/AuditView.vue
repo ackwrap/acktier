@@ -183,7 +183,13 @@ async function handleExport() {
 
       <div v-if="errMsg" class="callout-banner err" role="alert">{{ errMsg }}</div>
       <p v-else-if="loading && !data" class="sec-desc empty-note">{{ t('Loading audit events…') }}</p>
-      <div v-else-if="items.length" class="table-wrapper audit-tbl" tabindex="0">
+      <div
+        v-else-if="items.length"
+        class="table-wrapper audit-tbl"
+        tabindex="0"
+        role="region"
+        :aria-label="t('Audit logs')"
+      >
         <table class="mesh-table num">
           <thead>
             <tr>
@@ -197,10 +203,10 @@ async function handleExport() {
           <tbody>
             <tr v-for="(row, idx) in items" :key="`${row.at}-${idx}`">
               <th scope="row" class="mono"><time :datetime="row.at">{{ fmtTime(row.at) }}</time></th>
-              <td>{{ row.actor || '—' }}</td>
-              <td><code class="mini-chip">{{ row.action }}</code></td>
-              <td class="break-cell"><code v-if="row.subject">{{ row.subject }}</code><span v-else>—</span></td>
-              <td>
+              <td :data-label="t('Actor')">{{ row.actor || '—' }}</td>
+              <td :data-label="t('Action')"><code class="mini-chip">{{ row.action }}</code></td>
+              <td class="break-cell" :data-label="t('Target')"><code v-if="row.subject">{{ row.subject }}</code><span v-else>—</span></td>
+              <td :data-label="t('Result and details')">
                 <span class="state-pill" :class="row.result === 'success' ? 'ok' : 'err'">
                   {{ row.result === 'success' ? t('Success') : t('Failure') }}
                 </span>
@@ -232,7 +238,16 @@ async function handleExport() {
 .adv-box { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--bg-panel-alt); border: 1px solid var(--border-hairline); }
 .adv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-top: 10px; }
 .adv-foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-top: 8px; }
-.audit-tbl { margin-top: 12px; }
+.audit-tbl {
+  margin-top: 12px;
+  max-block-size: min(560px, 55dvh);
+  overflow: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: stable;
+}
+@container (width < 680px) {
+  .audit-tbl .mesh-table td::before { content: attr(data-label); }
+}
 .break-cell { white-space: normal; word-break: break-all; overflow-wrap: anywhere; max-width: 240px; }
 .audit-note { color: var(--text-muted); font-size: 0.78rem; }
 .empty-note { margin-top: 12px; }

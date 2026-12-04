@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ackwrap/acktier/internal/secfile"
 	"golang.org/x/sys/unix"
 )
 
@@ -36,18 +35,41 @@ func Lock(resource string) (*os.File, error) {
 	if err := unix.Stat("/proc/self/ns/net", &ns); err != nil {
 		return nil, err
 	}
-	const dir = "/run/acktier"
-	if err := secfile.EnsurePrivateDir(dir); err != nil {
+	name := fmt.Sprintf("%s-%x-%x.lock", resource, ns.Dev, ns.Ino)
+	return lockRuntimeFile("/run/acktier", name)
+}
+
+func lockRuntimeFile(dir, name string) (*os.File, error) {
+	// The service's LocalAPI socket also lives here. Users may traverse the
+	// directory, but only its owner may create or replace recovery files.
+	if err := os.Mkdir(dir, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
 		return nil, err
 	}
-	path := filepath.Join(dir, fmt.Sprintf("%s-%x-%x.lock", resource, ns.Dev, ns.Ino))
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0o600)
+	uid := uint32(os.Geteuid())
+	var info unix.Stat_t
+	if err := unix.Lstat(dir, &info); err != nil {
+		return nil, err
+	}
+	if info.Mode&unix.S_IFMT != unix.S_IFDIR || info.Uid != uid || info.Mode&0o022 != 0 {
+		return nil, fmt.Errorf("AckTier runtime directory %s must be writable only by its owner", dir)
+	}
+
+	path := filepath.Join(dir, name)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0o600)
 	if err != nil {
 		return nil, err
 	}
+	if err := unix.Fstat(int(f.Fd()), &info); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if info.Mode&unix.S_IFMT != unix.S_IFREG || info.Uid != uid || info.Mode&0o077 != 0 {
+		_ = f.Close()
+		return nil, fmt.Errorf("AckTier runtime lock %s must be a private file owned by the daemon user", path)
+	}
 	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		_ = f.Close()
-		return nil, fmt.Errorf("lock AckTier %s resources: %w", resource, err)
+		return nil, fmt.Errorf("lock AckTier resources at %s: %w", path, err)
 	}
 	return f, nil
 }

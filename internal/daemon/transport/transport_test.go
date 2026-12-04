@@ -160,7 +160,10 @@ func TestSelectorRecoversFromCarrierSendFailure(t *testing.T) {
 	selector.RecordSendFailure(peer, hy2)
 	expect(anyTLS)
 	selector.RecordRx(peer, hy2, time.Millisecond)
-	expect(hy2)
+	if !selector.HasVerifiedEndpoint(peer, hy2) {
+		t.Fatal("an authenticated reply should restore the failed carrier as a standby")
+	}
+	expect(anyTLS)
 }
 
 func TestSelectorRevalidatesReplacedTransport(t *testing.T) {

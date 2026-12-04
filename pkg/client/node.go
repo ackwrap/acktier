@@ -82,22 +82,23 @@ type NodeConfig struct {
 	HY2ListenAddr    string
 	AnyTLSListenAddr string
 
-	EnableUPnP          bool
-	EnableLANDiscovery  bool
-	EnableNetMonitor    bool
-	DisableUDP          bool
-	TLSCAFile           string
-	AllowInsecureHTTP   bool
-	LocalAPIAddr        string
-	BlackholeProbeAfter time.Duration
-	BlackholeTimeout    time.Duration
-	NetMonitorInterval  time.Duration
+	EnableUPnP             bool
+	EnableLANDiscovery     bool
+	EnableNetMonitor       bool
+	DisableUDP             bool
+	HoldPeerTransport      bool
+	TLSCAFile              string
+	AllowInsecureHTTP      bool
+	LocalAPIAddr           string
+	BlackholeProbeAfter    time.Duration
+	BlackholeTimeout       time.Duration
+	NetMonitorInterval     time.Duration
 	ControlLeaseTTL        time.Duration // Stale NetMap grace period (0 uses DefaultControlLeaseTTL; minimum 1m).
 	OwnerTrustFile         string        // Out-of-band public trust configuration; pin is retained in StatePath.
 	RequireOwner           bool          // Refuse to connect without a pinned owner.
 	DeferOwnerCheckUntilUp bool          // Allow standby startup before owner trust is provisioned; enforce on Up.
-	ExitForwarding      string        // Gateway forwarding mode: "auto", "userspace", or "kernel".
-	KernelForwarding    bool          // Force native forwarding for this Linux gateway.
+	ExitForwarding         string        // Gateway forwarding mode: "auto", "userspace", or "kernel".
+	KernelForwarding       bool          // Force native forwarding for this Linux gateway.
 
 	// Optional custom dialers/transports for custom host environments or sandboxed testing.
 	CustomUDPConn  net.PacketConn
@@ -202,31 +203,32 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 		streamDial = physical.DialContext
 	}
 	eng, err := engine.New(engine.Options{
-		State:               stMgr,
-		TUN:                 tunDev,
-		Hub:                 hub,
-		HTTPClient:          cfg.HTTPClient,
-		RelayDial:           cfg.RelayDial,
-		GatewayTCPDial:      cfg.GatewayTCPDial,
-		GatewayUDPDial:      cfg.GatewayUDPDial,
-		TLSCAFile:           cfg.TLSCAFile,
-		AllowInsecureHTTP:   cfg.AllowInsecureHTTP,
-		LocalAPIAddr:        cfg.LocalAPIAddr,
-		DisableUDP:          cfg.DisableUDP,
-		EnableLANDiscovery:  cfg.EnableLANDiscovery,
-		EnablePortMap:       cfg.EnableUPnP,
-		EnableNetMonitor:    cfg.EnableNetMonitor,
-		BlackholeProbeAfter: cfg.BlackholeProbeAfter,
-		BlackholeTimeout:    cfg.BlackholeTimeout,
-		NetMonitorInterval:  cfg.NetMonitorInterval,
+		State:                  stMgr,
+		TUN:                    tunDev,
+		Hub:                    hub,
+		HTTPClient:             cfg.HTTPClient,
+		RelayDial:              cfg.RelayDial,
+		GatewayTCPDial:         cfg.GatewayTCPDial,
+		GatewayUDPDial:         cfg.GatewayUDPDial,
+		TLSCAFile:              cfg.TLSCAFile,
+		AllowInsecureHTTP:      cfg.AllowInsecureHTTP,
+		LocalAPIAddr:           cfg.LocalAPIAddr,
+		DisableUDP:             cfg.DisableUDP,
+		HoldPeerTransport:      cfg.HoldPeerTransport,
+		EnableLANDiscovery:     cfg.EnableLANDiscovery,
+		EnablePortMap:          cfg.EnableUPnP,
+		EnableNetMonitor:       cfg.EnableNetMonitor,
+		BlackholeProbeAfter:    cfg.BlackholeProbeAfter,
+		BlackholeTimeout:       cfg.BlackholeTimeout,
+		NetMonitorInterval:     cfg.NetMonitorInterval,
 		ControlLeaseTTL:        cfg.ControlLeaseTTL,
 		OwnerTrustFile:         cfg.OwnerTrustFile,
 		RequireOwner:           cfg.RequireOwner,
 		DeferOwnerCheckUntilUp: cfg.DeferOwnerCheckUntilUp,
-		Underlay:            physical,
-		UnmanagedUnderlay:   cfg.CustomUDPConn != nil,
-		ExitForwarding:      kernelforward.Mode(cfg.ExitForwarding),
-		KernelForwarding:    cfg.KernelForwarding,
+		Underlay:               physical,
+		UnmanagedUnderlay:      cfg.CustomUDPConn != nil,
+		ExitForwarding:         kernelforward.Mode(cfg.ExitForwarding),
+		KernelForwarding:       cfg.KernelForwarding,
 	})
 	if err != nil {
 		_ = tunDev.Close()
@@ -353,6 +355,10 @@ func (n *Node) LookupDNS(host string) (ipv4, ipv6 netip.Addr, fqdn string, ok bo
 // SetExitNode dynamically enables or clears ("none" / "") global Exit Node routing.
 func (n *Node) SetExitNode(peer string) error {
 	return n.SetExitNodeOptions(peer, nil)
+}
+
+func (n *Node) SetPeerTransport(peer string, proto types.TransportProto) error {
+	return n.eng.SetPeerTransport(peer, proto)
 }
 
 // SetExitNodeOptions changes the exit and optionally the local LAN bypass.

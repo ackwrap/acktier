@@ -13,14 +13,14 @@ import (
 )
 
 const (
-	relayPerHopFrameLimit = 512 // Power of 2; absorbs 64x deeper UDP single-packet bursts than batch slots
-	relayGlobalFrameLimit = 4096
+	relayPerHopFrameLimit  = 512 // Power of 2; absorbs 64x deeper UDP single-packet bursts than batch slots
+	relayGlobalFrameLimit  = 4096
 	relayWorkerIdleTimeout = 30 * time.Second
 	minCircuitSendMargin   = 50 * time.Millisecond
 	// meshRelayHeadroom reserves enough leading space before frame.Inner so
 	// PacketMeshCircuitData (20B), PacketMeshBound (68B), and PacketMeshFast
 	// (116B + 16B tag) can all be written in place with zero payload copy.
-	meshRelayHeadroom = 128
+	meshRelayHeadroom       = 128
 	meshRelayMaxPooledInner = outboundWireBufSize - meshRelayHeadroom - protocol.ControlAuthTagSize
 )
 
@@ -282,6 +282,11 @@ func (e *Engine) flushQueuedRelayFrames(items []queuedRelayFrame, scratchBufs *[
 		}
 		ep := items[i].ep
 		nextPeer := items[i].nextPeer
+		if !e.allowPeerTransport(nextPeer, ep, sourceDirect) {
+			e.retryRelayFrameFallback(items[i].frame, lease)
+			i++
+			continue
+		}
 
 		var cache meshRelayBatchCache
 		g := group[:0]
@@ -729,7 +734,7 @@ func (e *Engine) processInboundMeshFrameCached(
 	default:
 		return
 	}
-	if err != nil {
+	if err != nil || !e.allowPeerTransport(frame.Previous, srcEp, srcMode) {
 		return
 	}
 	var hop, srcPR *peerRuntime
@@ -780,7 +785,7 @@ func (e *Engine) processInboundMeshFrameCached(
 	}
 	frame.TTL--
 	nextPeer, ep := circuit.next, circuit.nextEP
-	if pType == protocol.PacketMeshCircuitData {
+	if pType == protocol.PacketMeshCircuitData && e.allowPeerTransport(nextPeer, ep, sourceDirect) {
 		var nextPR *peerRuntime
 		if cache != nil {
 			nextPR = cache.peer(e, nextPeer)

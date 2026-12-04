@@ -281,11 +281,27 @@ func (c *DaemonClient) SetExitNode(ctx context.Context, peer string) error {
 }
 
 func (c *DaemonClient) SetExitNodeOptions(ctx context.Context, peer string, allowLAN *bool) error {
+	return c.SetExitNodeWithBypass(ctx, peer, allowLAN, nil)
+}
+
+// SetExitNodeWithBypass accepts IPs or CIDRs to route directly. Pass nil to
+// retain the saved list, or an empty slice to clear it.
+func (c *DaemonClient) SetExitNodeWithBypass(ctx context.Context, peer string, allowLAN *bool, bypass []string) error {
 	req := struct {
-		ExitNode string `json:"exitNode"`
-		AllowLAN *bool  `json:"allowLanAccess,omitempty"`
-	}{peer, allowLAN}
+		ExitNode string    `json:"exitNode"`
+		AllowLAN *bool     `json:"allowLanAccess,omitempty"`
+		Bypass   *[]string `json:"exitBypass,omitempty"`
+	}{ExitNode: peer, AllowLAN: allowLAN}
+	if bypass != nil {
+		req.Bypass = &bypass
+	}
 	return c.doJSON(ctx, http.MethodPost, "/local/v1/exit-node", req, nil)
+}
+
+func (c *DaemonClient) SetPeerTransport(ctx context.Context, peer string, proto types.TransportProto) error {
+	return c.doJSON(ctx, http.MethodPost, "/local/v1/transport", map[string]string{
+		"peer": peer, "peerTransport": string(proto),
+	}, nil)
 }
 
 func (c *DaemonClient) NotifyNetworkChange(ctx context.Context) error {

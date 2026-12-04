@@ -16,14 +16,16 @@ export function pathKind(peer) {
   return 'idle';
 }
 
-export function topologyPathKind(peer) {
-  const kind = pathKind(peer);
-  // Keep online peers without an active path in the existing topology relay group.
-  return kind === 'idle' ? 'relay' : kind;
-}
-
 export function pathTone(kind) {
   return pathTones[kind] || 'off';
+}
+
+export function unavailableTransport(peer, t) {
+  const path = peer?.activePath;
+  if (!peer?.online || !path?.startsWith('unavailable-')) return '';
+  const protocol = path.slice('unavailable-'.length);
+  const names = { hy2: 'Hysteria2', anytls: 'AnyTLS' };
+  return t.peerTransportUnavailable.replace('{0}', names[protocol] || protocol.toUpperCase());
 }
 
 export function formatPeerRtt(peer, digits = 0) {

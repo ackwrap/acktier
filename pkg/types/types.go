@@ -54,11 +54,15 @@ const (
 
 // PeerLink reports a verified direct L4/L7 link, smoothed RTT, jitter, and packet loss rate to a neighbor peer.
 type PeerLink struct {
-	Target       PublicKey      `json:"target"`
-	RTTMillis    float64        `json:"rttMillis"`
-	JitterMillis float64        `json:"jitterMillis,omitempty"`
-	LossRate     float64        `json:"lossRate,omitempty"` // 0.0 .. 1.0
-	Proto        TransportProto `json:"proto,omitempty"`
+	Target          PublicKey      `json:"target"`
+	RTTMillis       float64        `json:"rttMillis"`
+	JitterMillis    float64        `json:"jitterMillis,omitempty"`
+	LossRate        float64        `json:"lossRate,omitempty"` // 0.0 .. 1.0
+	Proto           TransportProto `json:"proto,omitempty"`
+	Delivery        PathDelivery   `json:"pathDelivery,omitzero"`
+	ReverseDelivery PathDelivery   `json:"reversePathDelivery,omitzero"`
+	Load            PathLoad       `json:"pathLoad,omitzero"`
+	ReverseLoad     PathLoad       `json:"reversePathLoad,omitzero"`
 }
 
 // EffectiveCostMs computes the quality-adjusted link cost in ms (penalizing jitter and packet loss).
@@ -67,7 +71,8 @@ func (pl PeerLink) EffectiveCostMs() float64 {
 	if rtt <= 0 {
 		rtt = 10.0
 	}
-	return rtt + 2.0*pl.JitterMillis + 300.0*pl.LossRate
+	loss := pl.ReverseDelivery.LossForRouting(pl.Delivery.LossForRouting(max(pl.LossRate, pl.Load.Loss, pl.ReverseLoad.Loss)))
+	return rtt + 2.0*pl.JitterMillis + 300.0*loss + max(pl.Load.PenaltyMs(), pl.ReverseLoad.PenaltyMs())
 }
 
 // Overlay & special IP ranges used to separate destination routing from source-IP authorization.
@@ -139,12 +144,22 @@ func (o Overlay) OverlapsOrSpecial(pfx netip.Prefix) bool {
 		pfx.Overlaps(multicastIPv6Prefix)
 }
 
+// IPv6Support is a registration hint; an empty value means unreported.
+type IPv6Support string
+
+const (
+	IPv6Supported   IPv6Support = "supported"
+	IPv6Unavailable IPv6Support = "unavailable"
+)
+
 // PeerNode represents a device in the AckTier overlay network.
 type PeerNode struct {
 	ID               NodeID         `json:"id"`
 	Name             string         `json:"name"`
 	Hostname         string         `json:"hostname"`
 	OS               string         `json:"os"`
+	IPv6Support      IPv6Support    `json:"ipv6Support,omitempty"`
+	NAT              NATReport      `json:"nat,omitzero"`
 	MachineKey       PublicKey      `json:"machineKey,omitempty"`
 	NodeKey          PublicKey      `json:"nodeKey"`
 	IPv4             netip.Addr     `json:"ipv4"`
@@ -244,6 +259,7 @@ type OwnerJoinRequest struct {
 	NodeKey          PublicKey      `json:"nodeKey"`
 	Hostname         string         `json:"hostname"`
 	OS               string         `json:"os,omitempty"`
+	IPv6Support      IPv6Support    `json:"ipv6Support,omitempty"`
 	LastSeen         time.Time      `json:"lastSeen,omitzero"`
 	TransportPorts   TransportPorts `json:"transportPorts,omitempty"`
 	Endpoints        []Endpoint     `json:"endpoints,omitempty"`
@@ -271,6 +287,7 @@ type RegisterRequest struct {
 	AuthKey          string         `json:"authKey,omitempty"`
 	Hostname         string         `json:"hostname"`
 	OS               string         `json:"os"`
+	IPv6Support      IPv6Support    `json:"ipv6Support,omitempty"`
 	TransportPorts   TransportPorts `json:"transportPorts,omitempty"`
 	Endpoints        []Endpoint     `json:"endpoints,omitempty"`
 	AdvertisedRoutes []netip.Prefix `json:"advertisedRoutes,omitempty"`
@@ -295,6 +312,7 @@ type HeartbeatRequest struct {
 	CanRelay         bool           `json:"canRelay,omitempty"`
 	PreferredRelayID string         `json:"preferredRelayId,omitempty"`
 	OwnerNetworkID   string         `json:"ownerNetworkId,omitempty"`
+	NAT              NATReport      `json:"nat,omitzero"`
 }
 
 // MaxControlMessageBytes is the shared upper bound for JSON control responses

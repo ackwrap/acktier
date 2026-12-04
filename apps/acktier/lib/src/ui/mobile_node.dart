@@ -18,6 +18,7 @@ import 'desktop_pages.dart';
 import 'local_node_enrollment.dart';
 import 'mobile_node_tabs.dart';
 import 'local_node_overview.dart';
+import 'nat_labels.dart';
 import 'shared.dart';
 import 'theme.dart';
 import 'trusted_acl_studio.dart';
@@ -585,7 +586,9 @@ class _MobileNodePageState extends State<MobileNodePage>
         .whereType<Json>()
         .toList(growable: false);
     final onlinePeers = peers.where((x) => x['online'] == true).length;
-    final relayRtt = (nodeStatus?['centerRelayRttMs'] as num?)?.toDouble();
+    final relayRtt = (nodeStatus?['centerRelayRttMs'] as num?)?.toDouble() ?? 0;
+    final relayConnected = nodeStatus?['relayConnected'] == true;
+    final nat = nodeStatus?['nat'] as Map?;
     final routes = (config?['routes'] as List? ?? const [])
         .map((e) => '$e')
         .toList(growable: false);
@@ -738,10 +741,14 @@ class _MobileNodePageState extends State<MobileNodePage>
               CockpitKpiCard(
                 icon: Icons.bolt_rounded,
                 label: tr(context, 'Center relay RTT'),
-                value: relayRtt != null && relayRtt > 0
+                value: relayConnected && relayRtt > 0
                     ? '${relayRtt.toStringAsFixed(1)} ms'
                     : '—',
-                tone: PillTone.info,
+                subtitle: nat != null
+                    ? '${tr(context, 'Local IPv4 NAT')}: ${natTypeLabel(context, nat)}'
+                    : null,
+                subtitleMaxLines: 3,
+                tone: relayConnected ? PillTone.info : PillTone.neutral,
               ),
               CockpitKpiCard(
                 icon: Icons.swap_vert_rounded,

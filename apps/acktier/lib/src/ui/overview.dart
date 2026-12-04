@@ -62,6 +62,13 @@ class CenterOverview extends StatelessWidget {
         if (isDesktopConsole(context))
           TopologyPreview(
             topology,
+            desktopCenter: (
+              origin: client.origin,
+              localNodeKey: '',
+              relayConnected: null,
+              signalingOnly: relay?['signalingOnly'] == true,
+              relayRttMs: null,
+            ),
             desktopMetadata: [
               if (netMapRevision != null)
                 CockpitStatusPill(
@@ -134,30 +141,21 @@ class _CockpitOverviewMetrics extends StatelessWidget {
       _ => PillTone.neutral,
     };
     final authLabel = switch (expired) {
-      true => 'Authorization expired',
-      false => 'Authorization active',
+      true => 'Expired',
+      false => 'Signed',
       _ => 'No signed policy',
     };
-    final versionText = authorization?['version'] != null
-        ? 'v${authorization!['version']}'
-        : '—';
     final expiryText = localTimestamp(context, authorization?['expiresAt']);
 
     final kpis = <Widget>[
       CockpitKpiCard(
         icon: Icons.verified_user_outlined,
         label: tr(context, 'Authorization'),
-        value: versionText,
+        value: tr(context, authLabel),
         tone: authTone,
-        badge: CockpitStatusPill(
-          label: tr(context, authLabel),
-          tone: authTone,
-          dot: true,
-          compact: true,
-        ),
         subtitle: expiryText != null
             ? '${tr(context, 'Expires')} · $expiryText'
-            : tr(context, 'Policy version'),
+            : null,
       ),
       CockpitKpiCard(
         icon: Icons.hub_outlined,

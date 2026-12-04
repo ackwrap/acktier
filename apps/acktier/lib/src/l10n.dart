@@ -40,6 +40,12 @@ const _errors = {
   'daemon_ipc_unverified': 'Could not verify that acktierd owns the Windows named pipe. Local data is unavailable.',
   'daemon_service_unmatched':
       'Could not match this daemon to the installed system service.',
+  'daemon_service_status_unknown':
+      'Could not check whether the system service is installed.',
+  'daemon_service_profile_mismatch':
+      'The running daemon does not use the saved desktop enrollment.',
+  'daemon_service_recovery_failed':
+      'Installation failed and the desktop daemon could not be restarted.',
   'daemon_shutdown_unsupported': 'The running acktierd does not support shutdown from the app. Stop the old process and start the bundled acktierd.',
   'daemon_restart_unsupported':
       'This daemon does not support restart. Update acktierd.',
@@ -68,6 +74,11 @@ const _errors = {
       'Timed out waiting for the restarted acktierd to respond.',
   'service_elevation_failed':
       'Administrator authorization was denied or the service command failed.',
+  'service_authorization_cancelled':
+      'Administrator authorization was cancelled.',
+  'service_authorization_unavailable': 'Could not get administrator authorization. Open AckTier from the desktop app menu and try again.',
+  'service_control_failed':
+      'The system service command failed. See Logs for details.',
   'unknown': 'Connection or operation failed. Check the address and service.',
 };
 
@@ -146,6 +157,19 @@ const _zh = {
   'Unknown': '未知',
   'Not mapped': '未映射',
   'Listening transports': '正在监听的传输协议',
+  'Direct link lock': '直连锁定',
+  'Exit link settings': '出口链路设置',
+  'Different hops can use different protocols. Match both ends of each hop.':
+      '不同跳可以用不同协议；同一跳的两端须一致。',
+  'Waiting for the exit route.': '等待出口上报路径。',
+  'This route uses the center relay.': '这条路线由中心转发。',
+  'Set on {0} and {1}.': '在 {0} 和 {1} 上设置。',
+  'Current path': '当前路径',
+  'Automatic': '自动',
+  'First connection': '首次连接',
+  'Match the protocol at both ends of this direct link.': '在这条直连的两端选择同一种协议。',
+  'Configure each hop on its two nodes.': '到每一跳的两个节点上设置协议。',
+  '{0} unavailable': '{0} 暂不可用',
   'No endpoint candidates were reported.': '未上报候选端点。',
   'LAN': '局域网',
   'Total traffic': '总流量',
@@ -183,10 +207,8 @@ const _zh = {
   'Edit': '编辑',
   'Use exit': '设为出口',
   'Control connectivity': '控制面连通性',
-  'NAT traversal': 'NAT 穿透类型',
   'Center relay RTT': '中心中继延迟',
   'Protocol availability': '协议可用率',
-  'NAT probe completed': 'NAT 穿透探测已完成',
   'Public endpoint': '公网映射端点',
   'Discovered candidates': '已发现候选端点',
   'Select a peer above and click Ping to record live RTT samples.':
@@ -194,10 +216,12 @@ const _zh = {
   'Run NetCheck to inspect local and STUN-discovered transport endpoints.':
       '点击“执行 NetCheck”探测本机与 STUN 映射端点。',
   'Policy status': '策略状态',
+  'Signed': '已签名',
+  'Signed version': '签名版本',
+  'Expired': '已过期',
   'Policy hits (24h)': '策略命中 (24h)',
   'Block rate': '拦截率',
   'rules': '条规则',
-  'Quick actions': '快捷操作',
   'Policy hit trend': '策略命中趋势',
   'Protocol distribution (24h)': '协议分布 (24h)',
   'Hits': '总命中',
@@ -217,11 +241,36 @@ const _zh = {
   'Local network owner': '本机 · 组网所有者',
   'No other devices in this network': '网络中还没有其他组网设备',
   'Auto refresh': '自动刷新',
-  'NAT / Relay RTT': 'NAT / 中继延迟',
+  'Local IPv4 NAT': '本机 IPv4 NAT',
+  'UDP mapping': 'UDP 映射',
+  'UDP inbound filtering': 'UDP 入站过滤',
+  'Full cone NAT': '全锥形 NAT',
+  'Address-restricted cone NAT': '地址受限锥形 NAT',
+  'Port-restricted cone NAT': '端口受限锥形 NAT',
+  'Symmetric NAT': '对称型 NAT',
+  'Inbound port-restricted': '入站端口受限',
+  'Public IPv4 (untranslated)': '公网 IPv4（未改写）',
+  'No UDP probe response': 'UDP 探测无响应',
+  'Type unconfirmed': '类型未确认',
+  'One endpoint measured': '仅测到一个探测端点',
+  'Same mapping across tested endpoints': '已测端点的映射一致',
+  'Same mapping across ports on one IP': '同一 IP 的不同端口映射一致',
+  'Endpoint-independent mapping': '映射与目标端点无关',
+  'Mapping changes with destination': '映射随目标变化',
+  'Local IPv4 and port preserved': '本机 IPv4 和端口未改写',
+  'Alternate IP and port allowed': '备用 IP 和端口均可入站',
+  'Source IP restricted': '入站限制来源 IP',
+  'Source port restricted': '入站限制来源端口',
+  'Alternate port allowed; IP unconfirmed': '同 IP 的备用端口可入站；换 IP 未确认',
+  'Alternate IP reply received': '收到备用 IP 的回包',
+  'Alternate IP blocked; port unconfirmed': '备用 IP 的回包受限；端口未确认',
+  'Not measured': '未测得',
   'Gateway & ACL': '网关转发与 ACL',
   'Network health': '网络健康度',
   'Global exit node': '全局出口节点',
   'Allow local LAN': '放行本地局域网',
+  'Direct destinations (IP/CIDR)': '直连例外（IP / CIDR）',
+  'Other networks, separated by commas.': '其他网段用逗号分隔。',
   'Apply': '应用',
   'No active listeners': '暂无活跃监听端口',
   'Running': '运行中',
@@ -327,6 +376,7 @@ const _zh = {
   'Local daemon token mismatch or permission denied. Restart acktierd under this user.':
       '本机守护进程 Token 不匹配或无权限访问，请以当前用户重启 acktierd。',
   'Center administration': '中心管理',
+  'Back': '返回',
   'Connect to center': '连接中心',
   'Sign in with your center’s administrator password.': '使用中心的管理员密码登录。',
   'Center admin URL': '中心管理地址',
@@ -363,6 +413,11 @@ const _zh = {
   'Network status': '网络状态',
   'Network topology': '网络拓扑',
   'Mesh topology': 'Mesh 链路拓扑',
+  'Probe loss': '探测丢包',
+  'Sent / delivered': '送出 / 对端实收',
+  'Peer sent / received': '对端送出 / 本机实收',
+  'Outbound load probe': '上行带载探测',
+  'Inbound load probe': '下行带载探测',
   'Reference node': '参考节点',
   'All nodes': '全部节点',
   'Previous node': '上一个节点',
@@ -373,6 +428,7 @@ const _zh = {
   'Filter rules': '筛选规则',
   'No matching nodes': '没有匹配的节点',
   'Latency': '延迟',
+  'Last Ping': '上次 Ping',
   'Packet loss': '丢包',
   'Link peer': '链路对端',
   'Link protocol': '链路协议',
@@ -399,6 +455,7 @@ const _zh = {
   'Policy and ACL': '策略与 ACL',
   'Audit log': '审计日志',
   'Center': '中心',
+  'Control plane': '控制面',
   'Updated': '更新于',
   'Center relay traffic': '中心中继流量',
   'Center relay': '中心中继',
@@ -485,7 +542,19 @@ const _zh = {
   'Review drafts before publishing signed network changes.': '先检查草稿，再签发网络变更。',
   'ACL rules': 'ACL 访问规则',
   'Members & routes': '成员与路由',
+  'Set up IPv4 exit': '设为 IPv4 出口',
+  'Devices to grant access': '允许哪些设备使用出口',
+  'Adds public Internet access through approved exits and DNS for this device. Existing ACL rules still apply.':
+      '为选中的设备放行经已批准出口访问公网，并放行此出口的 DNS。现有 ACL 规则仍然生效。',
+  'Add to draft': '加入草稿',
+  'Check the selected devices and any conflicting host aliases in the draft.':
+      '请检查草稿中的设备是否有变更，或主机别名是否与设备公钥或地址冲突。',
+  'IPv4 exit added to draft. Review and publish it to apply.':
+      '已加入 IPv4 出口，核对并发布草稿后生效。',
   'DNS & STUN': 'DNS 与 STUN',
+  'Automatically assign IPv6 to new devices': '为新设备自动分配 IPv6',
+  'Only devices that report IPv6 support receive an address. Existing addresses stay the same.':
+      '仅为明确报告支持 IPv6 的设备分配地址。已有地址保持不变。',
   'Access preview': '连通性预览',
   'Raw JSON & diff': '原始 JSON 与差异',
   'Draft status': '草稿状态',
@@ -633,7 +702,6 @@ const _zh = {
   'Full policy JSON': '完整策略 JSON',
   'Paste the complete policy, including membership, ACLs, DNS, and routes.':
       '粘贴完整策略，包括成员、ACL、DNS 和路由。',
-  'Sign and publish from this node': '由此节点签名并发布',
   'Replace active policy with this complete policy?': '用这份完整策略替换当前生效策略？',
   'Enter the 32-character pairing code from the center.': '请输入中心提供的 32 字符配对码。',
   'Provide a JSON policy with members, ACL, and DNS.':
@@ -658,9 +726,9 @@ const _zh = {
   'Active channel': '当前通道',
   'IPC endpoint override (blank = auto)': '自定义 IPC 端点（留空自动优选内核通道）',
   'Install system service': '安装为系统服务',
+  'Uninstall system service': '卸载系统服务',
   'Start service': '启动服务',
   'Stop service': '停止服务',
-  'Uninstall service': '卸载服务',
   'Service running': '服务运行中',
   'Service stopped': '服务已停止',
   'Show AckTier': '显示 AckTier',
@@ -676,6 +744,11 @@ const _zh = {
       '无法确认 Windows 命名管道由 acktierd 提供，已停止显示本机数据。',
   'Could not match this daemon to the installed system service.':
       '无法确认此守护进程对应已安装的系统服务。',
+  'Could not check whether the system service is installed.': '无法确认系统服务是否已安装。',
+  'The running daemon does not use the saved desktop enrollment.':
+      '正在运行的守护进程未使用当前桌面的入网档案。',
+  'Installation failed and the desktop daemon could not be restarted.':
+      '安装失败，且未能恢复本机守护进程。',
   'The running acktierd does not support shutdown from the app. Stop the old process and start the bundled acktierd.':
       '当前运行的 acktierd 不支持桌面关闭。请先退出旧进程，再启动随桌面版附带的 acktierd。',
   'This daemon does not support restart. Update acktierd.':
@@ -686,6 +759,11 @@ const _zh = {
       '等待重启后的 acktierd 响应超时。',
   'Administrator authorization was denied or the service command failed.':
       '管理员授权被拒绝，或系统服务命令执行失败。',
+  'Administrator authorization was cancelled.': '已取消管理员授权。',
+  'Could not get administrator authorization. Open AckTier from the desktop app menu and try again.':
+      '未能取得管理员授权。请从桌面应用菜单打开 AckTier 后重试。',
+  'The system service command failed. See Logs for details.':
+      '系统服务命令执行失败，详情见日志。',
   'Not installed': '未安装',
   'System service installed': '系统服务已安装并启动',
   'System service started': '系统服务已启动',

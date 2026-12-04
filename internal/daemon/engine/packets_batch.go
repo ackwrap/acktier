@@ -10,6 +10,7 @@ import (
 	"github.com/ackwrap/acktier/internal/daemon/pktutil"
 	"github.com/ackwrap/acktier/internal/daemon/tun"
 	"github.com/ackwrap/acktier/pkg/protocol"
+	"github.com/ackwrap/acktier/pkg/types"
 )
 
 type outboundBatchCache struct {
@@ -29,9 +30,10 @@ const (
 )
 
 type outboundFrame struct {
-	peer *peerRuntime
-	wire []byte
-	flow uint64
+	peer  *peerRuntime
+	wire  []byte
+	flow  uint64
+	reply types.Endpoint
 }
 
 type outboundBatch struct {
@@ -136,6 +138,7 @@ func (e *Engine) tunReadLoop() {
 	var wireOut [maxOutboundBatch][]byte
 	var peers [maxOutboundBatch]*peerRuntime
 	var flows [maxOutboundBatch]uint64
+	var replies [maxOutboundBatch]types.Endpoint
 	smallRead := e.tunDev.MTU() <= outboundWireBufSize-64
 
 	for {
@@ -184,7 +187,7 @@ func (e *Engine) tunReadLoop() {
 				total := 1 + extra
 				for idx := 0; idx < total; idx++ {
 					pkt := plainBufs[idx][:readSizes[idx]]
-					if peer, flow := e.routeOutboundPacketCached(pkt, &txCache); peer != nil {
+					if peer, flow, reply := e.routeOutboundPacketCached(pkt, &txCache); peer != nil {
 						if count == 0 {
 							firstPeer = peer
 						} else if peer != firstPeer {
@@ -192,6 +195,7 @@ func (e *Engine) tunReadLoop() {
 						}
 						peers[count] = peer
 						flows[count] = flow
+						replies[count] = reply
 						plainSlice[count] = pkt
 						dstSlice[count] = b.wireBuffers[count][:]
 						count++
@@ -200,7 +204,7 @@ func (e *Engine) tunReadLoop() {
 			} else {
 				pkt := firstPkt
 				for reads := 1; ; reads++ {
-					if peer, flow := e.routeOutboundPacketCached(pkt, &txCache); peer != nil {
+					if peer, flow, reply := e.routeOutboundPacketCached(pkt, &txCache); peer != nil {
 						if count == 0 {
 							firstPeer = peer
 						} else if peer != firstPeer {
@@ -208,6 +212,7 @@ func (e *Engine) tunReadLoop() {
 						}
 						peers[count] = peer
 						flows[count] = flow
+						replies[count] = reply
 						plainSlice[count] = pkt
 						dstSlice[count] = b.wireBuffers[count][:]
 						count++
@@ -233,7 +238,7 @@ func (e *Engine) tunReadLoop() {
 					var totalBytes uint64
 					for i := range count {
 						totalBytes += uint64(len(plainSlice[i]))
-						b.frames[i] = outboundFrame{peer: firstPeer, wire: wireOut[i], flow: flows[i]}
+						b.frames[i] = outboundFrame{peer: firstPeer, wire: wireOut[i], flow: flows[i], reply: replies[i]}
 					}
 					firstPeer.txBytes.Add(totalBytes)
 					sealedCount = count
@@ -242,12 +247,13 @@ func (e *Engine) tunReadLoop() {
 			if sealedCount == 0 {
 				for i := range count {
 					if wire := e.sealOutboundPacket(b.wireBuffers[sealedCount][:], peers[i], plainSlice[i]); wire != nil {
-						b.frames[sealedCount] = outboundFrame{peer: peers[i], wire: wire, flow: flows[i]}
+						b.frames[sealedCount] = outboundFrame{peer: peers[i], wire: wire, flow: flows[i], reply: replies[i]}
 						sealedCount++
 					}
 				}
 			}
 			clear(peers[:count])
+			clear(replies[:count])
 			clear(plainSlice[:count])
 			clear(dstSlice[:count])
 			clear(wireOut[:count])
@@ -260,9 +266,9 @@ func (e *Engine) tunReadLoop() {
 			count, wireBytes := 0, 0
 			pkt := firstPkt
 			for reads := 1; ; reads++ {
-				if peer, flow := e.routeOutboundPacketCached(pkt, &txCache); peer != nil {
+				if peer, flow, reply := e.routeOutboundPacketCached(pkt, &txCache); peer != nil {
 					if wire := e.sealOutboundPacket(b.wireBuffers[count][:], peer, pkt); wire != nil {
-						b.frames[count] = outboundFrame{peer: peer, wire: wire, flow: flow}
+						b.frames[count] = outboundFrame{peer: peer, wire: wire, flow: flow, reply: reply}
 						count++
 						wireBytes += len(wire) + 2
 					}
@@ -294,16 +300,17 @@ func (e *Engine) tunReadLoop() {
 }
 
 func (e *Engine) routeOutboundPacket(pkt []byte) (*peerRuntime, uint64) {
-	return e.routeOutboundPacketCached(pkt, nil)
+	peer, flow, _ := e.routeOutboundPacketCached(pkt, nil)
+	return peer, flow
 }
 
-func (e *Engine) routeOutboundPacketCached(pkt []byte, cache *outboundBatchCache) (*peerRuntime, uint64) {
+func (e *Engine) routeOutboundPacketCached(pkt []byte, cache *outboundBatchCache) (*peerRuntime, uint64, types.Endpoint) {
 	if len(pkt) < 20 || !e.isRunning() || e.handleMagicDNS(pkt) {
-		return nil, 0
+		return nil, 0, types.Endpoint{}
 	}
 	parsed, ok := e.pktFilter.ParseAllowedOutbound(pkt)
 	if !ok {
-		return nil, 0
+		return nil, 0, types.Endpoint{}
 	}
 	var (
 		peer    *peerRuntime
@@ -321,12 +328,16 @@ func (e *Engine) routeOutboundPacketCached(pkt []byte, cache *outboundBatchCache
 		}
 	}
 	if peer == nil {
-		return nil, 0
+		return nil, 0, types.Endpoint{}
 	}
+	reply := e.returnPaths.outbound(peer, parsed)
 	isSYN := parsed.Proto == pktutil.ProtoTCP && parsed.TCPFlags&pktutil.TCPFlagSYN != 0
 	if isSYN || len(pkt) > tun.MinPathMTU {
 		var effMTU int
-		if cache != nil && cache.lastMTUPeer == peer {
+		if reply.Proto != "" {
+			ep := e.returnEndpoint(peer, reply)
+			effMTU = e.pathMTUForDecision(peer, pathDecisionDirect, ep, e.tunDev.MTU())
+		} else if cache != nil && cache.lastMTUPeer == peer {
 			effMTU = cache.lastMTU
 		} else {
 			effMTU = e.effectivePeerMTU(peer)
@@ -342,13 +353,13 @@ func (e *Engine) routeOutboundPacketCached(pkt []byte, cache *outboundBatchCache
 			if ptb := pktutil.BuildPacketTooBig(pkt, effMTU); len(ptb) > 0 {
 				_ = e.tunDev.WritePacket(ptb)
 			}
-			return nil, 0
+			return nil, 0, types.Endpoint{}
 		}
 	}
 	if viaExit {
 		e.exitFlows.RecordOutbound(peer.nodeKey, pkt)
 	}
-	return peer, tcpFlowHash(parsed)
+	return peer, tcpFlowHash(parsed), reply
 }
 
 func (e *Engine) dispatchOutboundFrames(frames []outboundFrame, scratch [][]byte) {
@@ -367,7 +378,7 @@ func (e *Engine) dispatchOutboundFrames(frames []outboundFrame, scratch [][]byte
 				if next.peer != frame.peer {
 					continue
 				}
-				if len(next.wire) > protocol.MaxFrameSize {
+				if next.reply != frame.reply || len(next.wire) > protocol.MaxFrameSize {
 					break // A single oversized frame must not poison the rest of the group.
 				}
 				flows[len(group)] = next.flow
@@ -375,7 +386,7 @@ func (e *Engine) dispatchOutboundFrames(frames []outboundFrame, scratch [][]byte
 				frames[j] = outboundFrame{}
 			}
 		}
-		e.sendWireBatch(frame.peer, group, flows[:len(group)])
+		e.sendDataBatch(frame.peer, group, flows[:len(group)], frame.reply)
 		clear(group)
 		frames[i] = outboundFrame{}
 	}

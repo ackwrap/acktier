@@ -1,6 +1,7 @@
 <script setup>
 import { computed } from 'vue';
 import CopyPill from './CopyPill.vue';
+import NodeNatRows from './NodeNatRows.vue';
 import { api, confirmAction, fmtPortsMap, fmtRelative, fmtTime, toast } from '../lib/api.js';
 import { t } from '../lib/i18n.js';
 
@@ -104,7 +105,7 @@ async function handleRevoke() {
               <span v-else class="sec-desc">{{ t('No direct listeners reported') }}</span>
             </dd>
           </div>
-          <div class="kv-row"><dt class="kv-key">NAT</dt><dd class="kv-val">{{ rep.natType || '—' }}</dd></div>
+          <NodeNatRows :report="rep.online ? rep.nat : null" />
         </dl>
         <p v-else class="sec-desc">{{ t('Never reported') }}</p>
       </article>

@@ -62,7 +62,7 @@ final class VpnChannel {
     else {
       throw VpnFailure(code: "vpn_operation_failed", detail: "missing rpc action")
     }
-    if ["ping", "netcheck", "dns", "roam"].contains(action) {
+    if ["ping", "netcheck", "dns", "roam", "setPeerTransport"].contains(action) {
       guard let session = try await loadManager()?.connection as? NETunnelProviderSession,
             session.status == .connected
       else {
