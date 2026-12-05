@@ -88,8 +88,11 @@ func TestManagedApprovalPublishesOnlyReviewedDevice(t *testing.T) {
 		t.Fatalf("unexpected approval: %+v", approved)
 	}
 	_, active, _ := st.OwnerTopology()
+	memberIPs := []netip.Prefix{netip.PrefixFrom(before.Snapshot.Members[0].IPv4, 32), netip.PrefixFrom(approved.Member.IPv4, 32)}
+	expectedRules := slices.Clone(before.Snapshot.PacketFilter)
+	expectedRules[1].SrcPrefixes, expectedRules[1].DstPrefixes = memberIPs, memberIPs
 	if !reflect.DeepEqual(active.Snapshot.DNS, before.Snapshot.DNS) ||
-		!reflect.DeepEqual(active.Snapshot.PacketFilter, before.Snapshot.PacketFilter) ||
+		!reflect.DeepEqual(active.Snapshot.PacketFilter, expectedRules) ||
 		len(active.Snapshot.Members) != 2 || !reflect.DeepEqual(active.Snapshot.Members[0], before.Snapshot.Members[0]) {
 		t.Fatalf("approval changed more than the reviewed member: %+v", active.Snapshot)
 	}

@@ -1,9 +1,14 @@
 package owner
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"net/netip"
+	"slices"
 	"time"
 
+	"github.com/ackwrap/acktier/internal/daemon/pktutil"
 	"github.com/ackwrap/acktier/internal/server/acl"
 	"github.com/ackwrap/acktier/pkg/types"
 )
@@ -30,11 +35,13 @@ func (p Policy) Peers() []types.PeerNode {
 	return nodes
 }
 
-// Rules validates the ACL and compiles the network-wide packet filter. An
-// empty ACL compiles to an explicit deny-all rule.
+// Rules compiles the explicit ACL and the default IPv4 ICMP policy for members.
 func (p Policy) Rules() ([]types.FilterRule, error) {
 	rules, _, err := p.compileRules(false)
-	return rules, err
+	if err != nil {
+		return nil, err
+	}
+	return p.withMemberICMP(rules), nil
 }
 
 func (p Policy) compileRules(withOrigins bool) (rules []types.FilterRule, origins []int, err error) {
@@ -55,6 +62,30 @@ func (p Policy) compileRules(withOrigins bool) (rules []types.FilterRule, origin
 	return rules, origins, nil
 }
 
+// withMemberICMP adds a fallback after explicit rules, before the implicit
+// deny. Only signed member addresses qualify, never advertised subnets.
+func (p Policy) withMemberICMP(rules []types.FilterRule) []types.FilterRule {
+	members := make([]netip.Prefix, 0, len(p.Members))
+	for _, member := range p.Members {
+		if member.IPv4.Is4() {
+			members = append(members, netip.PrefixFrom(member.IPv4, 32))
+		}
+	}
+	if len(members) == 0 {
+		return rules
+	}
+	icmp := types.FilterRule{
+		Action: types.FilterAccept, IPProto: pktutil.ProtoICMPv4,
+		SrcPrefixes: members, DstPrefixes: members,
+	}
+	if len(rules) == acl.MaxRules {
+		// With nonempty rules, unmatched packets are already denied.
+		rules[len(rules)-1] = icmp
+		return rules
+	}
+	return slices.Insert(rules, len(rules)-1, icmp)
+}
+
 // Snapshot builds the payload that the owner would sign. NetworkID is filled
 // in by Sign from the signing key.
 func (p Policy) Snapshot(version uint64, expiresAt time.Time) (Snapshot, error) {
@@ -72,11 +103,39 @@ func (p Policy) snapshot(version uint64, expiresAt time.Time, withOrigins bool) 
 	if err != nil {
 		return Snapshot{}, nil, err
 	}
-	s := Snapshot{
+	s := p.snapshotWithRules(version, expiresAt, p.withMemberICMP(rules))
+	return s, origins, s.validate()
+}
+
+func (p Policy) snapshotWithRules(version uint64, expiresAt time.Time, rules []types.FilterRule) Snapshot {
+	return Snapshot{
 		Version: version, ExpiresAt: expiresAt, Members: p.Members,
 		PacketFilter: rules, DNS: p.DNS, Overlay: p.Overlay, STUNAddr: p.STUNAddr, STUNAltAddr: p.STUNAltAddr,
 	}
-	return s, origins, s.validate()
+}
+
+// MatchesSnapshot reports whether p is the source of a signed snapshot,
+// including snapshots published before the member ICMP default was added.
+func (p Policy) MatchesSnapshot(active Snapshot) bool {
+	rules, _, err := p.compileRules(false)
+	if err != nil {
+		return false
+	}
+	candidate := p.snapshotWithRules(active.Version, active.ExpiresAt, rules)
+	candidate.NetworkID = active.NetworkID
+	encoded, err := json.Marshal(active)
+	if err != nil {
+		return false
+	}
+	matches := func() bool {
+		current, err := json.Marshal(candidate)
+		return err == nil && bytes.Equal(current, encoded)
+	}
+	if matches() {
+		return true
+	}
+	candidate.PacketFilter = p.withMemberICMP(rules)
+	return matches()
 }
 
 // Check reports whether the owner's CLI would accept this policy for signing.

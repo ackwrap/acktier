@@ -258,7 +258,7 @@ func analyzePolicy(p owner.Policy, baseVersion uint64, active *owner.Verified, r
 	a.Diff = snapshotDiff(active, snap)
 
 	if len(p.ACL.ACLs) == 0 {
-		warnf("ACL 为空：签发后成员之间的所有业务流量都会被默认拒绝。")
+		warnf("ACL 为空：仅默认放行成员组网 IPv4 地址之间的 ICMP。")
 	}
 	ids := make(map[types.NodeID]bool, len(p.Members))
 	keys := make(map[types.PublicKey]bool, len(p.Members))

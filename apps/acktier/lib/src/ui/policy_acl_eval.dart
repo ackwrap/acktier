@@ -300,7 +300,13 @@ bool _portMatches(String spec, int? portNum, String proto) {
       final action = '${r['action'] ?? 'accept'}'.trim().toLowerCase();
       return (allowed: action == 'accept', ruleIndex: i + 1);
     }
-    return (allowed: false, ruleIndex: 0);
+    final dstMember = findMemberBySelector(members, dstTarget);
+    final allowed =
+        fam == 'ipv4' &&
+        (pLower == 'icmp' || pLower == '1') &&
+        dstMember != null &&
+        _memberHasFamily(dstMember, 'ipv4');
+    return (allowed: allowed, ruleIndex: 0);
   }
 
   if (family != null) return evalInFamily(family);

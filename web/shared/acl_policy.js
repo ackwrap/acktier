@@ -635,7 +635,10 @@ export function evaluateRuleDecision(policy, srcSelOrId, dstTarget, proto, port,
       if (!dstMatch) continue;
       return { allowed: (r.action || 'accept') === 'accept', ruleIndex: i + 1 };
     }
-    return { allowed: false, ruleIndex: 0 };
+    const dstMember = findMemberBySelector(members, dstTarget);
+    const allowed = fam === 'ipv4' && (pLower === 'icmp' || pLower === '1')
+      && !!dstMember && memberHasFamily(dstMember, 'ipv4');
+    return { allowed, ruleIndex: 0 };
   };
 
   if (family) return evalInFamily(family);

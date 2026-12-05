@@ -868,6 +868,7 @@ const _zh = {
   'Saved draft': '已保存草稿',
   'Changed': '变更',
   'Default deny': '默认拒绝',
+  'Default IPv4 ICMP allowance': '默认放行组网 IPv4 ICMP',
   'Tags / CIDR (comma-separated)': '标签 / CIDR（逗号分隔）',
   'Zoom in': '放大',
   'Zoom out': '缩小',

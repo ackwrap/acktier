@@ -50,16 +50,11 @@ func RenameMember(ctx context.Context, cc *client.ControllerClient, dir string, 
 	if idx < 0 || !active.Contains(key) {
 		return 0, errors.New("member not found in current trusted-node policy")
 	}
-	base, err := policy.Snapshot(active.Checkpoint.Version, active.Snapshot.ExpiresAt)
-	if err != nil {
-		return 0, err
-	}
-	base.NetworkID = active.Snapshot.NetworkID
-	if !base.SamePolicy(active.Snapshot) {
+	if !policy.MatchesSnapshot(active.Snapshot) {
 		// The center can commit a rename even if its reply or the local
 		// policy write was lost. Accept a retry only for that exact change.
-		base.Members[idx].Name = name
-		if !base.SamePolicy(active.Snapshot) {
+		policy.Members[idx].Name = name
+		if !policy.MatchesSnapshot(active.Snapshot) {
 			return 0, errors.New("local policy source does not match the active policy; review it before renaming")
 		}
 		version := active.Checkpoint.Version

@@ -157,12 +157,7 @@ func authorizeLocalMember(
 		policy.Members = nil
 	}
 	expiry := current.Snapshot.ExpiresAt
-	base, err := policy.Snapshot(current.Checkpoint.Version, expiry)
-	if err != nil {
-		return trust, err
-	}
-	base.NetworkID = current.Snapshot.NetworkID
-	if !base.SamePolicy(current.Snapshot) {
+	if !policy.MatchesSnapshot(current.Snapshot) {
 		return trust, errors.New("local policy source does not match the active policy; review it before adding this device")
 	}
 	member, err := NextMember(policy, nil, key, "trusted-node", tun.EnrollmentIPv6Support(nil))
@@ -174,8 +169,8 @@ func authorizeLocalMember(
 	if err != nil {
 		return trust, err
 	}
-	next.NetworkID = base.NetworkID
-	if stored.Checkpoint != current.Checkpoint && !stored.Snapshot.SamePolicy(next) {
+	next.NetworkID = current.Snapshot.NetworkID
+	if stored.Checkpoint != current.Checkpoint && !policy.MatchesSnapshot(stored.Snapshot) {
 		return trust, owner.ErrRollback
 	}
 	if err := writeOwnerFile(dir, PolicyFile, policy); err != nil {

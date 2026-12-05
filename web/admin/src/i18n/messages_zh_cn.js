@@ -164,7 +164,7 @@ export const chineseMessages = Object.freeze({
   "Allow": "放行",
   "Allow · accept": "放行 · accept",
   "Allow reuse until expiry. Leave unchecked for a single-use key.": "允许在有效期内重复使用（默认单次使用，生产环境建议保持不勾选）",
-  "An empty ACL denies traffic between members by default. Select Add rule to begin.": "空 ACL 默认拒绝成员间的业务流量。点击「添加规则」开始。",
+  "An empty ACL allows only ICMP between member IPv4 addresses.": "ACL 为空时，仅默认放行成员组网 IPv4 地址之间的 ICMP。",
   "An enrollment key permits a join request. A signed authorization grants access to the data plane.": "申请码仅允许节点向中心提交未验证入网申请，无法绕过所有者签名进入数据面。",
   "and keep a secure offline backup of": "，离线保管好",
   "Any": "任意",

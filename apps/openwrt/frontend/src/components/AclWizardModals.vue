@@ -197,7 +197,7 @@ onBeforeUnmount(() => {
                   <span class="pill" :class="row.published.allowed ? 'ok' : 'err'">
                     {{ row.published.allowed ? t.tnSimAllow : t.tnSimDeny }}
                   </span>
-                  <div class="m-sub">{{ row.published.ruleIndex ? `#${row.published.ruleIndex}` : t.tnSimDefaultDeny }}</div>
+                   <div class="m-sub">{{ row.published.ruleIndex ? `#${row.published.ruleIndex}` : (row.published.allowed ? t.tnSimDefaultICMP : t.tnSimDefaultDeny) }}</div>
                 </template>
                 <span v-else class="m-sub">—</span>
               </td>
@@ -206,7 +206,7 @@ onBeforeUnmount(() => {
                   <span class="pill" :class="row.draft.allowed ? 'ok' : 'err'">
                     {{ row.draft.allowed ? t.tnSimAllow : t.tnSimDeny }}
                   </span>
-                  <div class="m-sub">{{ row.draft.ruleIndex ? `${t.tnSimMatched} #${row.draft.ruleIndex}` : t.tnSimDefaultDeny }}</div>
+                   <div class="m-sub">{{ row.draft.ruleIndex ? `${t.tnSimMatched} #${row.draft.ruleIndex}` : (row.draft.allowed ? t.tnSimDefaultICMP : t.tnSimDefaultDeny) }}</div>
                 </template>
                 <span v-else class="m-sub">—</span>
               </td>

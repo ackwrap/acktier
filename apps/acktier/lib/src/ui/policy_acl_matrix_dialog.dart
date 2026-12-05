@@ -312,7 +312,9 @@ class _DecisionBadge extends StatelessWidget {
     final label = prefix.isEmpty
         ? tr(context, allowed ? 'Allow' : 'Deny')
         : '$prefix: ${tr(context, allowed ? 'Allow' : 'Deny')}';
-    final sub = ruleIndex > 0 ? '#$ruleIndex' : tr(context, 'Default deny');
+    final sub = ruleIndex > 0
+        ? '#$ruleIndex'
+        : tr(context, allowed ? 'Default IPv4 ICMP allowance' : 'Default deny');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [

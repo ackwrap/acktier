@@ -116,12 +116,7 @@ func defaultLiteralIPPort(addr string) string {
 
 func activePolicySource(active owner.Snapshot, drafts []store.Draft) (owner.Policy, bool) {
 	for _, d := range drafts {
-		candidate, err := d.Policy.Snapshot(active.Version, active.ExpiresAt)
-		if err != nil {
-			continue
-		}
-		candidate.NetworkID = active.NetworkID
-		if sameJSON(candidate, active) {
+		if d.Policy.MatchesSnapshot(active) {
 			return d.Policy, true
 		}
 	}
