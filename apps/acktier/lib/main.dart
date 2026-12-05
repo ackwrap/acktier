@@ -48,6 +48,12 @@ Future<void> main() async {
       exit(1);
     }
   }
+  final windowsBinding = instance != null && Platform.isWindows
+      ? WidgetsBinding.instance
+      : null;
+  // Let the caption and tray finish their first-frame setup before Flutter
+  // submits a frame to the Windows window.
+  windowsBinding?.deferFirstFrame();
   runApp(
     AckTierApp(
       enableDesktopTray: true,
@@ -55,6 +61,14 @@ Future<void> main() async {
       desktopSettings: settings,
     ),
   );
+  if (windowsBinding != null) {
+    try {
+      showDesktopWindow();
+      await windowsBinding.endOfFrame;
+    } finally {
+      windowsBinding.allowFirstFrame();
+    }
+  }
 }
 
 Directory _desktopInstanceDirectory() {
