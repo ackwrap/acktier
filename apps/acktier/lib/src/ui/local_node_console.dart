@@ -556,20 +556,6 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
     notifyFailure: true,
   );
 
-  Future<void> _checkPendingApprovalNow() async {
-    final server = _savedCenterUrl;
-    if (server == null || server.isEmpty) return;
-    final ok = await _joinCenter({'serverUrl': server});
-    if (ok &&
-        _autoStartAfterApproval &&
-        mounted &&
-        _status == null &&
-        _enrollment?.ready == true) {
-      _autoStartAfterApproval = false;
-      await _startDaemon();
-    }
-  }
-
   Future<void> _openTrustedNode(String centerUrl) async {
     final signing = _trustedNode;
     final identity = await Navigator.of(context).push<TrustedNodeIdentity>(
@@ -710,50 +696,6 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
         : trusted == null
         ? 'Not joined to a center'
         : 'Local connection not yet complete';
-    final standby = LocalNodeStandby(
-      title: membershipLabel,
-      message: runtime == null
-          ? 'Network data will appear after the center authorizes this node.'
-          : _enrollment?.pending == true && !daemonRunning
-          ? 'Waiting for owner approval. Retry joining after the owner approves this node.'
-          : awaitingAuthorization
-          ? 'Network data will appear after the center authorizes this node.'
-          : enrolled
-          ? 'Start acktierd to reconnect using the saved enrollment.'
-          : verifyServiceEnrollment
-          ? 'Administrator authorization may be needed to check the enrolled system profile.'
-          : trusted == null
-          ? 'Join a center before starting acktierd or viewing network data.'
-          : '',
-      daemonState: daemonState,
-      centerUrl: _savedCenterUrl,
-      nodeKey: _localNodeKey,
-      pendingApproval: pendingApproval,
-      enrolled: enrolled,
-      autoChecking: _approvalPollTimer != null,
-      signing: trusted,
-      onOpenPolicy:
-          widget.policyBuilder != null || (trusted != null && runtime != null)
-          ? _openTrustedPolicy
-          : null,
-      onFinishTrustedSetup: canFinishTrustedSetup ? _finishTrustedSetup : null,
-      onCheckApproval:
-          pendingApproval && !_busy && (_savedCenterUrl?.isNotEmpty ?? false)
-          ? _checkPendingApprovalNow
-          : null,
-      onJoin:
-          runtime != null &&
-              trusted == null &&
-              !_busy &&
-              (runtime.targetsLocalDaemon || _status != null)
-          ? _showQuickJoinDialog
-          : null,
-      onStart: canStartDaemon ? _startDaemon : null,
-      startLabel: verifyServiceEnrollment
-          ? 'Verify enrollment and start'
-          : 'Start local daemon',
-      onRefresh: _busy ? null : _refreshLocalState,
-    );
 
     final destinations = <AppDestination>[
       AppDestination(
@@ -768,45 +710,43 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
                 child: FailureText(error),
               ),
             Expanded(
-              child: authorized
-                  ? LocalNodeOverview(
-                      status: _status,
-                      rxSeries: List.unmodifiable(_telemetry.rxSeries),
-                      txSeries: List.unmodifiable(_telemetry.txSeries),
-                      events: _telemetry.recentOverviewEvents(),
-                      busy: _busy,
-                      apiUrl: _endpoint,
-                      updateLabel: updateLabel,
-                      onRefresh: () => unawaited(_refresh()),
-                      onApplyExitNode: !_has(NodeCapability.exitNode)
-                          ? null
-                          : (exitNode, allowLan, bypass) => _runAction(
-                              () => _client.setExitNode(
-                                exitNode,
-                                allowLanAccess: allowLan,
-                                exitBypass: bypass,
-                              ),
-                              notice: 'Exit node updated',
-                            ),
-                      onStartDaemon: runtime == null ? null : _startDaemon,
-                      onPing: _has(NodeCapability.ping) ? _client.ping : null,
-                      onOpenDiagnostics:
-                          supportsNodeDiagnostics(widget.capabilities)
-                          ? (target) => setState(() {
-                              _diagnosticsTarget = target;
-                              _tab = 'Diagnostics';
-                            })
-                          : null,
-                      onPeerTransport: !_has(NodeCapability.peerTransport)
-                          ? null
-                          : (peer, protocol) => _runAction(
-                              () => _client.setPeerTransport(peer, protocol),
-                            ),
-                      onOpenLogs: !_has(NodeCapability.logs)
-                          ? null
-                          : () => setState(() => _tab = 'Logs'),
-                    )
-                  : standby,
+              child: LocalNodeOverview(
+                status: authorizedStatus,
+                rxSeries: List.unmodifiable(_telemetry.rxSeries),
+                txSeries: List.unmodifiable(_telemetry.txSeries),
+                events: _telemetry.recentOverviewEvents(),
+                busy: _busy,
+                apiUrl: _endpoint,
+                updateLabel: updateLabel,
+                onRefresh: () => unawaited(_refresh()),
+                onApplyExitNode: !_has(NodeCapability.exitNode)
+                    ? null
+                    : (exitNode, allowLan, bypass) => _runAction(
+                        () => _client.setExitNode(
+                          exitNode,
+                          allowLanAccess: allowLan,
+                          exitBypass: bypass,
+                        ),
+                        notice: 'Exit node updated',
+                      ),
+                onStartDaemon: canStartDaemon ? _startDaemon : null,
+                onPing: _has(NodeCapability.ping) ? _client.ping : null,
+                onOpenDiagnostics:
+                    supportsNodeDiagnostics(widget.capabilities)
+                    ? (target) => setState(() {
+                        _diagnosticsTarget = target;
+                        _tab = 'Diagnostics';
+                      })
+                    : null,
+                onPeerTransport: !_has(NodeCapability.peerTransport)
+                    ? null
+                    : (peer, protocol) => _runAction(
+                        () => _client.setPeerTransport(peer, protocol),
+                      ),
+                onOpenLogs: !_has(NodeCapability.logs)
+                    ? null
+                    : () => setState(() => _tab = 'Logs'),
+              ),
             ),
           ],
         ),
@@ -815,26 +755,24 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
         AppDestination(
           'Nodes',
           Icons.devices_outlined,
-          authorized
-              ? LocalNodePeersTab(
-                  status: _status,
-                  mesh: _mesh,
-                  client: _client,
-                  capabilities: widget.capabilities,
-                  onManageNetwork:
-                      widget.policyBuilder != null || ownsConnectedNetwork
-                      ? _openTrustedPolicy
-                      : null,
-                  updateLabel: updateLabel,
-                  onRefresh: () => unawaited(_refresh()),
-                  onSetExitNode: !_has(NodeCapability.exitNode)
-                      ? null
-                      : (exitNode) => _runAction(
-                          () => _client.setExitNode(exitNode),
-                          notice: 'Exit node updated',
-                        ),
-                )
-              : standby,
+          LocalNodePeersTab(
+            status: authorizedStatus,
+            mesh: authorized ? _mesh : null,
+            client: _client,
+            capabilities: widget.capabilities,
+            onManageNetwork:
+                widget.policyBuilder != null || ownsConnectedNetwork
+                ? _openTrustedPolicy
+                : null,
+            updateLabel: updateLabel,
+            onRefresh: () => unawaited(_refresh()),
+            onSetExitNode: !_has(NodeCapability.exitNode)
+                ? null
+                : (exitNode) => _runAction(
+                    () => _client.setExitNode(exitNode),
+                    notice: 'Exit node updated',
+                  ),
+          ),
         ),
       if (widget.policyBuilder case final builder?)
         AppDestination(
@@ -945,7 +883,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
         ),
     ];
 
-    final canQuickJoin = runtime != null && authorized && trusted == null;
+    final canQuickJoin = runtime != null;
     final content = LayoutBuilder(
       builder: (context, constraints) => AdaptiveNavigation(
         title: 'AckTier Node',
@@ -958,11 +896,12 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
         onSelectedIndexChanged: (i) =>
             setState(() => _tab = destinations[i].title),
         actions: [
-          if (canQuickJoin && constraints.maxWidth >= 1200)
-            OutlinedButton(
+          if (canQuickJoin && constraints.maxWidth >= 1080)
+            OutlinedButton.icon(
               onPressed: _busy ? null : _showQuickJoinDialog,
               style: compactCockpitButtonStyle(context),
-              child: Text(tr(context, 'Quick join')),
+              icon: const Icon(Icons.bolt_rounded, size: 15),
+              label: Text(tr(context, 'Quick join')),
             ),
           IconButton(
             onPressed: _busy ? null : _refreshLocalState,

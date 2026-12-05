@@ -24,7 +24,6 @@ class AdaptiveNavigation extends StatefulWidget {
     this.actions = const [],
     this.connectedHost,
     this.connectionLabel = 'Connected',
-    this.quickDestination,
     this.selectedIndex,
     this.onSelectedIndexChanged,
     this.showAppearance = true,
@@ -36,7 +35,6 @@ class AdaptiveNavigation extends StatefulWidget {
   final List<Widget> actions;
   final String? connectedHost;
   final String connectionLabel;
-  final String? quickDestination;
   final int? selectedIndex;
   final ValueChanged<int>? onSelectedIndexChanged;
   final bool showAppearance;
@@ -64,11 +62,6 @@ class _AdaptiveNavigationState extends State<AdaptiveNavigation> {
     final index = rawIndex >= widget.destinations.length || rawIndex < 0
         ? 0
         : rawIndex;
-    final quickIndex = widget.quickDestination == null
-        ? -1
-        : widget.destinations.indexWhere(
-            (destination) => destination.title == widget.quickDestination,
-          );
     final page = IndexedStack(
       index: index,
       children: [
@@ -173,7 +166,6 @@ class _AdaptiveNavigationState extends State<AdaptiveNavigation> {
               destinations: widget.destinations,
               selectedIndex: index,
               onSelect: _select,
-              onQuickOpen: quickIndex >= 0 ? () => _select(quickIndex) : null,
               actions: widget.actions,
               showAppearance: widget.showAppearance,
               nodeWorkbench: widget.nodeWorkbench,
@@ -195,7 +187,6 @@ class _TopBar extends StatelessWidget {
     required this.destinations,
     required this.selectedIndex,
     required this.onSelect,
-    required this.onQuickOpen,
     required this.actions,
     required this.showAppearance,
     required this.nodeWorkbench,
@@ -208,7 +199,6 @@ class _TopBar extends StatelessWidget {
   final List<AppDestination> destinations;
   final int selectedIndex;
   final ValueChanged<int> onSelect;
-  final VoidCallback? onQuickOpen;
   final List<Widget> actions;
   final bool showAppearance;
   final bool nodeWorkbench;
@@ -218,14 +208,13 @@ class _TopBar extends StatelessWidget {
     final width = availableWidth;
     final p = CockpitPalette.of(context);
     final reserveStatus = width >= 1120;
-    final showQuick = onQuickOpen != null && width >= 980;
     final showTheme = showAppearance && width >= 660;
     final nodeDesktop = nodeWorkbench && desktop;
     final tabs = SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       child: Row(
         mainAxisSize: MainAxisSize.min,
-        spacing: desktop ? 4 : 6,
+        spacing: desktop ? 2 : 6,
         children: [
           for (var i = 0; i < destinations.length; i++)
             _TopNavTab(
@@ -267,14 +256,15 @@ class _TopBar extends StatelessWidget {
                     Expanded(
                       child: LayoutBuilder(
                         builder: (context, size) {
-                          // Keep both gaps stable when the node connects or changes address.
-                          final sideWidth = reserveStatus
-                              ? (size.maxWidth * .2).clamp(0.0, 168.0)
+                          final showHost =
+                              reserveStatus && connectedHost != null;
+                          final leftReserve = showHost
+                              ? (size.maxWidth * .18).clamp(0.0, 148.0)
                               : 0.0;
                           return Row(
                             children: [
                               Expanded(
-                                child: reserveStatus && connectedHost != null
+                                child: showHost
                                     ? _ConnectionPill(
                                         host: connectedHost!,
                                         label: connectionLabel,
@@ -283,7 +273,8 @@ class _TopBar extends StatelessWidget {
                               ),
                               ConstrainedBox(
                                 constraints: BoxConstraints(
-                                  maxWidth: size.maxWidth - 2 * sideWidth,
+                                  maxWidth: (size.maxWidth - leftReserve)
+                                      .clamp(0.0, size.maxWidth),
                                 ),
                                 child: tabs,
                               ),
@@ -299,13 +290,6 @@ class _TopBar extends StatelessWidget {
                       spacing: 8,
                       children: [
                         if (showTheme) const CockpitThemeToggle(compact: true),
-                        if (showQuick)
-                          OutlinedButton.icon(
-                            onPressed: onQuickOpen,
-                            style: compactCockpitButtonStyle(context),
-                            icon: const Icon(Icons.bolt_rounded, size: 15),
-                            label: Text(tr(context, 'Quick enrollment')),
-                          ),
                         ...actions,
                       ],
                     ),
@@ -412,7 +396,7 @@ class _TopNavTabState extends State<_TopNavTab> {
           padding: const EdgeInsets.symmetric(vertical: 12),
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 150),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
             alignment: Alignment.center,
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(p.radiusButton),

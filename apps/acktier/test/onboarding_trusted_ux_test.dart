@@ -291,7 +291,7 @@ void main() {
     }
 
     await pumpInstance();
-    expect(find.text('1. Submit join'), findsOneWidget);
+    expect(find.text('Quick join'), findsOneWidget);
     expect(find.text('Dark theme'), findsOneWidget);
     await tester.tap(find.text('Dark theme'));
     await tester.pumpAndSettle();

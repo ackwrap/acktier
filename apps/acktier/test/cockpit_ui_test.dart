@@ -6,66 +6,10 @@ import 'package:acktier_app/main.dart';
 import 'package:acktier_app/src/services/center.dart';
 import 'package:acktier_app/src/services/desktop_settings.dart';
 import 'package:acktier_app/src/services/local_node.dart';
-import 'package:acktier_app/src/services/managed.dart';
-import 'package:acktier_app/src/ui/center_pages.dart';
 import 'package:acktier_app/src/ui/standalone_local_node_console.dart';
 import 'package:acktier_app/src/ui/policy_acl_helpers.dart';
-import 'package:acktier_app/src/ui/policy_studio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-
-class _StudioFakeClient extends CenterClient {
-  _StudioFakeClient() : super(Uri.parse('http://127.0.0.1:1'), language: 'en');
-
-  int previewCalls = 0;
-
-  @override
-  Future<Object?> call(
-    String method,
-    String path, {
-    Json? body,
-    Map<String, String>? query,
-  }) async {
-    if (path == '/overview') {
-      return {
-        'counts': {
-          'members': 4,
-          'membersOnline': 3,
-          'requests': 1,
-          'keysActive': 2,
-        },
-        'authorization': {
-          'version': 7,
-          'expired': false,
-          'expiresAt': '2027-01-01T00:00:00Z',
-        },
-        'relay': {'bytes': 2097152, 'clients': 2, 'frames': 512},
-        'revision': 14,
-        'topology': {
-          'nodes': [
-            {'key': 'a', 'name': 'edge-hk', 'online': true, 'ip': '10.77.0.2'},
-            {'key': 'b', 'name': 'exit-jp', 'online': true, 'ip': '10.77.0.5'},
-          ],
-          'links': [
-            {'a': 'a', 'b': 'b', 'proto': 'hy2', 'rttMs': 31.5},
-          ],
-        },
-        'recentAudit': [
-          {
-            'at': '2026-12-01T10:00:00Z',
-            'action': 'authorization.managed_publish',
-            'result': 'success',
-          },
-        ],
-      };
-    }
-    if (path == '/drafts/d1/preview-access' && method == 'POST') {
-      previewCalls++;
-      return {'allowed': true, 'activeAllowed': false, 'matchedRule': '#1'};
-    }
-    return {'items': <Json>[], 'total': 0};
-  }
-}
 
 class _Harness extends StatefulWidget {
   const _Harness({required this.child});
@@ -112,51 +56,6 @@ void main() {
     ));
   });
 
-  testWidgets(
-    'single target-state theme toggle and settings language switch work',
-    (tester) async {
-      final client = _StudioFakeClient();
-      addTearDown(client.close);
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      await tester.binding.setSurfaceSize(const Size(1024, 800));
-      await tester.pumpWidget(
-        _Harness(
-          child: CenterConsole(
-            client: client,
-            session: const CenterSession(true, SigningMode.managed),
-            signOut: () {},
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.text('Dark theme'), findsOneWidget);
-      expect(find.text('Light theme'), findsNothing);
-      await tester.tap(find.text('Dark theme'));
-      await tester.pumpAndSettle();
-
-      expect(find.text('Light theme'), findsOneWidget);
-      expect(find.text('Dark theme'), findsNothing);
-
-      // Open Settings & security dialog and switch to Simplified Chinese
-      await tester.tap(find.byIcon(Icons.tune_rounded));
-      await tester.pumpAndSettle();
-      expect(find.text('Settings & security'), findsOneWidget);
-      await tester.tap(find.text('简体中文'));
-      await tester.pumpAndSettle();
-
-      expect(find.text('设置与安全'), findsOneWidget);
-      await tester.tap(find.text('关闭'));
-      await tester.pumpAndSettle();
-      expect(find.text('概览'), findsOneWidget);
-      expect(find.text('亮色主题'), findsOneWidget);
-      await tester.tap(find.text('亮色主题'));
-      await tester.pumpAndSettle();
-      expect(find.text('暗色主题'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    },
-  );
-
   testWidgets('desktop restores the selected language in a new app instance', (
     tester,
   ) async {
@@ -201,129 +100,6 @@ void main() {
     expect(DesktopSettings(file: file).language, 'zh');
     expect(tester.takeException(), isNull);
   });
-
-  testWidgets(
-    'overview renders without overflow at medium (1024) and wide (1440) widths',
-    (tester) async {
-      final client = _StudioFakeClient();
-      addTearDown(client.close);
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-
-      await tester.binding.setSurfaceSize(const Size(1024, 820));
-      await tester.pumpWidget(
-        _Harness(
-          child: CenterConsole(
-            client: client,
-            session: const CenterSession(true, SigningMode.managed),
-            signOut: () {},
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('Signed'), findsOneWidget);
-      expect(find.text('v7'), findsNothing);
-      expect(find.text('3 / 4'), findsOneWidget);
-      expect(find.text('Center-managed signing'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-
-      await tester.binding.setSurfaceSize(const Size(1440, 900));
-      await tester.pumpAndSettle();
-      expect(find.text('Signed'), findsOneWidget);
-      expect(find.text('v7'), findsNothing);
-      expect(find.text('Active signed policy'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    },
-  );
-
-  testWidgets(
-    'PolicyDraftStudio supports quick rule wizard, reorder lock, and access preview',
-    (tester) async {
-      final client = _StudioFakeClient();
-      addTearDown(client.close);
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      await tester.binding.setSurfaceSize(const Size(1280, 860));
-
-      final draft = PolicyDraft({
-        'draft': {
-          'id': 'd1',
-          'name': 'cockpit-acl-test',
-          'updatedAt': '2026-12-01T12:00:00Z',
-          'policy': {
-            'members': [
-              {
-                'nodeKey': 'nk-1',
-                'name': 'edge-hk',
-                'ipv4': '10.77.0.2',
-                'tags': ['tag:gateway'],
-                'routes': ['192.168.1.0/24'],
-              },
-              {
-                'nodeKey': 'nk-2',
-                'name': 'exit-jp',
-                'ipv4': '10.77.0.5',
-                'tags': ['tag:exit'],
-                'routes': ['0.0.0.0/0'],
-              },
-            ],
-            'acl': {
-              'groups': {
-                'group:ops': ['edge-hk'],
-              },
-              'hosts': {'home-lan': '192.168.1.0/24'},
-              'acls': [
-                {
-                  'action': 'accept',
-                  'proto': 'tcp',
-                  'src': ['group:ops'],
-                  'dst': ['tag:gateway:22,443'],
-                },
-              ],
-            },
-            'dns': {
-              'magicDNS': true,
-              'baseDomain': 'acktier.internal',
-              'nameservers': ['1.1.1.1'],
-            },
-          },
-        },
-        'analysis': {'valid': true, 'baseStale': false, 'errors': <String>[]},
-      });
-
-      await tester.pumpWidget(
-        _Harness(
-          child: PolicyDraftStudio(api: ManagedNetwork(client), draft: draft),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.text('ACL rules (1)'), findsOneWidget);
-      expect(find.text('tag:gateway:22,443'), findsOneWidget);
-      expect(find.text('Policy and ACL'), findsNothing);
-      expect(find.text('Quick actions'), findsNothing);
-
-      // Run Quick rule wizard -> Allow internet via exit
-      await tester.tap(find.text('Quick rule wizard'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Allow internet via exit'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Add rules'));
-      await tester.pumpAndSettle();
-
-      expect(find.text('ACL rules (2)'), findsOneWidget);
-      expect(find.text('Internet:*'), findsOneWidget);
-      expect(find.text('Unsaved changes'), findsOneWidget);
-
-      // Switch to Access preview via the tab and invoke the mocked server.
-      await tester.tap(find.widgetWithText(Tab, 'Access preview'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Test connectivity'));
-      await tester.pumpAndSettle();
-      expect(client.previewCalls, 1);
-      expect(find.text('Draft: Allow'), findsOneWidget);
-      expect(find.text('Published: Deny'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    },
-  );
 
   testWidgets(
     'desktop LocalNodeConsole opens passwordlessly with exit node, peers ping, and netcheck',
@@ -379,6 +155,8 @@ void main() {
       expect(local.netcheckCalls, 1);
       expect(find.text('Source port restricted'), findsOneWidget);
 
+      await tester.ensureVisible(find.text('Config'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Config'));
       await tester.pumpAndSettle();
       expect(
@@ -695,9 +473,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('0 B'), findsNothing);
-      expect(find.text('0 / 0'), findsNothing);
-      expect(find.text('Not joined to a center'), findsOneWidget);
-      expect(find.text('Join network'), findsOneWidget);
+      expect(find.text('Quick join'), findsOneWidget);
       expect(find.text('Start local daemon'), findsNothing);
       expect(find.text('Mesh live traffic'), findsNothing);
       expect(find.textContaining('demo'), findsNothing);
@@ -708,7 +484,7 @@ void main() {
         ),
         findsNothing,
       );
-      await tester.tap(find.text('Join network'));
+      await tester.tap(find.text('Quick join'));
       await tester.pumpAndSettle();
       expect(find.text('Enrollment code (optional)'), findsOneWidget);
       expect(find.text('Submit join request'), findsOneWidget);
@@ -727,6 +503,8 @@ void main() {
       expect(find.text('4 / 4'), findsNothing);
       _expectAlignedButtons(tester, 'Roam refresh', 'Run NetCheck');
 
+      await tester.ensureVisible(find.text('Config'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Config'));
       await tester.pumpAndSettle();
       expect(find.text('Choose trust.json'), findsOneWidget);
@@ -813,19 +591,26 @@ void main() {
       ]) {
         expect(find.text(tab), findsOneWidget);
       }
-      expect(find.text('Network owner paired'), findsOneWidget);
-      expect(find.text('Signing center'), findsOneWidget);
-      expect(find.text(nodeUrl), findsOneWidget);
       expect(completed.single.centerUrl, nodeUrl);
       expect(find.text('Start local daemon'), findsNothing);
       expect(find.text('Mesh live traffic'), findsNothing);
+
+      await tester.ensureVisible(find.text('Config'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Config'));
+      await tester.pumpAndSettle();
+      expect(find.text('Signing center'), findsWidgets);
+      expect(find.text(nodeUrl), findsWidgets);
 
       final reopened = DesktopSettings(file: settingsFile).detectTrustedNode();
       expect(reopened?.directory, signer.path);
       expect(reopened?.centerUrl, nodeUrl);
       expect(reopened?.daemonExecutable, 'custom-acktierd');
 
-      await tester.tap(find.text('Finish local setup'));
+      final joinButton = find.widgetWithText(FilledButton, 'Join network');
+      await tester.ensureVisible(joinButton);
+      await tester.pumpAndSettle();
+      await tester.tap(joinButton);
       await tester.pumpAndSettle();
       expect(completed.length, 2);
       expect(find.text('Node control URL'), findsNothing);
@@ -856,14 +641,11 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Not joined to a center'), findsOneWidget);
       expect(find.textContaining('10.77.0.10'), findsNothing);
-      expect(find.text('Network topology'), findsNothing);
       expect(find.text('mesh.example.com:8443'), findsNothing);
       await tester.tap(find.text('Nodes'));
       await tester.pumpAndSettle();
       expect(find.text('tokyo-exit'), findsNothing);
-      expect(find.text('Not joined to a center'), findsOneWidget);
 
       local.authorized = true;
       await tester.tap(find.byTooltip('Refresh'));

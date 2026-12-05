@@ -15,7 +15,6 @@ import '../services/transport_listeners.dart';
 import '../services/trusted_backend.dart';
 import 'cockpit_controls.dart';
 import 'cockpit_widgets.dart';
-import 'connection.dart';
 import 'desktop_pages.dart';
 import 'local_node_enrollment.dart';
 import 'mobile_node_overview.dart';
@@ -368,20 +367,6 @@ class _MobileNodePageState extends State<MobileNodePage>
     );
   }
 
-  Future<void> _openCenterAdmin() async {
-    final identity = await Navigator.of(context).push<TrustedNodeIdentity>(
-      MaterialPageRoute(
-        builder: (ctx) => CenterConnection(
-          mobileBridge: _bridge,
-          onTrustedNodeReady: (id) => Navigator.of(ctx).pop(id),
-        ),
-      ),
-    );
-    if (mounted && identity != null) {
-      await _useTrustedIdentity(identity, 'Overview');
-    }
-  }
-
   Future<void> _openTrustedPairing() async {
     final existing = _trustedIdentity;
     final initialUrl =
@@ -515,9 +500,7 @@ class _MobileNodePageState extends State<MobileNodePage>
         onFinishTrustedLocalSetup: driver == null
             ? null
             : () => _run(driver.joinLocal),
-        onOpenCenterAdmin: widget.showCenterAdministration
-            ? _openCenterAdmin
-            : null,
+        onOpenCenterAdmin: null,
         onLanguageChanged: (lang) =>
             unawaited(_persistMobilePrefs(language: lang)),
       ),
@@ -578,12 +561,6 @@ class _MobileNodePageState extends State<MobileNodePage>
         actions: [
           if (widget.showAppPreferences)
             const CockpitThemeToggle(compact: true),
-          if (widget.showCenterAdministration)
-            IconButton(
-              tooltip: tr(context, 'Center administration'),
-              icon: const Icon(Icons.admin_panel_settings_outlined),
-              onPressed: _openCenterAdmin,
-            ),
         ],
       ),
       body: IndexedStack(

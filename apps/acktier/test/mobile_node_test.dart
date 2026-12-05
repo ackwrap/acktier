@@ -136,7 +136,7 @@ void main() {
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await tester.pumpWidget(const AckTierApp());
       await tester.pumpAndSettle();
-      expect(find.byTooltip('Center administration'), findsOneWidget);
+      expect(find.byTooltip('Center administration'), findsNothing);
       expect(find.text('Connect VPN'), findsNothing);
       expect(find.textContaining('10.77.77.10'), findsNothing);
 

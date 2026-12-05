@@ -9,6 +9,7 @@ class PolicySourceField extends StatelessWidget {
     super.key,
     this.controller,
     this.readOnly = false,
+    this.label = 'Policy source',
     this.minLines = 6,
     this.maxLines = 14,
     this.onChanged,
@@ -17,6 +18,7 @@ class PolicySourceField extends StatelessWidget {
 
   final TextEditingController? controller;
   final bool readOnly;
+  final String label;
   final int minLines;
   final int maxLines;
   final ValueChanged<String>? onChanged;
@@ -31,7 +33,7 @@ class PolicySourceField extends StatelessWidget {
     monospace: true,
     minLines: minLines,
     maxLines: maxLines,
-    label: tr(context, 'Policy source'),
+    label: tr(context, label),
     validator: (value) => parsePolicy(value ?? '') == null
         ? tr(context, 'Provide a JSON policy with members, ACL, and DNS.')
         : null,

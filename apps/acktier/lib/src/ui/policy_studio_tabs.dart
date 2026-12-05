@@ -3,7 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../l10n.dart';
 import '../services/center.dart';
 import 'cockpit_widgets.dart';
-import 'managed_policy.dart';
+import 'policy_source.dart';
 import 'policy_acl_helpers.dart';
 import 'policy_acl_modals.dart';
 import 'policy_exit_setup.dart';

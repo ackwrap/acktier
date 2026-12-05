@@ -12,7 +12,6 @@ import 'src/services/node_backend.dart';
 import 'src/services/trusted_backend.dart';
 import 'src/services/transport_listeners.dart';
 import 'src/ui/cockpit_controls.dart';
-import 'src/ui/connection.dart';
 import 'src/ui/desktop_tray.dart';
 import 'src/ui/desktop_window_frame.dart';
 import 'src/ui/mobile_node.dart';
@@ -124,12 +123,6 @@ class _AckTierAppState extends State<AckTierApp> {
     setState(() => _locale = locale);
   }
 
-  bool get _isDesktopHost =>
-      !kIsWeb &&
-      (defaultTargetPlatform == TargetPlatform.windows ||
-          defaultTargetPlatform == TargetPlatform.macOS ||
-          defaultTargetPlatform == TargetPlatform.linux);
-
   @override
   void dispose() {
     if (widget.desktopInstance case final instance?) {
@@ -169,11 +162,10 @@ class _AckTierAppState extends State<AckTierApp> {
             showAppPreferences: true,
             showCenterAdministration: true,
           ),
-          _ when _isDesktopHost => StandaloneLocalNodeConsole(
+          _ => StandaloneLocalNodeConsole(
             enableTray: widget.enableDesktopTray,
             settings: widget.desktopSettings,
           ),
-          _ => const CenterConnection(),
         },
   );
 }

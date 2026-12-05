@@ -13,7 +13,7 @@ import '../services/managed.dart';
 import '../services/trusted_backend.dart';
 import 'cockpit_widgets.dart';
 import 'enrollment.dart';
-import 'managed_policy.dart';
+import 'policy_source.dart';
 import 'policy_acl_helpers.dart';
 import 'policy_studio_acl.dart';
 import 'policy_studio_chrome.dart';
