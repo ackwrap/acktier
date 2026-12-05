@@ -56,6 +56,56 @@ void main() {
     ));
   });
 
+  testWidgets('busy desktop config uses disabled styling for trusted pairing', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 860);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final reply = Completer<Json>();
+    final local = _FakeLocalNodeClient()
+      ..authorized = false
+      ..enrollmentReply = reply.future;
+    addTearDown(local.close);
+    addTearDown(() {
+      if (!reply.isCompleted) reply.complete({});
+    });
+
+    await tester.pumpWidget(
+      _Harness(
+        child: StandaloneLocalNodeConsole(
+          client: local,
+          autoPoll: false,
+          detectTrustedOnDisk: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Config'));
+    await tester.pumpAndSettle();
+    final pairing = find.widgetWithText(OutlinedButton, 'Pair as trusted node');
+    expect(
+      tester.widget<OutlinedButton>(pairing).style?.foregroundColor,
+      isNotNull,
+    );
+
+    final submit = find.text('Submit join request');
+    await tester.ensureVisible(submit);
+    await tester.pumpAndSettle();
+    await tester.tap(submit);
+    await tester.pump();
+    final disabled = tester.widget<OutlinedButton>(pairing);
+    expect(disabled.onPressed, isNull);
+    expect(
+      disabled.style?.foregroundColor?.resolve({WidgetState.disabled}),
+      isNull,
+    );
+
+    reply.complete({});
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('desktop restores the selected language in a new app instance', (
     tester,
   ) async {
@@ -779,6 +829,7 @@ class _FakeLocalNodeClient extends LocalNodeClient {
   bool signalingOnly = false;
   String ipv4 = '10.77.0.10';
   String? joinedServer;
+  Future<Json>? enrollmentReply;
   Stream<Json>? watchEvents;
 
   @override
@@ -834,6 +885,7 @@ class _FakeLocalNodeClient extends LocalNodeClient {
   @override
   Future<Json> up(Json body) async {
     joinedServer = body['serverUrl'] as String?;
+    if (enrollmentReply case final reply?) return reply;
     return {};
   }
 

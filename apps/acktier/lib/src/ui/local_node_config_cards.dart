@@ -37,7 +37,7 @@ extension _LocalNodeConfigBottomCards on _LocalNodeConfigTabState {
                       : () => widget.onOpenTrustedNode(
                           _serverCtrl.text.trim(),
                         )),
-            style: signing?.centerUrl == null
+            style: !widget.busy && signing?.centerUrl == null
                 ? compactCockpitButtonStyle(context).copyWith(
                     foregroundColor: WidgetStatePropertyAll(p.teal),
                     backgroundColor: WidgetStatePropertyAll(p.accentWash),

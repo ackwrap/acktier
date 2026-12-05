@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'src/services/desktop.dart';
@@ -19,6 +20,7 @@ import 'src/ui/standalone_local_node_console.dart';
 import 'src/ui/theme.dart';
 
 const _standaloneMobileBridge = MobileVpnBridge();
+const _windowsWindowChannel = MethodChannel('com.ackwrap.acktier/window');
 final _mobileListeners = TransportListenerConfiguration(
   load: () async {
     final reply = await _standaloneMobileBridge.rpc('loadTransportListeners');
@@ -34,12 +36,15 @@ final _mobileListeners = TransportListenerConfiguration(
 Future<void> main() async {
   DesktopInstance? instance;
   DesktopSettings? settings;
+  var windowsWindowReady = false;
   if (!kIsWeb && supportsLocalDaemon) {
     WidgetsFlutterBinding.ensureInitialized();
     try {
       instance = await DesktopInstance.acquire(
         _desktopInstanceDirectory(),
-        onActivate: showDesktopWindow,
+        onActivate: () {
+          if (!Platform.isWindows || windowsWindowReady) showDesktopWindow();
+        },
       );
       if (instance == null) exit(0);
       settings = DesktopSettings();
@@ -51,24 +56,51 @@ Future<void> main() async {
   final windowsBinding = instance != null && Platform.isWindows
       ? WidgetsBinding.instance
       : null;
-  // Let the caption and tray finish their first-frame setup before Flutter
-  // submits a frame to the Windows window.
-  windowsBinding?.deferFirstFrame();
-  runApp(
-    AckTierApp(
-      enableDesktopTray: true,
-      desktopInstance: instance,
-      desktopSettings: settings,
-    ),
+  final app = AckTierApp(
+    enableDesktopTray: true,
+    desktopInstance: instance,
+    desktopSettings: settings,
   );
-  if (windowsBinding != null) {
-    try {
-      showDesktopWindow();
-      await windowsBinding.endOfFrame;
-    } finally {
-      windowsBinding.allowFirstFrame();
-    }
+  if (windowsBinding == null) {
+    runApp(app);
+    return;
   }
+  try {
+    await _runWindowsApp(windowsBinding, settings, app).timeout(
+      const Duration(seconds: 10),
+    );
+    windowsWindowReady = true;
+  } catch (error) {
+    stderr.writeln('Could not open the AckTier window: $error');
+    exit(1);
+  }
+}
+
+Future<void> _runWindowsApp(
+  WidgetsBinding binding,
+  DesktopSettings? settings,
+  Widget app,
+) async {
+  final dark = switch (settings?.themeMode) {
+    'dark' => true,
+    'light' => false,
+    _ => binding.platformDispatcher.platformBrightness == Brightness.dark,
+  };
+  // Keep Flutter from submitting a frame until the native cover is in place.
+  binding.deferFirstFrame();
+  try {
+    await _windowsWindowChannel.invokeMethod<void>('prepare', dark);
+    runApp(app);
+    await binding.endOfFrame;
+  } finally {
+    binding.allowFirstFrame();
+  }
+  binding.scheduleForcedFrame();
+  await _windowsWindowChannel.invokeMethod<void>('redraw');
+  await binding.waitUntilFirstFrameRasterized;
+  // Let the custom caption resize the view before uncovering the workbench.
+  await binding.endOfFrame;
+  await _windowsWindowChannel.invokeMethod<void>('show');
 }
 
 Directory _desktopInstanceDirectory() {

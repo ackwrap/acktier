@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:window_manager/window_manager.dart' as desktop;
 
@@ -22,7 +24,10 @@ class _DesktopWindowFrameState extends State<DesktopWindowFrame> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (Platform.isWindows) {
+        await WidgetsBinding.instance.waitUntilFirstFrameRasterized;
+      }
       if (mounted) _installCaption();
     });
   }

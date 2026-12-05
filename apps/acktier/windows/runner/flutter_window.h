@@ -23,11 +23,16 @@ class FlutterWindow : public Win32Window {
                          LPARAM const lparam) noexcept override;
 
  private:
+  void RemoveStartupCover();
+
   // The project to run.
   flutter::DartProject project_;
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
+
+  HWND startup_cover_ = nullptr;
+  bool startup_dark_ = false;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_
