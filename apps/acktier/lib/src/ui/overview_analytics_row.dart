@@ -40,7 +40,7 @@ class OverviewAnalyticsRow extends StatelessWidget {
       maxColumns: 3,
       spacing: 12,
       children: [
-        // 1. Live Mesh Traffic Card
+        // 1. Local Live Traffic Card
         Card(
           child: Padding(
             padding: const EdgeInsets.all(16),
@@ -54,7 +54,7 @@ class OverviewAnalyticsRow extends StatelessWidget {
                     _MiniIconBox(icon: Icons.bar_chart_rounded, color: p.ok),
                     Expanded(
                       child: Text(
-                        tr(context, 'Mesh live traffic'),
+                        tr(context, 'Local live traffic'),
                         style: Theme.of(context).textTheme.titleSmall,
                       ),
                     ),

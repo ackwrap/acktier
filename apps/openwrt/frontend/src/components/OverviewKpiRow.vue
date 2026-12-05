@@ -15,12 +15,12 @@ const props = defineProps({
 const uid = useId();
 
 function buildAreaPath(values, w, h) {
-  const vals = values.length >= 2 ? values : [1, 1];
-  const max = Math.max(...vals, 1);
-  const min = Math.min(...vals, 0);
+  if (values.length < 2) return null;
+  const max = Math.max(...values, 1);
+  const min = Math.min(...values, 0);
   const span = Math.max(max - min, 1);
-  const pts = vals.map((v, i) => [
-    Number(((i / (vals.length - 1)) * w).toFixed(1)),
+  const pts = values.map((v, i) => [
+    Number(((i / (values.length - 1)) * w).toFixed(1)),
     Number((h - 4 - ((v - min) / span) * (h - 9)).toFixed(1)),
   ]);
   const line = pts.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x},${y}`).join(' ');
@@ -33,27 +33,12 @@ const rttGeom = computed(() => buildAreaPath(props.rttSeries, 96, 34));
 const nat = computed(() => natLabels(props.status?.nat, (label) => props.t.nat?.[label] ?? label));
 const relayRtt = computed(() => props.status?.relayConnected ? props.status.centerRelayRttMs : 0);
 
-const onlineBars = computed(() => {
-  const ratio = props.peerMetrics.total ? props.peerMetrics.online / props.peerMetrics.total : 0.8;
-  const base = [0.42, 0.56, 0.64, 0.58, 0.78, 0.88, 1];
-  return base.map((b) => Math.max(20, Math.round(b * ratio * 100)));
-});
-
-const fwdBars = [44, 62, 52, 76, 48, 92, 66];
-
-const healthScore = computed(() => {
-  const m = props.peerMetrics;
-  if (!m.total) return 96;
-  const onlinePct = m.online / m.total;
-  const directPct = m.online ? m.direct / m.online : 0;
-  const rtt = Number(props.status?.centerRelayRttMs || 32);
-  const rttPenalty = Math.min(18, Math.max(0, (rtt - 35) * 0.08));
-  const raw = Math.round(62 + onlinePct * 24 + directPct * 14 - rttPenalty);
-  return Math.max(50, Math.min(100, raw));
-});
+const peerListKnown = computed(() => Array.isArray(props.status?.peers));
+const onlineRate = computed(() => peerListKnown.value && props.peerMetrics.total
+  ? Math.round(props.peerMetrics.online / props.peerMetrics.total * 100) : null);
 
 const ringCirc = 2 * Math.PI * 19;
-const ringOffset = computed(() => ringCirc * (1 - healthScore.value / 100));
+const ringOffset = computed(() => ringCirc * (1 - onlineRate.value / 100));
 </script>
 
 <template>
@@ -65,9 +50,9 @@ const ringOffset = computed(() => ringCirc * (1 - healthScore.value / 100));
               <path d="M7 20V4m0 0-3 3m3-3 3 3M17 4v16m0 0-3-3m3 3 3-3" />
             </svg>
       </template>
-      <div class="kpi-val">{{ formatBytes(peerMetrics.totalBytes) }}</div>
-      <div class="kpi-sub ok">↑ {{ rxSeries[rxSeries.length - 1] || 0 }} Mbps</div>
-      <template #visual>
+      <div class="kpi-val">{{ peerListKnown ? formatBytes(peerMetrics.totalBytes) : '—' }}</div>
+      <div v-if="rxSeries.length" class="kpi-sub ok">↓ {{ rxSeries.at(-1).toFixed(2) }} Mbps</div>
+      <template v-if="rxGeom" #visual>
       <svg class="kpi-spark" viewBox="0 0 96 36" preserveAspectRatio="none" aria-hidden="true">
         <defs>
           <linearGradient :id="`rx-${uid}`" x1="0" y1="0" x2="0" y2="1">
@@ -89,16 +74,8 @@ const ringOffset = computed(() => ringCirc * (1 - healthScore.value / 100));
               <path d="m3 12 9 4.5 9-4.5M3 16.5 12 21l9-4.5" />
             </svg>
       </template>
-        <div class="kpi-val-row">
-          <span class="kpi-val">{{ peerMetrics.online }} / {{ peerMetrics.total }}</span>
-          <span class="kpi-pill pill-ok">{{ t.badgeNormal }}</span>
-        </div>
-        <div class="kpi-sub">{{ peerMetrics.direct }} {{ t.radarLegendDirect }} · {{ peerMetrics.mesh }} {{ t.filterMesh }} · {{ peerMetrics.relay + peerMetrics.idle }} {{ t.filterRelay }}</div>
-      <template #visual>
-      <div class="kpi-bars bars-teal" aria-hidden="true">
-        <span v-for="(h, i) in onlineBars" :key="i" class="kpi-bar" :style="{ height: `${h}%` }"></span>
-      </div>
-      </template>
+        <div class="kpi-val">{{ peerListKnown ? `${peerMetrics.online} / ${peerMetrics.total}` : '—' }}</div>
+        <div v-if="peerListKnown" class="kpi-sub">{{ peerMetrics.direct }} {{ t.radarLegendDirect }} · {{ peerMetrics.mesh }} {{ t.filterMesh }} · {{ peerMetrics.relay }} {{ t.filterRelay }}</div>
     </DashboardMetric>
 
     <DashboardMetric :label="t.labRelayRtt" tone="#3b82f6">
@@ -112,7 +89,7 @@ const ringOffset = computed(() => ringCirc * (1 - healthScore.value / 100));
           <span v-if="relayRtt > 0 && relayRtt < 80" class="kpi-pill pill-mint">{{ t.badgeLowRtt }}</span>
         </div>
         <div v-if="status?.nat" class="kpi-sub kpi-nat">{{ t.labNatLocal }}: {{ nat.type }}</div>
-      <template #visual>
+      <template v-if="rttGeom" #visual>
       <svg class="kpi-spark" viewBox="0 0 96 34" preserveAspectRatio="none" aria-hidden="true">
         <defs>
           <linearGradient :id="`rtt-${uid}`" x1="0" y1="0" x2="0" y2="1">
@@ -133,19 +110,14 @@ const ringOffset = computed(() => ringCirc * (1 - healthScore.value / 100));
               <path d="M4 8h15m0 0-3-3m3 3-3 3M20 16H5m0 0 3-3m-3 3 3 3" />
             </svg>
       </template>
-        <div class="kpi-val-row">
-          <span class="kpi-val">{{ (status?.gatewayProxiedPkts || 0).toLocaleString() }}</span>
-          <span class="kpi-delta">+2.6%</span>
+        <div class="kpi-val">{{ status?.gatewayProxiedPkts?.toLocaleString() ?? '—' }}</div>
+        <div v-if="status?.aclActiveRules != null" class="kpi-sub">
+          ACL {{ status.aclActiveRules }} · Drop {{ status.aclDroppedIn != null && status.aclDroppedOut != null
+            ? status.aclDroppedIn + status.aclDroppedOut : '—' }}
         </div>
-        <div class="kpi-sub">ACL {{ status?.aclActiveRules || 0 }} · Drop {{ (status?.aclDroppedIn || 0) + (status?.aclDroppedOut || 0) }}</div>
-      <template #visual>
-      <div class="kpi-bars bars-violet" aria-hidden="true">
-        <span v-for="(h, i) in fwdBars" :key="i" class="kpi-bar" :style="{ height: `${h}%` }"></span>
-      </div>
-      </template>
     </DashboardMetric>
 
-    <!-- 5. Network Health Ring -->
+    <!-- 5. Share of peers online -->
     <DashboardMetric :label="t.kpiHealth" class="kpi-health">
       <template #icon>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
@@ -153,11 +125,8 @@ const ringOffset = computed(() => ringCirc * (1 - healthScore.value / 100));
               <path d="m9 12 2 2 4-4" />
             </svg>
       </template>
-        <div class="kpi-val-row">
-          <span class="kpi-val">{{ healthScore }}<small class="kpi-unit"> {{ t.scoreUnit }} / 100</small></span>
-          <span class="kpi-pill pill-ok">{{ t.badgeExcellent }}</span>
-        </div>
-      <template #visual>
+        <div class="kpi-val">{{ onlineRate === null ? '—' : `${onlineRate}%` }}</div>
+      <template v-if="onlineRate !== null" #visual>
       <div class="health-ring" aria-hidden="true">
         <svg width="46" height="46" viewBox="0 0 46 46">
           <circle cx="23" cy="23" r="19" fill="none" stroke="var(--border-hairline)" stroke-width="4" />
@@ -174,7 +143,6 @@ const ringOffset = computed(() => ringCirc * (1 - healthScore.value / 100));
             transform="rotate(-90 23 23)"
           />
         </svg>
-        <span class="health-num">{{ healthScore }}</span>
       </div>
       </template>
     </DashboardMetric>
@@ -198,11 +166,6 @@ const ringOffset = computed(() => ringCirc * (1 - healthScore.value / 100));
   color: var(--text-main);
   white-space: nowrap;
 }
-.kpi-unit {
-  font-size: 0.72rem;
-  font-weight: 500;
-  color: var(--text-muted);
-}
 .kpi-pill {
   padding: 1px 7px;
   border-radius: 999px;
@@ -210,13 +173,7 @@ const ringOffset = computed(() => ringCirc * (1 - healthScore.value / 100));
   font-weight: 600;
   white-space: nowrap;
 }
-.pill-ok { background: color-mix(in srgb, var(--status-ok) 15%, transparent); color: var(--status-ok); }
 .pill-mint { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
-.kpi-delta {
-  font-size: 0.72rem;
-  font-weight: 600;
-  color: var(--status-ok);
-}
 .kpi-sub {
   font-size: 0.71rem;
   color: var(--text-muted);
@@ -237,19 +194,6 @@ const ringOffset = computed(() => ringCirc * (1 - healthScore.value / 100));
   height: 34px;
   flex-shrink: 0;
 }
-.kpi-bars {
-  height: 30px;
-  display: flex;
-  align-items: flex-end;
-  gap: 3px;
-  flex-shrink: 0;
-}
-.kpi-bar {
-  width: 4px;
-  border-radius: 2px;
-}
-.bars-teal .kpi-bar { background: linear-gradient(180deg, var(--status-ok), color-mix(in srgb, var(--status-ok) 35%, transparent)); }
-.bars-violet .kpi-bar { background: linear-gradient(180deg, var(--status-mesh), color-mix(in srgb, var(--status-mesh) 35%, transparent)); }
 .health-ring {
   position: relative;
   width: 46px;
@@ -258,14 +202,8 @@ const ringOffset = computed(() => ringCirc * (1 - healthScore.value / 100));
   place-items: center;
   flex-shrink: 0;
 }
-.health-num {
-  position: absolute;
-  font-size: 0.82rem;
-  font-weight: 800;
-  color: var(--status-ok);
-}
 @container (width < 680px) {
-  .kpi-spark, .kpi-bars { display: none; }
+  .kpi-spark { display: none; }
   .kpi-health { grid-column: span 2; }
 }
 </style>

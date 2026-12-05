@@ -86,16 +86,18 @@ func sanitizeCandidateEndpoint(ep types.Endpoint, allowLoopback bool, overlay ty
 
 // PathQuality summarizes RTT, jitter, packet loss rate, and composite cost for a verified direct endpoint.
 type PathQuality struct {
-	Endpoint        types.Endpoint
-	RTTMillis       float64
-	JitterMillis    float64
-	LossRate        float64 // 0.0 .. 1.0 over sliding 16-probe window
-	Delivery        types.PathDelivery
-	ReverseDelivery types.PathDelivery
-	Load            types.PathLoad
-	ReverseLoad     types.PathLoad
-	probeBlocked    bool
-	EffectiveCostMs float64
+	Endpoint          types.Endpoint
+	RTTMillis         float64
+	ObservedRTTMillis float64 // RTT before applying the routing default.
+	JitterMillis      float64
+	LossRate          float64 // 0.0 .. 1.0 over sliding 16-probe window
+	HasLossSample     bool
+	Delivery          types.PathDelivery
+	ReverseDelivery   types.PathDelivery
+	Load              types.PathLoad
+	ReverseLoad       types.PathLoad
+	probeBlocked      bool
+	EffectiveCostMs   float64
 }
 
 // RoutingLossRate also accounts for a sustained deficit in peer-confirmed
@@ -148,7 +150,7 @@ func (pm *PathMetrics) endpointSnapshot() types.Endpoint {
 	return ep
 }
 
-func (pm *PathMetrics) lossRateLocked(now time.Time) float64 {
+func (pm *PathMetrics) probeLossLocked(now time.Time) (float64, bool) {
 	grace := probeLossGrace
 	if rttGrace := time.Duration(pm.smoothedRTTMicros.Load()*3) * time.Microsecond; rttGrace > grace {
 		grace = rttGrace
@@ -167,10 +169,10 @@ func (pm *PathMetrics) lossRateLocked(now time.Time) float64 {
 			eligible++
 		}
 	}
-	if eligible == 0 || acked >= eligible {
-		return 0
+	if eligible == 0 {
+		return 0, false
 	}
-	return float64(eligible-acked) / float64(eligible)
+	return float64(eligible-acked) / float64(eligible), true
 }
 
 // Quality computes cost from RTT, jitter, loss, and the existing LAN preference.
@@ -184,19 +186,22 @@ func (pm *PathMetrics) Quality(now time.Time, blackholeTimeout time.Duration) (P
 	if blackholeTimeout > 0 && unanswered != 0 && time.Duration(nowNano-unanswered) >= blackholeTimeout {
 		return PathQuality{}, false
 	}
-	rttMs := float64(pm.smoothedRTTMicros.Load()) / 1000.0
+	observedRTT := float64(pm.smoothedRTTMicros.Load()) / 1000.0
+	rttMs := observedRTT
 	if rttMs <= 0 {
 		rttMs = 15.0
 	}
 	jitterMs := float64(pm.jitterMicros.Load()) / 1000.0
-	loss := pm.lossRateLocked(now)
+	loss, hasLossSample := pm.probeLossLocked(now)
 
 	ep := pm.endpointSnapshot()
 	quality := PathQuality{
-		Endpoint:     ep,
-		RTTMillis:    rttMs,
-		JitterMillis: jitterMs,
-		LossRate:     loss,
+		Endpoint:          ep,
+		RTTMillis:         rttMs,
+		ObservedRTTMillis: observedRTT,
+		JitterMillis:      jitterMs,
+		LossRate:          loss,
+		HasLossSample:     hasLossSample,
 	}
 	if now.Before(pm.delivery.validUntil) {
 		quality.Delivery = pm.delivery.quality

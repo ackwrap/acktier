@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, useId, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { natLabels } from '../../../../../web/shared/nat.js';
 import { formatPeerRtt } from '../utils/peers.js';
 
@@ -20,7 +20,6 @@ const props = defineProps({
 
 const emit = defineEmits(['run-netcheck', 'lookup-dns', 'trigger-roam', 'ping', 'copy']);
 
-const uid = useId();
 const dnsQuery = ref('tokyo-cn2-exit');
 const pingTarget = ref('');
 const pingHistory = ref([]);
@@ -62,17 +61,22 @@ const upnp = computed(() => natReport.value?.upnpMappedUdp || natReport.value?.u
 const relayRtt = computed(() => Number(authorized.value ? props.status.centerRelayRttMs || 0 : 0));
 
 const protoChecks = computed(() => {
-  const cands = props.netcheckData?.candidates || [];
-  const protos = new Set(cands.map((c) => String(c.protocol || c.proto || '').toLowerCase()));
+  const listeners = props.netcheckData?.localTransports || props.status?.activeProtocols;
+  if (!listeners) return [];
   return [
-    { key: 'udp', label: 'UDP Direct', ok: protos.has('udp') || cands.length > 0 },
-    { key: 'hy2', label: 'Hysteria 2', ok: protos.has('hy2') || Boolean(props.netcheckData?.relayConnected) },
-    { key: 'anytls', label: 'AnyTLS', ok: protos.has('anytls') || Boolean(props.netcheckData?.relayConnected) },
-    { key: 'tcp', label: 'TCP Direct', ok: protos.has('tcp') || Boolean(props.netcheckData?.relayConnected) },
-  ];
+    { key: 'udp', label: 'UDP Direct' },
+    { key: 'hy2', label: 'Hysteria 2' },
+    { key: 'anytls', label: 'AnyTLS' },
+    { key: 'tcp', label: 'TCP Direct' },
+  ].map((protocol) => ({ ...protocol, ok: Boolean(listeners[protocol.key]) }));
 });
 
 const okProtoCount = computed(() => protoChecks.value.filter((p) => p.ok).length);
+const connectivity = computed(() => {
+  if (authorized.value) return props.t.stateRunning;
+  if (props.status?.state === 'WaitingForControl') return props.t.stateWaiting;
+  return props.status?.state === 'Stopped' ? props.t.stateStopped : '—';
+});
 const ringCirc = 2 * Math.PI * 17;
 const protoOffset = computed(() => ringCirc * (1 - okProtoCount.value / Math.max(1, protoChecks.value.length)));
 
@@ -101,13 +105,9 @@ function runPingProbe() {
             </span>
             <span class="dk-lbl">{{ t.labConnectivity }}</span>
           </div>
-          <strong class="dk-val ok">{{ netcheckData?.relayConnected === false ? t.stateOffline : t.badgeNormal }}</strong>
-          <span class="dk-sub">{{ onlinePeers.length }} / {{ status?.peers?.length || 0 }} {{ t.badgeOnline }}</span>
+          <strong class="dk-val" :class="{ ok: authorized }">{{ connectivity }}</strong>
+          <span v-if="Array.isArray(status?.peers)" class="dk-sub">{{ onlinePeers.length }} / {{ status.peers.length }} {{ t.badgeOnline }}</span>
         </div>
-        <svg class="dk-spark" viewBox="0 0 76 30" preserveAspectRatio="none" aria-hidden="true">
-          <path d="M0,24 C14,20 22,12 36,14 C50,16 60,7 76,10 L76,30 L0,30 Z" fill="var(--status-ok)" opacity="0.18" />
-          <path d="M0,24 C14,20 22,12 36,14 C50,16 60,7 76,10" fill="none" stroke="var(--status-ok)" stroke-width="1.8" stroke-linecap="round" />
-        </svg>
       </article>
 
       <article class="panel-surface dk-card">
@@ -133,9 +133,6 @@ function runPingProbe() {
           <strong class="dk-val">{{ relayRtt ? `${relayRtt.toFixed(1)} ms` : '-' }}</strong>
           <span class="dk-sub">{{ publicEp }}</span>
         </div>
-        <div class="dk-bars" aria-hidden="true">
-          <span v-for="(h, i) in [52, 68, 44, 62, 50, 74, 48]" :key="`${uid}-b-${i}`" :style="{ height: `${h}%` }"></span>
-        </div>
       </article>
 
       <article class="panel-surface dk-card">
@@ -146,10 +143,10 @@ function runPingProbe() {
             </span>
             <span class="dk-lbl">{{ t.labProtoAvail }}</span>
           </div>
-          <strong class="dk-val">{{ okProtoCount }} / {{ protoChecks.length }}</strong>
+          <strong class="dk-val">{{ protoChecks.length ? `${okProtoCount} / ${protoChecks.length}` : '—' }}</strong>
           <span class="dk-sub">UDP / HY2 / AnyTLS / TCP</span>
         </div>
-        <div class="dk-ring" aria-hidden="true">
+        <div v-if="protoChecks.length" class="dk-ring" aria-hidden="true">
           <svg width="42" height="42" viewBox="0 0 42 42">
             <circle cx="21" cy="21" r="17" fill="none" stroke="var(--border-hairline)" stroke-width="3.6" />
             <circle
@@ -304,9 +301,6 @@ function runPingProbe() {
 .dk-val { font-size: 1.18rem; font-weight: 800; color: var(--text-main); line-height: 1.2; overflow-wrap: anywhere; }
 .dk-val.ok { color: var(--status-ok); }
 .dk-sub { font-size: 0.72rem; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.dk-spark { width: 72px; height: 30px; flex-shrink: 0; }
-.dk-bars { height: 28px; display: flex; align-items: flex-end; gap: 3px; flex-shrink: 0; }
-.dk-bars span { width: 4px; border-radius: 2px; background: linear-gradient(180deg, var(--accent), color-mix(in srgb, var(--accent) 30%, transparent)); }
 .dk-ring { position: relative; width: 42px; height: 42px; display: grid; place-items: center; flex-shrink: 0; }
 .dk-ring-txt { position: absolute; font-size: 0.68rem; font-weight: 800; color: var(--status-ok); }
 
@@ -348,5 +342,5 @@ function runPingProbe() {
 .reach-pill.ok { background: color-mix(in srgb, var(--status-ok) 14%, transparent); color: var(--status-ok); }
 .reach-pill.off { background: var(--bg-subtle); color: var(--text-muted); }
 .dns-err { margin: 10px 0 0; color: var(--status-err); font-size: var(--text-sm); }
-@container (width < 640px) { .dk-spark, .dk-bars, .dk-ring { display: none; } }
+@container (width < 640px) { .dk-ring { display: none; } }
 </style>

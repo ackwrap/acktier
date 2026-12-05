@@ -20,8 +20,8 @@ async function checkView(source) {
     return originalFetch(url, options);
   };
 
-  async function waitFor(find) {
-    for (let attempt = 0; attempt < 100; attempt++) {
+  async function waitFor(find, attempts = 100) {
+    for (let attempt = 0; attempt < attempts; attempt++) {
       const element = find();
       if (element) return element;
       await new Promise((done) => setTimeout(done, 40));
@@ -34,6 +34,7 @@ async function checkView(source) {
     const calls = [];
     let paired = false;
     let running = false;
+    let trafficPolls = 0;
     const rpc = { declare: ({ method }) => async () => {
       if (method === 'trusted_pair') {
         calls.push(method);
@@ -51,7 +52,19 @@ async function checkView(source) {
         return { ok: true, daemonRunning: false };
       }
       if (method === 'trusted_status') return { paired };
-      if (method === 'overview') return { daemonRunning: running, status: running ? { state: 'Running' } : null };
+      if (method === 'overview') {
+        if (!running) return { daemonRunning: false, status: null };
+        trafficPolls++;
+        return { daemonRunning: true, status: {
+          state: 'Running',
+          networkAuthorized: true,
+          peers: [{
+            name: 'measured-peer', nodeKey: 'peer-key', ipv4: '100.64.0.2',
+            online: true, activePath: 'direct-udp', rttMillis: 37, lossRate: 0,
+            rxBytes: 500_000 * trafficPolls, txBytes: 250_000 * trafficPolls,
+          }],
+        } };
+      }
       if (method === 'get_config') return { enabled: running };
       if (method === 'logs') return { logs: '' };
       return {};
@@ -100,13 +113,18 @@ async function checkView(source) {
     document.documentElement.lang = 'zh-cn';
     surface.style.backgroundColor = 'color(srgb 0.97 0.98 1)';
     await waitFor(() => cockpit()?.dataset.theme === 'light' && root.textContent.includes('诊断'));
-    const tabs = [['诊断', '.dk-spark'], ['配置', '.cfg-studio'], ['日志', '.logs-page']];
+    const traffic = root.querySelector('.traffic-body');
+    result.emptyTraffic = !traffic.querySelector('.chart-svg')
+      && [...traffic.querySelectorAll('.stat-val')].every((value) => value.textContent.trim() === '—');
+    result.emptyKpi = !root.querySelector('.metric-deck .health-ring') && !root.textContent.includes('+2.6%');
+    const tabs = [['诊断', '.lab-kpis'], ['配置', '.cfg-studio'], ['日志', '.logs-page']];
     for (const [name, selector] of tabs) {
       const button = await waitFor(() => [...root.querySelectorAll('button')]
         .find((candidate) => candidate.textContent.trim() === name));
       button.click();
       const panel = await waitFor(() => root.querySelector(selector));
       result.tabs[name] = panel.getBoundingClientRect().width;
+      if (name === '诊断') result.diagnosticsGrid = getComputedStyle(panel).display === 'grid';
       if (name === '配置') result.localLanguageControl = panel.querySelector('.lang-seg').getClientRects().length > 0;
     }
     result.localThemeControl = !!root.querySelector('.theme-toggle-btn');
@@ -139,6 +157,12 @@ async function checkView(source) {
     pairDialog.querySelector('form').requestSubmit();
     await waitFor(() => root.querySelector('.nav-item.active')?.textContent.trim() === '策略与 ACL');
     result.pairStartedDaemon = running;
+    (await button('概览')).click();
+    const trafficChart = await waitFor(() => root.querySelector('.traffic-body .chart-svg'), 200);
+    const [receive, send] = [...trafficChart.closest('.traffic-body').querySelectorAll('.stat-val')]
+      .map((element) => parseFloat(element.textContent));
+    result.measuredTraffic = send > 0 && Math.abs(receive * 1000 / send - 2) < 0.05;
+    result.measuredPeer = [...root.querySelectorAll('.q-val')].map((element) => element.textContent.trim());
     (await button('配置')).click();
     (await button('删除本机组网配置')).click();
     const deleteDialog = await waitFor(() => root.querySelector('dialog[open]'));
@@ -212,7 +236,12 @@ try {
   assert.equal(result.pairStartedDaemon, true);
   assert.equal(result.deleteWarnsAboutSigner, true);
   assert.deepEqual(result.setupCalls, ['trusted_pair', 'trusted_join_local', 'delete_enrollment']);
-  assert.equal(result.tabs['诊断'], 72);
+  assert.equal(result.emptyTraffic, true);
+  assert.equal(result.emptyKpi, true);
+  assert.equal(result.measuredTraffic, true);
+  assert.deepEqual(result.measuredPeer, ['37 ms', '—', '0.00%']);
+  assert.equal(result.diagnosticsGrid, true);
+  assert.ok(result.tabs['诊断'] > 0);
   assert.ok(result.tabs['配置'] > 0);
   assert.ok(result.tabs['日志'] > 0);
   assert.equal(result.offline, true);

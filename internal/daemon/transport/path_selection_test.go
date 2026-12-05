@@ -37,7 +37,7 @@ func TestPathMeasurementsIgnoreVerificationAndUnsentProbes(t *testing.T) {
 		}
 		s.FinishProbe(peer, tcp, 24, false)
 		time.Sleep(pathMeasurementInterval)
-		if q, ok := s.EndpointQuality(peer, udp); !ok || q.RTTMillis != 30 || q.JitterMillis != 0 || q.LossRate != 0 {
+		if q, ok := s.EndpointQuality(peer, udp); !ok || q.ObservedRTTMillis != 30 || q.JitterMillis != 0 || !q.HasLossSample || q.LossRate != 0 {
 			t.Fatalf("verification or an in-progress send affected the score: %+v (%t)", q, ok)
 		}
 		s.FinishProbe(peer, udp, 23, false)
@@ -89,7 +89,7 @@ func TestReboundProbeVerifiesWithoutScoringEitherEndpoint(t *testing.T) {
 		if _, ok, _ := s.ValidateAndRecordProbeRxExact(peer, observed, 2, 0, time.Second); ok {
 			t.Fatal("accepted a replay of the translated reply")
 		}
-		if q, ok := s.EndpointQuality(peer, observed); !ok || q.LossRate != 0 {
+		if q, ok := s.EndpointQuality(peer, observed); !ok || q.HasLossSample {
 			t.Fatalf("observed endpoint was not usable: %+v (%t)", q, ok)
 		}
 	})

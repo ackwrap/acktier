@@ -151,7 +151,7 @@ const _zh = {
   'Logs': '日志',
   'Live': '实时',
   'Low latency': '低延迟',
-  'Mesh live traffic': 'Mesh 实时流量',
+  'Local live traffic': '本机实时流量',
   'Waiting for traffic samples': '暂无流量采样',
   'No topology data': '暂无拓扑数据',
   'Unknown': '未知',

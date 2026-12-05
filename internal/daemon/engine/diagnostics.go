@@ -33,6 +33,7 @@ type PeerStatus struct {
 	MeshHops        string             `json:"meshHops,omitempty"`
 	RTTMillis       float64            `json:"rttMillis,omitempty"`
 	LossRate        float64            `json:"lossRate,omitempty"`
+	LossMeasured    bool               `json:"-"` // Distinguishes a measured zero from no direct probe sample.
 	EffectiveCostMs float64            `json:"effectiveCostMs,omitempty"`
 	PathDelivery    types.PathDelivery `json:"pathDelivery,omitzero"`
 	ReverseDelivery types.PathDelivery `json:"reversePathDelivery,omitzero"`
@@ -184,7 +185,7 @@ func (e *Engine) Status() StatusResponse {
 			ps.IPv6 = p.IPv6.String()
 		}
 		if pr != nil {
-			mode, bestEp, meshRt, effRTT := e.selectPathDecision(pr, p.NodeKey)
+			mode, bestEp, meshRt, _ := e.selectPathDecision(pr, p.NodeKey)
 			switch mode {
 			case pathDecisionNone:
 				if p := e.fixedPeerTransport(pr); p != "" {
@@ -193,14 +194,13 @@ func (e *Engine) Status() StatusResponse {
 			case pathDecisionPeerMesh:
 				ps.ActivePath = "peer-relay"
 				ps.MeshHops = formatHopNames(meshRt.Hops, namesMap)
-				ps.RTTMillis = effRTT
 				ps.EffectiveCostMs = meshRt.TotalCostMs
 			case pathDecisionDirect:
 				ps.ActivePath = "direct-" + string(bestEp.Proto)
 				ps.DirectAddr = bestEp.Addr
-				ps.RTTMillis = effRTT
 				if bq, ok := e.selector.EndpointQuality(p.NodeKey, bestEp); ok {
-					ps.LossRate = bq.LossRate
+					ps.RTTMillis = bq.ObservedRTTMillis
+					ps.LossRate, ps.LossMeasured = bq.LossRate, bq.HasLossSample
 					ps.EffectiveCostMs = bq.EffectiveCostMs
 					ps.PathDelivery = bq.Delivery
 					ps.ReverseDelivery = bq.ReverseDelivery
@@ -209,7 +209,6 @@ func (e *Engine) Status() StatusResponse {
 			case pathDecisionCenterRelay:
 				if e.cryptoMgr.HasActiveSession(p.NodeKey) {
 					ps.ActivePath = "relay"
-					ps.RTTMillis = effRTT
 				}
 			}
 			pr.mu.RLock()

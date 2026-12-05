@@ -1,11 +1,12 @@
 <script setup>
-import { computed, ref, useId } from 'vue';
+import { computed, useId } from 'vue';
 import { logLines, parseLogLine } from '../utils/logs.js';
-import { formatPeerRtt } from '../utils/peers.js';
+import { formatPeerLoss, formatPeerRtt } from '../utils/peers.js';
 
 const props = defineProps({
   t: { type: Object, required: true },
-  rxSeries: { type: Array, default: () => [] },
+  trafficSamples: { type: Array, default: () => [] },
+  peerProbes: { type: Array, default: () => [] },
   selectedPeer: { type: Object, default: null },
   logsText: { type: String, default: '' },
   showLogs: { type: Boolean, default: true },
@@ -14,80 +15,38 @@ const props = defineProps({
 const emit = defineEmits(['open-logs']);
 
 const uid = useId();
-const rangeKey = ref('live');
-
-const rangeFactor = computed(() => {
-  if (rangeKey.value === '5m') return 0.92;
-  if (rangeKey.value === '1h') return 1.14;
-  if (rangeKey.value === '24h') return 0.82;
-  return 1;
+const latestTraffic = computed(() => props.trafficSamples.at(-1));
+const measuredProbes = computed(() => props.selectedPeer?.online ? props.peerProbes : []);
+const rttChange = computed(() => {
+  const samples = measuredProbes.value;
+  return samples.length < 2 ? null : Math.abs(samples.at(-1).rttMillis - samples.at(-2).rttMillis);
 });
 
-const dlValues = computed(() => {
-  const src = props.rxSeries.length >= 6 ? props.rxSeries.slice(-12) : [5.2, 6.8, 6.1, 4.9, 5.8, 6.4, 5.7, 6.3];
-  return src.map((v, i) => Number(Math.max(0.8, v * rangeFactor.value * (0.94 + (i % 3) * 0.04)).toFixed(2)));
-});
-
-const ulValues = computed(() =>
-  dlValues.value.map((v, i) => Number(Math.max(0.35, v * (0.14 + (i % 4) * 0.03)).toFixed(2))),
-);
-
-const latestDl = computed(() => dlValues.value[dlValues.value.length - 1] || 0);
-const latestUlKbps = computed(() => Math.round((ulValues.value[ulValues.value.length - 1] || 0) * 1024));
-
-function makeChartCurve(values, maxVal, w, h, padL, padR, padT, padB) {
+function makeChartCurve(samples, field, maxVal, w, h, padL, padR, padT, padB) {
+  if (samples.length < 2) return null;
   const innerW = w - padL - padR;
   const innerH = h - padT - padB;
-  const pts = values.map((v, idx) => {
-    const x = padL + (idx / Math.max(1, values.length - 1)) * innerW;
-    const y = padT + innerH - (Math.min(maxVal, Math.max(0, v)) / maxVal) * innerH;
+  const start = samples[0].at;
+  const span = Math.max(1, samples.at(-1).at - start);
+  const pts = samples.map((sample) => {
+    const x = padL + Math.max(0, (sample.at - start) / span) * innerW;
+    const y = padT + innerH - (sample[field] / maxVal) * innerH;
     return [Number(x.toFixed(1)), Number(y.toFixed(1))];
   });
-  let line = `M${pts[0][0]},${pts[0][1]}`;
-  for (let i = 0; i < pts.length - 1; i++) {
-    const [x1, y1] = pts[i];
-    const [x2, y2] = pts[i + 1];
-    const mx = ((x1 + x2) / 2).toFixed(1);
-    line += ` C${mx},${y1} ${mx},${y2} ${x2},${y2}`;
-  }
+  const line = pts.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x},${y}`).join(' ');
   const baseY = padT + innerH;
-  const area = `${line} L${pts[pts.length - 1][0]},${baseY} L${pts[0][0]},${baseY} Z`;
+  const area = `${line} L${pts.at(-1)[0]},${baseY} L${pts[0][0]},${baseY} Z`;
   return { line, area };
 }
 
-const trafficMax = computed(() => Math.max(10, Math.ceil(Math.max(...dlValues.value, 6) / 2) * 2));
-const dlCurve = computed(() => makeChartCurve(dlValues.value, trafficMax.value, 286, 126, 26, 8, 8, 22));
-const ulCurve = computed(() => makeChartCurve(ulValues.value, trafficMax.value, 286, 126, 26, 8, 8, 22));
+const trafficMax = computed(() => Math.ceil(Math.max(1, ...props.trafficSamples.map((s) => Math.max(s.rxMbps, s.txMbps)))));
+const dlCurve = computed(() => makeChartCurve(props.trafficSamples, 'rxMbps', trafficMax.value, 286, 126, 26, 8, 8, 22));
+const ulCurve = computed(() => makeChartCurve(props.trafficSamples, 'txMbps', trafficMax.value, 286, 126, 26, 8, 8, 22));
 
-// Peer latency & jitter series react immediately to whichever peer is selected
-const peerRttSeries = computed(() => {
-  const base = props.selectedPeer?.online ? Number(props.selectedPeer.rttMillis || 24) : 0;
-  const seed = (props.selectedPeer?.name || 'peer').split('').reduce((a, c) => a + c.charCodeAt(0), 0);
-  if (!base) return Array(10).fill(0);
-  return Array.from({ length: 10 }, (_, i) => {
-    const wave = Math.sin((i + seed) * 0.9) * Math.min(8, base * 0.12);
-    return Number(Math.max(1, base + wave).toFixed(1));
-  });
-});
+const qualityMax = computed(() => Math.ceil(Math.max(20, ...measuredProbes.value.map((s) => s.rttMillis)) / 20) * 20);
+const rttCurve = computed(() => makeChartCurve(measuredProbes.value, 'rttMillis', qualityMax.value, 310, 102, 26, 8, 6, 20));
 
-const peerJitterSeries = computed(() => {
-  const base = props.selectedPeer?.online ? Math.max(0.8, Number(props.selectedPeer.rttMillis || 24) * 0.08) : 0;
-  if (!base) return Array(10).fill(0);
-  return Array.from({ length: 10 }, (_, i) => Number(Math.max(0.4, base + Math.cos(i * 1.1) * base * 0.35).toFixed(1)));
-});
-
-const peerJitter = computed(() => peerJitterSeries.value[peerJitterSeries.value.length - 1] || 0);
-const qualityMax = computed(() => Math.max(60, Math.ceil((Math.max(...peerRttSeries.value, 40) * 1.25) / 20) * 20));
-const rttCurve = computed(() => makeChartCurve(peerRttSeries.value, qualityMax.value, 310, 102, 26, 8, 6, 20));
-const jitterCurve = computed(() => makeChartCurve(peerJitterSeries.value, qualityMax.value, 310, 102, 26, 8, 6, 20));
-
-const timeTicks = computed(() => {
-  const now = new Date();
-  return [6, 4, 2, 0].map((m) => {
-    const d = new Date(now.getTime() - m * 60000);
-    return d.toTimeString().slice(0, 5);
-  });
-});
+const timeLabel = (sample) => new Date(sample.at).toTimeString().slice(0, 8);
 
 const recentEvents = computed(() => {
   const lines = logLines(props.logsText).slice(-5).reverse();
@@ -128,38 +87,21 @@ const recentEvents = computed(() => {
           </span>
           <h3 class="ana-title">{{ t.chartTrafficTitle }}</h3>
         </div>
-        <div class="range-pills">
-          <button
-            v-for="r in [
-              { id: 'live', lbl: t.rangeLive },
-              { id: '5m', lbl: t.range5m },
-              { id: '1h', lbl: t.range1h },
-              { id: '24h', lbl: t.range24h },
-            ]"
-            :key="r.id"
-            type="button"
-            class="range-pill"
-            :class="{ active: rangeKey === r.id }"
-            @click="rangeKey = r.id"
-          >
-            {{ r.lbl }}
-          </button>
-        </div>
       </div>
 
       <div class="traffic-body">
         <div class="traffic-stats">
           <div class="stat-blk">
             <span class="stat-lbl dl">↓ {{ t.chartDownload }}</span>
-            <strong class="stat-val">{{ latestDl.toFixed(2) }} Mbps</strong>
+            <strong class="stat-val">{{ latestTraffic ? `${latestTraffic.rxMbps.toFixed(2)} Mbps` : '—' }}</strong>
           </div>
           <div class="stat-blk">
             <span class="stat-lbl ul">↑ {{ t.chartUpload }}</span>
-            <strong class="stat-val">{{ latestUlKbps }} Kbps</strong>
+            <strong class="stat-val">{{ latestTraffic ? `${Math.round(latestTraffic.txMbps * 1000)} Kbps` : '—' }}</strong>
           </div>
         </div>
 
-        <svg class="chart-svg" viewBox="0 0 286 126" preserveAspectRatio="none">
+        <svg v-if="dlCurve && ulCurve" class="chart-svg" viewBox="0 0 286 126" preserveAspectRatio="none">
           <defs>
             <linearGradient :id="`dl-${uid}`" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stop-color="var(--status-ok)" stop-opacity="0.28" />
@@ -172,23 +114,16 @@ const recentEvents = computed(() => {
           </defs>
           <g v-for="step in [0, 0.5, 1]" :key="step">
             <line x1="26" :y1="8 + (1 - step) * 96" x2="278" :y2="8 + (1 - step) * 96" class="grid-line" />
-            <text x="22" :y="12 + (1 - step) * 96" text-anchor="end" class="axis-txt">{{ Math.round(trafficMax * step) }}</text>
+            <text x="22" :y="12 + (1 - step) * 96" text-anchor="end" class="axis-txt">{{ trafficMax * step }}</text>
           </g>
           <path :d="dlCurve.area" :fill="`url(#dl-${uid})`" />
           <path :d="dlCurve.line" fill="none" stroke="var(--status-ok)" stroke-width="1.9" stroke-linecap="round" />
           <path :d="ulCurve.area" :fill="`url(#ul-${uid})`" />
           <path :d="ulCurve.line" fill="none" stroke="#3b82f6" stroke-width="1.6" stroke-linecap="round" />
-          <text
-            v-for="(tk, i) in timeTicks"
-            :key="tk"
-            :x="i === timeTicks.length - 1 ? 276 : 28 + i * 76"
-            :text-anchor="i === timeTicks.length - 1 ? 'end' : 'start'"
-            y="120"
-            class="axis-txt"
-          >
-            {{ tk }}
-          </text>
+          <text x="26" y="120" class="axis-txt">{{ timeLabel(trafficSamples[0]) }}</text>
+          <text x="278" y="120" text-anchor="end" class="axis-txt">{{ timeLabel(latestTraffic) }}</text>
         </svg>
+        <p v-else class="chart-empty">{{ t.chartWaitingForSamples }}</p>
       </div>
     </article>
 
@@ -213,17 +148,17 @@ const recentEvents = computed(() => {
         </div>
         <div class="q-chip">
           <span class="q-lbl">{{ t.chartJitter }}</span>
-          <strong class="q-val">{{ selectedPeer?.online ? `${peerJitter.toFixed(1)} ms` : '-' }}</strong>
+          <strong class="q-val">{{ rttChange === null ? '—' : `${rttChange.toFixed(1)} ms` }}</strong>
         </div>
         <div class="q-chip">
           <span class="q-lbl">{{ t.lblPacketLoss }}</span>
-          <strong class="q-val ok">
-            {{ selectedPeer?.online ? `${((selectedPeer.lossRate || 0) * 100).toFixed(2)}%` : '-' }}
+          <strong class="q-val">
+            {{ formatPeerLoss(selectedPeer, 2) }}
           </strong>
         </div>
       </div>
 
-      <svg class="chart-svg qual-svg" viewBox="0 0 310 102" preserveAspectRatio="none">
+      <svg v-if="rttCurve" class="chart-svg qual-svg" viewBox="0 0 310 102" preserveAspectRatio="none">
         <defs>
           <linearGradient :id="`qr-${uid}`" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stop-color="var(--status-ok)" stop-opacity="0.22" />
@@ -236,18 +171,10 @@ const recentEvents = computed(() => {
         </g>
         <path :d="rttCurve.area" :fill="`url(#qr-${uid})`" />
         <path :d="rttCurve.line" fill="none" stroke="var(--status-ok)" stroke-width="1.9" stroke-linecap="round" />
-        <path :d="jitterCurve.line" fill="none" stroke="#3b82f6" stroke-width="1.5" stroke-linecap="round" />
-        <text
-          v-for="(tk, i) in timeTicks"
-          :key="tk"
-          :x="i === timeTicks.length - 1 ? 300 : 28 + i * 82"
-          :text-anchor="i === timeTicks.length - 1 ? 'end' : 'start'"
-          y="97"
-          class="axis-txt"
-        >
-          {{ tk }}
-        </text>
+        <text x="26" y="97" class="axis-txt">{{ timeLabel(measuredProbes[0]) }}</text>
+        <text x="302" y="97" text-anchor="end" class="axis-txt">{{ timeLabel(measuredProbes.at(-1)) }}</text>
       </svg>
+      <p v-else class="chart-empty">{{ t.chartWaitingForProbes }}</p>
     </article>
 
     <!-- Card 3: Live Recent Events -->
@@ -332,28 +259,6 @@ const recentEvents = computed(() => {
   font-size: 0.76rem;
   color: var(--text-muted);
 }
-.range-pills {
-  display: inline-flex;
-  background: var(--bg-subtle);
-  border-radius: 999px;
-  padding: 2px;
-  gap: 2px;
-  flex-shrink: 0;
-}
-.range-pill {
-  border: none;
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 0.7rem;
-  font-weight: 600;
-  padding: 2px 8px;
-  border-radius: 999px;
-  cursor: pointer;
-}
-.range-pill.active {
-  background: var(--status-ok);
-  color: #ffffff;
-}
 .traffic-body {
   display: grid;
   grid-template-columns: 96px 1fr;
@@ -390,6 +295,15 @@ const recentEvents = computed(() => {
 .qual-svg {
   height: 100px;
 }
+.chart-empty {
+  margin: 0;
+  min-height: 88px;
+  display: grid;
+  place-items: center;
+  text-align: center;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
 .grid-line {
   stroke: var(--border-hairline);
   stroke-width: 0.8;
@@ -422,7 +336,6 @@ const recentEvents = computed(() => {
   font-weight: 800;
   color: var(--text-main);
 }
-.q-val.ok { color: var(--status-ok); }
 .evt-all {
   border: none;
   background: transparent;

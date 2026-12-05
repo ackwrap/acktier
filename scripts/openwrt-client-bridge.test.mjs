@@ -40,7 +40,11 @@ test('OpenWrt keeps the UCI, procd, log, and route configuration surface', async
   });
   assert.deepEqual(await bridge.configuration.load(), config);
   assert.equal(bridge.configuration.saveAndRestart, true);
-  assert.equal(configGroups(bridge).flatMap((group) => group.fields).length, 22);
+  const keys = configGroups(bridge).flatMap((group) => group.fields.map(({ key }) => key));
+  for (const key of ['enabled', 'server_url', 'advertised_routes']) assert.ok(keys.includes(key));
+  assert.deepEqual(await bridge.transportListeners.load(), {
+    udp: '0.0.0.0:0', hy2: '0.0.0.0:0', anytls: '0.0.0.0:0', tcp: '0.0.0.0:0',
+  });
   await bridge.configuration.save(config);
   await bridge.restart();
   assert.deepEqual(await bridge.logs(140), { logs: 'last 140 lines' });

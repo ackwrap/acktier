@@ -867,7 +867,7 @@ Json _buildLocalTopology(Json status) {
         'b': key,
         'proto': proto,
         'rttMs': peer['rttMillis'],
-        'loss': peer['lossRate'] ?? (path.startsWith('direct-') ? 0 : null),
+        'loss': peer['lossRate'],
         'pathDelivery': peer['pathDelivery'],
         'reversePathDelivery': peer['reversePathDelivery'],
         'pathLoad': peer['pathLoad'],

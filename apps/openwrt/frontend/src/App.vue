@@ -4,6 +4,7 @@ import { messages } from './i18n.js';
 import { canShowPolicy, configGroups, hasMethod } from './api/capabilities.js';
 import { formatPeerRtt, summarizePeers } from './utils/peers.js';
 import { useDialogClose } from './utils/useDialog.js';
+import { useOverviewTelemetry } from './utils/overviewTelemetry.js';
 import AckTierLogo from '../../../../web/shared/AckTierLogo.vue';
 import OverviewKpiRow from './components/OverviewKpiRow.vue';
 import OverviewAnalyticsRow from './components/OverviewAnalyticsRow.vue';
@@ -60,10 +61,7 @@ const exitBypass = ref('');
 const savedExitBypass = (data) => (data?.exitBypass || []).join(', ');
 
 const POLL_MS = 2500;
-const rxSeries = ref(bridge.mode === 'sim' ? [1.8, 3.2, 4.5, 4.1, 5.8, 7.1, 6.4, 8.2] : []);
-const rttSeries = ref(bridge.mode === 'sim' ? [34, 33, 32, 34, 31, 30, 32, 31] : []);
-let lastTotalBytes = 0;
-let lastSampleAt = null;
+const { trafficSamples, rxSeries, rttSeries, probes, observe, recordProbe } = useOverviewTelemetry();
 let overviewRequest = null;
 
 const toasts = ref([]);
@@ -169,19 +167,6 @@ async function loadOverview() {
         exitBypass.value = savedExitBypass(res.status);
       }
       status.value = res.status;
-
-      const curTotal = peerMetrics.value.totalBytes;
-      const sampleAt = performance.now();
-      if (lastSampleAt !== null && sampleAt > lastSampleAt && curTotal >= lastTotalBytes) {
-        const mbps = ((curTotal - lastTotalBytes) * 8) / (sampleAt - lastSampleAt) / 1000;
-        rxSeries.value = [...rxSeries.value.slice(-15), Number(mbps.toFixed(1))];
-      }
-      lastTotalBytes = curTotal;
-      lastSampleAt = sampleAt;
-
-      if (res.status.centerRelayRttMs) {
-        rttSeries.value = [...rttSeries.value.slice(-15), Number(res.status.centerRelayRttMs)];
-      }
     } else {
       status.value = null;
     }
@@ -192,6 +177,8 @@ async function loadOverview() {
     mesh.value = null;
     netcheckData.value = null;
     notify(String(err?.message || err), true);
+  } finally {
+    observe(status.value);
   }
 }
 
@@ -306,6 +293,7 @@ async function handlePing(target) {
     } else {
       lastPing.value = res;
       pingMap[target] = res;
+      recordProbe(target, res);
       notify(`${res.targetName}: ${res.rttMillis} ms (${res.via})`);
     }
   } catch (err) {
@@ -669,11 +657,12 @@ onBeforeUnmount(() => {
           @select-peer="selectedOverviewPeer = $event"
         />
 
-        <!-- Band 4: 3 Live Analytics Cards (Mesh Traffic / Peer Quality / Recent Events) -->
+        <!-- Band 4: Local traffic, peer quality, and recent events -->
         <OverviewAnalyticsRow
           :t="t"
-          :rx-series="rxSeries"
+          :traffic-samples="trafficSamples"
           :selected-peer="selectedOverviewPeer"
+          :peer-probes="probes.get(selectedOverviewPeer?.name)"
           :logs-text="logsText"
           :show-logs="showLogs"
           @open-logs="activeTab = 'logs'"

@@ -379,9 +379,10 @@ class _MobilePeerTile extends StatelessWidget {
               ].join('\n'),
               style: Theme.of(context).textTheme.bodySmall,
             ),
-          if (online && path.startsWith('direct-'))
+          if (peer['lossRate'] case final num loss
+              when online && path.startsWith('direct-'))
             Text(
-              '${tr(context, 'Probe loss')}: ${(((peer['lossRate'] as num?) ?? 0) * 100).toStringAsFixed(1)}%',
+              '${tr(context, 'Probe loss')}: ${(loss * 100).toStringAsFixed(1)}%',
               style: Theme.of(context).textTheme.bodySmall,
             ),
           if (online)

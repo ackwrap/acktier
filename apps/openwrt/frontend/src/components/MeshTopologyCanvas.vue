@@ -4,7 +4,7 @@ import MeshTopologyGraph from './MeshTopologyGraph.vue';
 import TopologyPanel from '../../../../../web/shared/TopologyPanel.vue';
 import { formatPathDelivery, formatPathLoad } from '../../../../../web/shared/topology_edges.js';
 import { formatBytes } from '../utils/formatBytes.js';
-import { formatPeerRtt, matchesPeerQuery, pathTone, peerPathFilters, pathKind, unavailableTransport } from '../utils/peers.js';
+import { formatPeerLoss, formatPeerRtt, matchesPeerQuery, pathTone, peerLossRate, peerPathFilters, pathKind, unavailableTransport } from '../utils/peers.js';
 import { useDialogClose } from '../utils/useDialog.js';
 
 const props = defineProps({
@@ -117,16 +117,17 @@ watch([pickerQuery, pickerFilter], () => {
 });
 
 function rttToneClass(p) {
-  if (!p?.online) return 'val-off';
-  const rtt = Number(p.rttMillis || 0);
+  const rtt = p?.rttMillis;
+  if (!p?.online || !Number.isFinite(rtt) || rtt <= 0) return 'val-off';
   if (rtt < 100) return 'val-ok';
   if (rtt < 500) return 'val-warn';
   return 'val-err';
 }
 
 function lossToneClass(p) {
-  if (!p?.online) return 'val-off';
-  const lossPct = Number(p.lossRate || 0) * 100;
+  const loss = peerLossRate(p);
+  if (loss === null) return 'val-off';
+  const lossPct = loss * 100;
   if (lossPct < 0.5) return 'val-ok';
   if (lossPct < 3) return 'val-warn';
   return 'val-err';
@@ -294,7 +295,7 @@ function firePing(peer) {
             <div class="detail-kpi-box">
               <span class="detail-kpi-label">{{ t.radarProbeLoss }}</span>
               <strong class="detail-kpi-val" :class="lossToneClass(selectedPeer)">
-                {{ pathKind(selectedPeer) === 'direct' ? `${((selectedPeer.lossRate || 0) * 100).toFixed(1)}%` : '—' }}
+                {{ formatPeerLoss(selectedPeer) }}
               </strong>
             </div>
             <div class="detail-kpi-box">

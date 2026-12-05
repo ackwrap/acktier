@@ -113,18 +113,12 @@ function exportLogsFile() {
           <span class="lk-head"><span class="lk-ico ico-mint">≡</span><span class="lk-lbl">{{ t.logsTotal }}</span></span>
           <strong class="lk-val">{{ stats.total }}</strong>
         </div>
-        <div class="lk-bars bars-mint" aria-hidden="true">
-          <span v-for="(h, i) in [45, 70, 58, 92, 66, 80]" :key="i" :style="{ height: `${h}%` }"></span>
-        </div>
       </button>
 
       <button type="button" class="panel-surface lk-card" :class="{ active: levelFilter === 'info' }" @click="levelFilter = 'info'; catFilter = 'all'">
         <div class="lk-left">
           <span class="lk-head"><span class="lk-ico ico-blue">i</span><span class="lk-lbl">{{ t.logsInfo }}</span></span>
           <strong class="lk-val info">{{ stats.info }} <small>{{ stats.infoPct }}%</small></strong>
-        </div>
-        <div class="lk-bars bars-blue" aria-hidden="true">
-          <span v-for="(h, i) in [55, 68, 84, 62, 74, 50]" :key="i" :style="{ height: `${h}%` }"></span>
         </div>
       </button>
 
@@ -133,18 +127,12 @@ function exportLogsFile() {
           <span class="lk-head"><span class="lk-ico ico-mint">◈</span><span class="lk-lbl">{{ t.logsMesh }}</span></span>
           <strong class="lk-val mesh">{{ stats.mesh }} <small>{{ stats.meshPct }}%</small></strong>
         </div>
-        <div class="lk-bars bars-mint" aria-hidden="true">
-          <span v-for="(h, i) in [35, 52, 74, 88, 60, 72]" :key="i" :style="{ height: `${h}%` }"></span>
-        </div>
       </button>
 
       <button type="button" class="panel-surface lk-card" :class="{ active: levelFilter === 'warnerr' }" @click="levelFilter = 'warnerr'; catFilter = 'all'">
         <div class="lk-left">
           <span class="lk-head"><span class="lk-ico ico-warn">!</span><span class="lk-lbl">{{ t.logsWarnErr }}</span></span>
           <strong class="lk-val warn">{{ stats.warnErr }} <small>W:{{ stats.warn }} E:{{ stats.err }}</small></strong>
-        </div>
-        <div class="lk-bars bars-warn" aria-hidden="true">
-          <span v-for="(h, i) in [24, 38, 60, 44, 72, 36]" :key="i" :style="{ height: `${h}%` }"></span>
         </div>
       </button>
     </section>
@@ -254,11 +242,6 @@ function exportLogsFile() {
 .lk-val.mesh { color: var(--status-ok); }
 .lk-val.warn { color: var(--status-warn); }
 .lk-val small { font-size: 0.7rem; font-weight: 600; color: var(--text-muted); }
-.lk-bars { height: 26px; display: flex; align-items: flex-end; gap: 3px; }
-.lk-bars span { width: 4px; border-radius: 2px; }
-.bars-mint span { background: linear-gradient(180deg, var(--status-ok), color-mix(in srgb, var(--status-ok) 30%, transparent)); }
-.bars-blue span { background: linear-gradient(180deg, #3b82f6, rgba(59, 130, 246, 0.28)); }
-.bars-warn span { background: linear-gradient(180deg, var(--status-warn), color-mix(in srgb, var(--status-warn) 30%, transparent)); }
 
 .log-studio {
   display: grid;
@@ -350,5 +333,4 @@ function exportLogsFile() {
 @container (width < 760px) {
   .cat-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-@container (width < 640px) { .lk-bars { display: none; } }
 </style>

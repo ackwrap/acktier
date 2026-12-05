@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref, useId, watch } from 'vue';
 import { formatBytes } from '../utils/formatBytes.js';
-import { formatPeerRtt, matchesPeerQuery, pathKind, pathTone, peerBytes, peerPathFilters, unavailableTransport } from '../utils/peers.js';
+import { formatPeerLoss, formatPeerRtt, matchesPeerQuery, pathKind, pathTone, peerBytes, peerPathFilters, unavailableTransport } from '../utils/peers.js';
 
 const props = defineProps({
   canPing: { type: Boolean, default: true },
@@ -224,7 +224,7 @@ function rttToneClass(rtt) {
             <span class="pk-title">{{ t.kpiRelayVolume }}</span>
           </div>
           <strong class="pk-val">{{ formatBytes(mesh?.peerRelayedBytes) }}</strong>
-          <span class="pk-sub">{{ t.lblAvgRtt }} {{ peerStats.avgRtt.toFixed(1) }} ms</span>
+          <span class="pk-sub">{{ t.lblAvgRtt }} {{ peerStats.avgRtt === null ? '—' : `${peerStats.avgRtt.toFixed(1)} ms` }}</span>
         </div>
         <div class="pk-bars bars-violet" aria-hidden="true">
           <span v-for="(h, i) in relayBars" :key="i" class="pk-bar" :style="{ height: `${h}%` }"></span>
@@ -351,7 +351,7 @@ function rttToneClass(rtt) {
                 <span v-else class="lock-na" aria-hidden="true">—</span>
               </td>
               <td>
-                <span v-if="p.online">{{ formatPeerRtt(p, 1) }} / {{ ((p.lossRate || 0) * 100).toFixed(1) }}%</span>
+                <span v-if="p.online">{{ formatPeerRtt(p, 1) }} / {{ formatPeerLoss(p) }}</span>
                 <span v-else class="sub-line">-</span>
                 <div v-if="pingMap[p.name]" class="ping-ok">
                   Ping {{ pingMap[p.name].rttMillis }} ms ({{ pingMap[p.name].via }})

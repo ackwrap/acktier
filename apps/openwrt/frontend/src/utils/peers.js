@@ -29,8 +29,18 @@ export function unavailableTransport(peer, t) {
 }
 
 export function formatPeerRtt(peer, digits = 0) {
-  if (!peer?.online || !Number.isFinite(peer.rttMillis)) return '-';
+  if (!peer?.online || !Number.isFinite(peer.rttMillis) || peer.rttMillis <= 0) return '—';
   return `${peer.rttMillis.toFixed(digits)} ms`;
+}
+
+export function peerLossRate(peer) {
+  const rate = peer?.lossRate;
+  return peer?.online && Number.isFinite(rate) && rate >= 0 && rate <= 1 ? rate : null;
+}
+
+export function formatPeerLoss(peer, digits = 1) {
+  const rate = peerLossRate(peer);
+  return rate === null ? '—' : `${(rate * 100).toFixed(digits)}%`;
 }
 
 export function peerBytes(peer) {
@@ -40,19 +50,23 @@ export function peerBytes(peer) {
 export function summarizePeers(peers) {
   const summary = {
     total: peers.length, online: 0, direct: 0, mesh: 0, relay: 0,
-    idle: 0, offline: 0, totalBytes: 0, avgRtt: 0,
+    idle: 0, offline: 0, totalBytes: 0, avgRtt: null,
   };
   let rtt = 0;
+  let rttCount = 0;
   for (const peer of peers) {
     const kind = pathKind(peer);
     summary[kind]++;
     summary.totalBytes += peerBytes(peer);
     if (kind !== 'offline') {
       summary.online++;
-      rtt += Number(peer.rttMillis || 0);
+      if (Number.isFinite(peer.rttMillis) && peer.rttMillis > 0) {
+        rtt += peer.rttMillis;
+        rttCount++;
+      }
     }
   }
-  if (summary.online) summary.avgRtt = rtt / summary.online;
+  if (rttCount) summary.avgRtt = rtt / rttCount;
   return summary;
 }
 
