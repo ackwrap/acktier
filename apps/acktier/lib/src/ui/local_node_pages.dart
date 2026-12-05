@@ -174,7 +174,7 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
         ? !widget.busy
         : widget.canInstallService;
 
-    return AppPage(
+    return AppPage.workbench(
       children: [
         if (widget.transportListeners case final listeners?)
           TransportListenersPanel(

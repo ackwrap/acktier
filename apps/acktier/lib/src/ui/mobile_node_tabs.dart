@@ -12,7 +12,6 @@ import 'cockpit_controls.dart';
 import 'cockpit_widgets.dart';
 import 'device_labels.dart';
 import 'local_node_enrollment.dart';
-import 'local_node_overview.dart';
 import 'nat_labels.dart';
 import 'peer_transport_control.dart';
 import 'shared.dart';
@@ -142,7 +141,7 @@ class _MobilePeersTabState extends State<MobilePeersTab> {
             CockpitKpiCard(
               icon: Icons.layers_outlined,
               label: tr(context, 'Online mesh nodes'),
-              value: '${online.length + 1} / ${peers.length + 1}',
+              value: '${online.length} / ${peers.length}',
               tone: PillTone.ok,
             ),
             CockpitKpiCard(

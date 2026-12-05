@@ -77,12 +77,18 @@ class TopologyPreview extends StatelessWidget {
     this.desktopCenter,
     this.desktopMetadata = const [],
     this.desktopAction,
+    this.localNodeKey,
+    this.desktopBelow,
+    this.nodeActions,
   });
 
   final Json? topology;
   final TopologyCenter? desktopCenter;
   final List<Widget> desktopMetadata;
   final Widget? desktopAction;
+  final Object? localNodeKey;
+  final Widget Function(Json?)? desktopBelow;
+  final Widget Function(Json)? nodeActions;
 
   @override
   Widget build(BuildContext context) {
@@ -109,6 +115,9 @@ class TopologyPreview extends StatelessWidget {
         center: desktopCenter,
         metadata: desktopMetadata,
         action: desktopAction,
+        localNodeKey: localNodeKey,
+        below: desktopBelow,
+        nodeActions: nodeActions,
       );
     }
     final visible = _mobileTopologyNodes(nodes);
@@ -218,7 +227,17 @@ class TopologyPreview extends StatelessWidget {
   }
 }
 
-enum _NodeFilter { all, online, offline }
+enum _NodeFilter { all, online, direct, mesh, relay, offline }
+
+_NodeFilter _nodePath(Json node) {
+  if (node['online'] != true) return _NodeFilter.offline;
+  return switch (node['activePath']) {
+    final String path when path.startsWith('direct') => _NodeFilter.direct,
+    'peer-relay' => _NodeFilter.mesh,
+    'relay' => _NodeFilter.relay,
+    _ => _NodeFilter.online,
+  };
+}
 
 class _DesktopTopology extends StatefulWidget {
   const _DesktopTopology({
@@ -227,6 +246,9 @@ class _DesktopTopology extends StatefulWidget {
     required this.center,
     required this.metadata,
     this.action,
+    this.localNodeKey,
+    this.below,
+    this.nodeActions,
   });
 
   final List<Json> nodes;
@@ -234,6 +256,9 @@ class _DesktopTopology extends StatefulWidget {
   final TopologyCenter? center;
   final List<Widget> metadata;
   final Widget? action;
+  final Object? localNodeKey;
+  final Widget Function(Json?)? below;
+  final Widget Function(Json)? nodeActions;
 
   @override
   State<_DesktopTopology> createState() => _DesktopTopologyState();
@@ -281,13 +306,20 @@ class _DesktopTopologyState extends State<_DesktopTopology> {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final center = widget.center;
-    final centerColor = CockpitPalette.of(context).indigo;
-    final ordered = _orderedNodes();
+    final p = CockpitPalette.of(context);
+    final local = widget.localNodeKey;
+    final centerColor = local == null ? p.indigo : p.teal;
+    final allNodes = _orderedNodes();
+    final localNode = local == null
+        ? null
+        : allNodes.where((node) => node['key'] == local).firstOrNull;
+    final ordered = allNodes.where((node) => node != localNode).toList();
     final online = ordered.where((node) => node['online'] == true).length;
     final byStatus = switch (_filter) {
       _NodeFilter.all => ordered,
       _NodeFilter.online => ordered.sublist(0, online),
       _NodeFilter.offline => ordered.sublist(online),
+      _ => ordered.where((node) => _nodePath(node) == _filter).toList(),
     };
     final q = _search.text.trim().toLowerCase();
     final filtered = q.isEmpty
@@ -299,8 +331,9 @@ class _DesktopTopologyState extends State<_DesktopTopology> {
                     '${node['ip'] ?? ''}'.toLowerCase().contains(q),
               )
               .toList(growable: false);
-    final anchorKey = _topologyAnchor(filtered, center);
-    final anchorNode = filtered.where((n) => n['key'] == anchorKey).firstOrNull;
+    final anchorKey = localNode?['key'] ?? _topologyAnchor(filtered, center);
+    final anchorNode =
+        localNode ?? filtered.where((n) => n['key'] == anchorKey).firstOrNull;
     final otherPeers = filtered
         .where((n) => n['key'] != anchorKey)
         .toList(growable: false);
@@ -314,18 +347,21 @@ class _DesktopTopologyState extends State<_DesktopTopology> {
     final selected =
         visible.where((node) => node['key'] == _selectedKey).firstOrNull ??
         filtered.where((node) => node['key'] == _selectedKey).firstOrNull ??
-        visible.firstOrNull;
+        (local == null
+            ? visible.firstOrNull
+            : filtered.firstOrNull ?? localNode);
     final selectedKey = selected?['key'];
     final selectedIndex = filtered.indexWhere(
       (node) => node['key'] == selectedKey,
     );
     final nodesByKey = {for (final node in widget.nodes) node['key']: node};
-    final focusKey = _topologyAnchor(visible, center);
+    final focusKey = local ?? _topologyAnchor(visible, center);
+    void select(Json? node) {
+      setState(() => _selectedKey = node?['key']);
+    }
+
     void step(int offset) {
-      final index = selectedIndex + offset;
-      setState(() {
-        _selectedKey = filtered[index]['key'];
-      });
+      select(filtered[selectedIndex + offset]);
     }
 
     Future<void> openPicker() async {
@@ -336,14 +372,12 @@ class _DesktopTopologyState extends State<_DesktopTopology> {
       );
       if (!mounted || node == null) return;
       _search.clear();
-      setState(() {
-        _filter = _NodeFilter.all;
-        _selectedKey = node['key'];
-      });
+      setState(() => _filter = _NodeFilter.all);
+      select(node);
     }
 
     final content = Padding(
-      padding: const EdgeInsets.fromLTRB(24, 24, 24, 18),
+      padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 14,
@@ -354,18 +388,10 @@ class _DesktopTopologyState extends State<_DesktopTopology> {
             spacing: 12,
             runSpacing: 6,
             children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                spacing: 4,
-                children: [
-                  const SectionTitle('Mesh topology'),
-                  Text(
-                    tr(context, 'Select a node to inspect its reported links.'),
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colors.onSurfaceVariant,
-                    ),
-                  ),
-                ],
+              const CockpitPanelHeader(
+                icon: Icons.hub_outlined,
+                title: 'Mesh topology',
+                subtitle: 'Select a node to inspect its reported links.',
               ),
               Wrap(
                 spacing: 12,
@@ -381,15 +407,29 @@ class _DesktopTopologyState extends State<_DesktopTopology> {
                       color: centerColor,
                       dashed: true,
                     ),
-                  _TopologyLineLegend(
-                    label: 'Reported links',
-                    color: colors.primary,
-                  ),
-                  _TopologyLineLegend(
-                    label: 'Offline',
-                    color: colors.outline,
-                    dotted: true,
-                  ),
+                  if (local == null) ...[
+                    _TopologyLineLegend(
+                      label: 'Reported links',
+                      color: colors.primary,
+                    ),
+                    _TopologyLineLegend(
+                      label: 'Offline',
+                      color: colors.outline,
+                      dotted: true,
+                    ),
+                  ] else ...[
+                    _TopologyLineLegend(label: 'Direct', color: p.ok),
+                    _TopologyLineLegend(
+                      label: 'Multi-hop',
+                      color: p.indigo,
+                      dashed: true,
+                    ),
+                    _TopologyLineLegend(
+                      label: 'Center relay',
+                      color: p.warn,
+                      dashed: true,
+                    ),
+                  ],
                 ],
               ),
             ],
@@ -408,24 +448,39 @@ class _DesktopTopologyState extends State<_DesktopTopology> {
                   options: [
                     (
                       value: _NodeFilter.all,
-                      label: '${tr(context, 'All')} ${widget.nodes.length}',
+                      label: '${tr(context, 'All')} ${ordered.length}',
                       dot: null,
                     ),
-                    (
-                      value: _NodeFilter.online,
-                      label: '${tr(context, 'Online')} $online',
-                      dot: colors.primary,
-                    ),
+                    if (local == null)
+                      (
+                        value: _NodeFilter.online,
+                        label: '${tr(context, 'Online')} $online',
+                        dot: colors.primary,
+                      )
+                    else
+                      for (final (filter, label, color) in [
+                        (_NodeFilter.direct, 'Direct', colors.primary),
+                        (_NodeFilter.mesh, 'Multi-hop', p.indigo),
+                        (
+                          _NodeFilter.relay,
+                          'Relay',
+                          CockpitPalette.of(context).warn,
+                        ),
+                      ])
+                        (
+                          value: filter,
+                          label:
+                              '${tr(context, label)} ${ordered.where((node) => _nodePath(node) == filter).length}',
+                          dot: color,
+                        ),
                     (
                       value: _NodeFilter.offline,
                       label:
-                          '${tr(context, 'Offline')} ${widget.nodes.length - online}',
+                          '${tr(context, 'Offline')} ${ordered.length - online}',
                       dot: colors.outline,
                     ),
                   ],
-                  onChanged: (value) => setState(() {
-                    _filter = value;
-                  }),
+                  onChanged: (value) => setState(() => _filter = value),
                 ),
               ),
               Wrap(
@@ -458,10 +513,10 @@ class _DesktopTopologyState extends State<_DesktopTopology> {
                     ),
                   ],
                   OutlinedButton(
-                    onPressed: widget.nodes.isEmpty ? null : openPicker,
+                    onPressed: ordered.isEmpty ? null : openPicker,
                     style: compactCockpitButtonStyle(context),
                     child: Text(
-                      '${tr(context, 'All nodes')} (${widget.nodes.length})',
+                      '${tr(context, 'All nodes')} (${ordered.length})',
                     ),
                   ),
                 ],
@@ -472,16 +527,17 @@ class _DesktopTopologyState extends State<_DesktopTopology> {
             nodes: visible,
             links: widget.links,
             center: center,
+            showPathKinds: local != null,
             centerColor: centerColor,
             selectedKey: selectedKey,
             hiddenCount: hiddenCount,
-            select: (node) => setState(() => _selectedKey = node['key']),
+            select: select,
             onOpenPicker: widget.nodes.isEmpty ? null : openPicker,
           ),
         ],
       ),
     );
-    return Card(
+    final card = Card(
       key: const ValueKey('mesh-topology-panel'),
       clipBehavior: Clip.antiAlias,
       child: Column(
@@ -497,6 +553,9 @@ class _DesktopTopologyState extends State<_DesktopTopology> {
                 nodes: nodesByKey,
                 links: widget.links,
                 focusKey: focusKey,
+                actions: selected == null
+                    ? null
+                    : widget.nodeActions?.call(selected),
               );
               if (!split) {
                 return Column(
@@ -566,6 +625,14 @@ class _DesktopTopologyState extends State<_DesktopTopology> {
         ],
       ),
     );
+    final below = widget.below;
+    return below == null
+        ? card
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 12,
+            children: [card, below(selected)],
+          );
   }
 }
 
@@ -579,6 +646,7 @@ class _DesktopTopologyCanvas extends StatefulWidget {
     required this.hiddenCount,
     required this.select,
     this.onOpenPicker,
+    this.showPathKinds = false,
   });
 
   final List<Json> nodes;
@@ -589,6 +657,7 @@ class _DesktopTopologyCanvas extends StatefulWidget {
   final int hiddenCount;
   final ValueChanged<Json> select;
   final VoidCallback? onOpenPicker;
+  final bool showPathKinds;
 
   @override
   State<_DesktopTopologyCanvas> createState() => _DesktopTopologyCanvasState();
@@ -629,12 +698,18 @@ class _DesktopTopologyCanvasState extends State<_DesktopTopologyCanvas> {
     final links = widget.links;
     final center = widget.center;
     final centerColor = widget.centerColor;
+    final palette = widget.showPathKinds ? CockpitPalette.of(context) : null;
     final selectedKey = widget.selectedKey;
     final select = widget.select;
     final stageHeight = nodes.isEmpty ? 200.0 : 340.0;
 
     return Material(
-      color: colors.surfaceContainer,
+      color: palette == null
+          ? colors.surfaceContainer
+          : Color.alphaBlend(
+              palette.canvas.withValues(alpha: .65),
+              palette.card,
+            ),
       shape: RoundedRectangleBorder(
         side: BorderSide(color: colors.outlineVariant),
         borderRadius: BorderRadius.circular(12),
@@ -683,7 +758,10 @@ class _DesktopTopologyCanvasState extends State<_DesktopTopologyCanvas> {
                           _TopologyNodeTile(
                             node: node,
                             selected: selectedKey == node['key'],
-                            local: node['key'] == center?.localNodeKey,
+                            local:
+                                node['key'] ==
+                                (center?.localNodeKey ??
+                                    (palette == null ? null : focusKey)),
                             report: focusLinks[node['key']],
                             center: center,
                             showSummary: true,
@@ -739,6 +817,7 @@ class _DesktopTopologyCanvasState extends State<_DesktopTopologyCanvas> {
                         },
                         centerPaths: layout.centerPaths,
                         centerColor: centerColor,
+                        palette: palette,
                       ),
                       child: GestureDetector(
                         behavior: HitTestBehavior.translucent,
@@ -781,7 +860,10 @@ class _DesktopTopologyCanvasState extends State<_DesktopTopologyCanvas> {
                                 child: _TopologyNodeTile(
                                   node: node,
                                   selected: selectedKey == node['key'],
-                                  local: node['key'] == center?.localNodeKey,
+                                  local:
+                                      node['key'] ==
+                                      (center?.localNodeKey ??
+                                          (palette == null ? null : focusKey)),
                                   report: focusLinks[node['key']],
                                   center: center,
                                   showSummary:
@@ -810,7 +892,11 @@ class _DesktopTopologyCanvasState extends State<_DesktopTopologyCanvas> {
                                     nodes: nodes,
                                     bounds: layout.nodes,
                                     showAll: focusLinks.length <= 3,
-                                    onlineColor: colors.primary,
+                                    onlineColor: _businessPathColor(
+                                      link,
+                                      palette,
+                                      colors.primary,
+                                    ),
                                     select: select,
                                   ),
                           ],

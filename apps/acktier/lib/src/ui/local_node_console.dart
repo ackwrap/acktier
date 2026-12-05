@@ -94,6 +94,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
   bool _autoStartAfterApproval = false;
   bool _streamingActive = false;
   String _tab = 'Overview';
+  String _diagnosticsTarget = '';
 
   @override
   void initState() {
@@ -139,6 +140,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
       _trustedNode = widget.initialTrustedNode;
       _trustedDirInput = _trustedNode?.directory ?? '';
       _tab = 'Overview';
+      _diagnosticsTarget = '';
       _syncApprovalPolling();
     }
     if (widget.autoPoll) {
@@ -800,6 +802,14 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
                               notice: 'Exit node updated',
                             ),
                       onStartDaemon: runtime == null ? null : _startDaemon,
+                      onPing: _has(NodeCapability.ping) ? _client.ping : null,
+                      onOpenDiagnostics:
+                          supportsNodeDiagnostics(widget.capabilities)
+                          ? (target) => setState(() {
+                              _diagnosticsTarget = target;
+                              _tab = 'Diagnostics';
+                            })
+                          : null,
                       onPeerTransport: !_has(NodeCapability.peerTransport)
                           ? null
                           : (peer, protocol) => _runAction(
@@ -869,6 +879,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
           'Diagnostics',
           Icons.radar_rounded,
           LocalNodeDiagnosticsTab(
+            initialTarget: _diagnosticsTarget,
             status: _status,
             client: _client,
             capabilities: widget.capabilities,
@@ -948,36 +959,33 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
         ),
     ];
 
+    final canQuickJoin = runtime != null && authorized && trusted == null;
     final content = LayoutBuilder(
-      builder: (context, constraints) {
-        final wideActions = constraints.maxWidth >= 1200;
-        return AdaptiveNavigation(
-          title: 'AckTier Node',
-          connectedHost: authorized ? connectedLabel : null,
-          connectionLabel: 'Joined center',
-          showAppearance: widget.showAppearance,
-          selectedIndex: destinations.indexWhere(
-            (destination) => destination.title == _tab,
-          ),
-          onSelectedIndexChanged: (i) =>
-              setState(() => _tab = destinations[i].title),
-          actions: [
-            if (runtime != null && authorized && trusted == null && wideActions)
-              OutlinedButton.icon(
-                onPressed: _busy ? null : _showQuickJoinDialog,
-                style: compactCockpitButtonStyle(context),
-                icon: const Icon(Icons.bolt_rounded, size: 15),
-                label: Text(tr(context, 'Quick join')),
-              ),
-            IconButton(
-              onPressed: _busy ? null : _refreshLocalState,
-              tooltip: tr(context, 'Refresh'),
-              icon: const Icon(Icons.refresh_rounded, size: 20),
+      builder: (context, constraints) => AdaptiveNavigation(
+        title: 'AckTier Node',
+        connectedHost: authorized ? connectedLabel : null,
+        nodeWorkbench: true,
+        showAppearance: widget.showAppearance,
+        selectedIndex: destinations.indexWhere(
+          (destination) => destination.title == _tab,
+        ),
+        onSelectedIndexChanged: (i) =>
+            setState(() => _tab = destinations[i].title),
+        actions: [
+          if (canQuickJoin && constraints.maxWidth >= 1200)
+            OutlinedButton(
+              onPressed: _busy ? null : _showQuickJoinDialog,
+              style: compactCockpitButtonStyle(context),
+              child: Text(tr(context, 'Quick join')),
             ),
-          ],
-          destinations: destinations,
-        );
-      },
+          IconButton(
+            onPressed: _busy ? null : _refreshLocalState,
+            tooltip: tr(context, 'Refresh'),
+            icon: const Icon(Icons.refresh_rounded, size: 20),
+          ),
+        ],
+        destinations: destinations,
+      ),
     );
     return widget.frameBuilder?.call(content, (
           canStart: canStartDaemon,

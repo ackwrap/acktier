@@ -591,12 +591,14 @@ class _TopologyDetails extends StatelessWidget {
     required this.nodes,
     required this.links,
     required this.focusKey,
+    this.actions,
   });
 
   final Json? node;
   final Map<Object?, Json> nodes;
   final List<Json> links;
   final Object? focusKey;
+  final Widget? actions;
 
   @override
   Widget build(BuildContext context) {
@@ -615,7 +617,13 @@ class _TopologyDetails extends StatelessWidget {
         : null;
     final peer = report == null ? null : nodes[otherKey(report)];
     final ip = node?['ip'] as String? ?? '';
+    Future<void> copyAddress() async {
+      await Clipboard.setData(ClipboardData(text: ip));
+      if (context.mounted) showNotice(context, 'Copied');
+    }
+
     final activePath = node?['activePath'];
+    final localPeer = node?['localPeer'] as Json?;
     final body = Padding(
       padding: const EdgeInsets.fromLTRB(18, 14, 18, 8),
       child: Column(
@@ -680,6 +688,17 @@ class _TopologyDetails extends StatelessWidget {
                     value: _linkLoss(report),
                   ),
                 ),
+                if (localPeer != null)
+                  Expanded(
+                    child: _DetailMetric(
+                      label: 'Route cost',
+                      value: switch (localPeer['effectiveCostMs']) {
+                        final num cost when cost.isFinite && cost > 0 =>
+                          '${cost.toStringAsFixed(1)} ms',
+                        _ => null,
+                      },
+                    ),
+                  ),
               ],
             ),
             const SizedBox(height: 12),
@@ -697,7 +716,32 @@ class _TopologyDetails extends StatelessWidget {
                   : _linkProtocol(report) ?? '—',
               compact: true,
             ),
-            if (peer != null)
+            if (localPeer != null) ...[
+              KeyValueRow(
+                label: 'Current route',
+                value: switch (localPeer['meshHops']) {
+                  final String hops when hops.isNotEmpty => hops.replaceAll(
+                    RegExp(r'\s*->\s*'),
+                    ' → ',
+                  ),
+                  _ when online && peer != null =>
+                    '${_nodeLabel(peer)} → ${_nodeLabel(node)}',
+                  _ => '—',
+                },
+                compact: true,
+              ),
+              KeyValueRow(
+                label: 'Receive / send traffic',
+                value: [
+                  for (final field in ['rxBytes', 'txBytes'])
+                    if (localPeer[field] case final int bytes)
+                      formatBytesCompact(bytes)
+                    else
+                      '—',
+                ].join(' / '),
+                compact: true,
+              ),
+            ] else if (peer != null)
               KeyValueRow(
                 label: 'Link peer',
                 value: _nodeLabel(peer),
@@ -706,12 +750,13 @@ class _TopologyDetails extends StatelessWidget {
             for (final metric in pathTelemetry)
               if (metric.format(report?[metric.key]) case final value?)
                 KeyValueRow(label: metric.label, value: value, compact: true),
-            KeyValueRow(
-              label: 'Reported links',
-              value: '${related.length}',
-              compact: true,
-            ),
-            if (node['canRelay'] == true)
+            if (localPeer == null)
+              KeyValueRow(
+                label: 'Reported links',
+                value: '${related.length}',
+                compact: true,
+              ),
+            if (localPeer == null && node['canRelay'] == true)
               Text(
                 tr(context, 'Relay-capable'),
                 style: theme.textTheme.bodySmall,
@@ -737,7 +782,25 @@ class _TopologyDetails extends StatelessWidget {
         ),
         const Divider(height: 1),
         body,
-        if (node != null)
+        if (actions case final workbenchActions?)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 6, 18, 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: 6,
+              children: [
+                workbenchActions,
+                if (ip.isNotEmpty)
+                  TextButton.icon(
+                    onPressed: copyAddress,
+                    style: compactCockpitButtonStyle(context),
+                    icon: const Icon(Icons.copy_rounded, size: 13),
+                    label: Text(tr(context, 'Copy address')),
+                  ),
+              ],
+            ),
+          )
+        else if (node != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(18, 6, 18, 16),
             child: ButtonRow(
@@ -755,12 +818,7 @@ class _TopologyDetails extends StatelessWidget {
                   label: Text(tr(context, 'View links')),
                 ),
                 OutlinedButton(
-                  onPressed: ip.isEmpty
-                      ? null
-                      : () async {
-                          await Clipboard.setData(ClipboardData(text: ip));
-                          if (context.mounted) showNotice(context, 'Copied');
-                        },
+                  onPressed: ip.isEmpty ? null : copyAddress,
                   style: OutlinedButton.styleFrom(
                     textStyle: theme.textTheme.bodySmall?.copyWith(
                       fontWeight: FontWeight.w600,

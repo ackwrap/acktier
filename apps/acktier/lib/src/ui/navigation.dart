@@ -28,6 +28,7 @@ class AdaptiveNavigation extends StatefulWidget {
     this.selectedIndex,
     this.onSelectedIndexChanged,
     this.showAppearance = true,
+    this.nodeWorkbench = false,
   });
 
   final String title;
@@ -39,6 +40,7 @@ class AdaptiveNavigation extends StatefulWidget {
   final int? selectedIndex;
   final ValueChanged<int>? onSelectedIndexChanged;
   final bool showAppearance;
+  final bool nodeWorkbench;
 
   @override
   State<AdaptiveNavigation> createState() => _AdaptiveNavigationState();
@@ -174,6 +176,7 @@ class _AdaptiveNavigationState extends State<AdaptiveNavigation> {
               onQuickOpen: quickIndex >= 0 ? () => _select(quickIndex) : null,
               actions: widget.actions,
               showAppearance: widget.showAppearance,
+              nodeWorkbench: widget.nodeWorkbench,
             ),
           ),
           body: page,
@@ -195,6 +198,7 @@ class _TopBar extends StatelessWidget {
     required this.onQuickOpen,
     required this.actions,
     required this.showAppearance,
+    required this.nodeWorkbench,
   });
 
   final double availableWidth;
@@ -207,6 +211,7 @@ class _TopBar extends StatelessWidget {
   final VoidCallback? onQuickOpen;
   final List<Widget> actions;
   final bool showAppearance;
+  final bool nodeWorkbench;
 
   @override
   Widget build(BuildContext context) {
@@ -215,6 +220,7 @@ class _TopBar extends StatelessWidget {
     final showStatus = connectedHost != null && width >= 1120;
     final showQuick = onQuickOpen != null && width >= 980;
     final showTheme = showAppearance && width >= 660;
+    final nodeDesktop = nodeWorkbench && desktop;
     final tabs = SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       child: Row(
@@ -242,15 +248,21 @@ class _TopBar extends StatelessWidget {
           child: Center(
             child: ConstrainedBox(
               constraints: BoxConstraints(
-                maxWidth: desktop ? desktopContentWidth : 1280,
+                maxWidth: nodeDesktop
+                    ? nodeWorkbenchWidth + 2 * nodeWorkbenchGutter
+                    : (desktop ? desktopContentWidth : 1280),
               ),
               child: Padding(
                 padding: EdgeInsets.symmetric(
-                  horizontal: desktop ? desktopGutter : 20,
+                  horizontal: nodeDesktop
+                      ? (width >= 800 ? nodeWorkbenchGutter : 14)
+                      : (desktop ? desktopGutter : 20),
                 ),
                 child: Row(
                   children: [
-                    BrandLockup(markSize: desktop ? 26 : 28),
+                    BrandLockup(
+                      markSize: nodeDesktop ? 30 : (desktop ? 26 : 28),
+                    ),
                     const SizedBox(width: 12),
                     Expanded(
                       child: LayoutBuilder(

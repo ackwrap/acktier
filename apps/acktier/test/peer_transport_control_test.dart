@@ -167,6 +167,7 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(1100, 810));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final client = _LinkClient();
+    final exits = <String>[];
     addTearDown(client.close);
     await tester.pumpWidget(
       MaterialApp(
@@ -178,6 +179,7 @@ void main() {
             status: {
               'state': 'Running',
               'networkAuthorized': true,
+              'exitNode': 'edge-a',
               'activeProtocols': {
                 'udp': '1000',
                 'tcp': '1001',
@@ -209,7 +211,7 @@ void main() {
               ],
             },
             onRefresh: () {},
-            onSetExitNode: (_) async {},
+            onSetExitNode: (node) async => exits.add(node),
           ),
         ),
       ),
@@ -225,6 +227,10 @@ void main() {
     expect(tester.widget<DropdownButton<String>>(first).value, 'anytls');
     expect(tester.widget<DropdownButton<String>>(second).value, 'udp');
     expect(linkPicker('d'), findsNothing);
+    final clearExit = find.text('Clear exit node');
+    await tester.tap(clearExit);
+    await tester.pumpAndSettle();
+    expect(exits, ['']);
     expect(find.textContaining('local → edge-a → edge-d'), findsOneWidget);
     await tester.ensureVisible(second);
     await tester.pumpAndSettle();

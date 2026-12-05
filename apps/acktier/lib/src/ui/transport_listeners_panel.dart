@@ -5,6 +5,7 @@ import '../services/center.dart' show Json;
 import '../services/transport_listeners.dart';
 import 'cockpit_widgets.dart';
 import 'shared.dart';
+import 'theme.dart';
 
 class TransportListenersPanel extends StatefulWidget {
   const TransportListenersPanel({
@@ -209,10 +210,36 @@ class TransportListenerStatus extends StatelessWidget {
     super.key,
     required this.status,
     this.showEmpty = false,
+    this.inline = false,
   });
 
   final Json? status;
   final bool showEmpty;
+  final bool inline;
+
+  Widget _indicator(BuildContext context, String label, PillTone tone) {
+    if (!inline) {
+      return CockpitStatusPill(
+        label: label,
+        tone: tone,
+        compact: true,
+        dot: true,
+      );
+    }
+    final p = CockpitPalette.of(context);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      spacing: 4,
+      children: [
+        Icon(
+          Icons.circle,
+          size: 6,
+          color: tone == PillTone.ok ? p.ok : p.danger,
+        ),
+        Text(label, style: Theme.of(context).textTheme.labelSmall),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -234,23 +261,20 @@ class TransportListenerStatus extends StatelessWidget {
           if (errors?[protocol.name] case final String error)
             Tooltip(
               message: error,
-              child: CockpitStatusPill(
-                label: '${protocol.label} ${tr(context, 'Listen failed')}',
-                tone: PillTone.danger,
-                compact: true,
-                dot: true,
+              child: _indicator(
+                context,
+                '${protocol.label} ${tr(context, 'Listen failed')}',
+                PillTone.danger,
               ),
             )
           else if (active?[protocol.name] case final String address
               when address.isNotEmpty)
             Tooltip(
               message: address,
-              child: CockpitStatusPill(
-                label:
-                    '${protocol.label} ${address.substring(address.lastIndexOf(':').clamp(0, address.length))}',
-                tone: PillTone.ok,
-                compact: true,
-                dot: true,
+              child: _indicator(
+                context,
+                '${protocol.label} ${address.substring(address.lastIndexOf(':').clamp(0, address.length))}',
+                PillTone.ok,
               ),
             ),
       ],

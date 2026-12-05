@@ -366,7 +366,7 @@ void main() {
       await tester.tap(find.text('Ping').first);
       await tester.pumpAndSettle();
       expect(local.pingCalls, 1);
-      expect(find.text('28.4 ms'), findsOneWidget);
+      expect(find.textContaining('28.4 ms /'), findsOneWidget);
       expect(find.text('Last Ping: relay · 146.8 ms'), findsOneWidget);
 
       // Navigate to Diagnostics tab and run NetCheck
@@ -416,7 +416,7 @@ void main() {
       expect(find.text('mesh.example.com:8443'), findsOneWidget);
       expect(find.text('Center connection'), findsOneWidget);
       expect(find.text('Relay connected · 24.5 ms'), findsOneWidget);
-      expect(find.text('All nodes (1)'), findsOneWidget);
+      expect(find.text('All nodes (0)'), findsOneWidget);
       expect(find.text('Links: 0'), findsOneWidget);
 
       local.signalingOnly = true;
@@ -504,13 +504,12 @@ void main() {
     await tester.tap(find.byTooltip('Refresh'));
     await tester.pumpAndSettle();
 
-    expect(find.byTooltip(local.ipv4), findsOneWidget);
     expect(controls.map(tester.getRect), initialPositions);
     expect(tester.takeException(), isNull);
   });
 
   testWidgets(
-    'desktop updates the signed member count from the live status stream',
+    'desktop updates the peer-only count from the live status stream',
     (tester) async {
       final stream = StreamController<Json>();
       final local = _FakeLocalNodeClient(baseUrl: 'http://192.0.2.1:41920')
@@ -545,10 +544,10 @@ void main() {
 
       await pushSnapshot();
       expect(find.text('Online mesh nodes'), findsOneWidget);
-      expect(find.text('1 / 1'), findsOneWidget);
+      expect(find.text('0 / 0'), findsOneWidget);
       await tester.tap(find.text('Nodes'));
       await tester.pumpAndSettle();
-      expect(find.text('1 / 1'), findsOneWidget);
+      expect(find.text('0 / 0'), findsOneWidget);
       expect(find.text('Local network owner'), findsOneWidget);
       expect(find.text('desktop-node · 10.77.0.10'), findsOneWidget);
       expect(
@@ -560,16 +559,16 @@ void main() {
 
       local.includePeer = true;
       await pushSnapshot();
-      expect(find.text('2 / 2'), findsOneWidget);
+      expect(find.text('1 / 1'), findsOneWidget);
       expect(find.text('tokyo-exit'), findsOneWidget);
 
       local.peerOnline = false;
       await pushSnapshot();
-      expect(find.text('1 / 2'), findsOneWidget);
+      expect(find.text('0 / 1'), findsOneWidget);
 
       local.includePeer = false;
       await pushSnapshot();
-      expect(find.text('1 / 1'), findsOneWidget);
+      expect(find.text('0 / 0'), findsOneWidget);
       expect(find.text('tokyo-exit'), findsNothing);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
@@ -882,7 +881,7 @@ void main() {
       await tester.tap(find.byTooltip('Refresh'));
       await tester.pumpAndSettle();
       expect(find.text('tokyo-exit'), findsOneWidget);
-      expect(find.text('Joined center · 10.77.0.10'), findsOneWidget);
+      expect(find.text('Connected · 10.77.0.10'), findsOneWidget);
     },
   );
 

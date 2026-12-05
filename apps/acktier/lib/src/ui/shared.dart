@@ -5,14 +5,36 @@ import '../l10n.dart';
 import '../services/center.dart';
 import 'theme.dart';
 
-class AppPage extends StatelessWidget {
-  const AppPage({super.key, required this.children}) : body = null;
+String formatBytesCompact(int bytes) {
+  if (bytes <= 0) return '0 B';
+  var amount = bytes.toDouble();
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+  var unit = 0;
+  while (amount >= 1024 && unit < units.length - 1) {
+    amount /= 1024;
+    unit++;
+  }
+  return '${amount.toStringAsFixed(unit == 0 ? 0 : 2)} ${units[unit]}';
+}
 
-  const AppPage.fill({super.key, required Widget this.body})
-    : children = const [];
+class AppPage extends StatelessWidget {
+  const AppPage({super.key, required this.children})
+    : body = null,
+      workbench = false;
+
+  const AppPage.workbench({super.key, required this.children})
+    : body = null,
+      workbench = true;
+
+  const AppPage.fill({
+    super.key,
+    required Widget this.body,
+    this.workbench = false,
+  }) : children = const [];
 
   final List<Widget> children;
   final Widget? body;
+  final bool workbench;
 
   @override
   Widget build(BuildContext context) {
@@ -21,7 +43,9 @@ class AppPage extends StatelessWidget {
       child: LayoutBuilder(
         builder: (context, constraints) {
           final padding = EdgeInsets.symmetric(
-            horizontal: constraints.maxWidth >= 800
+            horizontal: workbench && desktop && constraints.maxWidth >= 800
+                ? nodeWorkbenchGutter
+                : constraints.maxWidth >= 800
                 ? (desktop ? desktopGutter : 24)
                 : 14,
             vertical: 16,
@@ -29,13 +53,15 @@ class AppPage extends StatelessWidget {
           final content = Center(
             child: ConstrainedBox(
               constraints: BoxConstraints(
-                maxWidth: desktop ? desktopContentWidth : 1280,
+                maxWidth: workbench && desktop
+                    ? nodeWorkbenchWidth
+                    : (desktop ? desktopContentWidth : 1280),
               ),
               child:
                   body ??
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
-                    spacing: 14,
+                    spacing: workbench ? 12 : 14,
                     children: children,
                   ),
             ),

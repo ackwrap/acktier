@@ -153,11 +153,13 @@ void main() {
 
       expect(card, findsNothing);
       await chooseExit('transit-b');
-      expect(find.text('edge-a → transit-b'), findsOneWidget);
-      expect(find.text('transit-b → exit-c'), findsNothing);
+      Finder hop(String path) =>
+          find.descendant(of: card, matching: find.text(path));
+      expect(hop('edge-a → transit-b'), findsOneWidget);
+      expect(hop('transit-b → exit-c'), findsNothing);
       await chooseExit('exit-c');
-      expect(find.text('edge-a → transit-b'), findsOneWidget);
-      expect(find.text('transit-b → exit-c'), findsOneWidget);
+      expect(hop('edge-a → transit-b'), findsOneWidget);
+      expect(hop('transit-b → exit-c'), findsOneWidget);
       expect(find.text('Set on transit-b and exit-c.'), findsOneWidget);
       expect(
         tester.getRect(card).bottom,

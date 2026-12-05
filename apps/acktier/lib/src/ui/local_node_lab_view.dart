@@ -20,12 +20,14 @@ class LocalNodeDiagnosticsTab extends StatefulWidget {
     required this.client,
     required this.onRefresh,
     this.capabilities = desktopNodeCapabilities,
+    this.initialTarget = '',
   });
 
   final Json? status;
   final LocalNodeBackend client;
   final Set<NodeCapability> capabilities;
   final VoidCallback onRefresh;
+  final String initialTarget;
 
   @override
   State<LocalNodeDiagnosticsTab> createState() =>
@@ -46,7 +48,9 @@ class _LocalNodeDiagnosticsTabState extends State<LocalNodeDiagnosticsTab> {
   void initState() {
     super.initState();
     final online = _onlinePeers();
-    if (online.isNotEmpty) {
+    if (widget.initialTarget.isNotEmpty) {
+      _pingTarget.text = widget.initialTarget;
+    } else if (online.isNotEmpty) {
       _pingTarget.text =
           '${online.first['name'] ?? online.first['ipv4'] ?? ''}';
     }
@@ -62,6 +66,10 @@ class _LocalNodeDiagnosticsTabState extends State<LocalNodeDiagnosticsTab> {
   @override
   void didUpdateWidget(LocalNodeDiagnosticsTab oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialTarget != widget.initialTarget &&
+        widget.initialTarget.isNotEmpty) {
+      _pingTarget.text = widget.initialTarget;
+    }
     if (oldWidget.client != widget.client ||
         !hasCenterAuthorization(widget.status)) {
       _netcheck = null;
@@ -153,7 +161,7 @@ class _LocalNodeDiagnosticsTabState extends State<LocalNodeDiagnosticsTab> {
       null => PillTone.neutral,
     };
 
-    return AppPage(
+    return AppPage.workbench(
       children: [
         if (_busy) const LinearProgressIndicator(),
         if (_error case final error?) FailureText(error),

@@ -93,6 +93,7 @@ class CockpitKpiCard extends StatelessWidget {
     this.tone = PillTone.neutral,
     this.accentColor,
     this.onTap,
+    this.dense = false,
   });
 
   final IconData icon;
@@ -105,6 +106,7 @@ class CockpitKpiCard extends StatelessWidget {
   final PillTone tone;
   final Color? accentColor;
   final VoidCallback? onTap;
+  final bool dense;
 
   @override
   Widget build(BuildContext context) {
@@ -126,14 +128,14 @@ class CockpitKpiCard extends StatelessWidget {
     final leftColumn = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      spacing: 7,
+      spacing: dense ? 4 : 7,
       children: [
         Row(
           spacing: 7,
           children: [
             Container(
-              width: 26,
-              height: 26,
+              width: dense ? 24 : 26,
+              height: dense ? 24 : 26,
               decoration: BoxDecoration(
                 color: iconBg,
                 borderRadius: BorderRadius.circular(8),
@@ -184,7 +186,7 @@ class CockpitKpiCard extends StatelessWidget {
     );
 
     final body = Padding(
-      padding: const EdgeInsets.fromLTRB(15, 13, 15, 13),
+      padding: EdgeInsets.symmetric(horizontal: 15, vertical: dense ? 10 : 13),
       child: trailingVisual == null
           ? leftColumn
           : Row(

@@ -5,7 +5,6 @@ import '../l10n.dart';
 import '../services/center.dart';
 import 'cockpit_widgets.dart';
 import 'local_node_enrollment.dart';
-import 'local_node_overview.dart' show formatBytesCompact;
 import 'nat_labels.dart';
 import 'shared.dart';
 import 'transport_listeners_panel.dart';
@@ -203,7 +202,7 @@ class MobileNodeOverview extends StatelessWidget {
               CockpitKpiCard(
                 icon: Icons.layers_outlined,
                 label: tr(context, 'Online mesh nodes'),
-                value: '${onlinePeers + 1} / ${peers.length + 1}',
+                value: '$onlinePeers / ${peers.length}',
                 tone: PillTone.ok,
               ),
               CockpitKpiCard(

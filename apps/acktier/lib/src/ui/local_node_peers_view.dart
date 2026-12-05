@@ -43,12 +43,13 @@ class LocalNodePeersTab extends StatefulWidget {
 class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
   String _query = '';
   String _filter = 'all';
+  int _visibleLimit = 30;
   final Map<String, String> _pingNotes = {};
   String? _pingingKey;
 
   Future<void> _pingPeer(Json peer) async {
     final target = '${peer['ipv4'] ?? peer['name'] ?? ''}'.trim();
-    final key = '${peer['nodeKey'] ?? target}';
+    final key = _peerKey(peer);
     if (target.isEmpty || _pingingKey != null) return;
     setState(() => _pingingKey = key);
     try {
@@ -85,6 +86,7 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
     return PeerTransportControl(
       current: current,
       listeners: status?['activeProtocols'],
+      showLabel: false,
       onSelected: (protocol) async {
         await widget.client.setPeerTransport(key, protocol);
         if (mounted) widget.onRefresh();
@@ -98,6 +100,9 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
     final status = widget.status;
     final daemonAvailable = status != null;
     final selfOnline = hasCenterAuthorization(status);
+    final showTransport =
+        selfOnline &&
+        widget.capabilities.contains(NodeCapability.peerTransport);
     final center = localTopologyCenter(status);
     final localDevice = [
       status?['selfName'],
@@ -138,41 +143,42 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
           if (_filter != 'all' && _pathKind(peer) != _filter) return false;
           if (q.isEmpty) return true;
           final hay =
-              '${peer['name'] ?? ''} ${peer['hostname'] ?? ''} ${peer['ipv4'] ?? ''} ${peer['ipv6'] ?? ''} ${peer['activePath'] ?? ''}'
+              '${peer['name'] ?? ''} ${peer['hostname'] ?? ''} ${peer['ipv4'] ?? ''} ${peer['ipv6'] ?? ''} ${peer['activePath'] ?? ''} ${peer['directAddr'] ?? ''} ${peer['meshHops'] ?? ''}'
                   .toLowerCase();
           return hay.contains(q);
         })
         .toList(growable: false);
 
-    final routes = _buildSmartRoutes(widget.mesh);
+    final routes = rows(widget.mesh?['routes']);
 
-    return AppPage(
+    return AppPage.workbench(
       children: [
         CockpitResponsiveGrid(
-          minItemWidth: 200,
+          minItemWidth: 178,
           maxColumns: 4,
+          spacing: 10,
+          equalHeight: true,
           children: [
             CockpitKpiCard(
+              dense: true,
               icon: Icons.layers_outlined,
               label: tr(context, 'Online mesh nodes'),
-              value: selfOnline
-                  ? '${online.length + 1} / ${peers.length + 1}'
-                  : '—',
+              value: selfOnline ? '${online.length} / ${peers.length}' : '—',
               tone: selfOnline ? PillTone.ok : PillTone.neutral,
-              badge: switch (widget.updateLabel) {
-                final label? => CockpitStatusPill(
-                  label: tr(context, label),
-                  tone: PillTone.ok,
-                  compact: true,
-                  dot: true,
-                ),
-                null => null,
-              },
+              badge: selfOnline
+                  ? CockpitStatusPill(
+                      label: tr(context, 'Online'),
+                      tone: PillTone.ok,
+                      compact: true,
+                      dot: true,
+                    )
+                  : null,
               subtitle: selfOnline
                   ? '${peers.length - online.length} ${tr(context, 'Offline')}'
                   : null,
             ),
             CockpitKpiCard(
+              dense: true,
               icon: Icons.link_rounded,
               label: tr(context, 'Direct nodes'),
               value: daemonAvailable ? '$directCount' : '—',
@@ -182,6 +188,7 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
                   : '${tr(context, 'Of online')} $directPct%',
             ),
             CockpitKpiCard(
+              dense: true,
               icon: Icons.account_tree_outlined,
               label: tr(context, 'Multi-hop nodes'),
               value: daemonAvailable ? '$meshCount' : '—',
@@ -191,6 +198,7 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
                   : '${tr(context, 'Of online')} $meshPct%',
             ),
             CockpitKpiCard(
+              dense: true,
               icon: Icons.bolt_rounded,
               label: tr(context, 'Relay volume'),
               value: relayedBytes == null
@@ -202,6 +210,188 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
             ),
           ],
         ),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 10,
+              children: [
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 12,
+                  runSpacing: 10,
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      spacing: 8,
+                      children: [
+                        Container(
+                          width: 28,
+                          height: 28,
+                          decoration: BoxDecoration(
+                            color: p.teal.withValues(alpha: .12),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Icon(
+                            Icons.hub_outlined,
+                            size: 16,
+                            color: p.teal,
+                          ),
+                        ),
+                        Text(
+                          tr(context, 'Nodes and path status'),
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                      ],
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        CockpitSegmentedBar<String>(
+                          compact: true,
+                          selected: _filter,
+                          options: [
+                            (value: 'all', label: tr(context, 'All')),
+                            (value: 'direct', label: tr(context, 'Direct')),
+                            (value: 'mesh', label: tr(context, 'Multi-hop')),
+                            (value: 'relay', label: tr(context, 'Relay')),
+                            (value: 'offline', label: tr(context, 'Offline')),
+                          ],
+                          onSelected: (v) => setState(() {
+                            _filter = v;
+                            _visibleLimit = 30;
+                          }),
+                        ),
+                        CockpitSearchField(
+                          value: _query,
+                          hint: 'Search node name, IP or path',
+                          width: 210,
+                          onChanged: (v) => setState(() {
+                            _query = v;
+                            _visibleLimit = 30;
+                          }),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+                if (filtered.isEmpty)
+                  EmptyState(
+                    icon: Icons.devices_outlined,
+                    message: peers.isEmpty
+                        ? 'No other devices in this network'
+                        : 'No matching nodes',
+                  )
+                else
+                  LayoutBuilder(
+                    builder: (context, box) {
+                      final scale =
+                          MediaQuery.textScalerOf(context).scale(12) / 12;
+                      final wideTable = box.maxWidth >= 850 * scale;
+                      return Container(
+                        clipBehavior: Clip.antiAlias,
+                        decoration: BoxDecoration(
+                          border: Border.all(color: p.border),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (wideTable)
+                              _buildTableHeader(context, p, showTransport),
+                            for (final peer in filtered.take(
+                              _visibleLimit,
+                            )) ...[
+                              const Divider(height: 1),
+                              _PeerMatrixRow(
+                                key: ValueKey<String>(
+                                  '${peer['nodePublicKey'] ?? peer['nodeKey'] ?? peer['name']}',
+                                ),
+                                peer: peer,
+                                showTransport: showTransport,
+                                transportControl: showTransport
+                                    ? _transportControl(peer, status)
+                                    : null,
+                                wide: wideTable,
+                                currentExit:
+                                    '${widget.status?['exitNode'] ?? ''}',
+                                pinging: _pingingKey == _peerKey(peer),
+                                pingNote: _pingNotes[_peerKey(peer)],
+                                onPing:
+                                    widget.capabilities.contains(
+                                      NodeCapability.ping,
+                                    )
+                                    ? () => _pingPeer(peer)
+                                    : null,
+                                onSetExit: widget.onSetExitNode,
+                              ),
+                            ],
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                if (filtered.length > _visibleLimit)
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        '${tr(context, 'Devices shown')}: $_visibleLimit / ${filtered.length}',
+                      ),
+                      OutlinedButton(
+                        onPressed: () => setState(() => _visibleLimit += 50),
+                        style: compactCockpitButtonStyle(context),
+                        child: Text(tr(context, 'Show more')),
+                      ),
+                    ],
+                  ),
+              ],
+            ),
+          ),
+        ),
+        if (selfOnline)
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 12,
+                children: [
+                  CockpitPanelHeader(
+                    icon: Icons.alt_route_rounded,
+                    title: 'Smart mesh routing table',
+                    trailing: Wrap(
+                      spacing: 10,
+                      runSpacing: 4,
+                      children: [
+                        CockpitStatusPill(
+                          label:
+                              '${tr(context, 'Relayed frames')}: ${widget.mesh?['peerRelayedFrames'] ?? status?['peerRelayedFrames'] ?? '—'}',
+                          tone: PillTone.ok,
+                          dot: true,
+                          compact: true,
+                        ),
+                        CockpitStatusPill(
+                          label:
+                              '${tr(context, 'Relay volume')}: ${relayedBytes == null ? '—' : formatBytesCompact(relayedBytes)}',
+                          tone: PillTone.info,
+                          dot: true,
+                          compact: true,
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (routes.isEmpty) Text(tr(context, 'No reported routes')),
+                  for (final route in routes) _SmartRouteRow(route),
+                ],
+              ),
+            ),
+          ),
         if (selfOnline)
           Card(
             child: Padding(
@@ -236,249 +426,160 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
               ),
             ),
           ),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(18),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 14,
-              children: [
-                Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 12,
-                  runSpacing: 10,
-                  children: [
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      spacing: 8,
-                      children: [
-                        Container(
-                          width: 28,
-                          height: 28,
-                          decoration: BoxDecoration(
-                            color: p.teal.withValues(alpha: .12),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Icon(
-                            Icons.hub_outlined,
-                            size: 16,
-                            color: p.teal,
-                          ),
-                        ),
-                        Text(
-                          '${tr(context, 'Mesh peer matrix')} (${filtered.length})',
-                          style: Theme.of(context).textTheme.titleLarge,
-                        ),
-                      ],
-                    ),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        CockpitSegmentedBar<String>(
-                          compact: true,
-                          selected: _filter,
-                          options: [
-                            (value: 'all', label: tr(context, 'All')),
-                            (value: 'direct', label: tr(context, 'Direct')),
-                            (value: 'mesh', label: tr(context, 'Multi-hop')),
-                            (value: 'relay', label: tr(context, 'Relay')),
-                            (value: 'offline', label: tr(context, 'Offline')),
-                          ],
-                          onSelected: (v) => setState(() => _filter = v),
-                        ),
-                        CockpitSearchField(
-                          value: _query,
-                          hint: 'Search by name or address',
-                          width: 210,
-                          onChanged: (v) => setState(() => _query = v),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: widget.onRefresh,
-                          style: compactCockpitButtonStyle(context),
-                          icon: const Icon(Icons.refresh_rounded, size: 15),
-                          label: Text(tr(context, 'Refresh')),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-                if (filtered.isEmpty)
-                  EmptyState(
-                    icon: Icons.devices_outlined,
-                    message: peers.isEmpty
-                        ? 'No other devices in this network'
-                        : 'No matching nodes',
-                  )
-                else
-                  LayoutBuilder(
-                    builder: (context, box) {
-                      final wideTable = box.maxWidth >= 780;
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          if (wideTable) _buildTableHeader(context, p),
-                          for (final peer in filtered) ...[
-                            const Divider(height: 1),
-                            _PeerMatrixRow(
-                              key: ValueKey<String>(
-                                '${peer['nodePublicKey'] ?? peer['nodeKey'] ?? peer['name']}',
-                              ),
-                              peer: peer,
-                              transportControl:
-                                  widget.capabilities.contains(
-                                    NodeCapability.peerTransport,
-                                  )
-                                  ? _transportControl(peer, status)
-                                  : null,
-                              wide: wideTable,
-                              currentExit:
-                                  '${widget.status?['exitNode'] ?? ''}',
-                              pinging:
-                                  _pingingKey ==
-                                  '${peer['nodeKey'] ?? peer['ipv4']}',
-                              pingNote:
-                                  _pingNotes['${peer['nodeKey'] ?? peer['ipv4']}'],
-                              onPing:
-                                  widget.capabilities.contains(
-                                    NodeCapability.ping,
-                                  )
-                                  ? () => _pingPeer(peer)
-                                  : null,
-                              onSetExit: widget.onSetExitNode == null
-                                  ? null
-                                  : () => widget.onSetExitNode!(
-                                      '${peer['name'] ?? peer['ipv4'] ?? ''}',
-                                    ),
-                            ),
-                          ],
-                        ],
-                      );
-                    },
-                  ),
-              ],
-            ),
-          ),
-        ),
-        if (routes.isNotEmpty)
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(18),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                spacing: 12,
-                children: [
-                  const CockpitPanelHeader(
-                    icon: Icons.alt_route_rounded,
-                    title: 'Smart mesh routing table',
-                    subtitle: 'Active Dijkstra direct and peer-relay paths across the overlay.',
-                  ),
-                  for (final r in routes) ...[
-                    const Divider(height: 1),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 9),
-                      child: Wrap(
-                        alignment: WrapAlignment.spaceBetween,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        spacing: 12,
-                        runSpacing: 6,
-                        children: [
-                          Wrap(
-                            spacing: 8,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              CockpitStatusPill(
-                                label: r.mode == 'direct'
-                                    ? tr(context, 'Direct')
-                                    : tr(context, 'Multi-hop'),
-                                tone: r.mode == 'direct'
-                                    ? PillTone.ok
-                                    : PillTone.info,
-                                dot: true,
-                                compact: true,
-                              ),
-                              Text(
-                                r.hops.join('  →  '),
-                                style: const TextStyle(
-                                  fontFamily: 'monospace',
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
-                          ),
-                          Text(
-                            r.rtt > 0
-                                ? '${r.ip} · ${r.rtt.toStringAsFixed(1)} ms'
-                                : r.ip,
-                            style: Theme.of(context).textTheme.bodySmall
-                                ?.copyWith(
-                                  fontFamily: 'monospace',
-                                  color: p.muted,
-                                ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
       ],
     );
   }
 
-  Widget _buildTableHeader(BuildContext context, CockpitPalette p) {
+  Widget _buildTableHeader(
+    BuildContext context,
+    CockpitPalette p,
+    bool showTransport,
+  ) {
     final style = Theme.of(context).textTheme.labelMedium
         ?.copyWith(color: p.muted, fontWeight: FontWeight.w700);
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Row(
-        children: [
-          Expanded(flex: 3, child: Text(tr(context, 'Nodes'), style: style)),
-          Expanded(
-            flex: 3,
-            child: Text(tr(context, 'Virtual address'), style: style),
-          ),
-          Expanded(
-            flex: 2,
-            child: Text(tr(context, 'Current path'), style: style),
-          ),
-          Expanded(flex: 2, child: Text(tr(context, 'Latency'), style: style)),
-          Expanded(flex: 2, child: Text(tr(context, 'Traffic'), style: style)),
-          SizedBox(
-            width: 148,
-            child: Text(
-              tr(context, 'Actions'),
-              textAlign: TextAlign.end,
-              style: style,
-            ),
-          ),
-        ],
+    return ColoredBox(
+      color: p.cardSubtle,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+        child: _PeerTableCells(
+          node: Text(tr(context, 'Nodes'), style: style),
+          address: Text(tr(context, 'Virtual address'), style: style),
+          path: Text(tr(context, 'Current path'), style: style),
+          transport: showTransport
+              ? Text(tr(context, 'Direct link lock'), style: style)
+              : null,
+          latency: Text(tr(context, 'Latency / loss'), style: style),
+          traffic: Text(tr(context, 'Receive / send traffic'), style: style),
+          actions: Text(tr(context, 'Actions'), style: style),
+        ),
       ),
     );
   }
+}
 
-  List<({String ip, String mode, List<String> hops, double rtt})>
-  _buildSmartRoutes(Json? mesh) {
-    final raw = (mesh?['routes'] as List? ?? const []).whereType<Json>();
-    final out = <({String ip, String mode, List<String> hops, double rtt})>[];
-    for (final r in raw) {
-      final hops = (r['hopChain'] as List? ?? const [])
-          .map((e) => '$e')
-          .toList();
-      out.add((
-        ip: '${r['targetIpv4'] ?? ''}',
-        mode: '${r['mode'] ?? '—'}',
-        hops: hops,
-        rtt: (r['estRttMillis'] as num?)?.toDouble() ?? 0,
-      ));
-    }
-    return out;
+class _SmartRouteRow extends StatelessWidget {
+  const _SmartRouteRow(this.route);
+
+  final Json route;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = CockpitPalette.of(context);
+    final text = Theme.of(context).textTheme;
+    final hops = (route['hopChain'] as List? ?? const [])
+        .whereType<String>()
+        .toList();
+    final rtt = route['estRttMillis'];
+    final target = Row(
+      mainAxisSize: MainAxisSize.min,
+      spacing: 8,
+      children: [
+        const RecordIcon(Icons.dns_outlined),
+        Flexible(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '${route['targetName'] ?? route['targetIpv4'] ?? '—'}',
+                style: text.bodySmall?.copyWith(fontWeight: FontWeight.w700),
+              ),
+              Text(
+                '${route['targetIpv4'] ?? '—'} · ${route['mode'] ?? '—'}',
+                style: text.bodySmall?.copyWith(color: p.muted),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+    final chain = Wrap(
+      spacing: 7,
+      runSpacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        for (final (index, hop) in hops.indexed) ...[
+          if (index > 0) Text('→', style: TextStyle(color: p.muted)),
+          CockpitStatusPill(
+            label: hop,
+            tone: index == hops.length - 1 ? PillTone.info : PillTone.ok,
+            compact: true,
+            dot: true,
+          ),
+        ],
+      ],
+    );
+    final latency = Text(
+      rtt is num && rtt.isFinite && rtt > 0
+          ? '${rtt.toStringAsFixed(1)} ms'
+          : '—',
+      style: text.bodySmall?.copyWith(
+        color: p.ink,
+        fontWeight: FontWeight.w700,
+      ),
+      textAlign: TextAlign.end,
+    );
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+      decoration: BoxDecoration(
+        border: Border.all(color: p.border),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: LayoutBuilder(
+        builder: (context, box) => box.maxWidth >= 650
+            ? Row(
+                spacing: 10,
+                children: [
+                  Expanded(flex: 3, child: target),
+                  Expanded(flex: 6, child: chain),
+                  Expanded(child: latency),
+                ],
+              )
+            : Wrap(
+                spacing: 12,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [target, chain, latency],
+              ),
+      ),
+    );
   }
+}
+
+String _peerKey(Json peer) =>
+    '${peer['nodePublicKey'] ?? peer['nodeKey'] ?? peer['ipv4'] ?? peer['name']}';
+
+class _PeerTableCells extends StatelessWidget {
+  const _PeerTableCells({
+    required this.node,
+    required this.address,
+    required this.path,
+    required this.transport,
+    required this.latency,
+    required this.traffic,
+    required this.actions,
+  });
+
+  final Widget node;
+  final Widget address;
+  final Widget path;
+  final Widget? transport;
+  final Widget latency;
+  final Widget traffic;
+  final Widget actions;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    spacing: 8,
+    children: [
+      Expanded(flex: 18, child: node),
+      Expanded(flex: 9, child: address),
+      Expanded(flex: 22, child: path),
+      if (transport case final control?) Expanded(flex: 11, child: control),
+      Expanded(flex: 10, child: latency),
+      Expanded(flex: 13, child: traffic),
+      SizedBox(width: 174, child: actions),
+    ],
+  );
 }
 
 class _PeerMatrixRow extends StatelessWidget {
@@ -491,6 +592,7 @@ class _PeerMatrixRow extends StatelessWidget {
     required this.pingNote,
     required this.onPing,
     required this.onSetExit,
+    required this.showTransport,
     this.transportControl,
   });
 
@@ -500,8 +602,9 @@ class _PeerMatrixRow extends StatelessWidget {
   final bool pinging;
   final String? pingNote;
   final VoidCallback? onPing;
-  final VoidCallback? onSetExit;
+  final Future<void> Function(String)? onSetExit;
   final Widget? transportControl;
+  final bool showTransport;
 
   @override
   Widget build(BuildContext context) {
@@ -513,17 +616,18 @@ class _PeerMatrixRow extends StatelessWidget {
     final path = '${peer['activePath'] ?? 'idle'}';
     final rtt = (peer['rttMillis'] as num?)?.toDouble() ?? 0;
     final loss = peer['lossRate'] as num?;
-    final latencyLabel = [
-      if (rtt > 0) '${rtt.toStringAsFixed(1)} ms',
-      if (loss != null) '${(loss * 100).toStringAsFixed(1)}%',
-    ].join(' · ');
+    final latencyLabel =
+        '${rtt > 0 ? '${rtt.toStringAsFixed(1)} ms' : '—'}'
+        ' / ${loss == null ? '—' : '${(loss * 100).toStringAsFixed(1)}%'}';
     final rx = (peer['rxBytes'] as num?)?.toInt();
     final tx = (peer['txBytes'] as num?)?.toInt();
     final routes = (peer['approvedRoutes'] as List? ?? const [])
         .map((e) => '$e')
         .toList();
     final canExit = routes.contains('0.0.0.0/0') || routes.contains('::/0');
-    final isCurrentExit = currentExit.isNotEmpty && currentExit == name;
+    final isCurrentExit =
+        currentExit.isNotEmpty &&
+        [name, ip, peer['ipv6'], peer['nodePublicKey']].contains(currentExit);
 
     final devIcon = os.contains('darwin') || name.contains('mac')
         ? Icons.laptop_mac_rounded
@@ -534,12 +638,6 @@ class _PeerMatrixRow extends StatelessWidget {
     final pathLabel = !online
         ? tr(context, 'Offline')
         : switch (path) {
-            'direct-hy2' => 'Hysteria 2',
-            'direct-udp' => 'UDP Direct',
-            'direct-anytls' => 'AnyTLS',
-            'direct-tcp' => 'TCP Direct',
-            'peer-relay' => tr(context, 'Multi-hop'),
-            'relay' => tr(context, 'Relay'),
             _ when path.startsWith('unavailable-') => unavailablePeerTransport(
               context,
               path,
@@ -557,16 +655,23 @@ class _PeerMatrixRow extends StatelessWidget {
       dot: true,
       compact: true,
     );
-    final hops = peer['meshHops'];
-    final guidance = path == 'peer-relay'
-        ? Text(
-            [
-              if (hops is String && hops.isNotEmpty) hops.replaceAll('->', '→'),
-              tr(context, 'Configure each hop on its two nodes.'),
-            ].join('\n'),
-            style: Theme.of(context).textTheme.bodySmall,
-          )
-        : null;
+    final pathMeta = '${peer['directAddr'] ?? peer['meshHops'] ?? ''}'
+        .replaceAll(RegExp(r'\s*->\s*'), ' → ');
+    final transport =
+        transportControl ??
+        (path == 'peer-relay'
+            ? Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: Tooltip(
+                  message: tr(context, 'Configure each hop on its two nodes.'),
+                  child: CockpitStatusPill(
+                    label: tr(context, 'Per hop'),
+                    tone: PillTone.info,
+                    compact: true,
+                  ),
+                ),
+              )
+            : const Text('—'));
 
     final nodeCell = Row(
       spacing: 10,
@@ -583,21 +688,28 @@ class _PeerMatrixRow extends StatelessWidget {
                 children: [
                   Text(
                     deviceNameWithAlias(peer, name),
-                    style: Theme.of(context).textTheme.titleSmall,
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(fontWeight: FontWeight.w700),
                   ),
+                  if (peer['canRelay'] == true)
+                    Text(
+                      '· Relay',
+                      style: TextStyle(color: p.ok, fontSize: 11),
+                    ),
                   if (isCurrentExit)
                     CockpitStatusPill(
-                      label: tr(context, 'Exit node'),
-                      tone: PillTone.info,
+                      label: 'EXIT',
+                      tone: PillTone.ok,
                       compact: true,
                     ),
                 ],
               ),
-              Text(
-                os,
-                style: Theme.of(context).textTheme.bodySmall
-                    ?.copyWith(fontSize: 11.5, color: p.muted),
-              ),
+              if (!wide)
+                Text(
+                  os,
+                  style: Theme.of(context).textTheme.bodySmall
+                      ?.copyWith(fontSize: 11.5, color: p.muted),
+                ),
             ],
           ),
         ),
@@ -624,7 +736,7 @@ class _PeerMatrixRow extends StatelessWidget {
             ),
           ),
         ),
-        if (routes.isNotEmpty)
+        if (!wide && routes.isNotEmpty)
           Wrap(
             spacing: 4,
             runSpacing: 3,
@@ -662,7 +774,7 @@ class _PeerMatrixRow extends StatelessWidget {
       spacing: 4,
       children: [
         Text(
-          online && latencyLabel.isNotEmpty ? latencyLabel : '—',
+          online ? latencyLabel : '—',
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(
@@ -672,7 +784,7 @@ class _PeerMatrixRow extends StatelessWidget {
             fontFeatures: const [FontFeature.tabularFigures()],
           ),
         ),
-        if (online && rtt > 0)
+        if (!wide && online && rtt > 0)
           ClipRRect(
             borderRadius: BorderRadius.circular(2),
             child: LinearProgressIndicator(
@@ -686,83 +798,103 @@ class _PeerMatrixRow extends StatelessWidget {
       ],
     );
 
-    final trafficCell = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      spacing: 2,
-      children: [
-        Text(
-          '↓ ${rx == null ? '—' : formatBytesCompact(rx)}',
-          style: TextStyle(
-            fontSize: 12,
-            color: p.ok,
-            fontWeight: FontWeight.w600,
-            fontFeatures: const [FontFeature.tabularFigures()],
-          ),
-        ),
-        Text(
-          '↑ ${tx == null ? '—' : formatBytesCompact(tx)}',
-          style: TextStyle(
-            fontSize: 11.5,
-            color: p.muted,
-            fontFeatures: const [FontFeature.tabularFigures()],
-          ),
-        ),
-      ],
-    );
+    final trafficCell = wide
+        ? Text(
+            '${rx == null ? '—' : formatBytesCompact(rx)} / ${tx == null ? '—' : formatBytesCompact(tx)}',
+            style: Theme.of(context).textTheme.bodySmall,
+          )
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: 2,
+            children: [
+              Text(
+                '↓ ${rx == null ? '—' : formatBytesCompact(rx)}',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: p.ok,
+                  fontWeight: FontWeight.w600,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+              Text(
+                '↑ ${tx == null ? '—' : formatBytesCompact(tx)}',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: p.muted,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          );
 
     final actions = Wrap(
-      alignment: WrapAlignment.end,
+      alignment: wide ? WrapAlignment.start : WrapAlignment.end,
       spacing: 6,
+      runSpacing: 4,
       children: [
         if (onPing != null)
           OutlinedButton(
-            onPressed: pinging ? null : onPing,
+            onPressed: online && !pinging ? onPing : null,
             style: compactCockpitButtonStyle(context),
             child: Text(pinging ? '…' : 'Ping'),
           ),
-        if (onSetExit != null && canExit && !isCurrentExit)
-          TextButton(
-            onPressed: onSetExit,
-            style: compactCockpitButtonStyle(context),
-            child: Text(tr(context, 'Use exit')),
+        if (onSetExit case final setExit?)
+          OutlinedButton(
+            onPressed: isCurrentExit
+                ? () => setExit('')
+                : (online && canExit ? () => setExit(name) : null),
+            style: compactCockpitButtonStyle(context).copyWith(
+              foregroundColor: isCurrentExit
+                  ? WidgetStatePropertyAll(p.danger)
+                  : null,
+            ),
+            child: Text(
+              tr(
+                context,
+                isCurrentExit ? 'Clear exit node' : 'Set as exit node',
+              ),
+            ),
           ),
       ],
     );
 
     if (wide) {
-      return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 10),
-        child: Row(
-          children: [
-            Expanded(flex: 3, child: nodeCell),
-            Expanded(flex: 3, child: ipCell),
-            Expanded(
-              flex: 2,
-              child: Padding(
-                padding: const EdgeInsetsDirectional.only(end: 12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  spacing: 6,
-                  children: [pathPill, ?transportControl, ?guidance],
-                ),
-              ),
+      return ColoredBox(
+        color: isCurrentExit ? p.ok.withValues(alpha: .07) : Colors.transparent,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+          child: _PeerTableCells(
+            node: nodeCell,
+            address: ipCell,
+            path: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: 4,
+              children: [
+                pathPill,
+                if (pathMeta.isNotEmpty)
+                  Tooltip(
+                    message: pathMeta,
+                    child: Text(
+                      pathMeta,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall
+                          ?.copyWith(color: p.muted),
+                    ),
+                  ),
+              ],
             ),
-            Expanded(
-              flex: 2,
-              child: Padding(
-                padding: const EdgeInsetsDirectional.only(end: 14),
-                child: rttCell,
-              ),
-            ),
-            Expanded(flex: 2, child: trafficCell),
-            SizedBox(width: 148, child: actions),
-          ],
+            transport: showTransport ? transport : null,
+            latency: rttCell,
+            traffic: trafficCell,
+            actions: actions,
+          ),
         ),
       );
     }
 
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 8,
@@ -773,9 +905,12 @@ class _PeerMatrixRow extends StatelessWidget {
               pathPill,
             ],
           ),
-          if (transportControl case final control?)
-            Align(alignment: AlignmentDirectional.centerStart, child: control),
-          ?guidance,
+          if (showTransport)
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: transport,
+            ),
+          if (pathMeta.isNotEmpty) Text(pathMeta),
           Wrap(
             alignment: WrapAlignment.spaceBetween,
             crossAxisAlignment: WrapCrossAlignment.center,

@@ -3,6 +3,8 @@ import 'package:material_ui/material_ui.dart';
 
 const double desktopContentWidth = 1480;
 const double desktopGutter = 20;
+const double nodeWorkbenchWidth = 1312;
+const double nodeWorkbenchGutter = 24;
 
 bool isDesktopConsole(BuildContext context) {
   final platform = Theme.of(context).platform;

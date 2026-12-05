@@ -81,6 +81,7 @@ class _LocalNodeLogsTabState extends State<LocalNodeLogsTab> {
     );
 
     return AppPage.fill(
+      workbench: true,
       body: LayoutBuilder(
         builder: (context, constraints) => Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,

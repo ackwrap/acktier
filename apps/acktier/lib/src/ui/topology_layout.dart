@@ -222,6 +222,15 @@ _businessCableFor(Json link, Map<Object?, Rect> bounds) {
   );
 }
 
+Color _businessPathColor(Json link, CockpitPalette? palette, Color fallback) {
+  if (palette == null) return fallback;
+  return switch (link['proto']) {
+    'peer-relay' => palette.indigo,
+    'relay' => palette.warn,
+    _ => palette.ok,
+  };
+}
+
 class _DesktopTopologyLinks extends CustomPainter {
   const _DesktopTopologyLinks(
     this.links,
@@ -233,6 +242,7 @@ class _DesktopTopologyLinks extends CustomPainter {
     this.online, {
     required this.centerPaths,
     required this.centerColor,
+    this.palette,
   });
 
   final List<Json> links;
@@ -244,13 +254,15 @@ class _DesktopTopologyLinks extends CustomPainter {
   final Set<Object?> online;
   final List<Path> centerPaths;
   final Color centerColor;
+  final CockpitPalette? palette;
 
   @override
   void paint(Canvas canvas, Size size) {
     final dotPaint = Paint()..color = offlineColor.withValues(alpha: .16);
-    for (var y = 14.0; y < size.height; y += 18.0) {
-      for (var x = 14.0; x < size.width; x += 18.0) {
-        canvas.drawCircle(Offset(x, y), 1.0, dotPaint);
+    final gridSpacing = palette == null ? 18.0 : 8.0;
+    for (var y = 14.0; y < size.height; y += gridSpacing) {
+      for (var x = 14.0; x < size.width; x += gridSpacing) {
+        canvas.drawCircle(Offset(x, y), .8, dotPaint);
       }
     }
 
@@ -273,13 +285,14 @@ class _DesktopTopologyLinks extends CustomPainter {
       final focused = link['a'] == selected || link['b'] == selected;
       final offline =
           !online.contains(link['a']) || !online.contains(link['b']);
-      final baseColor = (offline ? offlineColor : color).withValues(
+      final linkColor = _businessPathColor(link, palette, color);
+      final baseColor = (offline ? offlineColor : linkColor).withValues(
         alpha: focused ? .95 : .38,
       );
       if (focused && !offline) {
         stroke
           ..strokeWidth = 7
-          ..color = color.withValues(alpha: .14);
+          ..color = linkColor.withValues(alpha: .14);
         canvas.drawPath(path, stroke);
       }
       stroke
@@ -287,6 +300,8 @@ class _DesktopTopologyLinks extends CustomPainter {
         ..color = baseColor;
       if (offline) {
         _drawBrokenLine(canvas, path, stroke, segment: 2, stride: 6);
+      } else if (palette != null && isRelayedPeerPath(link['proto'])) {
+        _drawBrokenLine(canvas, path, stroke, segment: 6, stride: 10);
       } else {
         canvas.drawPath(path, stroke);
       }
@@ -331,7 +346,8 @@ class _DesktopTopologyLinks extends CustomPainter {
       oldDelegate.surfaceColor != surfaceColor ||
       oldDelegate.online != online ||
       oldDelegate.centerPaths != centerPaths ||
-      oldDelegate.centerColor != centerColor;
+      oldDelegate.centerColor != centerColor ||
+      oldDelegate.palette != palette;
 }
 
 class _Legend extends StatelessWidget {

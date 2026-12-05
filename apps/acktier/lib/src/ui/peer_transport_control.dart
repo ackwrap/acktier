@@ -24,11 +24,13 @@ class PeerTransportControl extends StatefulWidget {
     required this.current,
     required this.listeners,
     required this.onSelected,
+    this.showLabel = true,
   });
 
   final String current;
   final Object? listeners;
   final Future<void> Function(String) onSelected;
+  final bool showLabel;
 
   @override
   State<PeerTransportControl> createState() => _PeerTransportControlState();
@@ -75,10 +77,11 @@ class _PeerTransportControlState extends State<PeerTransportControl> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 4,
         children: [
-          Text(
-            tr(context, 'Direct link lock'),
-            style: theme.textTheme.bodySmall,
-          ),
+          if (widget.showLabel)
+            Text(
+              tr(context, 'Direct link lock'),
+              style: theme.textTheme.bodySmall,
+            ),
           Tooltip(
             message: tr(
               context,
