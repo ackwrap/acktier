@@ -207,37 +207,65 @@ func PrepareMember(
 	if err != nil {
 		return owner.Member{}, err
 	}
-	if len(raw) > limit || owner.DecodeJSON(bytes.NewReader(raw), &req) != nil || req.NodeKey.IsZero() {
+	if len(raw) > limit || owner.DecodeJSON(bytes.NewReader(raw), &req) != nil {
+		return owner.Member{}, errors.New("invalid device approval request")
+	}
+	return prepareMember(ctx, cc, signer, trust, req.NodeKey, req.Name, req.Draft)
+}
+
+// PrepareMemberFromPolicy prepares a pending member from the SDK's policy JSON.
+func PrepareMemberFromPolicy(
+	ctx context.Context, cc *client.ControllerClient, dir string, nodeKey types.PublicKey, name string, policyJSON []byte,
+) (owner.Member, error) {
+	if len(policyJSON) == 0 {
+		return owner.Member{}, errors.New("policy JSON is required")
+	}
+	var policy owner.Policy
+	if err := decodePolicySource("", policyJSON, &policy); err != nil {
+		return owner.Member{}, err
+	}
+	signer, trust, err := LoadSigner(dir)
+	if err != nil {
+		return owner.Member{}, err
+	}
+	return prepareMember(ctx, cc, signer, trust, nodeKey, name, policy)
+}
+
+func prepareMember(
+	ctx context.Context, cc *client.ControllerClient, signer LocalSigner, trust owner.Trust,
+	nodeKey types.PublicKey, name string, policy owner.Policy,
+) (owner.Member, error) {
+	if nodeKey.IsZero() {
 		return owner.Member{}, errors.New("invalid device approval request")
 	}
 	active, err := ReadActive(ctx, cc, trust, signer.LastVersion)
 	if err != nil {
 		return owner.Member{}, err
 	}
-	if active.Contains(req.NodeKey) {
+	if active.Contains(nodeKey) {
 		return owner.Member{}, errors.New("this device is already a signed member")
 	}
 	pending, err := cc.OwnerJoinRequests(ctx)
 	if err != nil {
 		return owner.Member{}, err
 	}
-	index := slices.IndexFunc(pending, func(record types.OwnerJoinRequest) bool { return record.NodeKey == req.NodeKey })
+	index := slices.IndexFunc(pending, func(record types.OwnerJoinRequest) bool { return record.NodeKey == nodeKey })
 	if index < 0 {
 		return owner.Member{}, errors.New("this join request is no longer pending")
 	}
-	if req.Draft.Overlay == (types.Overlay{}) {
-		req.Draft.Overlay = active.Snapshot.Overlay
+	if policy.Overlay == (types.Overlay{}) {
+		policy.Overlay = active.Snapshot.Overlay
 	}
-	name := strings.ToLower(strings.TrimSpace(req.Name))
+	name = strings.ToLower(strings.TrimSpace(name))
 	if name == "" {
 		name = "device"
 	}
-	member, err := NextMember(req.Draft, active.Snapshot.Members, req.NodeKey, name, pending[index].IPv6Support)
+	member, err := NextMember(policy, active.Snapshot.Members, nodeKey, name, pending[index].IPv6Support)
 	if err != nil {
 		return owner.Member{}, err
 	}
-	req.Draft.Members = append(req.Draft.Members, member)
-	if err := req.Draft.Check(); err != nil {
+	policy.Members = append(policy.Members, member)
+	if err := policy.Check(); err != nil {
 		return owner.Member{}, err
 	}
 	return member, nil

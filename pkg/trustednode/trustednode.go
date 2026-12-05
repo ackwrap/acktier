@@ -1,5 +1,5 @@
 // Package trustednode exports local Ed25519 owner signing, 32-character
-// pairing, policy publishing, authorization renewal, and local enrollment
+// pairing, policy publishing, authorization renewal, and device enrollment
 // helpers for external Go consumers such as ackrun.
 package trustednode
 
@@ -9,6 +9,7 @@ import (
 	"time"
 
 	internaltn "github.com/ackwrap/acktier/internal/daemon/trustednode"
+	"github.com/ackwrap/acktier/internal/owner"
 	"github.com/ackwrap/acktier/pkg/client"
 	"github.com/ackwrap/acktier/pkg/types"
 )
@@ -21,6 +22,9 @@ const (
 	ConnectionFile   = internaltn.ConnectionFile
 	DefaultSignedTTL = internaltn.DefaultSignedTTL
 )
+
+// Member is an entry in a trusted-node policy's members list.
+type Member = owner.Member
 
 // Status describes the local trusted-node signer state stored under a
 // prepared signing directory.
@@ -105,6 +109,18 @@ func PairAndConnect(ctx context.Context, dir, server, code, tlsCA string) (uint6
 // and updates the stored center URL.
 func Connect(ctx context.Context, cc *client.ControllerClient, dir, server string) error {
 	return internaltn.Connect(ctx, cc, dir, server)
+}
+
+// PrepareMember checks that nodeKey is still pending and allocates a member
+// from the current policy JSON and active signed policy. The returned IPv6
+// address is invalid when none is allocated. Preparation leaves the policy and
+// request unchanged; append the member and call Publish after confirmation.
+func PrepareMember(ctx context.Context, cc *client.ControllerClient, dir, nodeKey, name string, policyJSON []byte) (Member, error) {
+	key, err := types.ParsePublicKey(nodeKey)
+	if err != nil {
+		return Member{}, err
+	}
+	return internaltn.PrepareMemberFromPolicy(ctx, cc, dir, key, name, policyJSON)
 }
 
 // Publish signs and publishes a policy file or inline JSON payload (or renews the

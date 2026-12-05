@@ -20,6 +20,82 @@ import (
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
+func TestTrustedSDKPrepareMember(t *testing.T) {
+	st, srv, web, _, _ := newTestManagedEnv(t, nil)
+	var pairing struct{ Code string }
+	web.doJSON(http.MethodPost, "/admin/api/setup/trusted-node", nil, http.StatusOK, &pairing)
+	dir := filepath.Join(t.TempDir(), "signer")
+	if err := trustedSDK.Prepare(dir); err != nil {
+		t.Fatal(err)
+	}
+	signer, trust, err := trustednode.LoadSigner(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodeHandler := srv.Handler()
+	hc := &http.Client{Transport: &handlerTransport{h: nodeHandler, https: true}}
+	cc := client.NewTrustedNodeClient("https://center.test", trust.NetworkID(), ed25519.NewKeyFromSeed(signer.Seed), hc)
+	ctx := t.Context()
+	version, err := trustedSDK.Pair(ctx, cc, dir, pairing.Code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := cc.CreateKey(ctx, "pending-device", false, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := invitationRequest(trust, key.Key, 17)
+	req.InviteRecovery = ""
+	req.IPv6Support = types.IPv6Supported
+	policy := owner.Policy{AutoIPv6: true}
+	encode := func() []byte {
+		t.Helper()
+		raw, err := json.Marshal(policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	prepare := func() (trustedSDK.Member, error) {
+		return trustedSDK.PrepareMember(ctx, cc, dir, req.NodeKey.String(), " Approved-Node ", encode())
+	}
+	if _, err := prepare(); err == nil || !strings.Contains(err.Error(), "no longer pending") {
+		t.Fatalf("prepared a device without a pending request: %v", err)
+	}
+	if rec := registerInvite(nodeHandler, req, ""); rec.Code != http.StatusOK {
+		t.Fatalf("register pending device: HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	member, err := prepare()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, active, _ := st.OwnerTopology()
+	firstIP := active.Snapshot.Overlay.IPv4Pool.Addr().Next()
+	if member.ID != 1 || member.NodeKey != req.NodeKey || member.Name != "approved-node" ||
+		member.IPv4 != firstIP || !member.IPv6.Is6() || member.IPv6 != active.Snapshot.Overlay.PairedIPv6(firstIP) ||
+		len(member.Routes) != 0 || len(member.Tags) != 0 {
+		t.Fatalf("unexpected prepared member: %+v", member)
+	}
+	pending, err := cc.OwnerJoinRequests(ctx)
+	if err != nil || len(pending) != 1 || pending[0].NodeKey != req.NodeKey ||
+		active.Checkpoint.Version != version || active.Contains(req.NodeKey) {
+		t.Fatalf("preparation changed membership: pending=%+v, active v%d, err=%v", pending, active.Checkpoint.Version, err)
+	}
+
+	policy.Members = []trustedSDK.Member{member}
+	published, err := trustedSDK.Publish(ctx, cc, dir, "", encode(), time.Hour, false, version)
+	if err != nil || published != version+1 {
+		t.Fatalf("publish confirmed member: v%d: %v", published, err)
+	}
+	_, active, _ = st.OwnerTopology()
+	if !active.Contains(req.NodeKey) {
+		t.Fatal("published policy did not include the prepared member")
+	}
+	if _, err := prepare(); err == nil || !strings.Contains(err.Error(), "already a signed member") {
+		t.Fatalf("prepared an already signed member: %v", err)
+	}
+}
+
 func TestTrustedRenamePreservesActivePolicy(t *testing.T) {
 	st, srv, web, _, _ := newTestManagedEnv(t, nil)
 	var pairing struct{ Code string }
