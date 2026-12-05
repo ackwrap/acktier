@@ -228,7 +228,7 @@ ButtonStyle _ackwrapButton(
   return ButtonStyle(
     minimumSize: WidgetStatePropertyAll(Size(0, height)),
     padding: WidgetStatePropertyAll(
-      EdgeInsets.symmetric(horizontal: horizontalPadding, vertical: 4),
+      EdgeInsets.symmetric(horizontal: horizontalPadding, vertical: 0),
     ),
     textStyle: WidgetStatePropertyAll(
       TextStyle(

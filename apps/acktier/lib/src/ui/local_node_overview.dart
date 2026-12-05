@@ -280,16 +280,12 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
             embedded: true,
           )
         : null;
-    final exitRouteBadge = authorizedStatus != null && _selectedExit.isNotEmpty
-        ? exitLinkRouteBadge(authorizedStatus, _selectedExit)
-        : null;
     final exitPanelBuilder =
         daemonOnline && (widget.onApplyExitNode != null || exitLink != null)
         ? (bool sideBySide) => controlCard.buildPanel(
             context,
             sideBySide: sideBySide,
             exitLink: exitLink,
-            routeBadge: exitRouteBadge,
           )
         : null;
     Widget activity(Json? peer) =>
@@ -622,7 +618,6 @@ class _ExitOrStartCard {
     BuildContext context, {
     required bool sideBySide,
     Widget? exitLink,
-    String? routeBadge,
   }) {
     final p = CockpitPalette.of(context);
     final style = Theme.of(context).textTheme.bodySmall;
@@ -678,12 +673,6 @@ class _ExitOrStartCard {
                     style: Theme.of(context).textTheme.titleSmall,
                   ),
                 ),
-                if (routeBadge != null)
-                  CockpitStatusPill(
-                    label: tr(context, routeBadge),
-                    tone: PillTone.neutral,
-                    compact: true,
-                  ),
               ],
             ),
             if (onApplyExit != null) ...[

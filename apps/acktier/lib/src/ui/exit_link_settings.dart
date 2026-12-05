@@ -17,18 +17,6 @@ Json? _findExitPeer(List<Json> peers, String target) => peers
     )
     .firstOrNull;
 
-String? exitLinkRouteBadge(Json status, String exit) {
-  if (exit.isEmpty) return null;
-  final peers = (status['peers'] as List? ?? const [])
-      .whereType<Json>()
-      .toList();
-  final exitPeer = _findExitPeer(peers, exit);
-  final path = exitPeer?['activePath'];
-  if (path == 'relay') return 'Via center relay';
-  if (exitPeer == null) return 'Waiting for route';
-  return null;
-}
-
 class ExitLinkSettings extends StatelessWidget {
   const ExitLinkSettings({
     super.key,
