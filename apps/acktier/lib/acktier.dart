@@ -4,6 +4,8 @@ library;
 export 'src/services/center.dart' show AppFailure, Json;
 export 'src/services/daemon_service.dart'
     show DaemonAction, DaemonServiceStatus, SavedEnrollment;
+export 'src/services/desktop_node_config.dart'
+    show DesktopConfigRuntime, DesktopNodeConfig;
 export 'src/services/enrollment_trust.dart' show EnrollmentTrustStore;
 export 'src/services/local_node.dart'
     show LocalNodeClient, TrustedNodeIdentity, hasCenterAuthorization;

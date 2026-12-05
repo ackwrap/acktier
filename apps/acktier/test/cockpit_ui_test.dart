@@ -527,7 +527,10 @@ void main() {
         nodeUrl,
       );
 
-      final pairButton = find.widgetWithText(OutlinedButton, 'Pair this node');
+      final pairButton = find.widgetWithText(
+        OutlinedButton,
+        'Pair as trusted node',
+      );
       await tester.ensureVisible(pairButton);
       await tester.pumpAndSettle();
       await tester.tap(pairButton.hitTestable());

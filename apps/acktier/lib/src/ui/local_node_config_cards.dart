@@ -29,18 +29,7 @@ extension _LocalNodeConfigBottomCards on _LocalNodeConfigTabState {
         runSpacing: 8,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          OutlinedButton(
-            onPressed: widget.busy
-                ? null
-                : () => showOwnerTrustDialog(
-                    context,
-                    executable: widget.executable,
-                    store: widget.trustStore,
-                  ),
-            style: compactCockpitButtonStyle(context),
-            child: Text(tr(context, 'Owner trust')),
-          ),
-          OutlinedButton(
+          OutlinedButton.icon(
             onPressed: widget.busy
                 ? null
                 : (signing?.centerUrl != null
@@ -48,12 +37,26 @@ extension _LocalNodeConfigBottomCards on _LocalNodeConfigTabState {
                       : () => widget.onOpenTrustedNode(
                           _serverCtrl.text.trim(),
                         )),
-            style: compactCockpitButtonStyle(context),
-            child: Text(
+            style: signing?.centerUrl == null
+                ? compactCockpitButtonStyle(context).copyWith(
+                    foregroundColor: WidgetStatePropertyAll(p.teal),
+                    backgroundColor: WidgetStatePropertyAll(p.accentWash),
+                    side: WidgetStatePropertyAll(
+                      BorderSide(color: p.accentBorder),
+                    ),
+                  )
+                : compactCockpitButtonStyle(context),
+            icon: Icon(
+              signing?.centerUrl != null
+                  ? Icons.admin_panel_settings_outlined
+                  : Icons.verified_user_outlined,
+              size: 15,
+            ),
+            label: Text(
               tr(
                 context,
                 signing == null
-                    ? 'Pair this node'
+                    ? 'Pair as trusted node'
                     : (signing.centerUrl == null
                           ? 'Connect signing center'
                           : 'Manage network'),
@@ -68,6 +71,17 @@ extension _LocalNodeConfigBottomCards on _LocalNodeConfigTabState {
               style: compactCockpitButtonStyle(context),
               child: Text(tr(context, 'Re-pair trusted node')),
             ),
+          OutlinedButton(
+            onPressed: widget.busy
+                ? null
+                : () => showOwnerTrustDialog(
+                    context,
+                    executable: widget.executable,
+                    store: widget.trustStore,
+                  ),
+            style: compactCockpitButtonStyle(context),
+            child: Text(tr(context, 'Owner trust')),
+          ),
           OutlinedButton(
             onPressed: widget.busy ? null : _exportConfig,
             style: compactCockpitButtonStyle(context),

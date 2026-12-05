@@ -133,4 +133,11 @@ void main() {
     expect(find.text('Host logs'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  test('public library exports desktop node config types', () {
+    const config = DesktopNodeConfig(mtu: 1400, relayMode: 'on');
+    expect(DesktopNodeConfig.fromJson(config.toJson()).mtu, 1400);
+    expect(config.toDaemonOptions()['relay-mode'], 'on');
+    expect(DesktopConfigRuntime, isNotNull);
+  });
 }

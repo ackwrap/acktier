@@ -942,6 +942,7 @@ const _zh = {
   'Clear saved trust': '清除已保存信任',
   'Export config JSON': '导出配置 JSON',
   'Import config JSON': '导入恢复配置',
+  'Pair as trusted node': '配对为可信节点',
   'Re-pair trusted node': '重新配对可信节点',
   'Detect signing directory': '检测签名目录',
   'Delete local mesh config': '删除本机组网配置',
