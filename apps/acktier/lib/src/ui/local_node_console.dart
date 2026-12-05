@@ -7,6 +7,7 @@ import '../l10n.dart';
 import '../services/center.dart';
 import '../services/daemon_service.dart'
     show DaemonAction, DaemonServiceStatus, SavedEnrollment;
+import '../services/desktop_node_config.dart';
 import '../services/enrollment_trust.dart';
 import '../services/local_node.dart';
 import '../services/local_node_runtime.dart';
@@ -618,6 +619,36 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
 
   void _openTrustedPolicy() => setState(() => _tab = 'Policy');
 
+  Future<void> _deleteEnrollment() async {
+    final runtime = _runtime;
+    if (runtime is! DesktopConfigRuntime) return;
+    final configRuntime = runtime as DesktopConfigRuntime;
+    await _runAction(() async {
+      if (_trustStore.busy) throw const AppFailure('enrollment_trust_busy');
+      _stopLiveWatch();
+      try {
+        await configRuntime.deleteEnrollment(trusted: _trustedNode);
+        await _trustStore.forget();
+        if (_trustStore.error case final error?) throw error;
+        if (mounted) {
+          setState(() {
+            _trustedNode = null;
+            _enrollment = null;
+            _clearDaemonStatus();
+            _telemetry.clearLogs();
+            _autoStartAfterApproval = false;
+            if (_tab == 'Policy') _tab = 'Overview';
+          });
+        }
+      } finally {
+        if (mounted && _runtime == runtime) {
+          await _refreshServiceStatus();
+          if (widget.autoPoll && mounted) _startLiveWatch();
+        }
+      }
+    }, notice: 'Local mesh config deleted', notifyFailure: true);
+  }
+
   void _applyDaemonSettings(String apiUrl, String executable) {
     final runtime = _runtime;
     if (runtime == null) return;
@@ -823,6 +854,9 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
           Icons.tune_rounded,
           LocalNodeConfigTab(
             transportListeners: widget.transportListeners,
+            nodeConfig: runtime is DesktopConfigRuntime
+                ? (runtime as DesktopConfigRuntime).nodeConfig
+                : const DesktopNodeConfig(),
             apiUrl: runtime.endpointSetting,
             activeEndpoint: _endpoint,
             isKernelIpc: runtime.isKernelIpc,
@@ -842,6 +876,14 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
                 canControl && enrolled && _serviceStatus?.installed == false,
             busy: _busy,
             onApplyDaemonSettings: _applyDaemonSettings,
+            onSaveNodeConfig: runtime is DesktopConfigRuntime
+                ? (cfg) => setState(
+                    () => (runtime as DesktopConfigRuntime).saveNodeConfig(cfg),
+                  )
+                : null,
+            onDeleteEnrollment: runtime is DesktopConfigRuntime
+                ? _deleteEnrollment
+                : null,
             onDetectTrustedDir: (dir) =>
                 _redetectTrustedNode(explicitDir: dir, notify: true),
             onStartDaemon: canStartDaemon ? _startDaemon : null,

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'center.dart';
+import 'desktop_node_config.dart';
 import 'local_node.dart';
 
 /// Preferences for the current desktop user, separate from daemon enrollment
@@ -84,6 +85,24 @@ class DesktopSettings {
       'centerUrl': identity.centerUrl,
       'daemonExecutable': ?identity.daemonExecutable,
     },
+  });
+
+  void clearTrustedNode() {
+    final settings = _read();
+    if (settings.remove('trustedNode') != null) _write(settings);
+  }
+
+  DesktopNodeConfig get nodeConfig =>
+      savedNodeConfig ?? const DesktopNodeConfig();
+
+  DesktopNodeConfig? get savedNodeConfig {
+    final raw = _read()['nodeConfig'];
+    return raw is Json ? DesktopNodeConfig.fromJson(raw) : null;
+  }
+
+  void saveNodeConfig(DesktopNodeConfig config) => _write({
+    ..._read(),
+    'nodeConfig': config.toJson(),
   });
 
   Json _read() {

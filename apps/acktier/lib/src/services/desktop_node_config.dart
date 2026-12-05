@@ -1,0 +1,164 @@
+import 'center.dart' show Json;
+import 'local_node.dart' show TrustedNodeIdentity;
+
+/// Desktop daemon configuration persisted in [DesktopSettings] and passed to
+/// `acktierd daemon` / `acktierd service install`.
+class DesktopNodeConfig {
+  const DesktopNodeConfig({
+    this.tlsCaPath = '',
+    this.ownerTrustPath = '',
+    this.tunMode = 'auto',
+    this.ifName = 'acktier0',
+    this.mtu = 1280,
+    this.exitForwarding = 'auto',
+    this.enableUpnp = true,
+    this.enableLanDiscovery = true,
+    this.allowInsecureHttp = false,
+    this.relayMode = 'auto',
+    this.canRelay = false,
+    this.maxRelayMbps = 0,
+    this.controlLeaseTtl = '4h',
+    this.advertisedRoutes = '',
+    this.hostname = '',
+  });
+
+  factory DesktopNodeConfig.fromJson(Json map) {
+    final tunMode = switch (map['tunMode']) {
+      'os' => 'os',
+      'memory' => 'memory',
+      _ => 'auto',
+    };
+    final exitForwarding = switch (map['exitForwarding']) {
+      'userspace' => 'userspace',
+      'kernel' => 'kernel',
+      _ => 'auto',
+    };
+    final relayMode = switch (map['relayMode']) {
+      'on' => 'on',
+      'off' => 'off',
+      _ => 'auto',
+    };
+    final rawMtu = map['mtu'];
+    final parsedMtu = rawMtu is num
+        ? rawMtu.toInt()
+        : int.tryParse('$rawMtu') ?? 1280;
+    final rawMbps = map['maxRelayMbps'];
+    final parsedMbps = rawMbps is num
+        ? rawMbps.toDouble()
+        : double.tryParse('$rawMbps') ?? 0;
+    final rawIfName = '${map['ifName'] ?? ''}'.trim();
+    final rawLease = '${map['controlLeaseTtl'] ?? ''}'.trim();
+    return DesktopNodeConfig(
+      tlsCaPath: '${map['tlsCaPath'] ?? ''}'.trim(),
+      ownerTrustPath: '${map['ownerTrustPath'] ?? ''}'.trim(),
+      tunMode: tunMode,
+      ifName: rawIfName.isEmpty ? 'acktier0' : rawIfName,
+      mtu: parsedMtu.clamp(1280, 65535),
+      exitForwarding: exitForwarding,
+      enableUpnp: map['enableUpnp'] != false,
+      enableLanDiscovery: map['enableLanDiscovery'] != false,
+      allowInsecureHttp: map['allowInsecureHttp'] == true,
+      relayMode: relayMode,
+      canRelay: map['canRelay'] == true,
+      maxRelayMbps: parsedMbps.isFinite && parsedMbps >= 0 ? parsedMbps : 0,
+      controlLeaseTtl: rawLease.isEmpty ? '4h' : rawLease,
+      advertisedRoutes: '${map['advertisedRoutes'] ?? ''}'.trim(),
+      hostname: '${map['hostname'] ?? ''}'.trim(),
+    );
+  }
+
+  final String tlsCaPath;
+  final String ownerTrustPath;
+  final String tunMode;
+  final String ifName;
+  final int mtu;
+  final String exitForwarding;
+  final bool enableUpnp;
+  final bool enableLanDiscovery;
+  final bool allowInsecureHttp;
+  final String relayMode;
+  final bool canRelay;
+  final double maxRelayMbps;
+  final String controlLeaseTtl;
+  final String advertisedRoutes;
+  final String hostname;
+
+  DesktopNodeConfig copyWith({
+    String? tlsCaPath,
+    String? ownerTrustPath,
+    String? tunMode,
+    String? ifName,
+    int? mtu,
+    String? exitForwarding,
+    bool? enableUpnp,
+    bool? enableLanDiscovery,
+    bool? allowInsecureHttp,
+    String? relayMode,
+    bool? canRelay,
+    double? maxRelayMbps,
+    String? controlLeaseTtl,
+    String? advertisedRoutes,
+    String? hostname,
+  }) => DesktopNodeConfig(
+    tlsCaPath: tlsCaPath ?? this.tlsCaPath,
+    ownerTrustPath: ownerTrustPath ?? this.ownerTrustPath,
+    tunMode: tunMode ?? this.tunMode,
+    ifName: ifName ?? this.ifName,
+    mtu: mtu ?? this.mtu,
+    exitForwarding: exitForwarding ?? this.exitForwarding,
+    enableUpnp: enableUpnp ?? this.enableUpnp,
+    enableLanDiscovery: enableLanDiscovery ?? this.enableLanDiscovery,
+    allowInsecureHttp: allowInsecureHttp ?? this.allowInsecureHttp,
+    relayMode: relayMode ?? this.relayMode,
+    canRelay: canRelay ?? this.canRelay,
+    maxRelayMbps: maxRelayMbps ?? this.maxRelayMbps,
+    controlLeaseTtl: controlLeaseTtl ?? this.controlLeaseTtl,
+    advertisedRoutes: advertisedRoutes ?? this.advertisedRoutes,
+    hostname: hostname ?? this.hostname,
+  );
+
+  Json toJson() => {
+    'tlsCaPath': tlsCaPath,
+    'ownerTrustPath': ownerTrustPath,
+    'tunMode': tunMode,
+    'ifName': ifName,
+    'mtu': mtu,
+    'exitForwarding': exitForwarding,
+    'enableUpnp': enableUpnp,
+    'enableLanDiscovery': enableLanDiscovery,
+    'allowInsecureHttp': allowInsecureHttp,
+    'relayMode': relayMode,
+    'canRelay': canRelay,
+    'maxRelayMbps': maxRelayMbps,
+    'controlLeaseTtl': controlLeaseTtl,
+    'advertisedRoutes': advertisedRoutes,
+    'hostname': hostname,
+  };
+
+  /// Only the supported desktop startup options; host and routes are part of
+  /// enrollment, and endpoints and listener configuration are managed separately.
+  Map<String, String> toDaemonOptions() => {
+    'tun': tunMode,
+    'ifname': ifName,
+    'mtu': '$mtu',
+    'exit-forwarding': exitForwarding,
+    'upnp': '$enableUpnp',
+    'lan-discovery': '$enableLanDiscovery',
+    'insecure-http': '$allowInsecureHttp',
+    'relay-mode': relayMode,
+    'can-relay': '$canRelay',
+    'relay-max-mbps': '$maxRelayMbps',
+    'control-lease-ttl': controlLeaseTtl,
+    if (tlsCaPath.isNotEmpty) 'tls-ca': tlsCaPath,
+    if (ownerTrustPath.isNotEmpty) 'owner-trust': ownerTrustPath,
+  };
+}
+
+/// Optional desktop configuration & enrollment-reset capability implemented by
+/// standalone desktop runtimes without breaking external [LocalNodeRuntime]
+/// implementations.
+abstract interface class DesktopConfigRuntime {
+  DesktopNodeConfig get nodeConfig;
+  void saveNodeConfig(DesktopNodeConfig config);
+  Future<void> deleteEnrollment({TrustedNodeIdentity? trusted});
+}

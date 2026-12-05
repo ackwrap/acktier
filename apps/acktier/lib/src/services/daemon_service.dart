@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'center.dart';
 import 'desktop.dart';
+import 'desktop_node_config.dart';
 import 'local_node.dart';
 
 enum DaemonAction { start, stop, restart }
@@ -123,8 +124,9 @@ Future<void> joinCenterBeforeStartup(
 Future<void> completeTrustedLocalSetup(
   LocalNodeClient client,
   String executable,
-  TrustedNodeIdentity signing,
-) async {
+  TrustedNodeIdentity signing, {
+  DesktopNodeConfig? nodeConfig,
+}) async {
   if (!client.targetsLocalDaemon) throw const AppFailure('daemon_local_only');
   final center = signing.centerUrl;
   if (center == null) throw const AppFailure('trusted_identity_unavailable');
@@ -161,7 +163,12 @@ Future<void> completeTrustedLocalSetup(
       throw const AppFailure('daemon_enrollment_unverified');
     }
   }
-  await changeLocalDaemon(client, executable, DaemonAction.start);
+  await changeLocalDaemon(
+    client,
+    executable,
+    DaemonAction.start,
+    nodeConfig: nodeConfig,
+  );
   await _waitForDaemon(DaemonAction.start, () async {
     final running = await _daemonStatusIfReachable(client);
     return hasCenterAuthorization(running) &&
@@ -172,8 +179,9 @@ Future<void> completeTrustedLocalSetup(
 /// Moves an enrolled desktop daemon to the OS service without running both.
 Future<void> installLocalDaemonService(
   LocalNodeClient client,
-  String executable,
-) async {
+  String executable, {
+  DesktopNodeConfig? nodeConfig,
+}) async {
   if (!client.targetsLocalDaemon) throw const AppFailure('daemon_local_only');
   final service = await queryDaemonServiceStatus(executable);
   if (service == null) throw const AppFailure('daemon_service_status_unknown');
@@ -201,7 +209,11 @@ Future<void> installLocalDaemonService(
     await controlDaemonService(
       executable,
       'install',
-      extraArgs: ['--import-enrollment=$path', '--require-joined'],
+      extraArgs: [
+        '--import-enrollment=$path',
+        '--require-joined',
+        if (nodeConfig != null) _desktopOptionsArgument(nodeConfig),
+      ],
     );
   } catch (error) {
     // A timed-out elevation may still complete. Restart only after a definite
@@ -210,7 +222,12 @@ Future<void> installLocalDaemonService(
         !(error is AppFailure && error.code == 'timeout') &&
         (await queryDaemonServiceStatus(executable))?.installed == false) {
       try {
-        await changeLocalDaemon(client, executable, DaemonAction.start);
+        await changeLocalDaemon(
+          client,
+          executable,
+          DaemonAction.start,
+          nodeConfig: nodeConfig,
+        );
       } catch (recoveryError) {
         throw AppFailure(
           'daemon_service_recovery_failed',
@@ -247,8 +264,9 @@ bool _matchesEnrollment(Json status, SavedEnrollment enrollment) {
 Future<void> changeLocalDaemon(
   LocalNodeClient client,
   String executable,
-  DaemonAction action,
-) async {
+  DaemonAction action, {
+  DesktopNodeConfig? nodeConfig,
+}) async {
   if (!client.targetsLocalDaemon) throw const AppFailure('daemon_local_only');
   final service = await queryDaemonServiceStatus(executable);
   final configuredService = serviceMatchesEndpoint(client, service);
@@ -279,7 +297,10 @@ Future<void> changeLocalDaemon(
       action.name,
       extraArgs: action == DaemonAction.stop
           ? const []
-          : const ['--require-joined'],
+          : [
+              '--require-joined',
+              if (nodeConfig != null) _desktopOptionsArgument(nodeConfig),
+            ],
     );
     if (!reachable && action != DaemonAction.start) {
       // The configured endpoint may be inaccessible or different from the service's.
@@ -307,7 +328,7 @@ Future<void> changeLocalDaemon(
         if (enrollment?.ready != true) {
           throw const AppFailure('daemon_join_required');
         }
-        await _launchForEndpoint(client, executable);
+        await _launchForEndpoint(client, executable, nodeConfig: nodeConfig);
       case DaemonAction.stop:
         if (!reachable) return;
         await client.shutdown();
@@ -316,13 +337,23 @@ Future<void> changeLocalDaemon(
         if (instance == null) {
           throw const AppFailure('daemon_restart_unsupported');
         }
-        if (!hasCenterAuthorization(liveStatus)) {
+        final authorized = hasCenterAuthorization(liveStatus);
+        if (!authorized || nodeConfig != null) {
           final enrollment = await querySavedEnrollment(
             executable,
             desktopDaemonStatePath(),
           );
-          if (liveStatus['wantRunning'] != true || enrollment?.ready != true) {
+          if (!authorized &&
+              (liveStatus['wantRunning'] != true || enrollment?.ready != true)) {
             throw const AppFailure('daemon_join_required');
+          }
+          if (nodeConfig != null) {
+            if (enrollment == null ||
+                !enrollment.ready ||
+                !_matchesEnrollment(liveStatus, enrollment)) {
+              throw const AppFailure('daemon_service_profile_mismatch');
+            }
+            await _configureManualDaemon(executable, nodeConfig);
           }
         }
         await client.restart();
@@ -352,9 +383,16 @@ Future<Json?> _daemonStatusIfReachable(LocalNodeClient client) async {
   }
 }
 
-Future<void> _launchForEndpoint(LocalNodeClient client, String executable) {
+Future<void> _launchForEndpoint(
+  LocalNodeClient client,
+  String executable, {
+  DesktopNodeConfig? nodeConfig,
+}) async {
   final endpoint = client.activeEndpoint;
   final uri = client.isKernelIpc ? null : Uri.parse(endpoint);
+  if (nodeConfig != null) {
+    await _configureManualDaemon(executable, nodeConfig);
+  }
   return launchLocalDaemon(
     executable,
     apiAddr: uri == null
@@ -362,6 +400,80 @@ Future<void> _launchForEndpoint(LocalNodeClient client, String executable) {
         : Uri(host: uri.host, port: uri.hasPort ? uri.port : 41920).authority,
     ipcAddr: client.isKernelIpc && !client.isAutoMode ? endpoint : 'auto',
   );
+}
+
+String _desktopOptionsArgument(DesktopNodeConfig config) =>
+    '--desktop-options=${jsonEncode(config.toDaemonOptions())}';
+
+Future<void> _configureManualDaemon(
+  String executable,
+  DesktopNodeConfig config,
+) async {
+  await DesktopDaemon(executable).run([
+    'service',
+    'configure-desktop',
+    '--state=${desktopDaemonStatePath()}',
+    _desktopOptionsArgument(config),
+  ]);
+}
+
+/// Stops any running local daemon/service and removes the local enrollment
+/// state file (plus trusted-node signing files if paired).
+Future<void> deleteLocalEnrollment(
+  LocalNodeClient client,
+  String executable, {
+  TrustedNodeIdentity? trusted,
+}) async {
+  if (!client.targetsLocalDaemon) throw const AppFailure('daemon_local_only');
+  final service = await queryDaemonServiceStatus(executable);
+  if (service == null) throw const AppFailure('daemon_service_status_unknown');
+  final statePath = enrollmentStatePath(client, service);
+  if (statePath == null) throw const AppFailure('daemon_service_unmatched');
+  // Confirm the selected daemon actually exited before touching its state.
+  final live = await _daemonStatusIfReachable(client);
+  if (live != null) {
+    final instance = await client.daemonInstance();
+    if (instance == null) {
+      throw const AppFailure('daemon_shutdown_unsupported');
+    }
+    if (instance.systemService != service.installed ||
+        (instance.systemService && instance.pid != service.pid)) {
+      throw const AppFailure('daemon_service_profile_mismatch');
+    }
+  }
+  if (live != null || service.running) {
+    await changeLocalDaemon(client, executable, DaemonAction.stop);
+  }
+  if (service.installed) {
+    final stopped = await queryDaemonServiceStatus(executable);
+    if (stopped?.installed != true || stopped!.statePath != statePath) {
+      throw const AppFailure('daemon_service_unmatched');
+    }
+    if (stopped.running) throw const AppFailure('daemon_stop_timeout');
+  }
+
+  await _deleteEnrollmentFile(File(statePath));
+  if (trusted != null) {
+    final dir = Directory(trusted.directory);
+    for (final name in const [
+      'signer.json',
+      'trust.json',
+      'policy.json',
+      'authorization.json',
+      'connection.json',
+      'renewal.json',
+    ]) {
+      await _deleteEnrollmentFile(File.fromUri(dir.uri.resolve(name)));
+    }
+  }
+}
+
+Future<void> _deleteEnrollmentFile(File file) async {
+  try {
+    await file.delete();
+  } on PathNotFoundException {
+    // A retry may have nothing left to delete.
+  }
 }
 
 Future<void> _waitForDaemon(

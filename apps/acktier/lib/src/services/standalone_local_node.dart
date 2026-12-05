@@ -1,5 +1,6 @@
 import 'center.dart' show Json;
 import 'daemon_service.dart';
+import 'desktop_node_config.dart';
 import 'desktop_settings.dart';
 import 'local_node.dart';
 import 'local_node_runtime.dart';
@@ -10,7 +11,8 @@ typedef CompleteTrustedSetup = Future<void> Function(
   TrustedNodeIdentity identity,
 );
 
-class StandaloneLocalNodeRuntime implements LocalNodeRuntime {
+class StandaloneLocalNodeRuntime
+    implements LocalNodeRuntime, DesktopConfigRuntime {
   StandaloneLocalNodeRuntime({
     LocalNodeClient? client,
     this.settings,
@@ -60,12 +62,39 @@ class StandaloneLocalNodeRuntime implements LocalNodeRuntime {
       serviceMatchesEndpoint(_client, status);
 
   @override
-  Future<void> change(DaemonAction action) =>
-      changeLocalDaemon(_client, _executable, action);
+  DesktopNodeConfig get nodeConfig =>
+      _savedNodeConfig ?? const DesktopNodeConfig();
+  DesktopNodeConfig? get _savedNodeConfig =>
+      settings?.savedNodeConfig ?? _memoryConfig;
+  DesktopNodeConfig? _memoryConfig;
+
+  @override
+  void saveNodeConfig(DesktopNodeConfig config) {
+    _memoryConfig = config;
+    settings?.saveNodeConfig(config);
+  }
+
+  @override
+  Future<void> deleteEnrollment({TrustedNodeIdentity? trusted}) async {
+    await deleteLocalEnrollment(_client, _executable, trusted: trusted);
+    settings?.clearTrustedNode();
+  }
+
+  @override
+  Future<void> change(DaemonAction action) => changeLocalDaemon(
+    _client,
+    _executable,
+    action,
+    nodeConfig: _savedNodeConfig,
+  );
 
   @override
   Future<void> controlService(String action) => action == 'install'
-      ? installLocalDaemonService(_client, _executable)
+      ? installLocalDaemonService(
+          _client,
+          _executable,
+          nodeConfig: _savedNodeConfig,
+        )
       : controlDaemonService(_executable, action);
 
   @override
@@ -74,7 +103,14 @@ class StandaloneLocalNodeRuntime implements LocalNodeRuntime {
 
   @override
   Future<void> finishTrustedSetup(TrustedNodeIdentity identity) =>
-      completeTrustedSetup(_client, _executable, identity);
+      completeTrustedSetup == completeTrustedLocalSetup
+      ? completeTrustedLocalSetup(
+          _client,
+          _executable,
+          identity,
+          nodeConfig: _savedNodeConfig,
+        )
+      : completeTrustedSetup(_client, _executable, identity);
 
   @override
   TrustedNodeIdentity? detectTrustedNode({String? explicitDir}) {

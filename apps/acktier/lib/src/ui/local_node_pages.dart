@@ -1,14 +1,18 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../l10n.dart';
 import '../services/center.dart';
 import '../services/daemon_service.dart';
+import '../services/desktop_node_config.dart';
 import '../services/enrollment_trust.dart';
 import '../services/invite_bundle.dart';
 import '../services/local_node.dart';
 import '../services/transport_listeners.dart';
 import 'cockpit_widgets.dart';
+import 'local_node_config_dialogs.dart';
 import 'local_node_enrollment.dart';
 import 'local_node_trust_import.dart';
 import 'shared.dart';
@@ -17,6 +21,10 @@ import 'transport_listeners_panel.dart';
 
 export 'local_node_logs_view.dart';
 
+part 'local_node_config_cards.dart';
+
+/// Desktop configuration workspace matching the OpenWrt ConfigStudio layout
+/// while adding desktop daemon IPC/service management and UI preferences.
 class LocalNodeConfigTab extends StatefulWidget {
   const LocalNodeConfigTab({
     super.key,
@@ -36,9 +44,12 @@ class LocalNodeConfigTab extends StatefulWidget {
     this.nodeKey,
     this.pendingApproval = false,
     this.transportListeners,
+    this.nodeConfig = const DesktopNodeConfig(),
     required this.canInstallService,
     required this.busy,
     required this.onApplyDaemonSettings,
+    this.onSaveNodeConfig,
+    this.onDeleteEnrollment,
     required this.onDetectTrustedDir,
     required this.onStartDaemon,
     required this.onRestartDaemon,
@@ -67,9 +78,12 @@ class LocalNodeConfigTab extends StatefulWidget {
   final String? nodeKey;
   final bool pendingApproval;
   final TransportListenerConfiguration? transportListeners;
+  final DesktopNodeConfig nodeConfig;
   final bool canInstallService;
   final bool busy;
   final void Function(String apiUrl, String executable) onApplyDaemonSettings;
+  final ValueChanged<DesktopNodeConfig>? onSaveNodeConfig;
+  final Future<void> Function()? onDeleteEnrollment;
   final ValueChanged<String> onDetectTrustedDir;
   final VoidCallback? onStartDaemon;
   final VoidCallback? onRestartDaemon;
@@ -94,46 +108,196 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
   late final _serverCtrl = TextEditingController(text: widget.joinUrl);
   final _authKeyCtrl = TextEditingController();
   late final _hostnameCtrl = TextEditingController(
-    text: '${widget.status?['selfName'] ?? ''}',
+    text: _initialHostname(),
   );
-  final _routesCtrl = TextEditingController();
-  String _relayMode = 'auto';
-  bool _canRelay = false;
+  late final _tlsCaCtrl = TextEditingController(
+    text: widget.nodeConfig.tlsCaPath,
+  );
+  late final _ownerTrustPathCtrl = TextEditingController(
+    text: widget.nodeConfig.ownerTrustPath,
+  );
+  late final _ifNameCtrl = TextEditingController(
+    text: widget.nodeConfig.ifName,
+  );
+  late final _mtuCtrl = TextEditingController(text: '${widget.nodeConfig.mtu}');
+  late final _routesCtrl = TextEditingController(
+    text: widget.nodeConfig.advertisedRoutes,
+  );
+  late final _maxRelayCtrl = TextEditingController(
+    text: _formatMbps(widget.nodeConfig.maxRelayMbps),
+  );
+  late final _leaseTtlCtrl = TextEditingController(
+    text: widget.nodeConfig.controlLeaseTtl,
+  );
+
+  late String _tunMode = widget.nodeConfig.tunMode;
+  late String _exitForwarding = widget.nodeConfig.exitForwarding;
+  late String _relayMode = widget.nodeConfig.relayMode;
+  late bool _enableUpnp = widget.nodeConfig.enableUpnp;
+  late bool _enableLanDiscovery = widget.nodeConfig.enableLanDiscovery;
+  late bool _canRelay = widget.nodeConfig.canRelay;
+  late bool _allowInsecureHttp = widget.nodeConfig.allowInsecureHttp;
+
+  String _initialHostname() {
+    final live = '${widget.status?['selfName'] ?? ''}'.trim();
+    if (live.isNotEmpty) return live;
+    return widget.nodeConfig.hostname;
+  }
+
+  String _formatMbps(double value) =>
+      value == value.roundToDouble() ? '${value.toInt()}' : '$value';
 
   @override
   void initState() {
     super.initState();
-    _authKeyCtrl.addListener(_onAuthChanged);
+    _authKeyCtrl.addListener(_onAuthKeyChanged);
   }
 
-  void _onAuthChanged() {
+  void _onAuthKeyChanged() {
     if (mounted) setState(() {});
   }
 
   @override
   void didUpdateWidget(LocalNodeConfigTab oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.joinUrl != widget.joinUrl &&
-        (_serverCtrl.text == oldWidget.joinUrl ||
-            widget.trustedIdentity?.usesCenter(widget.joinUrl) == true)) {
-      _serverCtrl.text = widget.joinUrl;
+    if (oldWidget.apiUrl != widget.apiUrl && _apiCtrl.text != widget.apiUrl) {
+      _apiCtrl.text = widget.apiUrl;
+    }
+    if (oldWidget.executable != widget.executable &&
+        _exeCtrl.text != widget.executable) {
+      _exeCtrl.text = widget.executable;
     }
     if (oldWidget.trustedDir != widget.trustedDir &&
-        _trustedDirCtrl.text == oldWidget.trustedDir) {
+        _trustedDirCtrl.text != widget.trustedDir) {
       _trustedDirCtrl.text = widget.trustedDir;
     }
+    final nextServer = widget.joinUrl;
+    if (nextServer.isNotEmpty &&
+        (_serverCtrl.text.isEmpty || _serverCtrl.text == oldWidget.joinUrl)) {
+      _serverCtrl.text = nextServer;
+    }
+    final nextName = '${widget.status?['selfName'] ?? ''}'.trim();
+    if (_hostnameCtrl.text.isEmpty && nextName.isNotEmpty) {
+      _hostnameCtrl.text = nextName;
+    }
+    if (oldWidget.nodeConfig != widget.nodeConfig) {
+      _applyNodeConfig(widget.nodeConfig);
+    }
+  }
+
+  void _applyNodeConfig(DesktopNodeConfig cfg) {
+    _tlsCaCtrl.text = cfg.tlsCaPath;
+    _ownerTrustPathCtrl.text = cfg.ownerTrustPath;
+    _ifNameCtrl.text = cfg.ifName;
+    _mtuCtrl.text = '${cfg.mtu}';
+    _routesCtrl.text = cfg.advertisedRoutes;
+    _maxRelayCtrl.text = _formatMbps(cfg.maxRelayMbps);
+    _leaseTtlCtrl.text = cfg.controlLeaseTtl;
+    if (cfg.hostname.isNotEmpty && _hostnameCtrl.text.isEmpty) {
+      _hostnameCtrl.text = cfg.hostname;
+    }
+    _tunMode = cfg.tunMode;
+    _exitForwarding = cfg.exitForwarding;
+    _relayMode = cfg.relayMode;
+    _enableUpnp = cfg.enableUpnp;
+    _enableLanDiscovery = cfg.enableLanDiscovery;
+    _canRelay = cfg.canRelay;
+    _allowInsecureHttp = cfg.allowInsecureHttp;
+  }
+
+  DesktopNodeConfig _collectNodeConfig() {
+    final mtu = (int.tryParse(_mtuCtrl.text.trim()) ?? 1280).clamp(1280, 65535);
+    final mbps = double.tryParse(_maxRelayCtrl.text.trim()) ?? 0;
+    final ifName = _ifNameCtrl.text.trim();
+    final lease = _leaseTtlCtrl.text.trim();
+    return DesktopNodeConfig(
+      tlsCaPath: _tlsCaCtrl.text.trim(),
+      ownerTrustPath: _ownerTrustPathCtrl.text.trim(),
+      tunMode: _tunMode,
+      ifName: ifName.isEmpty ? 'acktier0' : ifName,
+      mtu: mtu,
+      exitForwarding: _exitForwarding,
+      enableUpnp: _enableUpnp,
+      enableLanDiscovery: _enableLanDiscovery,
+      allowInsecureHttp: _allowInsecureHttp,
+      relayMode: _relayMode,
+      canRelay: _canRelay,
+      maxRelayMbps: mbps.isFinite && mbps >= 0 ? mbps : 0,
+      controlLeaseTtl: lease.isEmpty ? '4h' : lease,
+      advertisedRoutes: _routesCtrl.text.trim(),
+      hostname: _hostnameCtrl.text.trim(),
+    );
+  }
+
+  void _saveNodeConfig({bool notify = true}) {
+    final cfg = _collectNodeConfig();
+    widget.onSaveNodeConfig?.call(cfg);
+    if (notify && mounted) {
+      showNotice(context, 'Configuration saved');
+    }
+  }
+
+  Future<void> _exportConfig() async {
+    final cfg = _collectNodeConfig();
+    await exportDesktopConfigJson(context, {
+      'serverUrl': _serverCtrl.text.trim(),
+      'apiUrl': _apiCtrl.text.trim(),
+      'executable': _exeCtrl.text.trim(),
+      'trustedDir': _trustedDirCtrl.text.trim(),
+      ...cfg.toJson(),
+    });
+  }
+
+  Future<void> _importConfig() async {
+    final data = await importDesktopConfigJson(context);
+    if (data == null || !mounted) return;
+    final cfg = DesktopNodeConfig.fromJson(data);
+    setState(() {
+      _applyNodeConfig(cfg);
+      if (data['serverUrl'] case final String url when url.trim().isNotEmpty) {
+        _serverCtrl.text = url.trim();
+      }
+      if (data['hostname'] case final String host when host.trim().isNotEmpty) {
+        _hostnameCtrl.text = host.trim();
+      }
+      if (data['apiUrl'] case final String api) {
+        _apiCtrl.text = api.trim();
+      }
+      if (data['executable'] case final String exe when exe.trim().isNotEmpty) {
+        _exeCtrl.text = exe.trim();
+      }
+      if (data['trustedDir'] case final String dir when dir.trim().isNotEmpty) {
+        _trustedDirCtrl.text = dir.trim();
+      }
+    });
+    widget.onSaveNodeConfig?.call(cfg);
+    showNotice(context, 'Configuration imported');
+  }
+
+  Future<void> _confirmDeleteEnrollment() async {
+    final delete = widget.onDeleteEnrollment;
+    if (delete == null) return;
+    final confirmed = await showDeleteEnrollmentDialog(context);
+    if (!confirmed || !mounted) return;
+    await delete();
   }
 
   @override
   void dispose() {
-    _authKeyCtrl.removeListener(_onAuthChanged);
+    _authKeyCtrl.removeListener(_onAuthKeyChanged);
     _apiCtrl.dispose();
     _exeCtrl.dispose();
     _trustedDirCtrl.dispose();
     _serverCtrl.dispose();
     _authKeyCtrl.dispose();
     _hostnameCtrl.dispose();
+    _tlsCaCtrl.dispose();
+    _ownerTrustPathCtrl.dispose();
+    _ifNameCtrl.dispose();
+    _mtuCtrl.dispose();
     _routesCtrl.dispose();
+    _maxRelayCtrl.dispose();
+    _leaseTtlCtrl.dispose();
     super.dispose();
   }
 
@@ -150,38 +314,33 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
   Widget build(BuildContext context) {
     final p = CockpitPalette.of(context);
     final authorized = hasCenterAuthorization(widget.status);
+    final serviceInstalled = widget.serviceStatus?.installed == true;
+    final canChangeService =
+        !widget.busy && (serviceInstalled || widget.canInstallService);
     final signing = widget.trustedIdentity;
     final useSigningCenter = signing?.usesCenter(widget.joinUrl) == true;
-    final embeddedTrust = hasEmbeddedTrustSuffix(_authKeyCtrl.text);
     final blankCode = _authKeyCtrl.text.trim().isEmpty;
+    final embeddedTrust = hasEmbeddedTrustSuffix(_authKeyCtrl.text);
     final nodeKey = widget.nodeKey;
-    final serviceInstalled = widget.serviceStatus?.installed == true;
-    final canChangeService = serviceInstalled
-        ? !widget.busy
-        : widget.canInstallService;
 
-    return AppPage.workbench(
+    return AppPage(
       children: [
         if (widget.transportListeners case final listeners?)
           TransportListenersPanel(
             configuration: listeners,
             status: widget.status,
           ),
+        // Row 1: Control plane & identity | TUN & routing
         CockpitResponsiveGrid(
-          minItemWidth: 360,
+          minItemWidth: 380,
           maxColumns: 2,
           equalHeight: true,
           children: [
             CockpitSectionCard(
               padding: const EdgeInsets.all(20),
-              spacing: 13,
+              spacing: 12,
               icon: Icons.bolt_rounded,
-              title: signing == null
-                  ? 'Join or update node'
-                  : 'Local network node',
-              subtitle: signing == null
-                  ? 'Join a center before starting acktierd or viewing network data.'
-                  : 'This device connects using its own network identity.',
+              title: 'Control plane & identity',
               trailing: Wrap(
                 spacing: 8,
                 crossAxisAlignment: WrapCrossAlignment.center,
@@ -231,33 +390,77 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
                       monospace: true,
                       copyable: true,
                     ),
-                  )
-                else ...[
-                  if (widget.centerUrl != null && widget.centerUrl!.isNotEmpty)
-                    CockpitInsetBox(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 9,
-                      ),
-                      child: CockpitMetaRow(
-                        label: 'Saved center URL',
-                        value: widget.centerUrl!,
-                        monospace: true,
-                        copyable: true,
-                      ),
-                    ),
-                  CockpitField(
-                    controller: _serverCtrl,
-                    monospace: true,
-                    label: tr(context, 'Node control URL'),
-                    hint: 'https://mesh.example.com:8443',
-                    prefixIcon: const Icon(Icons.dns_outlined, size: 17),
                   ),
-                ],
+                if (!useSigningCenter)
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 10,
+                    children: [
+                      Expanded(
+                        child: CockpitField(
+                          controller: _serverCtrl,
+                          monospace: true,
+                          label: tr(context, 'Node control URL'),
+                          hint: 'https://mesh.example.com:8443',
+                        ),
+                      ),
+                      Expanded(
+                        child: CockpitField(
+                          controller: _hostnameCtrl,
+                          label: tr(context, 'Hostname (optional)'),
+                          hint: 'node-01',
+                        ),
+                      ),
+                    ],
+                  )
+                else
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 10,
+                    children: [
+                      Expanded(
+                        child: CockpitField(
+                          controller: _hostnameCtrl,
+                          label: tr(context, 'Hostname (optional)'),
+                          hint: 'node-01',
+                        ),
+                      ),
+                      Expanded(
+                        child: CockpitField(
+                          controller: _tlsCaCtrl,
+                          monospace: true,
+                          label: tr(context, 'Custom Root CA path (optional)'),
+                          hint: '/path/to/ca.pem',
+                        ),
+                      ),
+                    ],
+                  ),
                 if (!useSigningCenter) ...[
-                  LocalNodeEnrollmentCodeField(
-                    controller: _authKeyCtrl,
-                    onSmartPaste: _smartPaste,
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 10,
+                    children: [
+                      Expanded(
+                        child: LocalNodeEnrollmentCodeField(
+                          controller: _authKeyCtrl,
+                          onSmartPaste: _smartPaste,
+                        ),
+                      ),
+                      Expanded(
+                        child: CockpitField(
+                          controller: _tlsCaCtrl,
+                          monospace: true,
+                          label: tr(context, 'Custom Root CA path (optional)'),
+                          hint: '/path/to/ca.pem',
+                        ),
+                      ),
+                    ],
+                  ),
+                  CockpitField(
+                    controller: _ownerTrustPathCtrl,
+                    monospace: true,
+                    label: tr(context, 'Owner trust file path (optional)'),
+                    hint: 'trust.json',
                   ),
                   if (!embeddedTrust)
                     LocalNodeTrustFileOption(
@@ -265,44 +468,6 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
                       store: widget.trustStore,
                     ),
                 ],
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  spacing: 10,
-                  children: [
-                    Expanded(
-                      child: CockpitField(
-                        controller: _hostnameCtrl,
-                        label: tr(context, 'Hostname (optional)'),
-                        hint: 'node-01',
-                      ),
-                    ),
-                    Expanded(
-                      child: CockpitSelectField<String>(
-                        value: _relayMode,
-                        label: tr(context, 'Relay mode'),
-                        items: const [
-                          DropdownMenuItem(value: 'auto', child: Text('Auto')),
-                          DropdownMenuItem(value: 'on', child: Text('On')),
-                          DropdownMenuItem(value: 'off', child: Text('Off')),
-                        ],
-                        onChanged: (v) {
-                          if (v != null) setState(() => _relayMode = v);
-                        },
-                      ),
-                    ),
-                  ],
-                ),
-                CockpitField(
-                  controller: _routesCtrl,
-                  monospace: true,
-                  label: tr(context, 'Advertised routes (CIDR)'),
-                  hint: '192.168.1.0/24, 0.0.0.0/0',
-                ),
-                CockpitSwitchTile(
-                  title: tr(context, 'Relay-capable'),
-                  value: _canRelay,
-                  onChanged: (v) => setState(() => _canRelay = v),
-                ),
                 ButtonRow(
                   children: [
                     CockpitActionButton(
@@ -321,6 +486,7 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
                                 (widget.onJoin == null
                                     ? null
                                     : () {
+                                        _saveNodeConfig(notify: false);
                                         final routes = _routesCtrl.text
                                             .split(RegExp(r'[,;\n]+'))
                                             .map((s) => s.trim())
@@ -359,166 +525,194 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
             CockpitSectionCard(
               padding: const EdgeInsets.all(20),
               spacing: 12,
-              icon: Icons.terminal_rounded,
-              title: 'Local daemon & OS service',
-              subtitle: 'Communicates over OS-kernel Named Pipe / Unix Domain Socket with real-time event streaming.',
-              trailing: CockpitStatusPill(
-                label: tr(
-                  context,
-                  widget.isKernelIpc ? 'Kernel IPC' : 'Loopback HTTP',
-                ),
-                tone: widget.isKernelIpc ? PillTone.ok : PillTone.info,
-                dot: widget.streamingActive,
-                compact: true,
-              ),
+              icon: Icons.route_rounded,
+              title: 'TUN & routing',
               children: [
-                CockpitInsetBox(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    spacing: 8,
-                    children: [
-                      CockpitMetaRow(
-                        label: 'Local daemon',
-                        value: tr(context, widget.daemonState),
-                        trailing: widget.serviceStatus == null
-                            ? null
-                            : CockpitStatusPill(
-                                label:
-                                    '${widget.serviceStatus!.serviceName} · ${tr(context, widget.serviceStatus!.installed ? (widget.serviceStatus!.running ? 'Service running' : 'Service stopped') : 'Not installed')}',
-                                tone: widget.serviceStatus!.running
-                                    ? PillTone.ok
-                                    : (widget.serviceStatus!.installed
-                                          ? PillTone.warn
-                                          : PillTone.neutral),
-                                dot: widget.serviceStatus!.running,
-                                compact: true,
-                                maxLines: null,
-                              ),
-                      ),
-                      CockpitMetaRow(
-                        label: 'Active channel',
-                        value: widget.activeEndpoint,
-                        monospace: true,
-                        copyable: true,
-                        divider: true,
-                      ),
-                      Divider(height: 1, color: p.border),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          OutlinedButton.icon(
-                            onPressed: canChangeService
-                                ? () => widget.onServiceAction(
-                                    serviceInstalled ? 'uninstall' : 'install',
-                                    serviceInstalled
-                                        ? 'System service uninstalled'
-                                        : 'System service installed',
-                                  )
-                                : null,
-                            style: compactCockpitButtonStyle(context),
-                            icon: Icon(
-                              serviceInstalled
-                                  ? Icons.delete_outline_rounded
-                                  : Icons.install_desktop_rounded,
-                              size: 15,
-                            ),
-                            label: Text(
-                              tr(
-                                context,
-                                serviceInstalled
-                                    ? 'Uninstall system service'
-                                    : 'Install system service',
-                              ),
-                            ),
-                          ),
-                          if (serviceInstalled &&
-                              widget.serviceStatus?.running != true)
-                            OutlinedButton.icon(
-                              onPressed: widget.onStartDaemon,
-                              style: compactCockpitButtonStyle(context),
-                              icon: const Icon(
-                                Icons.play_arrow_rounded,
-                                size: 16,
-                              ),
-                              label: Text(tr(context, 'Start service')),
-                            ),
-                          if (widget.serviceStatus?.running == true)
-                            OutlinedButton.icon(
-                              onPressed: widget.busy
-                                  ? null
-                                  : () => widget.onServiceAction(
-                                      'stop',
-                                      'System service stopped',
-                                    ),
-                              style: compactCockpitButtonStyle(context),
-                              icon: const Icon(Icons.stop_rounded, size: 16),
-                              label: Text(tr(context, 'Stop service')),
-                            ),
-                          OutlinedButton.icon(
-                            onPressed: widget.onRestartDaemon,
-                            style: compactCockpitButtonStyle(context),
-                            icon: const Icon(
-                              Icons.restart_alt_rounded,
-                              size: 16,
-                            ),
-                            label: Text(tr(context, 'Restart acktierd')),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 10,
+                  children: [
+                    Expanded(
+                      child: CockpitSelectField<String>(
+                        value: _tunMode,
+                        label: tr(context, 'TUN device mode'),
+                        items: const [
+                          DropdownMenuItem(value: 'auto', child: Text('auto')),
+                          DropdownMenuItem(value: 'os', child: Text('os')),
+                          DropdownMenuItem(
+                            value: 'memory',
+                            child: Text('memory'),
                           ),
                         ],
+                        onChanged: (v) {
+                          if (v != null) setState(() => _tunMode = v);
+                        },
                       ),
-                    ],
-                  ),
+                    ),
+                    Expanded(
+                      child: CockpitField(
+                        controller: _ifNameCtrl,
+                        monospace: true,
+                        label: tr(context, 'TUN interface name'),
+                        hint: 'acktier0',
+                      ),
+                    ),
+                  ],
+                ),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 10,
+                  children: [
+                    Expanded(
+                      child: CockpitField(
+                        controller: _mtuCtrl,
+                        monospace: true,
+                        keyboardType: TextInputType.number,
+                        label: tr(context, 'Tunnel MTU (1280 to 65535)'),
+                        hint: '1280',
+                      ),
+                    ),
+                    Expanded(
+                      child: CockpitSelectField<String>(
+                        value: _exitForwarding,
+                        label: tr(context, 'Gateway forwarding mode'),
+                        items: const [
+                          DropdownMenuItem(value: 'auto', child: Text('auto')),
+                          DropdownMenuItem(
+                            value: 'userspace',
+                            child: Text('userspace'),
+                          ),
+                          DropdownMenuItem(
+                            value: 'kernel',
+                            child: Text('kernel'),
+                          ),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) setState(() => _exitForwarding = v);
+                        },
+                      ),
+                    ),
+                  ],
                 ),
                 CockpitField(
-                  controller: _apiCtrl,
+                  controller: _routesCtrl,
                   monospace: true,
-                  label: tr(context, 'IPC endpoint override (blank = auto)'),
-                  hint: widget.activeEndpoint,
-                ),
-                CockpitField(
-                  controller: _exeCtrl,
-                  monospace: true,
-                  label: tr(context, 'acktierd executable'),
+                  label: tr(context, 'Advertised routes (CIDR)'),
+                  hint: '192.168.1.0/24, 0.0.0.0/0',
                 ),
                 ButtonRow(
                   children: [
                     CockpitActionButton(
-                      label: tr(context, 'Apply'),
+                      label: tr(context, 'Save settings'),
                       icon: Icons.check_rounded,
-                      onPressed: widget.busy
-                          ? null
-                          : () => widget.onApplyDaemonSettings(
-                              _apiCtrl.text.trim(),
-                              _exeCtrl.text.trim(),
-                            ),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: widget.busy ? null : widget.onStartDaemon,
-                      icon: const Icon(Icons.play_arrow_rounded, size: 16),
-                      label: Text(tr(context, 'Start local daemon')),
+                      onPressed: widget.busy ? null : _saveNodeConfig,
                     ),
                   ],
                 ),
               ],
             ),
+          ],
+        ),
+        // Row 2: Full-width Feature toggles
+        CockpitSectionCard(
+          padding: const EdgeInsets.all(20),
+          spacing: 12,
+          icon: Icons.toggle_on_outlined,
+          title: 'Feature toggles',
+          children: [
+            CockpitResponsiveGrid(
+              minItemWidth: 240,
+              maxColumns: 4,
+              children: [
+                CockpitSwitchTile(
+                  title: tr(context, 'Enable UPnP / NAT-PMP mapping'),
+                  value: _enableUpnp,
+                  onChanged: (v) => setState(() => _enableUpnp = v),
+                ),
+                CockpitSwitchTile(
+                  title: tr(context, 'Enable LAN L2 peer discovery'),
+                  value: _enableLanDiscovery,
+                  onChanged: (v) => setState(() => _enableLanDiscovery = v),
+                ),
+                CockpitSwitchTile(
+                  title: tr(context, 'Relay-capable'),
+                  value: _canRelay,
+                  onChanged: (v) => setState(() => _canRelay = v),
+                ),
+                CockpitSwitchTile(
+                  title: tr(context, 'Allow plaintext HTTP (lab only)'),
+                  value: _allowInsecureHttp,
+                  onChanged: (v) => setState(() => _allowInsecureHttp = v),
+                ),
+              ],
+            ),
+          ],
+        ),
+        // Row 3: Peer relay & lease | Configuration operations
+        CockpitResponsiveGrid(
+          minItemWidth: 380,
+          maxColumns: 2,
+          equalHeight: true,
+          children: [
             CockpitSectionCard(
               padding: const EdgeInsets.all(20),
               spacing: 12,
+              icon: Icons.hub_outlined,
+              title: 'Peer relay & lease',
               children: [
-                CockpitOwnershipSection(
-                  signing: signing,
-                  busy: widget.busy,
-                  showHeaderSubtitle: true,
-                  primaryPairAction: false,
-                  onPairOrManage: signing?.centerUrl != null
-                      ? widget.onOpenTrustedPolicy
-                      : () => widget.onOpenTrustedNode(_serverCtrl.text.trim()),
-                  onOpenCenterAdmin: widget.onOpenCenterAdmin,
-                  trustedDirController: _trustedDirCtrl,
-                  trustedDirHint: desktopTrustedSigningDirectory(),
-                  onDetectTrustedDir: widget.onDetectTrustedDir,
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 10,
+                  children: [
+                    Expanded(
+                      child: CockpitSelectField<String>(
+                        value: _relayMode,
+                        label: tr(context, 'Peer relay mode'),
+                        items: const [
+                          DropdownMenuItem(value: 'auto', child: Text('auto')),
+                          DropdownMenuItem(value: 'on', child: Text('on')),
+                          DropdownMenuItem(value: 'off', child: Text('off')),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) setState(() => _relayMode = v);
+                        },
+                      ),
+                    ),
+                    Expanded(
+                      child: CockpitField(
+                        controller: _maxRelayCtrl,
+                        monospace: true,
+                        keyboardType: TextInputType.number,
+                        label: tr(context, 'Relay limit (Mbps, 0 = unlimited)'),
+                        hint: '0',
+                      ),
+                    ),
+                    Expanded(
+                      child: CockpitField(
+                        controller: _leaseTtlCtrl,
+                        monospace: true,
+                        label: tr(context, 'Offline NetMap lease TTL'),
+                        hint: '4h',
+                      ),
+                    ),
+                  ],
                 ),
               ],
+            ),
+            _buildConfigOperationsCard(context, p, signing),
+          ],
+        ),
+        // Row 4: Local daemon & OS service | Interface preferences
+        CockpitResponsiveGrid(
+          minItemWidth: 380,
+          maxColumns: 2,
+          equalHeight: true,
+          children: [
+            _buildDaemonServiceCard(
+              context,
+              p,
+              serviceInstalled,
+              canChangeService,
             ),
             const CockpitSectionCard(
               padding: EdgeInsets.all(20),
