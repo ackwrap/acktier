@@ -153,7 +153,11 @@ const BODY_TOP = 84;
 const BOT_PAD = 18;
 
 const totalRows = computed(() => Math.max(1, orderedPeers.value.length + (displayState.value.hiddenCount > 0 ? 1 : 0)));
-const viewH = computed(() => 336);
+const viewH = computed(() => {
+  const rows = totalRows.value;
+  const branchHeight = rows * ROW_H + (rows - 1) * ROW_GAP;
+  return Math.max(220, BODY_TOP + Math.max(88, branchHeight) + BOT_PAD + 8);
+});
 const axis = computed(() => BODY_TOP + (viewH.value - BODY_TOP - BOT_PAD) / 2);
 
 const selfBox = computed(() => ({
@@ -346,6 +350,7 @@ const edges = computed(() => {
     <div
       class="topo-viewport"
       :class="{ dragging }"
+      :style="{ height: `${viewH}px` }"
       @wheel="onWheel"
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
@@ -613,7 +618,6 @@ const edges = computed(() => {
 <style scoped>
 .topo-viewport {
   position: relative;
-  height: 340px;
   overflow: hidden;
   cursor: grab;
   user-select: none;

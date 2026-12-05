@@ -94,6 +94,7 @@ class CockpitKpiCard extends StatelessWidget {
     this.accentColor,
     this.onTap,
     this.dense = false,
+    this.framed = true,
   });
 
   final IconData icon;
@@ -107,6 +108,7 @@ class CockpitKpiCard extends StatelessWidget {
   final Color? accentColor;
   final VoidCallback? onTap;
   final bool dense;
+  final bool framed;
 
   @override
   Widget build(BuildContext context) {
@@ -127,7 +129,9 @@ class CockpitKpiCard extends StatelessWidget {
 
     final leftColumn = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      mainAxisAlignment: framed
+          ? MainAxisAlignment.spaceBetween
+          : MainAxisAlignment.start,
       spacing: dense ? 4 : 7,
       children: [
         Row(
@@ -199,10 +203,10 @@ class CockpitKpiCard extends StatelessWidget {
             ),
     );
 
-    return Card(
-      clipBehavior: Clip.antiAlias,
-      child: onTap == null ? body : InkWell(onTap: onTap, child: body),
-    );
+    final content = onTap == null ? body : InkWell(onTap: onTap, child: body);
+    return framed
+        ? Card(clipBehavior: Clip.antiAlias, child: content)
+        : content;
   }
 }
 

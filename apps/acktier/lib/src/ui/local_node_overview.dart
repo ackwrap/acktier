@@ -170,6 +170,7 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
     final kpis = <Widget>[
       CockpitKpiCard(
         dense: true,
+        framed: false,
         icon: Icons.swap_vert_rounded,
         label: tr(context, 'Total traffic'),
         value: totalBytes == null ? '—' : formatBytesCompact(totalBytes),
@@ -183,27 +184,18 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
       ),
       CockpitKpiCard(
         dense: true,
+        framed: false,
         icon: Icons.layers_outlined,
         label: tr(context, 'Online mesh nodes'),
         value: selfOnline ? '${onlinePeers.length} / ${peers.length}' : '—',
         tone: selfOnline ? PillTone.ok : PillTone.neutral,
-        badge: daemonOnline
-            ? CockpitStatusPill(
-                label: tr(context, nodeState),
-                tone: running ? PillTone.ok : PillTone.neutral,
-                compact: true,
-              )
-            : CockpitStatusPill(
-                label: tr(context, 'Offline'),
-                tone: PillTone.warn,
-                compact: true,
-              ),
         subtitle: daemonOnline
             ? '$directCount ${tr(context, 'Direct')} · $multiHopCount ${tr(context, 'Multi-hop')} · $relayCount ${tr(context, 'Relay')}'
             : null,
       ),
       CockpitKpiCard(
         dense: true,
+        framed: false,
         icon: Icons.bolt_rounded,
         label: tr(context, 'Center relay RTT'),
         value: hasRelayRtt ? '${rtt.toStringAsFixed(1)} ms' : '—',
@@ -223,6 +215,7 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
       ),
       CockpitKpiCard(
         dense: true,
+        framed: false,
         icon: Icons.compare_arrows_rounded,
         label: tr(context, 'Gateway & ACL'),
         value: gatewayPkts == null ? '—' : _formatThousands(gatewayPkts),
@@ -234,6 +227,7 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
       ),
       CockpitKpiCard(
         dense: true,
+        framed: false,
         icon: Icons.verified_user_outlined,
         label: tr(context, 'Node online rate'),
         value: onlineRate == null ? '—' : '${(onlineRate * 100).round()}%',
@@ -250,7 +244,6 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
     ];
 
     final controlCard = _ExitOrStartCard(
-      daemonOnline: daemonOnline,
       apiUrl: widget.apiUrl,
       selectedExit: _selectedExit,
       candidates: exitCandidates,
@@ -271,80 +264,101 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
       onRetry: widget.onRefresh,
     );
     final showControls = daemonOnline || widget.onStartDaemon != null;
+    final exitLink = authorizedStatus != null && _selectedExit.isNotEmpty
+        ? ExitLinkSettings(
+            status: authorizedStatus,
+            exit: _selectedExit,
+            onPeerTransport: widget.onPeerTransport,
+          )
+        : null;
+    Widget activity(Json? peer) => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 12,
+      children: [_analytics(peer), ?exitLink],
+    );
 
     return AppPage.workbench(
       children: [
         LayoutBuilder(
           builder: (context, constraints) {
             final w = constraints.maxWidth;
-            if (w >= 1120) {
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                spacing: 10,
-                children: [
-                  IntrinsicHeight(
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      spacing: 10,
-                      children: [for (final kpi in kpis) Expanded(child: kpi)],
-                    ),
-                  ),
-                  if (showControls) controlCard.buildWide(context),
-                ],
-              );
-            }
-            if (w >= 680) {
-              final cells = [
-                ...kpis,
-                if (showControls) controlCard.buildGridTile(context),
-              ];
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                spacing: 10,
-                children: [
-                  IntrinsicHeight(
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      spacing: 10,
-                      children: [
-                        for (var i = 0; i < 3; i++) Expanded(child: cells[i]),
-                      ],
-                    ),
-                  ),
-                  IntrinsicHeight(
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      spacing: 10,
-                      children: [
-                        for (var i = 3; i < cells.length; i++)
-                          Expanded(child: cells[i]),
-                      ],
-                    ),
-                  ),
-                ],
-              );
-            }
+            final wide = w >= 1120;
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 10,
+              spacing: 12,
               children: [
-                CockpitResponsiveGrid(
-                  minItemWidth: 170,
-                  maxColumns: 2,
-                  spacing: 10,
-                  children: kpis,
+                Card(
+                  clipBehavior: Clip.antiAlias,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 13, 16, 4),
+                        child: Wrap(
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 12,
+                          runSpacing: 4,
+                          children: [
+                            Text(
+                              tr(context, 'Network overview'),
+                              style: Theme.of(context).textTheme.titleLarge
+                                  ?.copyWith(
+                                    fontSize: 22,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                            ),
+                            CockpitStatusPill(
+                              label: tr(context, nodeState),
+                              tone: running ? PillTone.ok : PillTone.neutral,
+                              dot: daemonOnline,
+                              compact: true,
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (wide)
+                        IntrinsicHeight(
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              for (final (i, kpi) in kpis.indexed) ...[
+                                if (i > 0)
+                                  const VerticalDivider(
+                                    width: 1,
+                                    indent: 8,
+                                    endIndent: 8,
+                                  ),
+                                Expanded(child: kpi),
+                              ],
+                            ],
+                          ),
+                        )
+                      else
+                        CockpitResponsiveGrid(
+                          minItemWidth: 156,
+                          maxColumns: w >= 680 ? 3 : 2,
+                          spacing: 0,
+                          children: kpis,
+                        ),
+                      if (daemonOnline) ...[
+                        const Divider(height: 1),
+                        ColoredBox(
+                          color: p.cardSubtle,
+                          child: controlCard.commandBar(context, wide: wide),
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
-                if (showControls) controlCard.buildGridTile(context),
+                if (!daemonOnline && showControls)
+                  controlCard.buildOffline(context),
               ],
             );
           },
         ),
-        if (authorizedStatus != null && _selectedExit.isNotEmpty)
-          ExitLinkSettings(
-            status: authorizedStatus,
-            exit: _selectedExit,
-            onPeerTransport: widget.onPeerTransport,
-          ),
+        if (!isDesktopConsole(context) || topology == null)
+          activity(onlinePeers.firstOrNull ?? peers.firstOrNull),
         if (isDesktopConsole(context) && topology != null)
           TopologyPreview(
             topology,
@@ -354,7 +368,7 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
                 widget.onPing == null && widget.onOpenDiagnostics == null
                 ? null
                 : _peerActions,
-            desktopBelow: (node) => _analytics(node?['localPeer'] as Json?),
+            desktopAbove: (node) => activity(node?['localPeer'] as Json?),
             desktopMetadata: [
               if (widget.updateLabel case final label?)
                 CockpitStatusPill(
@@ -375,8 +389,6 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
               ),
             ),
           ),
-        if (!isDesktopConsole(context) || topology == null)
-          _analytics(onlinePeers.firstOrNull ?? peers.firstOrNull),
         if (authorizedStatus != null)
           _identityFooter(context, authorizedStatus),
       ],
@@ -525,7 +537,6 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
 
 class _ExitOrStartCard {
   const _ExitOrStartCard({
-    required this.daemonOnline,
     required this.apiUrl,
     required this.selectedExit,
     required this.candidates,
@@ -540,7 +551,6 @@ class _ExitOrStartCard {
     required this.onRetry,
   });
 
-  final bool daemonOnline;
   final String apiUrl;
   final String selectedExit;
   final List<({String value, String label})> candidates;
@@ -587,7 +597,8 @@ class _ExitOrStartCard {
     onChanged: busy ? null : (value) => onExitChanged(value ?? ''),
   );
 
-  Widget _commandBar(BuildContext context, {required bool wide}) {
+  Widget commandBar(BuildContext context, {required bool wide}) {
+    wide = wide && MediaQuery.textScalerOf(context).scale(12) <= 14.4;
     final style = Theme.of(context).textTheme.bodySmall;
     final label = Text(
       tr(context, 'Global exit node'),
@@ -614,179 +625,100 @@ class _ExitOrStartCard {
       status: transportStatus,
       inline: true,
     );
-    return Card(
-      child: Padding(
-        padding: EdgeInsets.symmetric(horizontal: wide ? 18 : 12, vertical: 9),
-        child: onApplyExit == null
-            ? listeners
-            : wide
-            ? Row(
-                spacing: 10,
-                children: [
-                  label,
-                  Expanded(child: _selector(context)),
-                  lan,
-                  apply,
-                  Expanded(child: _bypassField(context)),
-                  Flexible(child: listeners),
-                ],
-              )
-            : Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                spacing: 5,
-                children: [
-                  Wrap(
-                    alignment: WrapAlignment.spaceBetween,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [label, lan],
-                  ),
-                  Row(
-                    spacing: 7,
-                    children: [
-                      Expanded(child: _selector(context)),
-                      apply,
-                    ],
-                  ),
-                  _bypassField(context),
-                  listeners,
-                ],
-              ),
-      ),
+    return Padding(
+      padding: EdgeInsets.symmetric(horizontal: wide ? 18 : 12, vertical: 9),
+      child: onApplyExit == null
+          ? listeners
+          : wide
+          ? Row(
+              spacing: 10,
+              children: [
+                label,
+                Expanded(child: _selector(context)),
+                lan,
+                apply,
+                Expanded(child: _bypassField(context)),
+                Flexible(child: listeners),
+              ],
+            )
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 5,
+              children: [
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [label, lan],
+                ),
+                Row(
+                  spacing: 7,
+                  children: [
+                    Expanded(child: _selector(context)),
+                    apply,
+                  ],
+                ),
+                _bypassField(context),
+                listeners,
+              ],
+            ),
     );
   }
 
-  Widget buildGridTile(BuildContext context) {
+  Widget buildOffline(BuildContext context) {
     final p = CockpitPalette.of(context);
-    if (!daemonOnline) {
-      return Card(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(15, 13, 15, 13),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            spacing: 8,
-            children: [
-              Row(
-                spacing: 7,
-                children: [
-                  Container(
-                    width: 26,
-                    height: 26,
-                    decoration: BoxDecoration(
-                      color: p.warn.withValues(alpha: .14),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Icon(
-                      Icons.power_settings_new_rounded,
-                      size: 15,
-                      color: p.warn,
-                    ),
-                  ),
-                  Expanded(
-                    child: Text(
-                      tr(context, 'Local daemon'),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: p.muted,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              Text(
-                tr(context, 'Local node daemon not running'),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.titleSmall,
-              ),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  CockpitActionButton(
-                    label: tr(context, 'Start local daemon'),
-                    icon: Icons.play_arrow_rounded,
-                    compact: true,
-                    onPressed: busy ? null : onStartDaemon,
-                  ),
-                  OutlinedButton(
-                    onPressed: busy ? null : onRetry,
-                    style: compactCockpitButtonStyle(context),
-                    child: Text(tr(context, 'Refresh')),
-                  ),
-                ],
-              ),
-            ],
-          ),
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        child: Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 12,
+          runSpacing: 8,
+          children: [
+            Wrap(
+              spacing: 10,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                CockpitStatusPill(
+                  label: tr(context, 'Offline'),
+                  tone: PillTone.warn,
+                  dot: true,
+                  compact: true,
+                ),
+                Text(
+                  tr(context, 'Local node daemon not running'),
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
+                Text(
+                  apiUrl,
+                  style: Theme.of(context).textTheme.bodySmall
+                      ?.copyWith(fontFamily: 'monospace', color: p.muted),
+                ),
+              ],
+            ),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                CockpitActionButton(
+                  label: tr(context, 'Start local daemon'),
+                  icon: Icons.play_arrow_rounded,
+                  compact: true,
+                  onPressed: busy ? null : onStartDaemon,
+                ),
+                OutlinedButton.icon(
+                  onPressed: busy ? null : onRetry,
+                  style: compactCockpitButtonStyle(context),
+                  icon: const Icon(Icons.refresh_rounded, size: 15),
+                  label: Text(tr(context, 'Retry connection')),
+                ),
+              ],
+            ),
+          ],
         ),
-      );
-    }
-
-    return _commandBar(context, wide: false);
-  }
-
-  Widget buildWide(BuildContext context) {
-    final p = CockpitPalette.of(context);
-    if (!daemonOnline) {
-      return Card(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          child: Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 12,
-            runSpacing: 8,
-            children: [
-              Wrap(
-                spacing: 10,
-                runSpacing: 6,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  CockpitStatusPill(
-                    label: tr(context, 'Offline'),
-                    tone: PillTone.warn,
-                    dot: true,
-                    compact: true,
-                  ),
-                  Text(
-                    tr(context, 'Local node daemon not running'),
-                    style: Theme.of(context).textTheme.titleSmall,
-                  ),
-                  Text(
-                    apiUrl,
-                    style: Theme.of(context).textTheme.bodySmall
-                        ?.copyWith(fontFamily: 'monospace', color: p.muted),
-                  ),
-                ],
-              ),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  CockpitActionButton(
-                    label: tr(context, 'Start local daemon'),
-                    icon: Icons.play_arrow_rounded,
-                    compact: true,
-                    onPressed: busy ? null : onStartDaemon,
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: busy ? null : onRetry,
-                    style: compactCockpitButtonStyle(context),
-                    icon: const Icon(Icons.refresh_rounded, size: 15),
-                    label: Text(tr(context, 'Retry connection')),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    final scale = MediaQuery.textScalerOf(context).scale(12) / 12;
-    return _commandBar(context, wide: scale <= 1.2);
+      ),
+    );
   }
 }
 

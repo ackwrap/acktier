@@ -19,6 +19,7 @@ class _TopologyLayout {
     TopologyCenter? center, {
     required List<Json> links,
     int hiddenPeerCount = 0,
+    bool compact = false,
   }) : width = math.min(availableWidth, math.max(820.0, 720 * scale)),
        anchor = _topologyAnchor(visible, center) {
     const inset = 18.0;
@@ -59,7 +60,9 @@ class _TopologyLayout {
     final anchorHeight = 72.0;
     final branchHeight =
         rowHeight * totalSlots + rowGap * math.max(0, totalSlots - 1);
-    height = 340.0;
+    height = compact
+        ? math.max(220.0, bodyTop + math.max(anchorHeight, branchHeight) + 22)
+        : 340.0;
     final axis = bodyTop + (height - bodyTop - 16.0) / 2;
 
     nodes[anchor] = Rect.fromLTWH(

@@ -78,6 +78,7 @@ class TopologyPreview extends StatelessWidget {
     this.desktopMetadata = const [],
     this.desktopAction,
     this.localNodeKey,
+    this.desktopAbove,
     this.desktopBelow,
     this.nodeActions,
   });
@@ -87,6 +88,7 @@ class TopologyPreview extends StatelessWidget {
   final List<Widget> desktopMetadata;
   final Widget? desktopAction;
   final Object? localNodeKey;
+  final Widget Function(Json?)? desktopAbove;
   final Widget Function(Json?)? desktopBelow;
   final Widget Function(Json)? nodeActions;
 
@@ -116,6 +118,7 @@ class TopologyPreview extends StatelessWidget {
         metadata: desktopMetadata,
         action: desktopAction,
         localNodeKey: localNodeKey,
+        above: desktopAbove,
         below: desktopBelow,
         nodeActions: nodeActions,
       );
@@ -247,6 +250,7 @@ class _DesktopTopology extends StatefulWidget {
     required this.metadata,
     this.action,
     this.localNodeKey,
+    this.above,
     this.below,
     this.nodeActions,
   });
@@ -257,6 +261,7 @@ class _DesktopTopology extends StatefulWidget {
   final List<Widget> metadata;
   final Widget? action;
   final Object? localNodeKey;
+  final Widget Function(Json?)? above;
   final Widget Function(Json?)? below;
   final Widget Function(Json)? nodeActions;
 
@@ -625,14 +630,15 @@ class _DesktopTopologyState extends State<_DesktopTopology> {
         ],
       ),
     );
-    final below = widget.below;
-    return below == null
-        ? card
-        : Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: 12,
-            children: [card, below(selected)],
-          );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 12,
+      children: [
+        ?widget.above?.call(selected),
+        card,
+        ?widget.below?.call(selected),
+      ],
+    );
   }
 }
 
@@ -700,8 +706,6 @@ class _DesktopTopologyCanvasState extends State<_DesktopTopologyCanvas> {
     final centerColor = widget.centerColor;
     final palette = widget.showPathKinds ? CockpitPalette.of(context) : null;
     final selectedKey = widget.selectedKey;
-    final select = widget.select;
-    final stageHeight = nodes.isEmpty ? 200.0 : 340.0;
 
     return Material(
       color: palette == null
@@ -765,7 +769,7 @@ class _DesktopTopologyCanvasState extends State<_DesktopTopologyCanvas> {
                             report: focusLinks[node['key']],
                             center: center,
                             showSummary: true,
-                            onTap: () => select(node),
+                            onTap: () => widget.select(node),
                           ),
                         if (widget.hiddenCount > 0 &&
                             widget.onOpenPicker != null)
@@ -787,7 +791,9 @@ class _DesktopTopologyCanvasState extends State<_DesktopTopologyCanvas> {
                   center,
                   links: links,
                   hiddenPeerCount: widget.hiddenCount,
+                  compact: widget.showPathKinds,
                 );
+                final stageHeight = layout.height;
                 final centerMembers = _centerControlTargets(
                   center,
                   nodes,
@@ -829,7 +835,7 @@ class _DesktopTopologyCanvasState extends State<_DesktopTopologyCanvas> {
                           final node = nodes
                               .where((n) => n['key'] == otherKey)
                               .firstOrNull;
-                          if (node != null) select(node);
+                          if (node != null) widget.select(node);
                         },
                         child: Stack(
                           children: [
@@ -870,7 +876,7 @@ class _DesktopTopologyCanvasState extends State<_DesktopTopologyCanvas> {
                                       layout.corridorWidth < 130 ||
                                       (focusLinks.length > 3 &&
                                           selectedKey != node['key']),
-                                  onTap: () => select(node),
+                                  onTap: () => widget.select(node),
                                 ),
                               ),
                             if (layout.moreTile case final moreRect?)
@@ -897,7 +903,7 @@ class _DesktopTopologyCanvasState extends State<_DesktopTopologyCanvas> {
                                       palette,
                                       colors.primary,
                                     ),
-                                    select: select,
+                                    select: widget.select,
                                   ),
                           ],
                         ),

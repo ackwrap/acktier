@@ -470,7 +470,7 @@ void main() {
         nodeRect('desktop-node').right,
         lessThan(nodeRect('tokyo-exit').left - 100),
       );
-      expect(tester.getSize(canvas).height, lessThan(400));
+      expect(tester.getSize(canvas).height, lessThanOrEqualTo(240));
       expect(find.text('Reference node'), findsNothing);
       expect(tester.takeException(), isNull);
     },

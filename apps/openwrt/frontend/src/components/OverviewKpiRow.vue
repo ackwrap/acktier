@@ -42,7 +42,8 @@ const ringOffset = computed(() => ringCirc * (1 - onlineRate.value / 100));
 </script>
 
 <template>
-  <section class="metric-deck">
+  <section class="sheet metric-deck overview-metrics">
+    <h2>{{ t.networkOverview }}</h2>
     <!-- 1. Total Traffic (Live) -->
     <DashboardMetric :label="t.kpiTraffic">
       <template #icon>
@@ -152,6 +153,28 @@ const ringOffset = computed(() => ringCirc * (1 - onlineRate.value / 100));
 </template>
 
 <style scoped>
+.overview-metrics { gap: 0; }
+.overview-metrics > h2 {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 13px var(--panel-inset) 4px;
+  font-size: 1.35rem;
+  font-weight: 800;
+}
+.overview-metrics > :deep(.cockpit-metric) {
+  border: 0;
+  border-block-end: 1px solid var(--border-hairline);
+  border-radius: 0;
+  box-shadow: none;
+}
+@container (min-width: 680px) and (max-width: 1119px) {
+  .kpi-health { grid-column: span 2; }
+}
+@container (min-width: 1120px) {
+  .overview-metrics > :deep(.cockpit-metric + .cockpit-metric) {
+    border-inline-start: 1px solid var(--border-hairline);
+  }
+}
 .kpi-val-row {
   display: flex;
   align-items: baseline;

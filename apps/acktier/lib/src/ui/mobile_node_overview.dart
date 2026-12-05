@@ -195,37 +195,46 @@ class MobileNodeOverview extends StatelessWidget {
           ),
         ),
         if (node != null)
-          CockpitResponsiveGrid(
-            minItemWidth: 150,
-            maxColumns: 3,
-            children: [
-              CockpitKpiCard(
-                icon: Icons.layers_outlined,
-                label: tr(context, 'Online mesh nodes'),
-                value: '$onlinePeers / ${peers.length}',
-                tone: PillTone.ok,
-              ),
-              CockpitKpiCard(
-                icon: Icons.bolt_rounded,
-                label: tr(context, 'Center relay RTT'),
-                value: relayConnected && relayRtt > 0
-                    ? '${relayRtt.toStringAsFixed(1)} ms'
-                    : '—',
-                subtitle: nat == null
-                    ? null
-                    : '${tr(context, 'Local IPv4 NAT')}: ${natTypeLabel(context, nat)}',
-                subtitleMaxLines: 3,
-                tone: relayConnected ? PillTone.info : PillTone.neutral,
-              ),
-              CockpitKpiCard(
-                icon: Icons.swap_vert_rounded,
-                label: tr(context, 'Total traffic'),
-                value: totalBytes == null
-                    ? '—'
-                    : formatBytesCompact(totalBytes),
-                tone: PillTone.ok,
-              ),
-            ],
+          Card(
+            child: CockpitResponsiveGrid(
+              minItemWidth: 150,
+              maxColumns: 3,
+              spacing: 0,
+              children: [
+                CockpitKpiCard(
+                  framed: false,
+                  dense: true,
+                  icon: Icons.layers_outlined,
+                  label: tr(context, 'Online mesh nodes'),
+                  value: '$onlinePeers / ${peers.length}',
+                  tone: PillTone.ok,
+                ),
+                CockpitKpiCard(
+                  framed: false,
+                  dense: true,
+                  icon: Icons.bolt_rounded,
+                  label: tr(context, 'Center relay RTT'),
+                  value: relayConnected && relayRtt > 0
+                      ? '${relayRtt.toStringAsFixed(1)} ms'
+                      : '—',
+                  subtitle: nat == null
+                      ? null
+                      : '${tr(context, 'Local IPv4 NAT')}: ${natTypeLabel(context, nat)}',
+                  subtitleMaxLines: 3,
+                  tone: relayConnected ? PillTone.info : PillTone.neutral,
+                ),
+                CockpitKpiCard(
+                  framed: false,
+                  dense: true,
+                  icon: Icons.swap_vert_rounded,
+                  label: tr(context, 'Total traffic'),
+                  value: totalBytes == null
+                      ? '—'
+                      : formatBytesCompact(totalBytes),
+                  tone: PillTone.ok,
+                ),
+              ],
+            ),
           ),
         ?enrollment,
       ],

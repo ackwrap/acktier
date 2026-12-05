@@ -35,191 +35,200 @@ class OverviewAnalyticsRow extends StatelessWidget {
     final peerName = '${peer?['name'] ?? peer?['hostname'] ?? '—'}';
     final lossRate = peerOnline ? (peer?['lossRate'] as num?) : null;
 
-    return CockpitResponsiveGrid(
-      minItemWidth: 320,
-      maxColumns: 3,
-      spacing: 12,
-      children: [
-        // 1. Local Live Traffic Card
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 12,
-              children: [
-                Row(
-                  spacing: 8,
-                  children: [
-                    _MiniIconBox(icon: Icons.bar_chart_rounded, color: p.ok),
-                    Expanded(
-                      child: Text(
-                        tr(context, 'Local live traffic'),
-                        style: Theme.of(context).textTheme.titleSmall,
-                      ),
+    final panels = [
+      // 1. Local Live Traffic Card
+      Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 12,
+            children: [
+              Row(
+                spacing: 8,
+                children: [
+                  _MiniIconBox(icon: Icons.bar_chart_rounded, color: p.ok),
+                  Expanded(
+                    child: Text(
+                      tr(context, 'Local live traffic'),
+                      style: Theme.of(context).textTheme.titleSmall,
                     ),
-                  ],
-                ),
-                Row(
-                  spacing: 18,
-                  children: [
-                    _TrafficStat(
-                      label: '↓ ${tr(context, 'Download')}',
-                      value: latestDl == null
-                          ? '—'
-                          : '${latestDl.toStringAsFixed(2)} Mbps',
-                      color: p.ok,
-                    ),
-                    _TrafficStat(
-                      label: '↑ ${tr(context, 'Upload')}',
-                      value: latestUl == null
-                          ? '—'
-                          : '${(latestUl * 1000).round()} Kbps',
-                      color: p.indigo,
-                    ),
-                  ],
-                ),
-                if (rxSeries.length >= 2 && txSeries.length >= 2)
-                  CockpitDualAreaChart(
-                    primary: rxSeries,
-                    secondary: txSeries,
-                    primaryColor: p.ok,
-                    secondaryColor: p.indigo,
-                    height: 118,
-                  )
-                else
-                  Text(tr(context, 'Waiting for traffic samples')),
-              ],
-            ),
+                  ),
+                ],
+              ),
+              Row(
+                spacing: 18,
+                children: [
+                  _TrafficStat(
+                    label: '↓ ${tr(context, 'Download')}',
+                    value: latestDl == null
+                        ? '—'
+                        : '${latestDl.toStringAsFixed(2)} Mbps',
+                    color: p.ok,
+                  ),
+                  _TrafficStat(
+                    label: '↑ ${tr(context, 'Upload')}',
+                    value: latestUl == null
+                        ? '—'
+                        : '${(latestUl * 1000).round()} Kbps',
+                    color: p.indigo,
+                  ),
+                ],
+              ),
+              if (rxSeries.length >= 2 && txSeries.length >= 2)
+                CockpitDualAreaChart(
+                  primary: rxSeries,
+                  secondary: txSeries,
+                  primaryColor: p.ok,
+                  secondaryColor: p.indigo,
+                  height: 118,
+                )
+              else
+                Text(tr(context, 'Waiting for traffic samples')),
+            ],
           ),
         ),
+      ),
 
-        // 2. Link Quality Card
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 12,
-              children: [
-                Row(
-                  spacing: 8,
-                  children: [
-                    _MiniIconBox(
-                      icon: Icons.wifi_tethering_rounded,
-                      color: p.teal,
+      // 2. Link Quality Card
+      Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 12,
+            children: [
+              Row(
+                spacing: 8,
+                children: [
+                  _MiniIconBox(
+                    icon: Icons.wifi_tethering_rounded,
+                    color: p.teal,
+                  ),
+                  Expanded(
+                    child: Text(
+                      peer != null
+                          ? '${tr(context, 'Link quality')} ($peerName)'
+                          : tr(context, 'Link quality'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleSmall,
                     ),
-                    Expanded(
-                      child: Text(
-                        peer != null
-                            ? '${tr(context, 'Link quality')} ($peerName)'
-                            : tr(context, 'Link quality'),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.titleSmall,
-                      ),
+                  ),
+                ],
+              ),
+              Row(
+                spacing: 8,
+                children: [
+                  Expanded(
+                    child: _QualityChip(
+                      label: tr(context, 'Latency'),
+                      value: baseRtt != null && baseRtt > 0
+                          ? '${baseRtt.toStringAsFixed(1)} ms'
+                          : '—',
                     ),
-                  ],
-                ),
-                Row(
-                  spacing: 8,
-                  children: [
-                    Expanded(
-                      child: _QualityChip(
-                        label: tr(context, 'Latency'),
-                        value: baseRtt != null && baseRtt > 0
-                            ? '${baseRtt.toStringAsFixed(1)} ms'
-                            : '—',
-                      ),
+                  ),
+                  Expanded(
+                    child: _QualityChip(
+                      label: tr(context, 'Link protocol'),
+                      value: peerOnline ? '${peer?['activePath'] ?? '—'}' : '—',
                     ),
-                    Expanded(
-                      child: _QualityChip(
-                        label: tr(context, 'Link protocol'),
-                        value: peerOnline
-                            ? '${peer?['activePath'] ?? '—'}'
-                            : '—',
-                      ),
+                  ),
+                  Expanded(
+                    child: _QualityChip(
+                      label: tr(context, 'Packet loss'),
+                      value: lossRate != null
+                          ? '${(lossRate * 100).toStringAsFixed(2)}%'
+                          : '—',
+                      valueColor: lossRate == null
+                          ? null
+                          : (lossRate < .01 ? p.ok : p.warn),
                     ),
-                    Expanded(
-                      child: _QualityChip(
-                        label: tr(context, 'Packet loss'),
-                        value: lossRate != null
-                            ? '${(lossRate * 100).toStringAsFixed(2)}%'
-                            : '—',
-                        valueColor: lossRate == null
-                            ? null
-                            : (lossRate < .01 ? p.ok : p.warn),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
+      ),
 
-        // 3. Recent Events Card
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 10,
-              children: [
-                Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: [
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      spacing: 8,
-                      children: [
-                        _MiniIconBox(
-                          icon: Icons.schedule_rounded,
-                          color: p.indigo,
-                        ),
-                        Flexible(
-                          child: Text(
-                            tr(context, 'Recent events'),
-                            style: Theme.of(context).textTheme.titleSmall,
-                          ),
-                        ),
-                      ],
-                    ),
-                    if (onOpenLogs != null)
-                      TextButton(
-                        onPressed: onOpenLogs,
-                        style: compactCockpitButtonStyle(context),
-                        child: Text(tr(context, 'View all')),
+      // 3. Recent Events Card
+      Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 10,
+            children: [
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    spacing: 8,
+                    children: [
+                      _MiniIconBox(
+                        icon: Icons.schedule_rounded,
+                        color: p.indigo,
                       ),
-                  ],
-                ),
-                if (events.isEmpty)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 28),
-                    child: Center(
-                      child: Text(
-                        tr(context, 'No recent activity'),
-                        style: Theme.of(context).textTheme.bodySmall
-                            ?.copyWith(color: p.muted),
+                      Flexible(
+                        child: Text(
+                          tr(context, 'Recent events'),
+                          style: Theme.of(context).textTheme.titleSmall,
+                        ),
                       ),
+                    ],
+                  ),
+                  if (onOpenLogs != null)
+                    TextButton(
+                      onPressed: onOpenLogs,
+                      style: compactCockpitButtonStyle(context),
+                      child: Text(tr(context, 'View all')),
                     ),
-                  )
-                else
-                  for (final ev in events.take(4))
-                    _EventItem(
-                      badge: ev.badge,
-                      message: ev.message,
-                      time: ev.time,
-                      tone: ev.tone,
+                ],
+              ),
+              if (events.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 28),
+                  child: Center(
+                    child: Text(
+                      tr(context, 'No recent activity'),
+                      style: Theme.of(context).textTheme.bodySmall
+                          ?.copyWith(color: p.muted),
                     ),
-              ],
-            ),
+                  ),
+                )
+              else
+                for (final ev in events.take(4))
+                  _EventItem(
+                    badge: ev.badge,
+                    message: ev.message,
+                    time: ev.time,
+                    tone: ev.tone,
+                  ),
+            ],
           ),
         ),
-      ],
+      ),
+    ];
+    return LayoutBuilder(
+      builder: (context, bounds) => bounds.maxWidth >= 980
+          ? IntrinsicHeight(
+              child: Row(
+                spacing: 12,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [for (final panel in panels) Expanded(child: panel)],
+              ),
+            )
+          : CockpitResponsiveGrid(
+              minItemWidth: 320,
+              maxColumns: 2,
+              spacing: 12,
+              children: panels,
+            ),
     );
   }
 }
@@ -348,47 +357,44 @@ class _EventItem extends StatelessWidget {
       PillTone.info => (p.indigo, Icons.swap_horiz_rounded),
       PillTone.neutral => (p.teal, Icons.info_rounded),
     };
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        spacing: 9,
-        children: [
-          Padding(
-            padding: const EdgeInsets.only(top: 2),
-            child: Icon(icon, size: 16, color: color),
-          ),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              spacing: 1,
-              children: [
-                Text(
-                  badge,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.labelMedium
-                      ?.copyWith(color: p.ink, fontWeight: FontWeight.w700),
+    final text = Theme.of(context).textTheme.bodySmall;
+    return Tooltip(
+      message: '$badge\n$message',
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 3),
+        child: Row(
+          spacing: 8,
+          children: [
+            Icon(icon, size: 15, color: color),
+            Expanded(
+              child: Text.rich(
+                TextSpan(
+                  children: [
+                    TextSpan(
+                      text: '$badge  ',
+                      style: TextStyle(
+                        color: p.ink,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    TextSpan(text: message),
+                  ],
                 ),
-                Text(
-                  message,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.bodySmall
-                      ?.copyWith(fontSize: 11.5, color: p.muted),
-                ),
-              ],
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: text?.copyWith(color: p.muted),
+              ),
             ),
-          ),
-          Text(
-            time,
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              fontSize: 11,
-              color: p.muted,
-              fontFeatures: const [FontFeature.tabularFigures()],
+            Text(
+              time,
+              style: text?.copyWith(
+                fontSize: 11,
+                color: p.muted,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

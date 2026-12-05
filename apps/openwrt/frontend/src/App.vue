@@ -570,7 +570,6 @@ onBeforeUnmount(() => {
     <!-- Immediate live workspace -->
     <main class="workspace">
       <template v-if="activeTab === 'radar'">
-        <!-- Band 1 & 2: 5 Floating KPI Cards + Adaptive 6th-Slot Exit Node & Listeners Card -->
         <OverviewKpiRow
           :t="t"
           :status="status"
@@ -578,7 +577,7 @@ onBeforeUnmount(() => {
           :rx-series="rxSeries"
           :rtt-series="rttSeries"
         >
-          <section class="sheet command-bar-sheet command-slot num">
+          <section class="command-slot num">
             <div class="command-bar">
               <div v-if="supports('setExitNode')" class="cmd-exit">
                 <span class="cmd-label">{{ t.exitBarLabel }}</span>
@@ -628,6 +627,16 @@ onBeforeUnmount(() => {
           </section>
         </OverviewKpiRow>
 
+        <OverviewAnalyticsRow
+          :t="t"
+          :traffic-samples="trafficSamples"
+          :selected-peer="selectedOverviewPeer"
+          :peer-probes="probes.get(selectedOverviewPeer?.name)"
+          :logs-text="logsText"
+          :show-logs="showLogs"
+          @open-logs="activeTab = 'logs'"
+        />
+
         <ExitLinkSettings
           v-if="status?.networkAuthorized && (supports('setExitNode') ? selectedExit : status.exitNode)"
           :status="status"
@@ -639,7 +648,6 @@ onBeforeUnmount(() => {
           @set-peer-transport="handlePeerTransport"
         />
 
-        <!-- Band 3: Unified Seamless Mesh Topology | Node Detail Card -->
         <MeshTopologyCanvas
           :status="status"
           :peer-metrics="peerMetrics"
@@ -657,18 +665,6 @@ onBeforeUnmount(() => {
           @select-peer="selectedOverviewPeer = $event"
         />
 
-        <!-- Band 4: Local traffic, peer quality, and recent events -->
-        <OverviewAnalyticsRow
-          :t="t"
-          :traffic-samples="trafficSamples"
-          :selected-peer="selectedOverviewPeer"
-          :peer-probes="probes.get(selectedOverviewPeer?.name)"
-          :logs-text="logsText"
-          :show-logs="showLogs"
-          @open-logs="activeTab = 'logs'"
-        />
-
-        <!-- Band 5: Full-Width Identity & Controls Footer -->
         <section class="sheet footer-bar-sheet">
           <footer class="meta-footer num">
             <span>
@@ -889,10 +885,10 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-/* Adaptive 6th-slot Exit Node card: fills the empty slot in 2-col tablet & 3-col narrow desktop, full-width bar on 5-col wide desktop & mobile */
 .command-slot {
   grid-column: 1 / -1;
 }
+.command-slot .command-bar { border-block-start: 0; }
 
 .command-slot .cmd-bypass {
   flex: 1 1 210px;
@@ -903,7 +899,6 @@ onBeforeUnmount(() => {
 
 @container (min-width: 680px) and (max-width: 1119px) {
   .command-slot {
-    grid-column: auto;
     display: flex;
     flex-direction: column;
   }
