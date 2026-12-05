@@ -108,6 +108,8 @@ const displayRoutes = computed(() => {
   const selfName = props.status?.selfName || props.t.routerCoreLabel;
   return filteredPeers.value
     .filter((peer) => ['direct', 'mesh', 'relay'].includes(pathKind(peer)))
+    .sort((a, b) => a.name.localeCompare(b.name) ||
+      (a.nodePublicKey || a.ipv4 || '').localeCompare(b.nodePublicKey || b.ipv4 || ''))
     .map((peer) => ({
       peer,
       hopChain: peerPathChain(peer, selfName, props.t.radarLegendRelay),

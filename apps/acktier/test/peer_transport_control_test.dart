@@ -457,13 +457,6 @@ void main() {
               },
               'peers': [
                 {
-                  'name': 'edge-a',
-                  'nodePublicKey': 'nodekey:a',
-                  'online': true,
-                  'activePath': 'direct-anytls',
-                  'peerTransport': 'anytls',
-                },
-                {
                   'name': 'edge-c',
                   'nodePublicKey': 'nodekey:c',
                   'online': false,
@@ -479,6 +472,14 @@ void main() {
                   'peerTransport': 'auto',
                   'peerRelay': 'auto',
                   'meshHops': 'local -> edge-a -> edge-d',
+                },
+                {
+                  'name': 'edge-a',
+                  'nodePublicKey': 'nodekey:a',
+                  'ipv4': '10.77.0.2',
+                  'online': true,
+                  'activePath': 'direct-anytls',
+                  'peerTransport': 'anytls',
                 },
               ],
             },
@@ -501,6 +502,10 @@ void main() {
     expect(tester.widget<DropdownButton<String>>(second).value, 'udp');
     expect(tester.widget<DropdownButton<String>>(relayed).value, 'auto');
     expect(find.text('10.77.0.4 · peer-relay'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('10.77.0.2 · direct-anytls')).dy,
+      lessThan(tester.getTopLeft(find.text('10.77.0.4 · peer-relay')).dy),
+    );
     expect(find.text('stale-hop'), findsNothing);
     final clearExit = find.text('Clear exit node');
     await tester.tap(clearExit);

@@ -144,6 +144,16 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
           kind == 'mesh' ||
           (kind == 'relay' && status?['centerRelaySignalingOnly'] != true);
     }).toList();
+    routedPeers.sort((a, b) {
+      final byName = '${a['name'] ?? ''}'.toLowerCase().compareTo(
+        '${b['name'] ?? ''}'.toLowerCase(),
+      );
+      return byName != 0
+          ? byName
+          : '${a['nodePublicKey'] ?? _peerKey(a)}'.compareTo(
+              '${b['nodePublicKey'] ?? _peerKey(b)}',
+            );
+    });
 
     return AppPage.workbench(
       children: [
