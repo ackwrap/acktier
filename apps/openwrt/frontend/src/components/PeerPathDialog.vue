@@ -129,8 +129,8 @@ const pathStatusText = computed(() => {
   const unavailable = unavailableTransport(target, props.t);
   if (unavailable) return unavailable;
   const kind = pathKind(target);
-  if (kind === 'direct') return props.t.pathDirect || 'Direct';
-  if (kind === 'mesh') return props.t.pathMesh || 'Peer relay';
+  if (kind === 'direct') return props.t.filterDirect || 'Direct';
+  if (kind === 'mesh') return props.t.filterMesh || 'Peer relay';
   if (kind === 'relay') return props.t.peerRelayCenter || 'Center relay';
   return props.t.peerRelayNoPath || 'No path';
 });

@@ -355,25 +355,31 @@ class _PeerPathDiagram extends StatelessWidget {
         child: SingleChildScrollView(
           key: const ValueKey('peer-path-diagram'),
           primary: false,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 13),
           child: path.isEmpty
-              ? Text(
-                  tr(
-                    context,
-                    unavailable
-                        ? 'Selected relay unavailable'
-                        : 'No path reported',
-                  ),
-                  style: text.bodyMedium?.copyWith(
-                    color: unavailable ? palette.warn : palette.muted,
+              ? Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Text(
+                    tr(
+                      context,
+                      unavailable
+                          ? 'Selected relay unavailable'
+                          : 'No path reported',
+                    ),
+                    style: text.bodyMedium?.copyWith(
+                      color: unavailable ? palette.warn : palette.muted,
+                    ),
                   ),
                 )
               : Column(
                   children: [
-                    node(
-                      path.first['from'],
-                      solid: true,
-                      role: tr(context, 'Origin'),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      child: node(
+                        path.first['from'],
+                        solid: true,
+                        role: tr(context, 'Origin'),
+                      ),
                     ),
                     for (final (index, hop) in path.indexed)
                       Container(
@@ -381,8 +387,11 @@ class _PeerPathDiagram extends StatelessWidget {
                             ? const EdgeInsets.symmetric(vertical: 4)
                             : EdgeInsets.zero,
                         padding: index == 0
-                            ? const EdgeInsets.fromLTRB(4, 5, 8, 5)
-                            : EdgeInsets.zero,
+                            ? const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 5,
+                              )
+                            : const EdgeInsets.symmetric(horizontal: 8),
                         decoration: index == 0
                             ? BoxDecoration(
                                 color: palette.teal.withValues(alpha: .07),
