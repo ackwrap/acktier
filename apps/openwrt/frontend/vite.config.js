@@ -24,14 +24,16 @@ export default defineConfig(({ command }) => ({
     emptyOutDir: true,
     // Keep one tiny CSS file so Shadow DOM <link> loads all styles without leaking into Light DOM
     cssCodeSplit: false,
+    manifest: 'manifest.json',
     license: { fileName: 'LICENSES.txt' },
     rolldownOptions: {
       input: fileURLToPath(new URL('./src/main.js', import.meta.url)),
+      preserveEntrySignatures: 'strict',
       output: {
-        entryFileNames: 'app.js',
+        entryFileNames: 'app-[hash].js',
         chunkFileNames: 'chunks/[name]-[hash].js',
         assetFileNames: (info) => {
-          if (info.name && info.name.endsWith('.css')) return 'app.css';
+          if (info.name && info.name.endsWith('.css')) return 'app-[hash].css';
           return 'assets/[name][extname]';
         },
       },

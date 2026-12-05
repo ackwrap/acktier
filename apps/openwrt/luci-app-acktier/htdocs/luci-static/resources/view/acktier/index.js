@@ -53,6 +53,26 @@ function detectLuciDarkTheme() {
 	return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
 }
 
+async function mountApp(shadow, mountEl, bridge) {
+	const response = await fetch(L.resource('acktier/manifest.json'), { cache: 'no-store' });
+	if (!response.ok) throw new Error(`AckTier asset manifest: HTTP ${response.status}`);
+	const manifest = await response.json();
+	const entry = manifest['src/main.js']?.file;
+	const stylesheet = manifest['style.css']?.file;
+	if (!entry || !stylesheet) throw new Error('AckTier asset manifest is missing the entry or stylesheet');
+
+	const cssLink = document.createElement('link');
+	cssLink.rel = 'stylesheet';
+	cssLink.href = L.resource(`acktier/${stylesheet}`);
+	const stylesReady = new Promise((resolve, reject) => {
+		cssLink.onload = resolve;
+		cssLink.onerror = () => reject(new Error(`Failed to load ${stylesheet}`));
+		shadow.prepend(cssLink);
+	});
+	const [client] = await Promise.all([import(L.resource(`acktier/${entry}`)), stylesReady]);
+	await client.mountOpenWrtClient(mountEl, bridge);
+}
+
 return view.extend({
 	handleSaveApply: null,
 	handleSave: null,
@@ -65,12 +85,6 @@ return view.extend({
 		});
 
 		const shadow = host.attachShadow({ mode: 'open' });
-		const assetVer = '0.1.3';
-
-		const cssLink = document.createElement('link');
-		cssLink.rel = 'stylesheet';
-		cssLink.href = L.resource('acktier/app.css') + '?v=' + assetVer;
-		shadow.appendChild(cssLink);
 
 		const mountEl = document.createElement('div');
 		mountEl.id = 'acktier-app';
@@ -117,24 +131,10 @@ return view.extend({
 			trustedKeyRevoke: (id, serverUrl) => rpcCall.trustedKeyRevoke(id || '', serverUrl || '')
 		};
 
-		const mountApp = () => {
-			if (typeof window.MountAckTierOpenWrt === 'function') {
-				window.MountAckTierOpenWrt(mountEl, bridge);
-			}
-		};
-
-		if (typeof window.MountAckTierOpenWrt === 'function') {
-			mountApp();
-		} else {
-			const script = document.createElement('script');
-			script.type = 'module';
-			script.src = L.resource('acktier/app.js') + '?v=' + assetVer;
-			script.onload = mountApp;
-			script.onerror = function () {
-				mountEl.innerHTML = '<div style="padding:24px;font-family:monospace;color:#f87171;">Failed to load AckTier OpenWrt UI bundle (acktier/app.js). Run npm run build in apps/openwrt/frontend.</div>';
-			};
-			document.head.appendChild(script);
-		}
+		mountApp(shadow, mountEl, bridge).catch((error) => {
+			console.error('Failed to load AckTier OpenWrt UI bundle:', error);
+			mountEl.textContent = _('Failed to load AckTier OpenWrt UI bundle.');
+		});
 
 		return host;
 	}

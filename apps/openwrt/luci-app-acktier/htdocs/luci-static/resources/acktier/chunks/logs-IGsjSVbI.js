@@ -1,0 +1,1 @@
+function e(e){return(e||``).split(/\r?\n/).filter(e=>e.trim())}function t(e){let t=e.match(/^\[([A-Z]+)\]\s+(\d{2}:\d{2}:\d{2})\s+(.*)$/);return t?{tag:t[1],time:t[2],message:t[3]}:{tag:``,time:``,message:e}}export{t as n,e as t};

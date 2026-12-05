@@ -25,7 +25,7 @@ apps/openwrt/
     ├── root/usr/share/rpcd/acl.d/      # LuCI ubus/uci ACL
     └── htdocs/luci-static/resources/
         ├── view/acktier/index.js       # Shadow DOM LuCI shell view
-        └── acktier/                    # Compiled app.js + app.css (built by Vite)
+        └── acktier/                    # Compiled assets and manifest.json (built by Vite)
 ```
 
 ## Why `rpcd/ubus` Bridge?
@@ -48,7 +48,7 @@ Open `http://127.0.0.1:5178` to preview the full animated Cyber-Mesh Cockpit wit
 
 ## Build for OpenWrt Router
 
-1. Build the LuCI static bundle (`app.js` + `app.css`):
+1. Build the LuCI static bundle and its asset manifest:
 
 ```bash
 cd apps/openwrt/frontend

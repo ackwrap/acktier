@@ -30,7 +30,7 @@ npm install
 npm run build
 ```
 
-编译产物会输出到 `luci-app-acktier/htdocs/luci-static/resources/acktier/`（`app.js` 与 `app.css`）。
+编译产物会输出到 `luci-app-acktier/htdocs/luci-static/resources/acktier/`。LuCI 通过 `manifest.json` 读取按内容生成文件名的 JS 和 CSS 资源。
 
 ### 2. 交叉编译路由器架构的 `acktierd`
 

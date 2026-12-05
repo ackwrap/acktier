@@ -1,0 +1,1 @@
+function e(e,t=1){let n=Number(e||0);return n<1024?`${n} B`:n<1024**2?`${(n/1024).toFixed(1)} KB`:n<1024**3?`${(n/1024**2).toFixed(t)} MB`:`${(n/1024**3).toFixed(2)} GB`}export{e as t};
