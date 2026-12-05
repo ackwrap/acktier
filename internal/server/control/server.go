@@ -119,7 +119,8 @@ type Server struct {
 }
 
 func NewServer(cfg Config, st *store.FileStore) *Server {
-	alloc := ipam.NewAllocator(ipam.DefaultIPv4Prefix, ipam.DefaultIPv6Prefix)
+	// Signed policy controls IPv6 allocation. Legacy registrations get IPv4 only.
+	alloc := ipam.NewAllocator(ipam.DefaultIPv4Prefix, netip.Prefix{})
 	for _, sn := range st.ListNodes() {
 		alloc.Reserve(sn.Node.IPv4)
 	}

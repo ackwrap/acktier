@@ -22,12 +22,13 @@ func registerTestNode(t *testing.T, handler http.Handler, authKey, hostname stri
 	mk, _ := types.GeneratePrivateKey()
 	nk, _ := types.GeneratePrivateKey()
 	reqBody, _ := json.Marshal(types.RegisterRequest{
-		MachineKey: mk.Public(),
-		NodeKey:    nk.Public(),
-		AuthKey:    authKey,
-		Hostname:   hostname,
-		OS:         "windows",
-		Endpoints:  []types.Endpoint{{Proto: types.ProtoUDP, Addr: "192.0.2.1:51820"}},
+		MachineKey:  mk.Public(),
+		NodeKey:     nk.Public(),
+		AuthKey:     authKey,
+		Hostname:    hostname,
+		OS:          "windows",
+		IPv6Support: types.IPv6Supported,
+		Endpoints:   []types.Endpoint{{Proto: types.ProtoUDP, Addr: "192.0.2.1:51820"}},
 	})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/node/register", bytes.NewReader(reqBody))
 	req.Header.Set("Content-Type", "application/json")
@@ -69,6 +70,9 @@ func TestControlRegisterAndNetMap(t *testing.T) {
 	}
 	if regB.NetMap.Self.IPv4.String() != "100.64.0.2" {
 		t.Fatalf("expected 100.64.0.2, got %s", regB.NetMap.Self.IPv4)
+	}
+	if regA.NetMap.Self.IPv6.IsValid() || regB.NetMap.Self.IPv6.IsValid() {
+		t.Fatal("legacy registrations must not automatically receive IPv6 addresses")
 	}
 	if len(regB.NetMap.Peers) != 1 || regB.NetMap.Peers[0].Name != "alpha-pc" {
 		t.Fatalf("expected Beta NetMap to include peer alpha-pc, got %+v", regB.NetMap.Peers)

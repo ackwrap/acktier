@@ -15,7 +15,7 @@ var (
 	ErrPoolExhausted = errors.New("ipam: address pool exhausted")
 )
 
-// Allocator manages IPv4 (CGNAT 100.64.0.0/10) and IPv6 (ULA) allocations.
+// Allocator manages IPv4 allocations and optionally pairs them with IPv6.
 type Allocator struct {
 	mu       sync.Mutex
 	v4Prefix netip.Prefix
@@ -53,7 +53,8 @@ func (a *Allocator) Release(v4 netip.Addr) {
 	}
 }
 
-// Allocate assigns the next available IPv4 and deterministic IPv6 pair.
+// Allocate assigns the next available IPv4 address and pairs it with an IPv6
+// address only when the allocator was given an IPv6 prefix.
 func (a *Allocator) Allocate() (netip.Addr, netip.Addr, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -80,6 +81,9 @@ func (a *Allocator) Allocate() (netip.Addr, netip.Addr, error) {
 		a.usedV4[candV4] = true
 		a.nextHost = offset + 1
 
+		if !a.v6Prefix.IsValid() {
+			return candV4, netip.Addr{}, nil
+		}
 		v6Bytes := a.v6Prefix.Addr().As16()
 		binary.BigEndian.PutUint32(v6Bytes[12:16], offset)
 		candV6 := netip.AddrFrom16(v6Bytes)
