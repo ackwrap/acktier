@@ -558,16 +558,16 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
 
   Future<void> _openTrustedNode(String centerUrl) async {
     final signing = _trustedNode;
-    final identity = await Navigator.of(context).push<TrustedNodeIdentity>(
-      MaterialPageRoute(
-        builder: (_) => DesktopConnection(
-          trusted: true,
-          nodeControlUrl: centerUrl,
-          daemonExecutable: signing?.daemonExecutable ?? _executable,
-          signingDirectory: signing?.directory,
-          recoverTrustedConnection:
-              signing != null && signing.centerUrl == null,
-        ),
+    final identity = await showDialog<TrustedNodeIdentity>(
+      context: context,
+      builder: (_) => DesktopConnection(
+        trusted: true,
+        asDialog: true,
+        nodeControlUrl: centerUrl,
+        daemonExecutable: signing?.daemonExecutable ?? _executable,
+        signingDirectory: signing?.directory,
+        recoverTrustedConnection:
+            signing != null && signing.centerUrl == null,
       ),
     );
     if (mounted && identity != null) await _useTrustedNode(identity);

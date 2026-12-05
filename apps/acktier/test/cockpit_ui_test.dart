@@ -535,24 +535,41 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(pairButton.hitTestable());
       await tester.pumpAndSettle();
-      expect(find.text('Pairing code'), findsOneWidget);
+      final dialog = find.byType(AlertDialog);
+      expect(dialog, findsOneWidget);
+      Finder dialogFieldByLabel(String label) => find.descendant(
+        of: find.descendant(
+          of: dialog,
+          matching: find.widgetWithText(CockpitField, label),
+        ),
+        matching: find.byType(TextField),
+      );
+      expect(
+        find.descendant(of: dialog, matching: find.text('Pairing code')),
+        findsOneWidget,
+      );
       expect(
         tester
-            .widget<TextField>(fieldByLabel('Node control URL'))
+            .widget<TextField>(dialogFieldByLabel('Node control URL'))
             .controller
             ?.text,
         nodeUrl,
       );
       expect(
-        find.text('Trusted signing directory (absolute path)'),
+        find.descendant(
+          of: dialog,
+          matching: find.text('Trusted signing directory (absolute path)'),
+        ),
         findsNothing,
       );
-      await tester.tap(find.text('Advanced options'));
+      await tester.tap(
+        find.descendant(of: dialog, matching: find.text('Advanced options')),
+      );
       await tester.pumpAndSettle();
       expect(
         tester
             .widget<TextField>(
-              fieldByLabel('Trusted signing directory (absolute path)'),
+              dialogFieldByLabel('Trusted signing directory (absolute path)'),
             )
             .controller
             ?.text,
@@ -560,7 +577,7 @@ void main() {
       );
       expect(
         tester
-            .widget<TextField>(fieldByLabel('acktierd executable'))
+            .widget<TextField>(dialogFieldByLabel('acktierd executable'))
             .controller
             ?.text,
         defaultDaemonExecutable(),

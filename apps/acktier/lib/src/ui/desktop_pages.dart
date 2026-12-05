@@ -23,6 +23,7 @@ class DesktopConnection extends StatefulWidget {
     this.signingDirectory,
     this.pairingCode,
     this.recoverTrustedConnection = false,
+    this.asDialog = false,
     this.mobileBridge,
   });
 
@@ -32,6 +33,7 @@ class DesktopConnection extends StatefulWidget {
   final String? signingDirectory;
   final String? pairingCode;
   final bool recoverTrustedConnection;
+  final bool asDialog;
   final MobileNodeBackend? mobileBridge;
 
   @override
@@ -197,9 +199,162 @@ class _DesktopConnectionState extends State<DesktopConnection> {
     );
   }
 
+  List<Widget> _trustedFields(BuildContext context, int codeLen) => [
+    CockpitField(
+      controller: _center,
+      readOnly: _busy,
+      autofocus: widget.asDialog && _center.text.isEmpty,
+      monospace: true,
+      keyboardType: TextInputType.url,
+      label: tr(context, 'Node control URL'),
+      hint: 'https://mesh.example.com:8443',
+      prefixIcon: const Icon(Icons.dns_outlined, size: 17),
+      validator: (value) {
+        final missing = requiredText(context, value);
+        if (missing != null) return missing;
+        try {
+          centerOrigin(value!);
+          return null;
+        } catch (error) {
+          return describeFailure(context, error);
+        }
+      },
+    ),
+    if (_showPairingCode)
+      CockpitField(
+        controller: _code,
+        readOnly: _busy,
+        autofocus: widget.asDialog && _center.text.isNotEmpty,
+        obscureText: _obscureCode,
+        autocorrect: false,
+        enableSuggestions: false,
+        monospace: true,
+        onSubmitted: (_) => _pair(),
+        label: tr(context, 'Pairing code'),
+        helperText:
+            '${tr(context, 'Use the pairing code from the center. The signing key is saved on this device.')} ($codeLen/32)',
+        prefixIcon: const Icon(Icons.key_outlined, size: 17),
+        suffixIcon: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            IconButton(
+              tooltip: tr(context, 'Paste'),
+              onPressed: _busy ? null : _pasteCode,
+              icon: const Icon(Icons.content_paste_rounded, size: 18),
+            ),
+            IconButton(
+              tooltip: tr(
+                context,
+                _obscureCode ? 'Show password' : 'Hide password',
+              ),
+              onPressed: () => setState(() => _obscureCode = !_obscureCode),
+              icon: Icon(
+                _obscureCode
+                    ? Icons.visibility_outlined
+                    : Icons.visibility_off_outlined,
+                size: 18,
+              ),
+            ),
+          ],
+        ),
+      ),
+  ];
+
+  Widget _advancedOptions(BuildContext context) => Theme(
+    data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+    child: ExpansionTile(
+      title: Text(tr(context, 'Advanced options')),
+      tilePadding: EdgeInsets.zero,
+      children: [
+        CockpitField(
+          controller: _directory,
+          readOnly: _busy,
+          monospace: true,
+          label: tr(context, 'Trusted signing directory (absolute path)'),
+          hint: _defaultDirectory,
+          prefixIcon: const Icon(Icons.folder_outlined, size: 17),
+        ),
+        const SizedBox(height: 12),
+        CockpitField(
+          controller: _executable,
+          readOnly: _busy,
+          monospace: true,
+          label: tr(context, 'acktierd executable'),
+          hint: _defaultExecutable,
+          prefixIcon: const Icon(Icons.terminal_rounded, size: 17),
+        ),
+      ],
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final codeLen = _code.text.trim().length;
+    final subtitle = widget.recoverTrustedConnection
+        ? 'Reconnect using the existing signing key.'
+        : widget.trusted
+        ? 'Pair this device to manage device access and network policy.'
+        : 'Use a full acktierd executable path if it is not on PATH.';
+
+    if (widget.asDialog && widget.trusted) {
+      return AlertDialog(
+        title: CockpitPanelHeader(
+          icon: Icons.verified_user_outlined,
+          title: 'Trusted node',
+          subtitle: subtitle,
+        ),
+        scrollable: true,
+        content: SizedBox(
+          width: 480,
+          child: Form(
+            key: _form,
+            canPop: !_busy,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 12,
+              children: [
+                if (_busy) const LinearProgressIndicator(),
+                if (_error case final error?) FailureText(error),
+                ..._trustedFields(context, codeLen),
+                if (!_isMobile) _advancedOptions(context),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: _busy ? null : () => Navigator.of(context).pop(),
+            child: Text(tr(context, 'Cancel')),
+          ),
+          if (!_showPairingCode) ...[
+            TextButton(
+              onPressed: _busy
+                  ? null
+                  : () => setState(() => _showPairingCode = true),
+              child: Text(tr(context, 'Use a pairing code')),
+            ),
+            CockpitActionButton(
+              label: tr(context, 'Connect signing center'),
+              icon: Icons.link_rounded,
+              onPressed: _busy ? null : _openPaired,
+            ),
+          ] else ...[
+            OutlinedButton.icon(
+              onPressed: _busy ? null : _openPaired,
+              icon: const Icon(Icons.login_rounded, size: 16),
+              label: Text(tr(context, 'Open an already paired node')),
+            ),
+            CockpitActionButton(
+              label: tr(context, 'Pair this node'),
+              icon: Icons.link_rounded,
+              onPressed: _busy ? null : _pair,
+            ),
+          ],
+        ],
+      );
+    }
+
     return Scaffold(
       appBar: AppBar(
         title: Text(
@@ -221,73 +376,10 @@ class _DesktopConnectionState extends State<DesktopConnection> {
                   ? Icons.verified_user_outlined
                   : Icons.terminal_rounded,
               title: widget.trusted ? 'Trusted node' : 'Local daemon',
-              subtitle: widget.recoverTrustedConnection
-                  ? 'Reconnect using the existing signing key.'
-                  : widget.trusted
-                  ? 'Pair this device to manage device access and network policy.'
-                  : 'Use a full acktierd executable path if it is not on PATH.',
+              subtitle: subtitle,
               children: [
                 if (widget.trusted) ...[
-                  CockpitField(
-                    controller: _center,
-                    readOnly: _busy,
-                    monospace: true,
-                    keyboardType: TextInputType.url,
-                    label: tr(context, 'Node control URL'),
-                    hint: 'https://mesh.example.com:8443',
-                    prefixIcon: const Icon(Icons.dns_outlined, size: 17),
-                    validator: (value) {
-                      final missing = requiredText(context, value);
-                      if (missing != null) return missing;
-                      try {
-                        centerOrigin(value!);
-                        return null;
-                      } catch (error) {
-                        return describeFailure(context, error);
-                      }
-                    },
-                  ),
-                  if (_showPairingCode)
-                    CockpitField(
-                      controller: _code,
-                      readOnly: _busy,
-                      obscureText: _obscureCode,
-                      autocorrect: false,
-                      enableSuggestions: false,
-                      monospace: true,
-                      onSubmitted: (_) => _pair(),
-                      label: tr(context, 'Pairing code'),
-                      helperText:
-                          '${tr(context, 'Use the pairing code from the center. The signing key is saved on this device.')} ($codeLen/32)',
-                      prefixIcon: const Icon(Icons.key_outlined, size: 17),
-                      suffixIcon: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IconButton(
-                            tooltip: tr(context, 'Paste'),
-                            onPressed: _busy ? null : _pasteCode,
-                            icon: const Icon(
-                              Icons.content_paste_rounded,
-                              size: 18,
-                            ),
-                          ),
-                          IconButton(
-                            tooltip: tr(
-                              context,
-                              _obscureCode ? 'Show password' : 'Hide password',
-                            ),
-                            onPressed: () =>
-                                setState(() => _obscureCode = !_obscureCode),
-                            icon: Icon(
-                              _obscureCode
-                                  ? Icons.visibility_outlined
-                                  : Icons.visibility_off_outlined,
-                              size: 18,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+                  ..._trustedFields(context, codeLen),
                   ButtonRow(
                     children: [
                       if (!_showPairingCode) ...[
@@ -318,44 +410,7 @@ class _DesktopConnectionState extends State<DesktopConnection> {
                       ],
                     ],
                   ),
-                  if (!_isMobile)
-                    Theme(
-                      data: Theme.of(
-                        context,
-                      ).copyWith(dividerColor: Colors.transparent),
-                      child: ExpansionTile(
-                        title: Text(tr(context, 'Advanced options')),
-                        tilePadding: EdgeInsets.zero,
-                        children: [
-                          CockpitField(
-                            controller: _directory,
-                            readOnly: _busy,
-                            monospace: true,
-                            label: tr(
-                              context,
-                              'Trusted signing directory (absolute path)',
-                            ),
-                            hint: _defaultDirectory,
-                            prefixIcon: const Icon(
-                              Icons.folder_outlined,
-                              size: 17,
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          CockpitField(
-                            controller: _executable,
-                            readOnly: _busy,
-                            monospace: true,
-                            label: tr(context, 'acktierd executable'),
-                            hint: _defaultExecutable,
-                            prefixIcon: const Icon(
-                              Icons.terminal_rounded,
-                              size: 17,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+                  if (!_isMobile) _advancedOptions(context),
                 ] else ...[
                   CockpitField(
                     controller: _executable,
