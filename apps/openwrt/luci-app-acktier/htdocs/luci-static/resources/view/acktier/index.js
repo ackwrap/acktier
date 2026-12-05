@@ -30,6 +30,7 @@ const rpcCall = {
 	logs: rpc.declare({ object: 'acktier', method: 'logs', params: ['lines'] }),
 	trustedStatus: rpc.declare({ object: 'acktier', method: 'trusted_status' }),
 	trustedPair: rpc.declare({ object: 'acktier', method: 'trusted_pair', params: ['code', 'serverUrl'] }),
+	trustedJoinLocal: rpc.declare({ object: 'acktier', method: 'trusted_join_local' }),
 	trustedApply: rpc.declare({ object: 'acktier', method: 'trusted_apply', params: ['policyJson', 'validFor', 'serverUrl', 'expectedVersion'] }),
 	trustedPrepareMember: rpc.declare({ object: 'acktier', method: 'trusted_prepare_member', params: ['approvalJson', 'serverUrl'] }),
 	trustedRenew: rpc.declare({ object: 'acktier', method: 'trusted_renew', params: ['validFor', 'serverUrl'] }),
@@ -38,6 +39,18 @@ const rpcCall = {
 	trustedKeyCreate: rpc.declare({ object: 'acktier', method: 'trusted_key_create', params: ['label', 'reusable', 'ttlHours', 'serverUrl'] }),
 	trustedKeyRevoke: rpc.declare({ object: 'acktier', method: 'trusted_key_revoke', params: ['id', 'serverUrl'] })
 };
+
+async function pairTrustedNode(code, serverUrl) {
+	const paired = await rpcCall.trustedPair(code || '', serverUrl || '');
+	if (!paired?.ok) return paired;
+	const joined = await rpcCall.trustedJoinLocal().catch((error) => ({ error: error?.message }));
+	if (joined?.ok) return { ok: true, message: _('Trusted node paired and local VPN started.') };
+	return {
+		ok: true,
+		message: [_('Pairing succeeded. Use Restart service to retry starting the local VPN.'), joined?.error]
+			.filter(Boolean).join(' '),
+	};
+}
 
 function luciAppearance(host) {
 	const preference = window.matchMedia('(prefers-color-scheme: dark)');
@@ -167,7 +180,7 @@ return view.extend({
 			saveTrust: (content) => rpcCall.saveTrust(content),
 			logs: (lines) => rpcCall.logs(lines || 120),
 			trustedStatus: () => rpcCall.trustedStatus(),
-			trustedPair: (code, serverUrl) => rpcCall.trustedPair(code || '', serverUrl || ''),
+			trustedPair: pairTrustedNode,
 			trustedApply: (policyJson, validFor, serverUrl, expectedVersion) => rpcCall.trustedApply(policyJson || '', validFor || '168h', serverUrl || '', String(expectedVersion)),
 			trustedPrepareMember: (approvalJson, serverUrl) => rpcCall.trustedPrepareMember(approvalJson, serverUrl || ''),
 			trustedRenew: (validFor, serverUrl) => rpcCall.trustedRenew(validFor || '168h', serverUrl || ''),

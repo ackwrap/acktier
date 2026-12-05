@@ -33,6 +33,7 @@
 					"set_transport_listeners",
 					"save_trust",
 					"trusted_pair",
+					"trusted_join_local",
 					"trusted_apply",
 					"trusted_prepare_member",
 					"trusted_renew",

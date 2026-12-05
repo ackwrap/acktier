@@ -2,6 +2,7 @@ import { createApp, h, onBeforeUnmount, shallowRef } from 'vue';
 import { AckTierClient, mountAckTierClient } from './client.js';
 import { resolveBridge } from './api/bridge.js';
 import { adaptOpenWrtBridge } from './api/openwrt.js';
+import './luci-i18n.js';
 import './luci.css';
 
 export async function mountOpenWrtClient(mountEl, externalBridge) {

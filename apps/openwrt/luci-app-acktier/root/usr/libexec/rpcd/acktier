@@ -10,6 +10,7 @@ UCI_PKG="acktier"
 TOKEN_ROOT="/var/run/acktier/acktier"
 DEFAULT_STATE="/etc/acktier/acktierd-state.json"
 DEFAULT_TRUST="/etc/acktier/owner-trust.json"
+DEFAULT_TRUSTED_DIR="/etc/acktier/trusted-node"
 
 uci_get() {
 	uci -q get "${UCI_PKG}.main.$1" 2>/dev/null
@@ -45,15 +46,19 @@ get_token() {
 	[ -r "$tf" ] && tr -d '\r\n' < "$tf"
 }
 
-daemon_pid() {
+instance_pid() {
 	local instances pid
 	instances="$(ubus call service list '{"name":"acktier"}')" || return 1
-	pid="$(printf '%s' "$instances" | jsonfilter -e '@.acktier.instances.acktierd.pid')"
+	pid="$(printf '%s' "$instances" | jsonfilter -e "@.acktier.instances[\"$1\"].pid")"
 	case "$pid" in
 		''|0) return 0 ;;
 		*[!0-9]*) return 1 ;;
 		*) printf '%s\n' "$pid" ;;
 	esac
+}
+
+daemon_pid() {
+	instance_pid acktierd
 }
 
 is_daemon_running() {
@@ -179,6 +184,7 @@ json_list_methods() {
 	"logs": { "lines": 120 },
 	"trusted_status": {},
 	"trusted_pair": { "code": "str", "serverUrl": "str" },
+	"trusted_join_local": {},
 	"trusted_apply": { "policyJson": "str", "validFor": "str", "serverUrl": "str", "expectedVersion": "str" },
 	"trusted_prepare_member": { "approvalJson": "str", "serverUrl": "str" },
 	"trusted_renew": { "validFor": "str", "serverUrl": "str" },
@@ -286,8 +292,21 @@ handle_set_transport_listeners() {
 	json_dump
 }
 
+wait_for_daemon() {
+	local token attempt
+	for attempt in 1 2 3 4 5; do
+		token="$(get_token)"
+		if [ -n "$token" ] && curl -fsS --max-time 1 \
+			-H "Authorization: Bearer $token" "http://$(get_api_addr)/local/v1/status" >/dev/null 2>&1; then
+			return 0
+		fi
+		sleep 1
+	done
+	return 1
+}
+
 handle_up() {
-	local protocol value server token attempt=0
+	local protocol value server
 	json_load "$1" || return 1
 	json_get_var server serverUrl
 	if [ -n "$server" ] && ! is_daemon_running; then
@@ -297,16 +316,7 @@ handle_up() {
 			rpc_error "could not start acktierd"
 			return
 		fi
-		while [ "$attempt" -lt 5 ]; do
-			token="$(get_token)"
-			if [ -n "$token" ] && curl -fsS --max-time 1 \
-				-H "Authorization: Bearer $token" "http://$(get_api_addr)/local/v1/status" >/dev/null 2>&1; then
-				break
-			fi
-			attempt=$((attempt + 1))
-			sleep 1
-		done
-		if [ "$attempt" -eq 5 ]; then
+		if ! wait_for_daemon; then
 			rpc_error "acktierd did not become ready for enrollment"
 			return
 		fi
@@ -322,8 +332,19 @@ handle_up() {
 	localapi_call POST /local/v1/up "$(json_dump)"
 }
 
+clear_managed_signer() (
+	local dir="$1"
+	[ -d "$dir" ] || return 0
+	[ ! -L "$dir/.signing" ] || return 1
+	umask 077
+	exec 8>>"$dir/.signing"
+	flock -n 8 || return 1
+	rm -f -- "$dir/signer.json" "$dir/trust.json" "$dir/policy.json" \
+		"$dir/authorization.json" "$dir/connection.json" "$dir/renewal.json"
+)
+
 handle_delete_enrollment() {
-	local confirm pid state_path trusted_dir key attempts=0
+	local confirm pid signer_pid state_path trusted_dir key attempts=0
 	if json_load "$1" && json_is_a confirm boolean; then
 		json_get_var confirm confirm
 	fi
@@ -335,40 +356,52 @@ handle_delete_enrollment() {
 	state_path="$(uci_get state_path)"
 	state_path="${state_path:-$DEFAULT_STATE}"
 	trusted_dir="$(get_trusted_dir)"
+	if [ -e "$trusted_dir" ] || [ -L "$trusted_dir" ]; then
+		if [ "$trusted_dir" != "$DEFAULT_TRUSTED_DIR" ] ||
+			[ "$(readlink -f "$trusted_dir")" != "$DEFAULT_TRUSTED_DIR" ] || [ ! -d "$trusted_dir" ]; then
+			rpc_error "the configured trusted signer directory is outside the LuCI-managed location"
+			return
+		fi
+	fi
 	if [ "$state_path" -ef "$trusted_dir/signer.json" ]; then
 		rpc_error "node state path refers to the trusted signer file"
 		return
 	fi
-	if ! pid="$(daemon_pid)" || ! uci -q set "${UCI_PKG}.main.enabled=0" ||
-		! uci -q commit "$UCI_PKG" || ! /etc/init.d/acktier reload >/dev/null 2>&1; then
-		rpc_error "could not stop acktierd to delete local enrollment"
+	if ! pid="$(daemon_pid)" || ! signer_pid="$(instance_pid trusted-signer)" ||
+		! commit_config_options "${UCI_PKG}.main.enabled=0" "${UCI_PKG}.main.trusted_join_pending=0"; then
+		rpc_error "could not disable AckTier before clearing local state"
 		return
 	fi
-	# procd reload returns before the old node has finished shutting down.
-	while [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && [ "$attempts" -lt 8 ]; do
+	if ! /etc/init.d/acktier stop >/dev/null 2>&1 && [ -n "$pid$signer_pid" ]; then
+		rpc_error "could not stop AckTier before clearing local state"
+		return
+	fi
+	# procd can return before either instance has released its lock.
+	while { kill -0 "$pid" 2>/dev/null || kill -0 "$signer_pid" 2>/dev/null; } && [ "$attempts" -lt 8 ]; do
 		sleep 1
 		attempts=$((attempts + 1))
 	done
-	if { [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; } ||
-		! pid="$(daemon_pid)" || [ -n "$pid" ]; then
-		rpc_error "acktierd is still running; retry deleting local enrollment"
+	if kill -0 "$pid" 2>/dev/null || kill -0 "$signer_pid" 2>/dev/null ||
+		! pid="$(daemon_pid)" || [ -n "$pid" ] ||
+		! signer_pid="$(instance_pid trusted-signer)" || [ -n "$signer_pid" ]; then
+		rpc_error "an AckTier instance is still running; retry clearing local state"
 		return
 	fi
 
-	# Only remove the package's managed trust copy. External trust/CA files
-	# and the trusted signer's independent state are left in place.
+	if ! clear_managed_signer "$trusted_dir"; then
+		rpc_error "could not remove the LuCI-managed trusted signer"
+		return
+	fi
+	# External trust and TLS CA files are not owned by this package.
 	if ! rm -f -- "$state_path" "$DEFAULT_TRUST" "$(get_token_file)"; then
 		rpc_error "could not remove local enrollment files"
 		return
 	fi
+	set -- "${UCI_PKG}.main.owner_trust=$DEFAULT_TRUST" "${UCI_PKG}.main.insecure_http=0"
 	for key in server_url auth_key hostname tls_ca exit_node advertised_routes; do
-		if ! uci -q set "${UCI_PKG}.main.${key}="; then
-			rpc_error "could not clear saved enrollment settings"
-			return
-		fi
+		set -- "$@" "${UCI_PKG}.main.${key}="
 	done
-	if ! uci -q set "${UCI_PKG}.main.owner_trust=$DEFAULT_TRUST" ||
-		! uci -q set "${UCI_PKG}.main.insecure_http=0" || ! uci -q commit "$UCI_PKG"; then
+	if ! commit_config_options "$@"; then
 		rpc_error "could not clear saved enrollment settings"
 		return
 	fi
@@ -394,6 +427,9 @@ handle_set_config() {
 		if json_is_a "$k" boolean; then
 			json_get_var value "$k"
 			set -- "$@" "${UCI_PKG}.main.${k}=${value}"
+			if [ "$k" = enabled ] && [ "$value" = 0 ]; then
+				set -- "$@" "${UCI_PKG}.main.trusted_join_pending=0"
+			fi
 			restart=1
 		fi
 	done
@@ -458,6 +494,14 @@ handle_service() {
 	json_get_var action action
 
 	case "$action" in
+		start|restart|enable)
+			if [ "$(uci_get trusted_join_pending)" = 1 ]; then
+				handle_trusted_join_local
+				return
+			fi
+			;;
+	esac
+	case "$action" in
 		start|stop|restart|reload)
 			/etc/init.d/acktier "$action" >/dev/null 2>&1
 			;;
@@ -468,8 +512,10 @@ handle_service() {
 			/etc/init.d/acktier restart >/dev/null 2>&1
 			;;
 		disable)
-			uci set "${UCI_PKG}.main.enabled=0"
-			uci commit "$UCI_PKG"
+			if ! commit_config_options "${UCI_PKG}.main.enabled=0" "${UCI_PKG}.main.trusted_join_pending=0"; then
+				rpc_error "could not disable acktierd"
+				return
+			fi
 			/etc/init.d/acktier reload >/dev/null 2>&1
 			;;
 		*)
@@ -514,7 +560,7 @@ handle_logs() {
 get_trusted_dir() {
 	local d
 	d="$(uci_get trusted_dir)"
-	echo "${d:-/etc/acktier/trusted-node}"
+	echo "${d:-$DEFAULT_TRUSTED_DIR}"
 }
 
 get_binary() {
@@ -524,12 +570,10 @@ get_binary() {
 }
 
 get_server_for_trusted() {
-	local override="$1"
-	if [ -n "$override" ]; then
-		echo "$override"
-	else
-		uci_get server_url
-	fi
+	local server="$1"
+	[ -n "$server" ] || server="$(jsonfilter -i "$(get_trusted_dir)/connection.json" -e '@.centerUrl' 2>/dev/null)"
+	[ -n "$server" ] || server="$(uci_get server_url)"
+	printf '%s\n' "$server"
 }
 
 run_trusted_cli() {
@@ -581,13 +625,13 @@ handle_trusted_status() {
 		"$ver" \
 		"$ver" \
 		"$expires" \
-		"$(uci_get server_url)" \
+		"$(get_server_for_trusted "")" \
 		"${trust_raw:-null}" \
 		"${policy_raw:-null}"
 }
 
 handle_trusted_pair() {
-	local input="$1" code srv out dir trust_dest
+	local input="$1" code srv out dir
 	json_load "$input"
 	json_get_var code code
 	json_get_var srv serverUrl
@@ -598,21 +642,11 @@ handle_trusted_pair() {
 		printf '{"ok":false,"error":"pairing code is required"}'
 		return 0
 	fi
-	if [ -n "$srv" ]; then
-		uci set "${UCI_PKG}.main.server_url=${srv}"
-		uci commit "$UCI_PKG"
-	fi
-
 	mkdir -p "$dir"
 	chmod 700 "$dir"
 	if out="$(printf '%s\n' "$code" | run_trusted_cli pair "$srv" 2>&1)"; then
-		trust_dest="$(uci_get owner_trust)"
-		trust_dest="${trust_dest:-$DEFAULT_TRUST}"
-		if [ -f "${dir}/trust.json" ]; then
-			mkdir -p "$(dirname "$trust_dest")"
-			cp "${dir}/trust.json" "$trust_dest"
-			chmod 600 "$trust_dest"
-		fi
+		commit_config_options "${UCI_PKG}.main.trusted_join_pending=1" ||
+			logger -t acktier "Could not save the pending local enrollment after pairing"
 		/etc/init.d/acktier enable >/dev/null 2>&1 &&
 			/etc/init.d/acktier reload >/dev/null 2>&1 ||
 			logger -t acktier "Could not start automatic renewal after pairing"
@@ -626,6 +660,59 @@ handle_trusted_pair() {
 		json_add_string "error" "$out"
 		json_dump
 	fi
+}
+
+copy_trusted_local_pin() (
+	local staged
+	mkdir -p "$(dirname "$DEFAULT_TRUST")" && [ ! -d "$DEFAULT_TRUST" ] || return 1
+	staged="$(mktemp "${DEFAULT_TRUST}.XXXXXX")" || return 1
+	trap 'rm -f -- "$staged"' EXIT
+	cat "$1" > "$staged" && mv -f -- "$staged" "$DEFAULT_TRUST"
+)
+
+handle_trusted_join_local() {
+	local srv pin state_path out current_server current_owner signer_owner
+	srv="$(get_server_for_trusted "")"
+	pin="$(get_trusted_dir)/trust.json"
+	state_path="$(uci_get state_path)"
+	state_path="${state_path:-$DEFAULT_STATE}"
+	if [ -z "$srv" ] || [ ! -f "$pin" ]; then
+		rpc_error "pair the trusted node before enrolling this router"
+		return
+	fi
+
+	if is_daemon_running; then
+		current_server="$(jsonfilter -i "$state_path" -e '@.serverUrl' 2>/dev/null)"
+		current_owner="$(jsonfilter -i "$state_path" -e '@.owner.trust.publicKey' 2>/dev/null)"
+		signer_owner="$(jsonfilter -i "$pin" -e '@.publicKey' 2>/dev/null)"
+		if [ "${current_server%/}" != "${srv%/}" ] || [ -z "$signer_owner" ] ||
+			[ "$current_owner" != "$signer_owner" ]; then
+			rpc_error "acktierd is already running with a different or unverified profile"
+			return
+		fi
+	else
+		if ! out="$(run_trusted_cli join-local "$srv" --state "$state_path" 2>&1)"; then
+			rpc_error "$out"
+			return
+		fi
+		if ! copy_trusted_local_pin "$pin" ||
+			! commit_config_options "${UCI_PKG}.main.enabled=1" "${UCI_PKG}.main.server_url=$srv" \
+				"${UCI_PKG}.main.owner_trust=$DEFAULT_TRUST" "${UCI_PKG}.main.auth_key="; then
+			rpc_error "local enrollment succeeded, but the daemon settings could not be saved"
+			return
+		fi
+		if ! /etc/init.d/acktier enable >/dev/null 2>&1 ||
+			! /etc/init.d/acktier reload >/dev/null 2>&1 || ! wait_for_daemon; then
+			rpc_error "local enrollment succeeded, but acktierd did not become ready"
+			return
+		fi
+	fi
+	if [ "$(uci_get trusted_join_pending)" = 1 ] &&
+		! commit_config_options "${UCI_PKG}.main.trusted_join_pending=0"; then
+		rpc_error "acktierd is running, but the pending enrollment flag could not be cleared"
+		return
+	fi
+	printf '{"ok":true,"daemonRunning":true}'
 }
 
 handle_trusted_apply() {
@@ -775,7 +862,7 @@ case "$1" in
 	call)
 		read -r input
 		case "$2" in
-			up|down|delete_enrollment|service|set_config|set_transport_listeners|save_trust|trusted_pair)
+			up|down|delete_enrollment|service|set_config|set_transport_listeners|save_trust|trusted_pair|trusted_join_local|trusted_apply|trusted_renew|trusted_key_create|trusted_key_revoke)
 				exec 9>/var/lock/acktier-rpcd.lock
 				if ! flock -n 9; then
 					rpc_error "another AckTier configuration change is running; retry shortly"
@@ -808,6 +895,7 @@ case "$1" in
 			logs) handle_logs "$input" ;;
 			trusted_status) handle_trusted_status ;;
 			trusted_pair) handle_trusted_pair "$input" ;;
+			trusted_join_local) handle_trusted_join_local ;;
 			trusted_apply) handle_trusted_apply "$input" ;;
 			trusted_prepare_member) handle_trusted_prepare_member "$input" ;;
 			trusted_renew) handle_trusted_renew "$input" ;;

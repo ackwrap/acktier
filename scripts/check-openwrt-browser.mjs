@@ -31,8 +31,31 @@ async function checkView(source) {
 
   try {
     const luCIView = { extend: (view) => view };
-    const offline = { overview: { daemonRunning: false }, get_config: { enabled: false }, logs: { logs: '' } };
-    const rpc = { declare: ({ method }) => async () => offline[method] ?? {} };
+    const calls = [];
+    let paired = false;
+    let running = false;
+    const rpc = { declare: ({ method }) => async () => {
+      if (method === 'trusted_pair') {
+        calls.push(method);
+        paired = true;
+        return { ok: true };
+      }
+      if (method === 'trusted_join_local') {
+        calls.push(method);
+        running = paired;
+        return { ok: running, daemonRunning: running };
+      }
+      if (method === 'delete_enrollment') {
+        calls.push(method);
+        paired = running = false;
+        return { ok: true, daemonRunning: false };
+      }
+      if (method === 'trusted_status') return { paired };
+      if (method === 'overview') return { daemonRunning: running, status: running ? { state: 'Running' } : null };
+      if (method === 'get_config') return { enabled: running };
+      if (method === 'logs') return { logs: '' };
+      return {};
+    } };
     const element = (tag, attributes) => {
       const node = document.createElement(tag);
       for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
@@ -99,6 +122,30 @@ async function checkView(source) {
     systemScheme.dispatchEvent(new Event('change'));
     await waitFor(() => cockpit()?.dataset.theme === 'dark');
     result.followedSystem = true;
+
+    document.documentElement.lang = 'zh-cn';
+    const button = (text) => waitFor(() => [...root.querySelectorAll('button')]
+      .find((candidate) => candidate.textContent.trim() === text));
+    (await button('配置')).click();
+    (await button('配对为可信节点')).click();
+    const pairDialog = await waitFor(() => root.querySelector('dialog[open]'));
+    function fill(selector, value) {
+      const input = pairDialog.querySelector(selector);
+      input.value = value;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    fill('input[type="url"]', 'https://center.example.test');
+    fill('input[id$="-pair-code"]', 'a'.repeat(32));
+    pairDialog.querySelector('form').requestSubmit();
+    await waitFor(() => root.querySelector('.nav-item.active')?.textContent.trim() === '策略与 ACL');
+    result.pairStartedDaemon = running;
+    (await button('配置')).click();
+    (await button('删除本机组网配置')).click();
+    const deleteDialog = await waitFor(() => root.querySelector('dialog[open]'));
+    result.deleteWarnsAboutSigner = deleteDialog.textContent.includes('可信签发密钥');
+    deleteDialog.querySelector('form').requestSubmit();
+    await waitFor(() => !root.textContent.includes('策略与 ACL') && root.textContent.includes('服务未运行'));
+    result.setupCalls = calls;
   } catch (error) {
     result.errors.push(String(error));
   }
@@ -162,6 +209,9 @@ try {
   assert.equal(result.localLanguageControl, false);
   assert.equal(result.localThemeControl, false);
   assert.equal(result.followedSystem, true);
+  assert.equal(result.pairStartedDaemon, true);
+  assert.equal(result.deleteWarnsAboutSigner, true);
+  assert.deepEqual(result.setupCalls, ['trusted_pair', 'trusted_join_local', 'delete_enrollment']);
   assert.equal(result.tabs['诊断'], 72);
   assert.ok(result.tabs['配置'] > 0);
   assert.ok(result.tabs['日志'] > 0);

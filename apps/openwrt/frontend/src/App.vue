@@ -392,7 +392,7 @@ async function handleDeleteEnrollment() {
     lastPing.value = null;
     for (const key of Object.keys(pingMap)) delete pingMap[key];
     config.value = null;
-    await Promise.all([refreshConfig(), refreshOverviewAfterAction()]);
+    await Promise.all([refreshConfig(), refreshOverviewAfterAction(), refreshTrustedRole()]);
     notify(t.value.deleteEnrollmentDone);
     return true;
   } catch (err) {
@@ -472,7 +472,7 @@ async function submitPairModal() {
     }
     notify(res.message || t.value.tnPairedOk);
     await closePairModal();
-    await refreshTrustedRole();
+    await Promise.all([refreshTrustedRole(), refreshConfig(), refreshOverviewAfterAction()]);
     if (showPolicy.value) activeTab.value = 'policy';
   } finally {
     pairingBusy.value = false;

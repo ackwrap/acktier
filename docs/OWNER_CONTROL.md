@@ -50,7 +50,7 @@ The desktop follows pairing with `acktierd trusted-node join-local`, using the s
 
 The signing process checks at startup and every 10 minutes. When the active authorization has at most 48 hours left, it signs the same policy with a new version and the default seven-day lifetime. The center verifies it and pushes a full signed snapshot over the normal NetMap stream. A node that reconnects receives the latest snapshot. A live, consecutive renewal preserves established sessions.
 
-- On OpenWrt, LuCI pairing starts the built-in signer under procd, even if VPN forwarding is disabled.
+- On OpenWrt, LuCI pairing starts the signer under procd, enrolls the router itself, and starts the VPN after enrollment succeeds. If local enrollment fails, use **Restart service** to retry without another pairing code. Stopping the VPN leaves the signer running.
 - `acktierd daemon` looks for `trusted-node` next to its state file, or accepts `--trusted-dir`. Run it under the account that owns the signing directory. On a signing-only host or when the VPN daemon runs under another account, run `acktierd trusted-node watch --dir PATH` as the signer. It uses the saved pairing URL; `--server` is a fallback for older signing directories. Pass `--tls-ca` for a private CA. The running process handles the timing and retry; no cron job is needed.
 - A temporary upload failure leaves a pending renewal on disk so the signer can safely retry. `trusted-node renew` is available for immediate renewal or to retry a pending upload without waiting for the next scheduled check. If the signer stays offline past expiry, renewing later restores authorization but cannot avoid the outage.
 
