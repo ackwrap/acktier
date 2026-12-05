@@ -80,9 +80,10 @@ class CockpitField extends StatelessWidget {
     final controlHeight = cockpitControlHeight(context);
     final singleLine = maxLines == 1 && (minLines ?? 1) == 1;
     final fontSize = monospace ? 12.5 : (desktop ? 13.0 : 14.0);
+    final densityPad = theme.visualDensity.baseSizeAdjustment.dy / 2;
     final verticalPad = math.max(
-      7.0,
-      ((controlHeight - fontSize * 1.25) / 2).roundToDouble(),
+      0.0,
+      (controlHeight - fontSize * 1.25) / 2 - densityPad,
     );
     final textStyle =
         (desktop ? theme.textTheme.bodyMedium : theme.textTheme.bodyLarge)
@@ -97,7 +98,7 @@ class CockpitField extends StatelessWidget {
         : null;
     final decoration = InputDecoration(
       isDense: singleLine ? true : null,
-      constraints: singleLine ? BoxConstraints(minHeight: controlHeight) : null,
+      constraints: singleLine ? const BoxConstraints() : null,
       contentPadding: singleLine
           ? EdgeInsets.symmetric(horizontal: 12, vertical: verticalPad)
           : null,
@@ -230,9 +231,11 @@ class CockpitSelectField<T> extends StatelessWidget {
     final desktop = isDesktopConsole(context);
     final controlHeight = cockpitControlHeight(context);
     final fontSize = desktop ? 13.0 : 14.0;
+    final densityPad = theme.visualDensity.baseSizeAdjustment.dy / 2;
+    final dropdownInner = math.max(24.0, fontSize * 1.25);
     final verticalPad = math.max(
-      7.0,
-      ((controlHeight - fontSize * 1.25) / 2).roundToDouble(),
+      0.0,
+      (controlHeight - dropdownInner) / 2 - densityPad,
     );
     final control = DropdownButtonFormField<T>(
       key: fieldKey,
@@ -252,7 +255,7 @@ class CockpitSelectField<T> extends StatelessWidget {
           ?.copyWith(color: p.ink, fontSize: fontSize, height: 1.25),
       decoration: InputDecoration(
         isDense: true,
-        constraints: BoxConstraints(minHeight: controlHeight),
+        constraints: const BoxConstraints(),
         contentPadding: EdgeInsets.symmetric(
           horizontal: 12,
           vertical: verticalPad,

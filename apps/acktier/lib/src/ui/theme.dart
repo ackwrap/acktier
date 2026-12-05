@@ -227,6 +227,7 @@ ButtonStyle _ackwrapButton(
   final outlined = !primary && !ghost;
   return ButtonStyle(
     minimumSize: WidgetStatePropertyAll(Size(0, height)),
+    maximumSize: WidgetStatePropertyAll(Size(double.infinity, height)),
     padding: WidgetStatePropertyAll(
       EdgeInsets.symmetric(horizontal: horizontalPadding, vertical: 0),
     ),
@@ -507,8 +508,8 @@ ThemeData ackTierTheme(Brightness brightness, {TargetPlatform? platform}) {
       isDense: desktop,
       constraints: BoxConstraints(minHeight: desktop ? 34 : 42),
       contentPadding: EdgeInsets.symmetric(
-        horizontal: 10,
-        vertical: desktop ? 8 : 10,
+        horizontal: 12,
+        vertical: desktop ? 12.5 : 12,
       ),
       border: inputBorder,
       enabledBorder: inputBorder,
@@ -679,6 +680,7 @@ ButtonStyle compactCockpitButtonStyle(
     textStyle: WidgetStatePropertyAll(
       Theme.of(context).textTheme.labelMedium?.copyWith(
         fontSize: 12.5,
+        height: 1.35,
         fontWeight: FontWeight.w500,
       ),
     ),
@@ -714,7 +716,7 @@ class CockpitActionButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = CockpitPalette.of(context);
     final desktop = isDesktopConsole(context);
-    final baseStyle = _ackwrapButton(
+    final style = _ackwrapButton(
       p,
       primary: true,
       ghost: false,
@@ -723,13 +725,6 @@ class CockpitActionButton extends StatelessWidget {
       fontSize: compact ? 12.5 : 13,
       desktop: desktop,
     );
-    final style = compact
-        ? baseStyle.copyWith(
-            maximumSize: const WidgetStatePropertyAll(
-              Size(double.infinity, 32),
-            ),
-          )
-        : baseStyle;
     final text = Text(label, maxLines: 1, overflow: TextOverflow.ellipsis);
     return icon == null
         ? FilledButton(onPressed: onPressed, style: style, child: text)

@@ -743,21 +743,7 @@ void main() {
         nodeUrl,
       );
       await tester.pumpAndSettle();
-      final centerAdmin = find.text('Center administration');
-      await tester.ensureVisible(centerAdmin);
-      await tester.pumpAndSettle();
-      await tester.tap(centerAdmin.hitTestable());
-      await tester.pumpAndSettle();
-      expect(find.text('Connect to center'), findsOneWidget);
-      final back = find.widgetWithText(OutlinedButton, 'Back');
-      expect(back, findsOneWidget);
-      expect(
-        tester.getBottomLeft(back).dy,
-        lessThan(tester.getTopLeft(find.text('Connect to center')).dy),
-      );
-      await tester.tap(back);
-      await tester.pumpAndSettle();
-      expect(find.text('Connect to center'), findsNothing);
+      expect(find.text('Center administration'), findsNothing);
       expect(
         tester
             .widget<TextField>(fieldByLabel('Node control URL'))

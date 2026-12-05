@@ -52,6 +52,8 @@ void main() {
       find.byType(DropdownButtonFormField<String>),
     );
     expect(leftInput.top, closeTo(rightSelect.top, 1.0));
+    expect(leftInput.height, closeTo(34.0, 1.0));
+    expect(rightSelect.height, closeTo(34.0, 1.0));
     expect(leftInput.height, closeTo(rightSelect.height, 1.0));
 
     try {

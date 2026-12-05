@@ -11,7 +11,6 @@ import '../services/enrollment_trust.dart';
 import '../services/local_node.dart';
 import '../services/local_node_runtime.dart';
 import '../services/node_backend.dart';
-import 'connection.dart';
 import 'desktop_pages.dart';
 import 'local_node_enrollment.dart';
 import 'local_node_lab_view.dart';
@@ -571,18 +570,6 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
     }
   }
 
-  Future<void> _openCenterAdmin() async {
-    final identity = await Navigator.of(context).push<TrustedNodeIdentity>(
-      MaterialPageRoute(
-        builder: (context) => CenterConnection(
-          daemonExecutable: _executable,
-          onTrustedNodeReady: (identity) => Navigator.of(context).pop(identity),
-        ),
-      ),
-    );
-    if (mounted && identity != null) await _useTrustedNode(identity);
-  }
-
   Future<void> _openTrustedNode(String centerUrl) async {
     final signing = _trustedNode;
     final identity = await Navigator.of(context).push<TrustedNodeIdentity>(
@@ -938,7 +925,6 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
                     await _refreshServiceStatus();
                   }, notice: 'Node disconnected')
                 : null,
-            onOpenCenterAdmin: _openCenterAdmin,
             onOpenTrustedNode: (url) => unawaited(_openTrustedNode(url)),
             onOpenTrustedPolicy: _openTrustedPolicy,
           ),

@@ -254,6 +254,7 @@ class _SignInPageState extends State<_SignInPage> {
               onPressed: _busy ? null : _submit,
               style: FilledButton.styleFrom(
                 minimumSize: const Size.fromHeight(44),
+                maximumSize: const Size.fromHeight(44),
               ),
               child: Text(tr(context, _busy ? 'Signing in…' : 'Sign in')),
             ),

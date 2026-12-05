@@ -46,7 +46,7 @@ class LocalNodeConfigTab extends StatefulWidget {
     required this.onFinishTrustedSetup,
     required this.onJoin,
     required this.onDisconnect,
-    required this.onOpenCenterAdmin,
+    this.onOpenCenterAdmin,
     required this.onOpenTrustedNode,
     required this.onOpenTrustedPolicy,
   });
@@ -77,7 +77,7 @@ class LocalNodeConfigTab extends StatefulWidget {
   final VoidCallback? onFinishTrustedSetup;
   final Future<void> Function(Json upBody)? onJoin;
   final VoidCallback? onDisconnect;
-  final VoidCallback onOpenCenterAdmin;
+  final VoidCallback? onOpenCenterAdmin;
   final ValueChanged<String> onOpenTrustedNode;
   final VoidCallback onOpenTrustedPolicy;
 
