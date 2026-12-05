@@ -17,6 +17,10 @@
 - The CN2 simulation has timed out in the full suite on an unchanged checkout on Windows. Rerun it in isolation: `go test -count=5 -run '^TestUSWestCN2AutoSteppingStoneOverLossyOrdinaryRoute$' ./internal/daemon/engine`.
 - On Windows, standalone `go vet ./...` reports two existing `unsafe.Pointer` warnings in `internal/daemon/tun/tun_windows.go`.
 
+## Delivery
+
+- After completing and verifying repository changes, commit the task's changes and push the branch to its configured upstream unless the user explicitly requests otherwise. Keep unrelated local changes out of the commit.
+
 ## Where to make changes
 
 - `cmd/acktierd` combines the node daemon (`acktierd [daemon] [flags]`, sharing `client.Node` and `internal/daemon/engine` with `pkg/acknet`) and the CLI (`up`/`down`/`status`/`ping`/`exit-node`/`owner` via `pkg/client.DaemonClient` against `internal/daemon/localapi` over loopback HTTP with a bearer token; `key`/`route`/`acl` via `pkg/client.AdminClient` against `internal/server/control`). `acknet.Server` plugs in its userspace stack as a `TUNCustom` device for application sockets; `internal/daemon/netstack` is the separate subnet/exit-node gateway.
