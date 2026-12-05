@@ -66,15 +66,16 @@ func (s *Server) pendingStreamLimit() int {
 // and caches per-node NetMap results so duplicate lookups for the same node and
 // revision never re-scan the store or recompile ACL rules.
 type topologyWave struct {
-	revision    uint64
-	updatedAt   time.Time
-	ownerMode   bool
-	networkID   string
-	ownerEnv    *types.OwnerAuthorization
-	verified    *owner.Verified
-	ownerGrants map[string]time.Time
-	ownerNodes  map[types.NodeID]types.PeerNode
-	ownerPeers  []types.PeerNode
+	revision      uint64
+	updatedAt     time.Time
+	ownerMode     bool
+	networkID     string
+	ownerEnv      *types.OwnerAuthorization
+	verified      *owner.Verified
+	ownerGrants   map[string]time.Time
+	ownerNodes    map[types.NodeID]types.PeerNode
+	ownerPeers    []types.PeerNode
+	centerNodeKey types.PublicKey
 
 	legacyNodes map[types.NodeID]types.PeerNode
 	legacyPeers []types.PeerNode
@@ -97,6 +98,9 @@ func (s *Server) captureTopologyWave(revision uint64) *topologyWave {
 		env, verified, grants, nodes := s.store.OwnerMapTopology()
 		w.ownerEnv = env
 		w.verified = verified
+		if w.ownerApproved(s.cfg.CenterNodeKey) {
+			w.centerNodeKey = s.cfg.CenterNodeKey
+		}
 		w.ownerGrants = grants
 		w.ownerNodes = make(map[types.NodeID]types.PeerNode, len(nodes))
 		w.ownerPeers = make([]types.PeerNode, 0, len(nodes))
@@ -118,6 +122,7 @@ func (s *Server) captureTopologyWave(revision uint64) *topologyWave {
 		fixed := estimateFixedNetMapBytes(types.NetMap{
 			OwnerNetworkID:     w.networkID,
 			OwnerAuthorization: w.ownerEnv,
+			CenterNodeKey:      w.centerNodeKey,
 			Revision:           w.revision,
 			UpdatedAt:          w.updatedAt,
 		})
@@ -225,6 +230,7 @@ func (w *topologyWave) netMapFor(selfID types.NodeID) (types.NetMap, bool) {
 		nm := types.NetMap{
 			OwnerNetworkID:     w.networkID,
 			OwnerAuthorization: w.ownerEnv,
+			CenterNodeKey:      w.centerNodeKey,
 			Revision:           w.revision,
 			Self:               self,
 			Peers:              peers,

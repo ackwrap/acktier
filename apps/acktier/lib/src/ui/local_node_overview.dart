@@ -364,7 +364,10 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
           Card(
             child: Padding(
               padding: const EdgeInsets.all(18),
-              child: TopologyPreview(topology),
+              child: TopologyPreview(
+                topology,
+                desktopCenter: localTopologyCenter(status),
+              ),
             ),
           ),
         OverviewAnalyticsRow(
@@ -836,6 +839,13 @@ TopologyCenter? localTopologyCenter(Json? status) {
 Json _buildLocalTopology(Json status) {
   final selfKey = _localTopologyNodeKey(status);
   final selfName = '${status['selfName'] ?? 'this-node'}';
+  final centerPublicKey = status['centerNodeKey'];
+  String? centerKey;
+  if (centerPublicKey is String &&
+      centerPublicKey.isNotEmpty &&
+      centerPublicKey == status['selfNodePublicKey']) {
+    centerKey = selfKey;
+  }
   final nodes = <Json>[
     {
       'key': selfKey,
@@ -848,6 +858,11 @@ Json _buildLocalTopology(Json status) {
   final links = <Json>[];
   for (final peer in _listOfJson(status['peers'])) {
     final key = '${peer['nodeKey'] ?? peer['name'] ?? peer['ipv4']}';
+    if (centerPublicKey is String &&
+        centerPublicKey.isNotEmpty &&
+        peer['nodePublicKey'] == centerPublicKey) {
+      centerKey = key;
+    }
     nodes.add({
       'key': key,
       'name': '${peer['name'] ?? peer['hostname'] ?? key}',
@@ -860,7 +875,7 @@ Json _buildLocalTopology(Json status) {
     if (peer['online'] == true &&
         (path.startsWith('direct-') ||
             path == 'peer-relay' ||
-            path == 'relay')) {
+            (path == 'relay' && status['centerRelaySignalingOnly'] != true))) {
       final proto = path.startsWith('direct-') ? path.substring(7) : path;
       links.add({
         'a': selfKey,
@@ -875,7 +890,7 @@ Json _buildLocalTopology(Json status) {
       });
     }
   }
-  return {'nodes': nodes, 'links': links};
+  return {'nodes': nodes, 'links': links, 'centerNodeKey': ?centerKey};
 }
 
 String formatBytesCompact(int bytes) {

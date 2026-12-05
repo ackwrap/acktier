@@ -4,8 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,6 +20,7 @@ import (
 	"github.com/ackwrap/acktier/internal/server/control"
 	"github.com/ackwrap/acktier/internal/server/store"
 	"github.com/ackwrap/acktier/pkg/client"
+	"github.com/ackwrap/acktier/pkg/types"
 )
 
 func TestCenterNodeJoinsFirstWithoutAnEnrollmentKey(t *testing.T) {
@@ -82,7 +86,9 @@ func TestCenterNodeJoinsFirstWithoutAnEnrollmentKey(t *testing.T) {
 			if m.NodeKey != embedded.key || m.ID != 1 || m.IPv4 != wantIP || m.IPv6.IsValid() {
 				t.Fatalf("unexpected initial member: %+v", m)
 			}
-			waitForCenterEnrollment(t, embedded)
+			token := waitForCenterEnrollment(t, embedded)
+			trust, _ := st.OwnerTrust()
+			checkCenterMapIdentity(t, public, trust.NetworkID(), embedded.key, token)
 			if len(st.ListPreAuthKeys()) != 0 {
 				t.Fatal("embedded enrollment must not issue a reusable or one-time enrollment key")
 			}
@@ -98,15 +104,45 @@ func TestCenterNodeJoinsFirstWithoutAnEnrollmentKey(t *testing.T) {
 	}
 }
 
-func waitForCenterEnrollment(t *testing.T, node *centerNode) {
+func waitForCenterEnrollment(t *testing.T, node *centerNode) string {
 	t.Helper()
 	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
 		st, err := state.LoadOrCreate(node.statePath)
-		if err == nil && st.TokenForServer(centerNodeOrigin) != "" && st.Get().WantRunning {
-			return
+		if err == nil && st.Get().WantRunning {
+			if token := st.TokenForServer(centerNodeOrigin); token != "" {
+				return token
+			}
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatal("center did not enroll through its private listener")
+	return ""
+}
+
+func checkCenterMapIdentity(t *testing.T, center *httptest.Server, networkID string, key types.PublicKey, token string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	query := url.Values{"ownerNetworkId": {networkID}, "nodeKey": {key.String()}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, center.URL+"/api/v1/node/map/stream?"+query.Encode(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := center.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("center map stream returned HTTP %d", resp.StatusCode)
+	}
+	var event types.MapStreamEvent
+	if err := json.NewDecoder(resp.Body).Decode(&event); err != nil {
+		t.Fatal(err)
+	}
+	if event.NetMap == nil || event.NetMap.CenterNodeKey != key {
+		t.Fatal("first map did not identify the center member")
+	}
 }

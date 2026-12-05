@@ -181,6 +181,7 @@ class _TopologyNodeTile extends StatelessWidget {
     required this.selected,
     required this.local,
     required this.report,
+    this.center,
     required this.showSummary,
     required this.onTap,
   });
@@ -189,6 +190,7 @@ class _TopologyNodeTile extends StatelessWidget {
   final bool selected;
   final bool local;
   final Json? report;
+  final TopologyCenter? center;
   final bool showSummary;
   final VoidCallback onTap;
 
@@ -199,8 +201,14 @@ class _TopologyNodeTile extends StatelessWidget {
     final online = node['online'] == true;
     final address = node['ip'] is String ? node['ip'] as String : '';
     final summary = _linkSummary(report);
+    final merged = _isCenterMember(node);
+    final centerAddress = '${node['centerAddress'] ?? ''}';
     final highlighted = selected || local;
-    final statusText = !online
+    final statusText = merged
+        ? (report != null
+              ? summary
+              : _centerConnectionText(context, center, showLatency: !local))
+        : !online
         ? tr(context, 'Offline')
         : (!local && showSummary && summary.isNotEmpty ? summary : '');
     return Material(
@@ -258,7 +266,7 @@ class _TopologyNodeTile extends StatelessWidget {
                     ),
                   ),
                 ),
-                if (local)
+                if (local || merged)
                   Flexible(
                     child: DecoratedBox(
                       decoration: BoxDecoration(
@@ -271,7 +279,7 @@ class _TopologyNodeTile extends StatelessWidget {
                           vertical: 1,
                         ),
                         child: Text(
-                          tr(context, 'This device'),
+                          tr(context, merged ? 'Center' : 'This device'),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.labelSmall?.copyWith(
@@ -285,35 +293,55 @@ class _TopologyNodeTile extends StatelessWidget {
                   ),
               ],
             ),
-            subtitle: address.isNotEmpty || statusText.isNotEmpty
-                ? Row(
-                    spacing: 8,
+            subtitle:
+                address.isNotEmpty ||
+                    statusText.isNotEmpty ||
+                    centerAddress.isNotEmpty
+                ? Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      if (address.isNotEmpty)
-                        Expanded(
-                          child: Text(
-                            address,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              fontFamily: 'monospace',
-                              color: colors.onSurfaceVariant,
+                      Row(
+                        spacing: 8,
+                        children: [
+                          if (address.isNotEmpty)
+                            Expanded(
+                              child: Text(
+                                address,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  fontFamily: 'monospace',
+                                  color: colors.onSurfaceVariant,
+                                ),
+                              ),
                             ),
-                          ),
-                        ),
-                      if (statusText.isNotEmpty)
-                        Flexible(
-                          child: Text(
-                            statusText,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: online ? colors.primary : colors.outline,
-                              fontWeight: FontWeight.w600,
-                              fontFeatures: const [
-                                FontFeature.tabularFigures(),
-                              ],
+                          if (statusText.isNotEmpty)
+                            Flexible(
+                              child: Text(
+                                statusText,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: online
+                                      ? colors.primary
+                                      : colors.outline,
+                                  fontWeight: FontWeight.w600,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
                             ),
+                        ],
+                      ),
+                      if (centerAddress.isNotEmpty)
+                        Text(
+                          centerAddress,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: colors.onSurfaceVariant,
                           ),
                         ),
                     ],

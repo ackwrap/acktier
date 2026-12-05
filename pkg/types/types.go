@@ -246,6 +246,7 @@ type NetMap struct {
 	// identities and policy. The rest of the map carries connection hints.
 	OwnerNetworkID     string              `json:"ownerNetworkId,omitempty"`
 	OwnerAuthorization *OwnerAuthorization `json:"ownerAuthorization,omitempty"`
+	CenterNodeKey      PublicKey           `json:"centerNodeKey,omitzero"` // Display hint linking the control endpoint to an approved member.
 }
 
 // OwnerAuthorization carries the exact payload bytes signed by the network owner.

@@ -132,6 +132,11 @@ func (a *webAdmin) overview(w http.ResponseWriter, r *http.Request, s webSession
 		}
 	}
 	relayClients, frames, bytes := a.server.relay.Stats()
+	topology := map[string]any{"nodes": nodes, "links": links}
+	if key := a.server.cfg.CenterNodeKey; inTopo[key] {
+		topology["centerNodeKey"] = key.String()
+		topology["centerAddress"] = a.server.cfg.RelayAddr
+	}
 	audit := st.Audit()
 	if len(audit) > 6 {
 		audit = audit[:6]
@@ -155,7 +160,7 @@ func (a *webAdmin) overview(w http.ResponseWriter, r *http.Request, s webSession
 			"disableRelayData": a.server.cfg.DisableRelayData,
 		},
 		"revision":    a.server.revision.Load(),
-		"topology":    map[string]any{"nodes": nodes, "links": links},
+		"topology":    topology,
 		"recentAudit": audit,
 		"serverTime":  now.UTC(),
 	})

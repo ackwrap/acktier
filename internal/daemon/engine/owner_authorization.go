@@ -119,7 +119,11 @@ func (e *Engine) verifyOwnerMapLocked(hints types.NetMap, relay types.RelayNode,
 	if excluded || !time.Now().Before(v.Snapshot.ExpiresAt) {
 		return types.NetMap{}, v, ErrAwaitingOwner
 	}
-	return v.Project(hints, local, relay), v, nil
+	nm := v.Project(hints, local, relay)
+	if v.Contains(hints.CenterNodeKey) {
+		nm.CenterNodeKey = hints.CenterNodeKey
+	}
+	return nm, v, nil
 }
 
 func (e *Engine) installOwnerMapLocked(nm types.NetMap, v *owner.Verified) {

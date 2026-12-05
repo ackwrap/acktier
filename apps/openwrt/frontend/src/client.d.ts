@@ -37,6 +37,8 @@ export interface NodeStatus extends Details {
   ipv4?: string;
   ipv6?: string;
   selfNodeKey?: string;
+  selfNodePublicKey?: string;
+  centerNodeKey?: string;
   tunName?: string;
   serverUrl?: string;
   magicDNSSuffix?: string;

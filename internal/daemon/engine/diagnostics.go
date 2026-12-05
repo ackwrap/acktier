@@ -53,6 +53,7 @@ type StatusResponse struct {
 	SelfName              string                          `json:"selfName,omitempty"`
 	SelfNodeKey           string                          `json:"selfNodeKey"`
 	SelfNodePublicKey     string                          `json:"selfNodePublicKey"`
+	CenterNodeKey         string                          `json:"centerNodeKey,omitempty"`
 	IPv4                  string                          `json:"ipv4,omitempty"`
 	IPv6                  string                          `json:"ipv6,omitempty"`
 	ServerURL             string                          `json:"serverUrl,omitempty"`
@@ -288,6 +289,9 @@ func (e *Engine) Status() StatusResponse {
 		Peers:                 peers,
 	}
 	res.CenterRelaySignalingOnly = authorized && centerMode == centerRelaySignalingOnly
+	if authorized && !nm.CenterNodeKey.IsZero() {
+		res.CenterNodeKey = nm.CenterNodeKey.String()
+	}
 	if st.ExitNode != "" {
 		switch {
 		case !running && !systemExit:

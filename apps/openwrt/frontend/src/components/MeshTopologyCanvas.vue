@@ -254,7 +254,7 @@ function firePing(peer) {
           </div>
 
           <MeshTopologyGraph
-            :self-node="{ name: status?.selfName || t.routerCoreLabel, ipv4: status?.ipv4 || '' }"
+            :self-node="{ name: status?.selfName || t.routerCoreLabel, ipv4: status?.ipv4 || '', nodePublicKey: status?.selfNodePublicKey }"
             :peers="filteredTopoPeers"
             :selected-name="selectedPeer?.name || ''"
             :exit-node="status?.exitNode || ''"
@@ -262,6 +262,7 @@ function firePing(peer) {
             :relay-rtt-ms="Number(status?.centerRelayRttMs || 0)"
             :relay-connected="Boolean(status?.relayConnected)"
             :center-url="status?.serverUrl || ''"
+            :center-node-key="status?.centerNodeKey || ''"
             :signaling-only="Boolean(status?.centerRelaySignalingOnly)"
             :transport-count="activeTransportCount"
             :t="t"

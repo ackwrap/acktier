@@ -26,7 +26,7 @@ async function checkView(source) {
       if (element) return element;
       await new Promise((done) => setTimeout(done, 40));
     }
-    throw new Error('Expected the tab to render');
+    throw new Error(`Expected the tab to render: ${find}`);
   }
 
   try {
@@ -35,6 +35,7 @@ async function checkView(source) {
     let paired = false;
     let running = false;
     let trafficPolls = 0;
+    let direct = true;
     const rpc = { declare: ({ method }) => async () => {
       if (method === 'trusted_pair') {
         calls.push(method);
@@ -54,9 +55,13 @@ async function checkView(source) {
         return { daemonRunning: true, status: {
           state: 'Running',
           networkAuthorized: true,
+          centerNodeKey: 'nodekey:center',
+          serverUrl: 'https://center.example.test:15662',
+          relayConnected: true,
+          centerRelayRttMs: 5.1,
           peers: [{
-            name: 'measured-peer', nodeKey: 'peer-key', ipv4: '100.64.0.2',
-            online: true, activePath: 'direct-udp', rttMillis: 37, lossRate: 0,
+            name: 'measured-peer', nodeKey: 'peer-key', nodePublicKey: 'nodekey:center', ipv4: '100.64.0.2',
+            online: true, activePath: direct ? 'direct-udp' : '', rttMillis: direct ? 37 : 0, lossRate: 0,
             rxBytes: 500_000 * trafficPolls, txBytes: 250_000 * trafficPolls,
           }],
         } };
@@ -160,6 +165,32 @@ async function checkView(source) {
       .map((element) => parseFloat(element.textContent));
     result.measuredTraffic = send > 0 && Math.abs(receive * 1000 / send - 2) < 0.05;
     result.measuredPeer = [...root.querySelectorAll('.q-val')].map((element) => element.textContent.trim());
+    const center = await waitFor(() => root.querySelector('.combined-center'));
+    const stage = center.closest('.topo-stage');
+    const renderedLinks = () => [...stage.querySelectorAll('[data-link]')].map((line) => line.dataset.link);
+    result.mergedCenter = !stage.querySelector('.control-center, .m-center-card')
+      && center.textContent.includes('center.example.test:15662')
+      && center.textContent.includes('100.64.0.2')
+      && center.querySelector('.hub-state').textContent.trim() === 'UDP · 37 ms'
+      && !stage.textContent.includes('5.1 ms');
+    result.directLinks = renderedLinks();
+    surface.style.width = '390px';
+    const mobile = stage.querySelector('.topo-mobile');
+    result.narrowMerged = getComputedStyle(mobile).display !== 'none'
+      && mobile.querySelectorAll('.m-peer-item').length === 1
+      && mobile.querySelector('.m-peer-rtt').textContent.includes('37 ms');
+    surface.style.removeProperty('width');
+    document.documentElement.lang = 'en-GB';
+    await waitFor(() => root.textContent.includes('Diagnostics'));
+    direct = false;
+    const fallback = await waitFor(() => {
+      const state = root.querySelector('.combined-center .hub-state');
+      return state?.textContent.includes('5.1 ms') && state;
+    }, 200);
+    result.fallbackLinks = [...fallback.closest('.topo-stage').querySelectorAll('[data-link]')]
+      .map((line) => line.dataset.link);
+    result.fallbackLabel = fallback.textContent.trim();
+    document.documentElement.lang = 'zh-cn';
     (await button('配置')).click();
     (await button('删除本机组网配置')).click();
     const deleteDialog = await waitFor(() => root.querySelector('dialog[open]'));
@@ -220,7 +251,7 @@ try {
   ], { timeout: 35000 });
   const result = JSON.parse(stdout.match(/<pre>([^<]+)<\/pre>/)?.[1] || 'null');
   assert.ok(result, 'Chrome did not produce a LuCI test result');
-  assert.deepEqual(result.errors, []);
+  assert.deepEqual(result.errors, [], JSON.stringify(result));
   assert.equal(result.manifestCache, 'no-store');
   assert.equal(result.initialTheme, 'dark');
   assert.equal(result.wideBypass, true);
@@ -237,6 +268,11 @@ try {
   assert.equal(result.emptyKpi, true);
   assert.equal(result.measuredTraffic, true);
   assert.deepEqual(result.measuredPeer, ['37 ms', '—', '0.00%']);
+  assert.equal(result.mergedCenter, true);
+  assert.equal(result.narrowMerged, true);
+  assert.deepEqual(result.directLinks, ['peer:measured-peer']);
+  assert.deepEqual(result.fallbackLinks, ['center-control:self']);
+  assert.match(result.fallbackLabel, /5\.1 ms$/);
   assert.equal(result.diagnosticsGrid, true);
   assert.ok(result.tabs['诊断'] > 0);
   assert.ok(result.tabs['配置'] > 0);

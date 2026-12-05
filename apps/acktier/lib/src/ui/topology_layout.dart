@@ -17,6 +17,7 @@ class _TopologyLayout {
     double scale,
     List<Json> visible,
     TopologyCenter? center, {
+    required List<Json> links,
     int hiddenPeerCount = 0,
   }) : width = math.min(availableWidth, math.max(820.0, 720 * scale)),
        anchor = _topologyAnchor(visible, center) {
@@ -26,7 +27,8 @@ class _TopologyLayout {
     final totalSlots = group.length + (hiddenPeerCount > 0 ? 1 : 0);
     final rightInset = totalSlots > 1 ? 28.0 : 18.0;
 
-    if (center != null) {
+    final merged = visible.where(_isCenterMember).firstOrNull;
+    if (center != null && merged == null) {
       final centerHeight = math.max(46.0, 42 * scale);
       final centerWidth = math.max(
         0.0,
@@ -53,9 +55,7 @@ class _TopologyLayout {
       120.0,
       math.min(232.0, (width - inset - rightInset - corridor) / 2),
     );
-    final rowHeight = totalSlots >= 4
-        ? 50.0
-        : (totalSlots == 3 ? 56.0 : 68.0);
+    final rowHeight = totalSlots >= 4 ? 50.0 : (totalSlots == 3 ? 56.0 : 68.0);
     final anchorHeight = 72.0;
     final branchHeight =
         rowHeight * totalSlots + rowGap * math.max(0, totalSlots - 1);
@@ -130,6 +130,27 @@ class _TopologyLayout {
               ..moveTo(spineX, rect.center.dy)
               ..lineTo(rect.right, rect.center.dy),
           );
+        }
+      }
+    } else if (center != null && merged != null) {
+      final hub = nodes[merged['key']]!;
+      for (final target in _centerControlTargets(center, visible, links)) {
+        final rect = nodes[target['key']]!;
+        if (hub.left == rect.left) {
+          centerPaths.add(
+            Path()
+              ..moveTo(hub.right, hub.center.dy)
+              ..cubicTo(
+                width,
+                hub.center.dy,
+                width,
+                rect.center.dy,
+                rect.right,
+                rect.center.dy,
+              ),
+          );
+        } else {
+          centerPaths.add(_verticalCable(hub.topCenter, rect.topCenter));
         }
       }
     }

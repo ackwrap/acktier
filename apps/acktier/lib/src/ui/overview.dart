@@ -23,6 +23,13 @@ class CenterOverview extends StatelessWidget {
       final authorization = data['authorization'] as Json?;
       final relay = data['relay'] as Json?;
       final topology = data['topology'] as Json?;
+      final TopologyCenter topologyCenter = (
+        origin: client.origin,
+        localNodeKey: '',
+        relayConnected: null,
+        signalingOnly: relay?['signalingOnly'] == true,
+        relayRttMs: null,
+      );
       final audit = rows(data['recentAudit']);
       final updated = localTimestamp(context, data['serverTime']);
       final managed = session.managed;
@@ -62,13 +69,7 @@ class CenterOverview extends StatelessWidget {
         if (isDesktopConsole(context))
           TopologyPreview(
             topology,
-            desktopCenter: (
-              origin: client.origin,
-              localNodeKey: '',
-              relayConnected: null,
-              signalingOnly: relay?['signalingOnly'] == true,
-              relayRttMs: null,
-            ),
+            desktopCenter: topologyCenter,
             desktopMetadata: [
               if (netMapRevision != null)
                 CockpitStatusPill(
@@ -87,7 +88,7 @@ class CenterOverview extends StatelessWidget {
           Card(
             child: Padding(
               padding: const EdgeInsets.all(18),
-              child: TopologyPreview(topology),
+              child: TopologyPreview(topology, desktopCenter: topologyCenter),
             ),
           ),
         Card(

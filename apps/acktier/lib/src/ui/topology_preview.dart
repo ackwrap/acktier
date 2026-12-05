@@ -13,6 +13,8 @@ import 'theme.dart';
 
 part 'topology_desktop_details.dart';
 part 'topology_layout.dart';
+part 'topology_center.dart';
+part 'topology_mobile_graph.dart';
 
 typedef TopologyCenter = ({
   Uri origin,
@@ -98,7 +100,7 @@ class TopologyPreview extends StatelessWidget {
       );
     }
     final text = Theme.of(context).textTheme;
-    final nodes = rows(topology?['nodes']);
+    final nodes = _topologyNodes(topology, desktopCenter);
     final links = rows(topology?['links']);
     if (isDesktopConsole(context)) {
       return _DesktopTopology(
@@ -109,11 +111,17 @@ class TopologyPreview extends StatelessWidget {
         action: desktopAction,
       );
     }
-    final visible = nodes.take(9).toList(growable: false);
+    final visible = _mobileTopologyNodes(nodes);
     final keys = visible.map((node) => node['key']).toSet();
     final visibleLinks = links
         .where((link) => keys.contains(link['a']) && keys.contains(link['b']))
         .toList(growable: false);
+    final labels = _mobileTopologyLabels(
+      context,
+      visible,
+      visibleLinks,
+      desktopCenter,
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: 12,
@@ -139,15 +147,17 @@ class TopologyPreview extends StatelessWidget {
                   context,
                   node['online'] == true ? 'Online' : 'Offline',
                 );
-                return '${_nodeLabel(node)}: $state';
+                return '${labels[node['key']]?.replaceAll('\n', ' · ')}: $state';
               })
               .join(', '),
           child: LayoutBuilder(
             builder: (context, size) {
               final scaler = MediaQuery.textScalerOf(context);
-              final height =
-                  (size.maxWidth >= 550 ? 284.0 : 220.0) +
-                  math.max(0.0, scaler.scale(13) - 13) * 2;
+              final height = _mobileTopologyHeight(
+                size.maxWidth,
+                scaler,
+                visible,
+              );
               return RepaintBoundary(
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(6),
@@ -159,6 +169,8 @@ class TopologyPreview extends StatelessWidget {
                         visibleLinks,
                         text.bodySmall,
                         scaler,
+                        labels,
+                        desktopCenter,
                       ),
                       child: SizedBox(
                         height: height,
@@ -255,9 +267,11 @@ class _DesktopTopologyState extends State<_DesktopTopology> {
     final picked = <Json>[];
     final selected = peers.where((n) => n['key'] == selectedKey).firstOrNull;
     if (selected != null) picked.add(selected);
+    final center = peers.where(_isCenterMember).firstOrNull;
+    if (center != null && center != selected) picked.add(center);
     for (final peer in peers) {
       if (picked.length >= count) break;
-      if (peer['key'] != selectedKey) picked.add(peer);
+      if (!picked.contains(peer)) picked.add(peer);
     }
     return picked;
   }
@@ -357,9 +371,11 @@ class _DesktopTopologyState extends State<_DesktopTopology> {
                 spacing: 12,
                 runSpacing: 6,
                 children: [
-                  if (visible.any(
-                    (node) => _hasCenterControlLink(center, node),
-                  ))
+                  if (_centerControlTargets(
+                    center,
+                    visible,
+                    widget.links,
+                  ).isNotEmpty)
                     _TopologyLineLegend(
                       label: 'Center connection',
                       color: centerColor,
@@ -643,6 +659,7 @@ class _DesktopTopologyCanvasState extends State<_DesktopTopologyCanvas> {
                       link['a']: link,
                 };
                 if (size.maxWidth < 420 * scale) {
+                  final merged = nodes.any(_isCenterMember);
                   return Padding(
                     key: const ValueKey('mesh-topology-node-list'),
                     padding: const EdgeInsets.all(10),
@@ -650,7 +667,7 @@ class _DesktopTopologyCanvasState extends State<_DesktopTopologyCanvas> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       spacing: 8,
                       children: [
-                        if (center != null)
+                        if (center != null && !merged)
                           SizedBox(
                             height: 54 * scale,
                             child: _TopologyCenterTile(
@@ -668,6 +685,7 @@ class _DesktopTopologyCanvasState extends State<_DesktopTopologyCanvas> {
                             selected: selectedKey == node['key'],
                             local: node['key'] == center?.localNodeKey,
                             report: focusLinks[node['key']],
+                            center: center,
                             showSummary: true,
                             onTap: () => select(node),
                           ),
@@ -689,12 +707,14 @@ class _DesktopTopologyCanvasState extends State<_DesktopTopologyCanvas> {
                   scale,
                   nodes,
                   center,
+                  links: links,
                   hiddenPeerCount: widget.hiddenCount,
                 );
-                final centerMembers = nodes
-                    .where((node) => _hasCenterControlLink(center, node))
-                    .map(_nodeLabel)
-                    .join(', ');
+                final centerMembers = _centerControlTargets(
+                  center,
+                  nodes,
+                  links,
+                ).map(_nodeLabel).join(', ');
                 final viewport = Size(size.maxWidth, stageHeight);
 
                 final canvasContent = SizedBox(
@@ -763,6 +783,7 @@ class _DesktopTopologyCanvasState extends State<_DesktopTopologyCanvas> {
                                   selected: selectedKey == node['key'],
                                   local: node['key'] == center?.localNodeKey,
                                   report: focusLinks[node['key']],
+                                  center: center,
                                   showSummary:
                                       layout.corridorWidth < 130 ||
                                       (focusLinks.length > 3 &&
@@ -851,6 +872,7 @@ class _DesktopTopologyCanvasState extends State<_DesktopTopologyCanvas> {
     final otherKey = link['a'] == focusKey ? link['b'] : link['a'];
     if (!showAll && otherKey != selectedKey) return const [];
     final otherNode = nodes.where((n) => n['key'] == otherKey).firstOrNull;
+    if (otherNode != null && _isCenterMember(otherNode)) return const [];
     final cable = _businessCableFor(link, bounds);
     final summary = _linkSummary(link);
     if (otherNode == null || cable == null || summary.isEmpty) return const [];
@@ -884,102 +906,3 @@ const _mapAccent = Color(0xff91adff);
 const _mapOffline = Color(0xffa5b2cb);
 
 String _nodeLabel(Json node) => '${node['name'] ?? node['ip'] ?? '—'}';
-
-class _TopologyGraph extends CustomPainter {
-  const _TopologyGraph(this.nodes, this.links, this.labelStyle, this.scaler);
-
-  final List<Json> nodes;
-  final List<Json> links;
-  final TextStyle? labelStyle;
-  final TextScaler scaler;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final grid = Paint()
-      ..strokeWidth = 1
-      ..color = const Color(0xff23334f);
-    for (double x = 18; x < size.width; x += 24) {
-      canvas.drawLine(Offset(x, 0), Offset(x, size.height), grid);
-    }
-    for (double y = 14; y < size.height; y += 24) {
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), grid);
-    }
-    if (nodes.isEmpty || size.width == 0) return;
-
-    final columns = math.min(3, nodes.length);
-    final rows = (nodes.length / columns).ceil();
-    final cellWidth = size.width / columns;
-    final cellHeight = size.height / rows;
-    final points = <Object?, Offset>{};
-    for (final (i, node) in nodes.indexed) {
-      final row = i ~/ columns;
-      final inRow = math.min(columns, nodes.length - row * columns);
-      final left = (columns - inRow) * cellWidth / 2;
-      points[node['key']] = Offset(
-        left + (i % columns + .5) * cellWidth,
-        (row + .5) * cellHeight - scaler.scale(13) / 2,
-      );
-    }
-
-    final cable = Paint()
-      ..strokeWidth = 1.7
-      ..style = PaintingStyle.stroke
-      ..color = const Color(0xff6d8deb);
-    for (final link in links) {
-      final a = points[link['a']];
-      final b = points[link['b']];
-      if (a == null || b == null) continue;
-      final mid = (a.dx + b.dx) / 2;
-      final trace = Path()
-        ..moveTo(a.dx, a.dy)
-        ..cubicTo(mid, a.dy, mid, b.dy, b.dx, b.dy);
-      canvas.drawPath(trace, cable);
-    }
-
-    final background = Paint()..color = _mapBackground;
-    final marker = Paint();
-    final limit = math.max(1.0, math.min(148.0, cellWidth - 14));
-    for (final node in nodes) {
-      final point = points[node['key']]!;
-      final online = node['online'] == true;
-      final accent = online ? _mapAccent : _mapOffline;
-      canvas.drawCircle(point, 11, background);
-      canvas.drawCircle(
-        point,
-        7,
-        marker
-          ..style = online ? PaintingStyle.fill : PaintingStyle.stroke
-          ..strokeWidth = 1.7
-          ..color = accent,
-      );
-      final label = TextPainter(
-        text: TextSpan(
-          text: _nodeLabel(node),
-          style: labelStyle?.copyWith(
-            color: online ? _mapText : _mapOffline,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        textScaler: scaler,
-        textDirection: TextDirection.ltr,
-        textAlign: TextAlign.center,
-        maxLines: 1,
-        ellipsis: '…',
-      )..layout(maxWidth: limit);
-      final origin = point.translate(-label.width / 2, 14);
-      canvas.drawRect(
-        Rect.fromLTWH(origin.dx - 4, origin.dy, label.width + 8, label.height),
-        background,
-      );
-      label.paint(canvas, origin);
-      label.dispose();
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _TopologyGraph oldDelegate) =>
-      oldDelegate.nodes != nodes ||
-      oldDelegate.links != links ||
-      oldDelegate.labelStyle != labelStyle ||
-      oldDelegate.scaler != scaler;
-}

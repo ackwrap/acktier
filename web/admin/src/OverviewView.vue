@@ -111,7 +111,7 @@ const auditRows = computed(() => (data.value?.recentAudit || []).map((row) => {
         {{ t('Authorization expired (node data plane suspended)') }}
       </div>
 
-      <CenterTopology :nodes="data.topology?.nodes" :links="data.topology?.links" :signaling-only="data.relay?.signalingOnly === true" :read-only="readOnly" />
+      <CenterTopology :nodes="data.topology?.nodes" :links="data.topology?.links" :center-node-key="data.topology?.centerNodeKey" :center-address="data.topology?.centerAddress" :signaling-only="data.relay?.signalingOnly === true" :read-only="readOnly" />
 
       <section class="sheet pane-block overview-section">
         <div class="sec-head-row">

@@ -9,6 +9,8 @@ import { t } from './lib/i18n.js';
 const props = defineProps({
   nodes: { type: Array, default: () => [] },
   links: { type: Array, default: () => [] },
+  centerNodeKey: { type: String, default: '' },
+  centerAddress: { type: String, default: '' },
   readOnly: Boolean,
   signalingOnly: Boolean,
 });
@@ -73,7 +75,8 @@ const filters = computed(() => {
 });
 const searchTerm = computed(() => query.value.trim().toLowerCase());
 function matchesSearch(node) {
-  return `${node.name || ''} ${node.ip || ''}`.toLowerCase().includes(searchTerm.value);
+  const address = isCenterNode(node) ? props.centerAddress : '';
+  return `${node.name || ''} ${node.ip || ''} ${address}`.toLowerCase().includes(searchTerm.value);
 }
 const filteredNodes = computed(() => props.nodes.filter(node =>
   (filter.value === 'all' || node.online === (filter.value === 'online')) && matchesSearch(node),
@@ -93,12 +96,18 @@ const neighbors = computed(() => {
   return items.sort((a, b) => a.costMs - b.costMs);
 });
 
+function isCenterNode(node) {
+  return Boolean(props.centerNodeKey && props.centerNodeKey === node?.key);
+}
+
 const chart = computed(() => {
   if (!selected.value) return null;
   const matches = filter.value === 'all' ? neighbors.value : neighbors.value.filter(item => item.node.online === (filter.value === 'online'));
   const linkedKeys = new Set(matches.map(item => item.node.key));
   const otherNodes = filteredNodes.value.filter(node => node.key !== selected.value.key && !linkedKeys.has(node.key));
   const allPeers = [...matches, ...otherNodes.map(node => ({ node }))];
+  const centerIndex = allPeers.findIndex(item => isCenterNode(item.node));
+  if (centerIndex > 0) allPeers.unshift(...allPeers.splice(centerIndex, 1));
   const hiddenCount = allPeers.length > maxNeighbors ? allPeers.length - (maxNeighbors - 1) : 0;
   const peers = hiddenCount > 0 ? allPeers.slice(0, maxNeighbors - 1) : allPeers;
   const rowH = 48;
@@ -110,7 +119,6 @@ const chart = computed(() => {
   const height = 336;
   const axis = bodyTop + (height - bodyTop - bottomPad) / 2;
   const origin = { x: 20, y: axis - 38, w: 208, h: 76, node: selected.value };
-  const center = { x: width / 2 - 160, y: 14, w: 320, h: 42 };
   const peerX = 516;
   const peerW = 224;
   const startY = axis - branchHeight / 2;
@@ -126,14 +134,16 @@ const chart = computed(() => {
     : null;
   const anchors = new Map([[origin.node.key, { x: origin.x + origin.w, y: axis }]]);
   for (const row of rows) anchors.set(row.node.key, { x: row.x, y: row.y + row.h / 2 });
+  const merged = [origin, ...rows].find(box => isCenterNode(box.node));
+  const center = { x: width / 2 - 160, y: 14, w: 320, h: 42 };
   const centerLinks = [];
-  if (origin.node.online) {
+  if (!merged && origin.node.online) {
     centerLinks.push({
       key: origin.node.key,
       d: verticalCable(center.x + center.w * 0.28, center.y + center.h, origin.x + origin.w / 2, origin.y),
     });
   }
-  const onlineRows = rows.filter(row => row.node.online);
+  const onlineRows = merged ? [] : rows.filter(row => row.node.online);
   if (onlineRows.length === 1) {
     centerLinks.push({
       key: onlineRows[0].node.key,
@@ -147,6 +157,23 @@ const chart = computed(() => {
       peerX + peerW,
       onlineRows.map(row => row.y + row.h / 2),
     ).forEach((d, idx) => centerLinks.push({ key: `spine-${idx}`, d }));
+  }
+  if (merged) {
+    for (const box of [origin, ...rows]) {
+      if (box === merged || !box.node.online || props.links.some(link =>
+        (link.a === merged.node.key && link.b === box.node.key) ||
+        (link.b === merged.node.key && link.a === box.node.key),
+      )) continue;
+      const y1 = merged.y + merged.h / 2;
+      const y2 = box.y + box.h / 2;
+      const x = merged.x + merged.w;
+      centerLinks.push({
+        key: box.node.key,
+        d: box.x === merged.x
+          ? `M ${x} ${y1} C ${width} ${y1} ${width} ${y2} ${x} ${y2}`
+          : verticalCable(merged.x + merged.w / 2, merged.y, box.x + box.w / 2, box.y),
+      });
+    }
   }
   const primaryPeerKey = rows[0]?.node.key;
   const edges = props.links.flatMap(link => {
@@ -166,10 +193,14 @@ const chart = computed(() => {
     const lat = rtt(link) !== '—' ? rtt(link) : '';
     const label = [proto, lat].filter(Boolean).join(' · ');
     const pillW = label ? Math.max(72, label.length * 7.2 + 22) : 0;
-    const showPill = Boolean(focused && label && (rows.length <= 4 || otherKey === primaryPeerKey));
+    const showPill = Boolean(focused && label && !isCenterNode(otherNode) &&
+      (rows.length <= 4 || otherKey === primaryPeerKey));
     return [{ key: `${link.a}/${link.b}`, d, focused, left, right, mid, label, pillW, showPill, otherNode }];
   });
-  return { height, origin, center, rows, moreBox, edges, centerLinks };
+  const controlTargets = merged
+    ? new Set(centerLinks.map(link => link.key))
+    : new Set([origin, ...rows].filter(box => box.node.online).map(box => box.node.key));
+  return { height, origin, center: merged ? null : center, rows, moreBox, edges, centerLinks, controlTargets };
 });
 
 function shortName(node) {
@@ -273,7 +304,7 @@ function selectPeer(node, keyboard) {
           <rect :x="-edge.pillW / 2" y="-11" :width="edge.pillW" height="22" rx="11" />
           <text y="3.5" text-anchor="middle">{{ edge.label }}</text>
         </g>
-        <g :transform="`translate(${chart.center.x} ${chart.center.y})`" class="map-node control-center">
+        <g v-if="chart.center" :transform="`translate(${chart.center.x} ${chart.center.y})`" class="map-node control-center">
           <rect :width="chart.center.w" :height="chart.center.h" rx="14" />
           <g transform="translate(15 14)" stroke="var(--accent)" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
             <rect x="2" y="2" width="12" height="5" rx="1.2" />
@@ -282,18 +313,20 @@ function selectPeer(node, keyboard) {
           <text x="38" y="27">{{ t('Center') }}</text>
           <text :x="chart.center.w - 16" y="26" text-anchor="end" class="map-center-state">{{ t(signalingOnly ? 'Signaling only' : 'Control plane') }}</text>
         </g>
-        <g :transform="`translate(${chart.origin.x} ${chart.origin.y})`" class="map-node focused">
-          <title>{{ selected.name }}</title>
+        <g :transform="`translate(${chart.origin.x} ${chart.origin.y})`" class="map-node focused" :class="{ 'combined-center': isCenterNode(selected) }">
+          <title>{{ selected.name }}{{ isCenterNode(selected) ? ` · ${centerAddress}` : '' }}</title>
           <rect :width="chart.origin.w" :height="chart.origin.h" rx="12" />
-          <text x="16" y="21" class="map-ip">{{ t('Selected node') }}</text>
+          <text x="16" y="21" class="map-ip">{{ isCenterNode(selected) ? t('Center') : t('Selected node') }}</text>
           <circle cx="20" cy="40" r="4" :class="{ online: selected.online }" />
           <text x="32" y="44">{{ shortName(selected) }}</text>
-          <text x="32" y="61" class="map-ip">{{ selected.ip || '—' }}</text>
+          <text x="32" :y="isCenterNode(selected) ? 57 : 61" class="map-ip">{{ selected.ip || '—' }}</text>
+          <text v-if="isCenterNode(selected)" x="32" y="70" class="map-ip">{{ centerAddress }}</text>
         </g>
         <g
           v-for="row in chart.rows"
           :key="row.node.key"
           class="map-node map-peer"
+          :class="{ 'combined-center': isCenterNode(row.node) }"
           :transform="`translate(${row.x} ${row.y})`"
           role="button"
           tabindex="0"
@@ -302,12 +335,13 @@ function selectPeer(node, keyboard) {
           @keydown.enter.prevent="selectPeer(row.node, true)"
           @keydown.space.prevent="selectPeer(row.node, true)"
         >
-          <title>{{ row.node.name }}</title>
+          <title>{{ row.node.name }}{{ isCenterNode(row.node) ? ` · ${centerAddress}` : '' }}</title>
           <rect :width="row.w" :height="row.h" rx="12" />
           <circle cx="16" cy="19" r="3.5" :class="{ online: row.node.online }" />
-          <text x="28" y="23">{{ shortName(row.node) }}</text>
-          <text x="28" y="40" class="map-ip">{{ row.node.ip || '—' }}</text>
-          <text v-if="row.rttMs > 0" :x="row.w - 14" y="40" text-anchor="end" class="map-rtt">{{ rtt(row) }}</text>
+          <text x="28" :y="isCenterNode(row.node) ? 15 : 23">{{ shortName(row.node) }}</text>
+          <text x="28" :y="isCenterNode(row.node) ? 27 : 40" class="map-ip">{{ row.node.ip || '—' }}</text>
+          <text v-if="isCenterNode(row.node)" x="28" y="40" class="map-ip">{{ centerAddress.length > 21 ? `${centerAddress.slice(0, 20)}…` : centerAddress }}</text>
+          <text v-if="row.rttMs > 0" :x="row.w - 14" :y="isCenterNode(row.node) ? 27 : 40" text-anchor="end" class="map-rtt">{{ rtt(row) }}</text>
         </g>
         <g
           v-if="chart.moreBox"
@@ -330,17 +364,19 @@ function selectPeer(node, keyboard) {
         </div>
       </div>
       <div class="center-map-list">
-        <div class="map-list-card control-center">
+        <div v-if="chart.center" class="map-list-card control-center">
           <strong>{{ t('Center') }}</strong>
           <span>{{ t(signalingOnly ? 'Signaling only' : 'Control plane') }}</span>
         </div>
-        <div class="map-list-card is-selected" :class="{ 'control-linked': selected.online }">
+        <div class="map-list-card is-selected" :class="{ 'control-linked': chart.controlTargets.has(selected.key), 'combined-center': isCenterNode(selected) }">
           <strong><span class="dot" :class="{ ok: selected.online }" aria-hidden="true"></span>{{ selected.name }}</strong>
           <span>{{ selected.ip || '—' }}</span>
+          <span v-if="isCenterNode(selected)">{{ centerAddress }}</span>
         </div>
-        <button v-for="row in chart.rows" :key="row.node.key" class="map-list-card" :class="{ 'control-linked': row.node.online }" type="button" @click="selectPeer(row.node, $event.detail === 0)">
+        <button v-for="row in chart.rows" :key="row.node.key" class="map-list-card" :class="{ 'control-linked': chart.controlTargets.has(row.node.key), 'combined-center': isCenterNode(row.node) }" type="button" @click="selectPeer(row.node, $event.detail === 0)">
           <strong><span class="dot" :class="{ ok: row.node.online }" aria-hidden="true"></span>{{ row.node.name }}</strong>
           <span>{{ row.node.ip || '—' }}<template v-if="row.rttMs > 0"> · {{ rtt(row) }}</template></span>
+          <span v-if="isCenterNode(row.node)">{{ centerAddress }}</span>
         </button>
       </div>
     </div>

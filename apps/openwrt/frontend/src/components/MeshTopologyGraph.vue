@@ -14,6 +14,7 @@ const props = defineProps({
   relayConnected: { type: Boolean, default: true },
   signalingOnly: Boolean,
   centerUrl: { type: String, default: '' },
+  centerNodeKey: { type: String, default: '' },
   transportCount: { type: Number, default: 0 },
   t: { type: Object, required: true },
 });
@@ -117,6 +118,7 @@ const displayState = computed(() => {
     chosen.push(p);
   };
 
+  pushPeer(all.find(isCenterNode));
   pushPeer(all.find((p) => p.name === props.selectedName));
   pushPeer(all.find((p) => p.name === props.exitNode));
 
@@ -143,7 +145,7 @@ const orderedPeers = computed(() => {
 });
 
 const VIEW_W = 768;
-const ROW_H = 48;
+const ROW_H = 54;
 const ROW_GAP = 10;
 const CENTER_Y = 14;
 const CENTER_H = 44;
@@ -201,16 +203,29 @@ const centerAuthority = computed(() => {
   try { return new URL(props.centerUrl).host; } catch { return ''; }
 });
 
+function isCenterNode(node) {
+  return Boolean(props.centerNodeKey && node.nodePublicKey === props.centerNodeKey);
+}
+
+const centerRow = computed(() => peerBoxes.value.find((row) => isCenterNode(row.peer)));
+const selfIsCenter = computed(() => isCenterNode(props.selfNode));
 const centerBox = computed(() => {
+  if (centerRow.value || selfIsCenter.value) return null;
   if (!centerAuthority.value && !props.relayConnected) return null;
   return { x: VIEW_W / 2 - 190, y: CENTER_Y, w: 380, h: CENTER_H };
 });
 
-const centerState = computed(() => {
+const centerConnection = computed(() => {
   if (!props.relayConnected) return props.t.radarCenterDisconnected;
-  const label = props.signalingOnly ? props.t.radarCenterSignalOnly : props.t.radarCenterConnection;
-  return props.relayRttMs > 0 ? `${label} · ${props.relayRttMs.toFixed(1)} ms` : label;
+  return props.signalingOnly ? props.t.radarCenterSignalOnly : props.t.radarCenterConnection;
 });
+const centerState = computed(() => props.relayConnected && props.relayRttMs > 0
+  ? `${centerConnection.value} · ${props.relayRttMs.toFixed(1)} ms`
+  : centerConnection.value);
+
+const mergedState = computed(() => centerRow.value && hasReportedRoute(centerRow.value.kind)
+  ? peerTransportTag(centerRow.value.peer)
+  : centerState.value);
 
 function hasReportedRoute(kind) {
   if (kind === 'relay') return props.relayConnected && !props.signalingOnly;
@@ -265,6 +280,30 @@ const edges = computed(() => {
       });
     }
   }
+  if (props.relayConnected && (centerRow.value || selfIsCenter.value)) {
+    const row = centerRow.value;
+    const hub = row || s;
+    const targets = [
+      ...(row && !hasReportedRoute(row.kind) ? [s] : []),
+      ...peerBoxes.value.filter((peer) => peer.peer.online && peer !== row &&
+        (row || !hasReportedRoute(peer.kind))),
+    ];
+    for (const target of targets) {
+      const sameColumn = hub.x === target.x;
+      const x = hub.x + hub.w;
+      const y1 = hub.y + hub.h / 2;
+      const y2 = target.y + target.h / 2;
+      list.push({
+        id: `center-control:${target.peer?.name || 'self'}`,
+        d: sameColumn
+          ? `M ${x} ${y1} C ${VIEW_W} ${y1} ${VIEW_W} ${y2} ${x} ${y2}`
+          : verticalCable(hub.x + hub.w / 2, hub.y, target.x + target.w / 2, target.y),
+        color: 'var(--accent)',
+        dash: '4 5',
+        isControl: true,
+      });
+    }
+  }
 
   for (const row of peerBoxes.value) {
     if (!hasReportedRoute(row.kind)) continue;
@@ -278,7 +317,7 @@ const edges = computed(() => {
     const mid = isRelay ? null : cableMidpoint(s.outX, s.outY, row.inX, row.inY);
     const label = peerTransportTag(row.peer);
     const pillW = label ? Math.max(70, label.length * 6.8 + 20) : 0;
-    const showPill = Boolean(mid && label && !dimmed && (focused || orderedPeers.value.length <= 3));
+    const showPill = Boolean(row !== centerRow.value && mid && label && !dimmed && (focused || orderedPeers.value.length <= 3));
 
     list.push({
       id: `peer:${row.peer.name}`,
@@ -405,12 +444,12 @@ const edges = computed(() => {
           <circle cx="19" cy="38" r="1.6" fill="var(--status-ok)" />
         </g>
 
-        <text x="66" y="29" class="self-kicker">{{ t.routerCoreLabel }}</text>
+        <text x="66" y="29" class="self-kicker">{{ selfIsCenter ? t.radarCenter : t.routerCoreLabel }}</text>
         <circle cx="70" cy="46" r="3.6" fill="var(--status-ok)" />
-        <title>{{ selfNode.name }}</title>
+        <title>{{ selfIsCenter ? `${selfNode.name} · ${centerAuthority}` : selfNode.name }}</title>
         <text x="80" y="50" class="self-title">{{ selfNode.name?.length > 13 ? selfNode.name.slice(0, 12) + '…' : selfNode.name }}</text>
         <text x="66" y="67" class="self-sub num">{{ selfNode.ipv4 || '—' }}</text>
-        <text x="66" y="82" class="self-meta num">● {{ transportCount }} {{ t.transportsTitle }}</text>
+        <text x="66" y="82" class="self-meta num">{{ selfIsCenter ? centerAuthority : `● ${transportCount} ${t.transportsTitle}` }}</text>
         <circle :cx="selfBox.w" :cy="selfBox.h / 2" r="4.5" class="self-port" />
       </g>
 
@@ -435,6 +474,7 @@ const edges = computed(() => {
           selected: selectedName === row.peer.name,
           hovered: hoveredName === row.peer.name,
           dimmed: Boolean(focusName) && focusName !== row.peer.name,
+          'combined-center': row === centerRow,
         }"
         :transform="`translate(${row.x}, ${row.y})`"
         role="button"
@@ -446,6 +486,7 @@ const edges = computed(() => {
         @mouseenter="hoveredName = row.peer.name"
         @mouseleave="hoveredName = ''"
       >
+        <title v-if="row === centerRow">{{ row.peer.name }} · {{ centerAuthority }} · {{ mergedState }}</title>
         <rect :width="row.w" :height="row.h" rx="12" class="peer-card" />
         <circle v-if="hasReportedRoute(row.kind)" cx="0" :cy="row.h / 2" r="3.2" :fill="pathToneColor(row.kind)" />
 
@@ -472,15 +513,19 @@ const edges = computed(() => {
         </g>
 
         <circle cx="36" :cy="row.h / 2" r="3.6" :fill="pathToneColor(row.kind)" />
-        <text x="46" y="20" class="peer-name">
+        <text x="46" :y="row === centerRow ? 15 : 20" class="peer-name">
           {{ row.peer.name.length > 19 ? row.peer.name.slice(0, 18) + '…' : row.peer.name }}
         </text>
-        <text x="46" y="35" class="peer-ip num">
+        <text x="46" :y="row === centerRow ? 29 : 35" class="peer-ip num">
           {{ row.peer.ipv4 }}<tspan v-if="exitNode === row.peer.name" class="exit-tag"> · EXIT</tspan>
         </text>
-        <text :x="row.w - 12" y="35" text-anchor="end" class="peer-rtt num">
+        <text v-if="row !== centerRow" :x="row.w - 12" y="35" text-anchor="end" class="peer-rtt num">
           {{ peerTransportTag(row.peer) }}
         </text>
+        <text v-if="row === centerRow" x="46" y="42" class="hub-sub num">
+          {{ centerAuthority.length > 26 ? centerAuthority.slice(0, 25) + '…' : centerAuthority }}
+        </text>
+        <text v-if="row === centerRow" :x="row.w - 12" y="50" text-anchor="end" class="hub-state num" :class="{ connected: relayConnected }">{{ mergedState }}</text>
       </g>
 
       <!-- Layer 5: Overflow "+N more peers" Cluster Slot -->
@@ -518,7 +563,8 @@ const edges = computed(() => {
         <span class="m-self-bar"></span>
         <div class="m-self-main">
           <strong>{{ selfNode.name }}</strong>
-          <span class="m-self-sub">{{ selfNode.ipv4 || '—' }} · {{ transportCount }} {{ t.transportsTitle }}</span>
+          <span class="m-self-sub">{{ selfNode.ipv4 || '—' }} · {{ selfIsCenter ? centerAuthority : `${transportCount} ${t.transportsTitle}` }}</span>
+          <span v-if="selfIsCenter" class="m-control">{{ t.radarCenter }}</span>
         </div>
       </div>
 
@@ -531,7 +577,12 @@ const edges = computed(() => {
           :class="{ active: selectedName === row.peer.name, [`kind-${row.kind}`]: true }"
           @click="emit('select', row.peer.name)"
         >
-          <span v-if="hasReportedRoute(row.kind)" class="m-branch" :class="`kind-${row.kind}`" aria-hidden="true"></span>
+          <span
+            v-if="hasReportedRoute(row.kind) || (relayConnected && (row === centerRow || (selfIsCenter && row.peer.online)))"
+            class="m-branch"
+            :class="hasReportedRoute(row.kind) ? `kind-${row.kind}` : 'kind-control'"
+            aria-hidden="true"
+          ></span>
           <span class="m-peer-body">
             <span class="m-peer-top">
               <span class="m-peer-name">
@@ -539,10 +590,11 @@ const edges = computed(() => {
                 <strong>{{ row.peer.name }}</strong>
                 <span v-if="exitNode === row.peer.name" class="m-exit">EXIT</span>
               </span>
-              <span class="m-peer-rtt">{{ peerTransportTag(row.peer) }}</span>
+              <span class="m-peer-rtt">{{ row === centerRow ? mergedState : peerTransportTag(row.peer) }}</span>
             </span>
             <span class="m-peer-sub">
               <span>{{ row.peer.ipv4 }}</span>
+              <span v-if="row === centerRow">{{ centerAuthority }}</span>
               <span v-if="centerBox && relayConnected && row.peer.online" class="m-control">{{ t.radarCenterConnection }}</span>
               <span v-if="row.kind === 'mesh' && row.viaName" class="m-via">via {{ row.viaName }}</span>
               <span v-else-if="row.kind === 'relay' && hasReportedRoute(row.kind)" class="m-via">{{ t.radarLegendRelay }}</span>
@@ -805,6 +857,7 @@ const edges = computed(() => {
 }
 .m-branch.kind-mesh { border-top-style: dashed; border-top-color: var(--status-mesh); }
 .m-branch.kind-relay { border-top-style: dashed; border-top-color: var(--status-warn); }
+.m-branch.kind-control { border-top-style: dashed; border-top-color: var(--accent); }
 .m-branch.kind-offline { border-top-style: dotted; border-top-color: var(--status-off); }
 .m-peer-body { width: 100%; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .m-peer-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
