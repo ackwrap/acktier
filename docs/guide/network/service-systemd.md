@@ -58,6 +58,8 @@ Wants=network-online.target
 Type=simple
 User=acktier
 Group=acktier
+RuntimeDirectory=acktier
+AmbientCapabilities=CAP_NET_ADMIN
 WorkingDirectory=/opt/acktier
 ExecStart=/opt/acktier/bin/acktier-server \
   -listen :15662 \
@@ -77,11 +79,11 @@ LimitNOFILE=65536
 WantedBy=multi-user.target
 ```
 
-若启用了内置 ACME 且需要绑定 `:80` 或 `:443`，请在 `[Service]` 段追加：
+若启用了内置 ACME 且需要绑定 `:80` 或 `:443`，请将 `[Service]` 段的权限设置改为：
 
 ```ini
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_ADMIN
 NoNewPrivileges=true
 ```
 

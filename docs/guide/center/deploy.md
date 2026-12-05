@@ -37,6 +37,8 @@ Wants=network-online.target
 Type=simple
 User=acktier
 Group=acktier
+RuntimeDirectory=acktier
+AmbientCapabilities=CAP_NET_ADMIN
 WorkingDirectory=/opt/acktier
 ExecStart=/opt/acktier/bin/acktier-server \
   -listen :15662 \
@@ -68,6 +70,8 @@ sudo systemctl status acktier-server
 > **无界面自动化初始化**
 >
 > 如果不需要通过 Web 向导选择签名模式，可在 `ExecStart` 中追加 `-managed-owner`，中心将在首次启动时直接以**中心托管模式**完成初始化（首次生成后，后续重启会自动加载 `managed-signer.json`）。
+
+持久化中心默认内嵌一个组网节点，需要系统 TUN（Linux 上需 `/dev/net/tun` 和 `CAP_NET_ADMIN`；Windows 上需以管理员权限运行）。新网络首次签发时，中心自动成为第一个成员，取配置地址池的首个可用 IPv4；无需另启 `acktierd` 或申请入网码。只想运行控制和中继、或主机没有系统 TUN 时，请传入 `-center-node=false`。升级已有网络不会抢占或移动已签发的地址。
 
 ### 3. 获取初始密码并登录 `/admin/`
 

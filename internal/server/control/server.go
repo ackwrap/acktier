@@ -33,13 +33,14 @@ const (
 
 // Config configures the AckTier Control & Relay Server.
 type Config struct {
-	AdminToken   string
-	PublicHost   string // Hostname or IP advertised in RelayNode
-	RelayAddr    string // host:port advertised for TCP/HTTPS relay
-	STUNAddr     string // Primary UDP STUN address host:port
-	STUNAltAddr  string // Secondary UDP STUN address host:port for Cone/Symmetric classification
-	UseTLS       bool   // Advertise TLS requirement for Relay connections
-	RequireOwner bool   // Serve the Web console and disallow legacy admission. Production must set this.
+	AdminToken    string
+	PublicHost    string          // Hostname or IP advertised in RelayNode
+	RelayAddr     string          // host:port advertised for TCP/HTTPS relay
+	STUNAddr      string          // Primary UDP STUN address host:port
+	STUNAltAddr   string          // Secondary UDP STUN address host:port for Cone/Symmetric classification
+	UseTLS        bool            // Advertise TLS requirement for Relay connections
+	RequireOwner  bool            // Serve the Web console and disallow legacy admission. Production must set this.
+	CenterNodeKey types.PublicKey // Optional in-process member enrolled at initial network setup.
 
 	DisableKeylessJoin bool // Require an enrollment code even in signed-owner mode.
 	DisableRelayData   bool // Keep peer signaling on the center relay, but disable data forwarding.
@@ -140,7 +141,7 @@ func NewServer(cfg Config, st *store.FileStore) *Server {
 		broadcastCoalesce: 50 * time.Millisecond,
 	}
 	s.revision.Store(1)
-	if !cfg.DisableKeylessJoin {
+	if !cfg.DisableKeylessJoin || !cfg.CenterNodeKey.IsZero() {
 		s.keyless = &keylessJoinAuth{challenges: newControllerAuth()}
 	}
 	s.relay = relay.NewServer(func(key types.PublicKey, token string) bool {
@@ -323,6 +324,10 @@ func (s *Server) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.MachineKey.IsZero() || req.NodeKey.IsZero() {
 		writeError(w, http.StatusBadRequest, "machineKey and nodeKey are required")
+		return
+	}
+	if req.NodeKey == s.cfg.CenterNodeKey && r.Context().Value(centerNodeRequest{}) == nil {
+		writeError(w, http.StatusForbidden, "the center node may only register through its local listener")
 		return
 	}
 	if !s.checkOwnerNetwork(w, req.OwnerNetworkID) {

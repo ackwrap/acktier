@@ -238,19 +238,25 @@ func Pair(ctx context.Context, cc *client.ControllerClient, dir, code string) (u
 	version, err := cc.PairTrustedNodeWithPolicy(ctx, code, trust, func(ch owner.AdminChallenge) (types.OwnerAuthorization, error) {
 		path := filepath.Join(dir, PolicyFile)
 		var source []byte
-		if signer.PairingPending && (ch.STUNAddr != "" || ch.STUNAltAddr != "") {
+		if signer.PairingPending {
 			var policy owner.Policy
 			if err := owner.ReadJSON(path, owner.MaxPayload, &policy); err != nil {
 				return types.OwnerAuthorization{}, err
 			}
-			if policy.STUNAddr == "" && policy.STUNAltAddr == "" {
-				policy.STUNAddr, policy.STUNAltAddr = ch.STUNAddr, ch.STUNAltAddr
-				raw, err := json.Marshal(policy)
-				if err != nil {
-					return types.OwnerAuthorization{}, err
-				}
-				source = raw
+			if policy.Overlay == (types.Overlay{}) {
+				policy.Overlay = signer.Overlay
 			}
+			if err := policy.IncludeCenterNode(ch.CenterNodeKey); err != nil {
+				return types.OwnerAuthorization{}, err
+			}
+			if (ch.STUNAddr != "" || ch.STUNAltAddr != "") && policy.STUNAddr == "" && policy.STUNAltAddr == "" {
+				policy.STUNAddr, policy.STUNAltAddr = ch.STUNAddr, ch.STUNAltAddr
+			}
+			raw, err := json.Marshal(policy)
+			if err != nil {
+				return types.OwnerAuthorization{}, err
+			}
+			source = raw
 		}
 		next, env, err := IssuePolicy(dir, signer, trust, path, source, DefaultSignedTTL)
 		signer = next

@@ -1,6 +1,7 @@
 package control
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"net/http"
@@ -15,12 +16,24 @@ type keylessJoinAuth struct {
 	attempts   loginLimiter
 }
 
+type centerNodeRequest struct{}
+
+// CenterNodeHandler serves the embedded node over a private loopback listener.
+// Public keyless enrollment settings do not block the center's signed member.
+func (s *Server) CenterNodeHandler() http.Handler {
+	handler := s.Handler()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), centerNodeRequest{}, true)))
+	})
+}
+
 func (s *Server) mountKeylessJoin(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+enrollmentproof.ChallengePath, s.handleKeylessJoinChallenge)
 }
 
-func (s *Server) keylessJoinNetwork() string {
-	if s.keyless == nil {
+func (s *Server) keylessJoinNetwork(r *http.Request) string {
+	local := r.Context().Value(centerNodeRequest{}) != nil
+	if s.keyless == nil || (!local && s.cfg.DisableKeylessJoin) {
 		return ""
 	}
 	mode := s.OwnerMode()
@@ -35,7 +48,7 @@ func (s *Server) keylessJoinNetwork() string {
 }
 
 func (s *Server) handleKeylessJoinChallenge(w http.ResponseWriter, r *http.Request) {
-	network := s.keylessJoinNetwork()
+	network := s.keylessJoinNetwork(r)
 	if network == "" {
 		writeError(w, http.StatusNotFound, "keyless join requests are not enabled")
 		return
@@ -49,8 +62,10 @@ func (s *Server) handleKeylessJoinChallenge(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) checkKeylessJoin(w http.ResponseWriter, r *http.Request, req types.RegisterRequest, token string) bool {
-	network := s.keylessJoinNetwork()
-	if network == "" || req.OwnerNetworkID != network || req.AuthKey != "" || token != "" {
+	network := s.keylessJoinNetwork(r)
+	local := r.Context().Value(centerNodeRequest{}) != nil
+	if network == "" || req.OwnerNetworkID != network || req.AuthKey != "" || token != "" ||
+		(local && req.NodeKey != s.cfg.CenterNodeKey) {
 		writeError(w, http.StatusUnauthorized, "keyless registration is not available for this request")
 		return false
 	}

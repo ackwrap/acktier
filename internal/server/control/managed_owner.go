@@ -196,6 +196,9 @@ func (s *Server) InitializeManagedOwner(ipv4 netip.Prefix, ipv4Last netip.Addr, 
 		STUNAddr:    defaultLiteralIPPort(s.cfg.STUNAddr),
 		STUNAltAddr: defaultLiteralIPPort(s.cfg.STUNAltAddr),
 	}
+	if err := pol.IncludeCenterNode(s.cfg.CenterNodeKey); err != nil {
+		return owner.Trust{}, 0, err
+	}
 	now := time.Now().UTC()
 	snap, err := pol.Snapshot(1, now.Add(s.managedValidFor()))
 	if err != nil {

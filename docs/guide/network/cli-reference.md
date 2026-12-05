@@ -14,6 +14,7 @@
 | `-stun-alt-public-host` | `""` | 当备 STUN 位于第二公网 IPv4 时显式指定该公网 IP |
 | `-disable-relay-data` | `false` | 禁用中心数据面中继（仅保留信令、STUN 与打洞协调） |
 | `-data` | `./data/center/server.sqlite` | SQLite 持久化路径（传入空 `-data=` 为纯内存测试模式） |
+| `-center-node` | `true` | 持久化中心使用系统 TUN 自动加入新网络，取地址池的首个可用 IPv4；空 `-data=` 时不启用 |
 | `-credentials-file` | `""` | 写入初始随机管理员密码的私密文件（`0600`） |
 | `-admin-password-file` | `""` | 从只读私有文件读取指定管理员密码（优先于 `ACKTIER_ADMIN_PASSWORD`） |
 | `-reset-admin-password` | `false` | 启动时重置管理员密码并使历史会话失效 |

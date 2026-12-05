@@ -23,6 +23,8 @@ import (
 	"github.com/ackwrap/acktier/internal/secfile"
 	"github.com/ackwrap/acktier/internal/server/control"
 	"github.com/ackwrap/acktier/internal/server/store"
+	"github.com/ackwrap/acktier/pkg/client"
+	"github.com/ackwrap/acktier/pkg/types"
 )
 
 const defaultAdminListenAddr = "127.0.0.1:8081"
@@ -179,6 +181,7 @@ func main() {
 		disableRelayData   = flag.Bool("disable-relay-data", false, "Disable center data relay while preserving peer signaling")
 		allowKeylessJoin   = flag.Bool("allow-keyless-join", true, "Allow devices to request approval without an enrollment code")
 		dataPath           = flag.String("data", defaultCenterDB, "Path to persistent SQLite center state (empty for in-memory testing)")
+		centerNodeEnabled  = flag.Bool("center-node", true, "Join new persistent networks as the first member using the system TUN")
 		passwordFile       = flag.String("admin-password-file", "", "Owner-only file containing the Web admin password (overrides ACKTIER_ADMIN_PASSWORD)")
 		resetPassword      = flag.Bool("reset-admin-password", false, "Reset the Web admin password on startup and invalidate prior sessions")
 		delegateController = flag.String("delegate-controller", "", "Optional controller-trust.json file to enable signed controller API delegation")
@@ -258,6 +261,15 @@ func main() {
 		log.Fatalf("failed to open store: %v", err)
 	}
 	defer st.Close()
+	var localNode *centerNode
+	var centerNodeKey types.PublicKey
+	if *centerNodeEnabled && *dataPath != "" {
+		localNode, err = prepareCenterNode(*dataPath)
+		if err != nil {
+			log.Fatalf("failed to prepare the center node: %v", err)
+		}
+		centerNodeKey = localNode.key
+	}
 	generatedAdminPw, _, err := provisionAdminPassword(st, *passwordFile, *resetPassword, func(password string) error {
 		return saveInitialCredentials(targetCreds, password, "")
 	})
@@ -303,6 +315,7 @@ func main() {
 		STUNAltAddr:        advSTUNAltAddr,
 		UseTLS:             useTLS,
 		RequireOwner:       true,
+		CenterNodeKey:      centerNodeKey,
 		DisableKeylessJoin: !*allowKeylessJoin,
 		DisableRelayData:   *disableRelayData,
 		ManagedSignerPath:  targetManagedSigner,
@@ -382,6 +395,9 @@ func main() {
 	if *dataPath != "" {
 		fmt.Printf(" SQLite state      : %s\n", *dataPath)
 	}
+	if localNode != nil {
+		fmt.Printf(" Embedded node key : %s (joins when included in the signed policy)\n", centerNodeKey.String())
+	}
 	if adminSrv != nil {
 		fmt.Printf(" Admin Console     : %s://%s/admin/\n", scheme, *adminListenAddr)
 	} else {
@@ -430,12 +446,25 @@ func main() {
 	}
 	tlsSetup.startBackground(rootCtx)
 	ctrl.StartManagedRenewalLoop(rootCtx)
+	var nodeDone chan struct{}
+	if localNode != nil {
+		nodeDone = make(chan struct{})
+		go func() {
+			defer close(nodeDone)
+			if err := localNode.run(rootCtx, ctrl, st, client.TUNSystem); err != nil {
+				log.Printf("[center-node] %v", err)
+			}
+		}()
+	}
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	<-sigCh
 	log.Println("shutting down acktier-server...")
 	stopRoot()
+	if nodeDone != nil {
+		<-nodeDone
+	}
 	if stunConn != nil {
 		_ = stunConn.Close()
 	}

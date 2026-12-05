@@ -124,8 +124,9 @@ rm -f ./acktier-pki/server.csr ./acktier-pki/server.ext
 >
 > 使用内置 ACME 监听 `80` 或 `443` 端口时，不要直接以 `root` 运行 `acktier-server`，请在 `systemd` 的 `[Service]` 段添加：
 > ```ini
-> AmbientCapabilities=CAP_NET_BIND_SERVICE
-> CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+> AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN
+> CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_ADMIN
+> RuntimeDirectory=acktier
 > NoNewPrivileges=true
 > ```
 

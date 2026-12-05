@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/ackwrap/acktier/pkg/types"
 )
 
 const (
@@ -23,10 +25,11 @@ const (
 
 // AdminChallenge is returned by GET /api/v1/admin/challenge for one-time signed controller requests.
 type AdminChallenge struct {
-	Challenge   string `json:"challenge"`
-	NetworkID   string `json:"networkId"`
-	STUNAddr    string `json:"stunAddr,omitempty"` // Suggested defaults during trusted-node pairing.
-	STUNAltAddr string `json:"stunAltAddr,omitempty"`
+	Challenge     string          `json:"challenge"`
+	NetworkID     string          `json:"networkId"`
+	STUNAddr      string          `json:"stunAddr,omitempty"` // Suggested defaults during trusted-node pairing.
+	STUNAltAddr   string          `json:"stunAltAddr,omitempty"`
+	CenterNodeKey types.PublicKey `json:"centerNodeKey,omitzero"` // Center member requested during trusted-node pairing.
 }
 
 // ControllerTrust binds a dedicated Ed25519 management public key (distinct from

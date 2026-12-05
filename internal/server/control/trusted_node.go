@@ -72,9 +72,10 @@ func (s *Server) requireTrustedPairCode(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleTrustedNodePairChallenge(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.requireTrustedPairCode(w, r); ok {
 		writeJSON(w, http.StatusOK, owner.AdminChallenge{
-			Challenge:   s.controller.issue(),
-			STUNAddr:    defaultLiteralIPPort(s.cfg.STUNAddr),
-			STUNAltAddr: defaultLiteralIPPort(s.cfg.STUNAltAddr),
+			Challenge:     s.controller.issue(),
+			STUNAddr:      defaultLiteralIPPort(s.cfg.STUNAddr),
+			STUNAltAddr:   defaultLiteralIPPort(s.cfg.STUNAltAddr),
+			CenterNodeKey: s.cfg.CenterNodeKey,
 		})
 	}
 }
@@ -102,6 +103,13 @@ func (s *Server) handleTrustedNodePair(w http.ResponseWriter, r *http.Request) {
 	}
 	s.managedMu.Lock()
 	defer s.managedMu.Unlock()
+	if !s.cfg.CenterNodeKey.IsZero() {
+		v, err := owner.Verify(req.Trust, req.Authorization)
+		if err != nil || !v.HasFirstCenterNode(s.cfg.CenterNodeKey) {
+			writeError(w, http.StatusBadRequest, "initial authorization must include the center node at the first overlay IPv4; update the trusted node before pairing")
+			return
+		}
+	}
 	version, err := s.store.PairTrustedNode(hash, req.Trust, req.Authorization, time.Now())
 	switch {
 	case errors.Is(err, store.ErrTrustedNodePairing):
