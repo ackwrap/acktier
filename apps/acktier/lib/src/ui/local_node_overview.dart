@@ -651,15 +651,6 @@ class _ExitOrStartCard {
       compact: true,
       onPressed: busy ? null : onApplyExit,
     );
-    final hint = Text(
-      tr(
-        context,
-        'Different hops can use different protocols. Match both ends of each hop.',
-      ),
-      style: style?.copyWith(color: p.muted, fontSize: 11),
-      maxLines: 2,
-      overflow: TextOverflow.ellipsis,
-    );
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(14),
@@ -723,13 +714,7 @@ class _ExitOrStartCard {
                 crossAxisAlignment: CrossAxisAlignment.center,
                 spacing: 8,
                 children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      spacing: 2,
-                      children: [lan, hint],
-                    ),
-                  ),
+                  Expanded(child: lan),
                   apply,
                 ],
               ),

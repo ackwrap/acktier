@@ -64,21 +64,43 @@ class ExitLinkSettings extends StatelessWidget {
     final validChain =
         chain.length >= (path == 'peer-relay' ? 3 : 2) && chain.last == target;
     final p = CockpitPalette.of(context);
-    final captionStyle = Theme.of(
-      context,
-    ).textTheme.bodySmall?.copyWith(color: p.muted, fontSize: 11.5);
+
+    if (embedded) {
+      if (!validChain) {
+        return const SizedBox.shrink(key: ValueKey('exit-link-settings'));
+      }
+      return Container(
+        key: const ValueKey('exit-link-settings'),
+        padding: const EdgeInsets.only(top: 6),
+        decoration: BoxDecoration(
+          border: Border(top: BorderSide(color: p.border)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 6,
+          children: [
+            for (var i = 0; i + 1 < chain.length; i++)
+              _hop(
+                context,
+                chain[i],
+                chain[i + 1],
+                i == 0 ? _findExitPeer(peers, chain[i + 1]) : null,
+              ),
+          ],
+        ),
+      );
+    }
 
     final hopsBody = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: embedded ? 6 : 10,
+      spacing: 10,
       children: [
-        if (!embedded)
-          const CockpitPanelHeader(
-            icon: Icons.alt_route_rounded,
-            title: 'Exit link settings',
-            subtitle:
-                'Different hops can use different protocols. Match both ends of each hop.',
-          ),
+        const CockpitPanelHeader(
+          icon: Icons.alt_route_rounded,
+          title: 'Exit link settings',
+          subtitle:
+              'Different hops can use different protocols. Match both ends of each hop.',
+        ),
         if (!validChain)
           Text(
             tr(
@@ -87,7 +109,6 @@ class ExitLinkSettings extends StatelessWidget {
                   ? 'This route uses the center relay.'
                   : 'Waiting for the exit route.',
             ),
-            style: embedded ? captionStyle : null,
           )
         else ...[
           for (var i = 0; i + 1 < chain.length; i++)
@@ -100,17 +121,6 @@ class ExitLinkSettings extends StatelessWidget {
         ],
       ],
     );
-
-    if (embedded) {
-      return Container(
-        key: const ValueKey('exit-link-settings'),
-        padding: const EdgeInsets.only(top: 6),
-        decoration: BoxDecoration(
-          border: Border(top: BorderSide(color: p.border)),
-        ),
-        child: hopsBody,
-      );
-    }
 
     return Card(
       key: const ValueKey('exit-link-settings'),
