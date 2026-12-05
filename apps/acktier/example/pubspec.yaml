@@ -1,0 +1,21 @@
+name: acktier_host_example
+description: Example host for the AckTier Flutter toolkit.
+publish_to: none
+
+environment:
+  sdk: ^3.14.0
+  flutter: '>=3.50.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  acktier_app:
+    path: ..
+  material_ui: ^1.12.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true

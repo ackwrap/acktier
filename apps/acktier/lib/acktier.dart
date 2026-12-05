@@ -6,7 +6,7 @@ export 'src/services/daemon_service.dart'
     show DaemonAction, DaemonServiceStatus, SavedEnrollment;
 export 'src/services/enrollment_trust.dart' show EnrollmentTrustStore;
 export 'src/services/local_node.dart'
-    show TrustedNodeIdentity, hasCenterAuthorization;
+    show LocalNodeClient, TrustedNodeIdentity, hasCenterAuthorization;
 export 'src/services/local_node_runtime.dart'
     show LocalNodeRuntime, LocalNodeRuntimeStatus;
 export 'src/services/node_backend.dart'
@@ -17,7 +17,12 @@ export 'src/services/node_backend.dart'
         MobileVpnControl,
         NodeCapability;
 export 'src/services/trusted_backend.dart'
-    show TrustedNodeDriver, TrustedSignerSnapshot;
+    show
+        MobileTrustedNode,
+        MobileVpnBridge,
+        TrustedNodeDriver,
+        TrustedNodeValidityDriver,
+        TrustedSignerSnapshot;
 export 'src/services/transport_listeners.dart';
 export 'src/ui/cockpit_widgets.dart' show PillTone;
 export 'src/ui/local_node_console.dart'
@@ -35,6 +40,7 @@ export 'src/ui/mobile_node_tabs.dart'
     show MobileConfigTab, MobileDiagnosticsTab, MobilePeersTab;
 export 'src/ui/policy_studio_acl.dart' show StudioAclTab;
 export 'src/ui/policy_studio_tabs.dart' show PolicyMutator;
+export 'src/ui/theme.dart' show CockpitPalette, ackTierTheme;
 export 'src/ui/topology_preview.dart' show TopologyCenter, TopologyPreview;
 export 'src/ui/transport_listeners_panel.dart'
     show TransportListenersPanel, TransportListenerStatus;
