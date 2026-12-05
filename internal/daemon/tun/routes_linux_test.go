@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -17,6 +18,44 @@ import (
 	"github.com/ackwrap/acktier/pkg/types"
 	"golang.org/x/sys/unix"
 )
+
+func TestLinuxRouteRecoveryFiltersIPv6ByTable(t *testing.T) {
+	const table = "52390"
+	v4 := netip.MustParsePrefix("10.77.77.53/32")
+	v6 := netip.MustParsePrefix("fd1a:3246:14ee:77::53/128")
+	d := linuxTUN{routes: routeSet{v4: {dev: "acktier0"}}}
+	query := func(want []string, output string) func(string, string, ...string) (string, error) {
+		return func(input, program string, args ...string) (string, error) {
+			t.Helper()
+			if input != "" || program != "ip" || !slices.Equal(args, want) {
+				t.Fatalf("unexpected route dump: %q %s %v; want ip %v", input, program, args, want)
+			}
+			return output, nil
+		}
+	}
+	families := []string{"-4", "-6"}
+	onlyV4 := query([]string{"-j", "-4", "route", "show", "table", table, "proto", linuxRouteProtocol}, "[]")
+	if err := d.discardMissingRoutes(table, families, onlyV4); err != nil || len(d.routes) != 0 {
+		t.Fatalf("IPv4 route recovery: %v, %v", d.routes, err)
+	}
+	for _, tc := range []struct {
+		name, output, wantDevice string
+	}{
+		{name: "missing table", output: `[]`},
+		{name: "foreign table", output: `[{"dst":"fd1a:3246:14ee:77::53","dev":"tun0","table":"2022"}]`},
+		{name: "owned table", output: `[{"dst":"fd1a:3246:14ee:77::53","dev":"acktier1","table":"52390"}]`, wantDevice: "acktier1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d.routes[v6] = routeTarget{dev: "acktier0"}
+			allV6 := query([]string{"-j", "-N", "-6", "route", "show", "table", "all", "proto", linuxRouteProtocol}, tc.output)
+			err := d.discardMissingRoutes(table, families, allV6)
+			got, exists := d.routes[v6]
+			if err != nil || exists != (tc.wantDevice != "") || got.dev != tc.wantDevice {
+				t.Fatalf("IPv6 route recovery: %v, found %t, error %v", got, exists, err)
+			}
+		})
+	}
+}
 
 // Run with ACKTIER_TEST_LINUX_NETNS=1 inside an isolated Linux network
 // namespace with CAP_NET_ADMIN and /dev/net/tun.

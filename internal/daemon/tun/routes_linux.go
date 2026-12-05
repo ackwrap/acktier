@@ -156,7 +156,7 @@ func (d *linuxTUN) syncNetworkLocked(plan RoutePlan) error {
 		}
 	}
 	if d.addressChanged || plan.Exit {
-		if err := d.discardMissingRoutes(table, familyFlags); err != nil {
+		if err := d.discardMissingRoutes(table, familyFlags, linuxnet.Command); err != nil {
 			return errors.Join(policyErr, dnsGuardErr, err)
 		}
 		d.addressChanged = false
@@ -227,13 +227,27 @@ func (d *linuxTUN) syncNetworkLocked(plan RoutePlan) error {
 	return errs
 }
 
-func (d *linuxTUN) discardMissingRoutes(table string, familyFlags []string) error {
+func (d *linuxTUN) discardMissingRoutes(table string, familyFlags []string, command func(string, string, ...string) (string, error)) error {
+	cached := map[bool]bool{}
+	for prefix := range d.routes {
+		cached[prefix.Addr().Is4()] = true
+	}
 	for _, family := range familyFlags {
-		out, err := linuxnet.Command("", "ip", "-j", family, "route", "show", "table", table, "proto", linuxRouteProtocol)
+		ipv4 := family == "-4"
+		if !cached[ipv4] {
+			continue
+		}
+		args := []string{"-j", family, "route", "show", "table", table, "proto", linuxRouteProtocol}
+		if !ipv4 {
+			// Some kernels report an empty IPv6 table as a failed targeted dump.
+			// Use numeric table IDs so configured table aliases cannot hide matches.
+			args = []string{"-j", "-N", family, "route", "show", "table", "all", "proto", linuxRouteProtocol}
+		}
+		out, err := command("", "ip", args...)
 		if err != nil && !linuxnet.Missing(err) {
 			return err
 		}
-		var routes []struct{ Dst, Dev, Gateway string }
+		var routes []struct{ Dst, Dev, Gateway, Table string }
 		if out != "" {
 			if err := json.Unmarshal([]byte(out), &routes); err != nil {
 				return err
@@ -241,6 +255,9 @@ func (d *linuxTUN) discardMissingRoutes(table string, familyFlags []string) erro
 		}
 		seen := make(map[netip.Prefix]routeTarget, len(routes))
 		for _, route := range routes {
+			if !ipv4 && route.Table != table {
+				continue
+			}
 			dst := route.Dst
 			if dst == "default" {
 				dst = "0.0.0.0/0"
@@ -257,7 +274,7 @@ func (d *linuxTUN) discardMissingRoutes(table string, familyFlags []string) erro
 			}
 		}
 		for prefix, target := range d.routes {
-			if prefix.Addr().Is4() != (family == "-4") {
+			if prefix.Addr().Is4() != ipv4 {
 				continue
 			}
 			live, exists := seen[prefix]
