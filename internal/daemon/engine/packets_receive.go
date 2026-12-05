@@ -3,7 +3,6 @@ package engine
 import (
 	"errors"
 	"net/netip"
-	"time"
 
 	"github.com/ackwrap/acktier/internal/daemon/crypto"
 	"github.com/ackwrap/acktier/internal/daemon/kernelforward"
@@ -172,15 +171,6 @@ func (e *Engine) acceptDecryptedInboundDataCached(peerKey types.PublicKey, plain
 	if srcMode == sourceDirect && srcEp.Addr != "" {
 		if cache == nil || !cache.refreshed {
 			e.onAuthenticatedInboundDirectRx(pr, peerKey, srcEp)
-			if cache != nil {
-				cache.refreshed = true
-			}
-		}
-	} else if srcMode == sourcePeerRelay {
-		if cache == nil || !cache.refreshed {
-			pr.mu.Lock()
-			pr.lastPeerRelayRx = time.Now()
-			pr.mu.Unlock()
 			if cache != nil {
 				cache.refreshed = true
 			}

@@ -201,11 +201,6 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 			_ = e.sendPeerPacket(context.Background(), srcEp, ackPkt)
 			e.onAuthenticatedInboundDirectRx(pr, peerKey, srcEp)
 		} else {
-			if srcMode == sourcePeerRelay {
-				pr.mu.Lock()
-				pr.lastPeerRelayRx = time.Now()
-				pr.mu.Unlock()
-			}
 			e.sendReplyOverMeshOrRelay(peerKey, ackPkt, srcMode)
 		}
 		e.flushQueuedPackets(pr, peerKey, queued)
@@ -374,7 +369,7 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 				e.selector.CompletePathLoad(sender, srcEp, probeID, count, span)
 				return
 			}
-			_, hadBefore := e.selector.BestQuality(sender)
+			prevQ, hadBefore := e.selector.BestQuality(sender)
 			boundRTT, validProbe, exactMatch := e.selector.ValidateProbeDelivery(sender, srcEp, probeID, connID, 15*time.Second, decodePathDeliveryReport(observation))
 			if !validProbe {
 				return // Reject unsolicited or replayed Pong that does not match an outbound probe!
@@ -389,7 +384,7 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 			pr.mu.Unlock()
 
 			e.recomputeMeshRoutes()
-			if !hadBefore {
+			if !hadBefore || prevQ.ObservedRTTMillis <= 0 {
 				e.requestImmediateHeartbeat()
 			}
 		} else {

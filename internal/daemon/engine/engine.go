@@ -189,6 +189,14 @@ type Engine struct {
 
 	closeOnce sync.Once
 	closedCh  chan struct{}
+	nowFn     func() time.Time
+}
+
+func (e *Engine) now() time.Time {
+	if e != nil && e.nowFn != nil {
+		return e.nowFn()
+	}
+	return time.Now()
 }
 
 func loadCertPool(caFile string) (*x509.CertPool, error) {

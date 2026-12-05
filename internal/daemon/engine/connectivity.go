@@ -73,6 +73,7 @@ func (e *Engine) restartEndpointDiscovery() {
 			peerKey := pr.meta.NodeKey
 			pr.lastPunch = time.Time{} // bypass punch cooldown on local network switch
 			pr.mu.Unlock()
+			pr.resetAutoPathState()
 			e.resetPeerPathMTU(pr)
 			if !online {
 				continue

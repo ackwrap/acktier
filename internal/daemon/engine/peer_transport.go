@@ -134,6 +134,7 @@ func (e *Engine) SetPeerTransport(target string, proto types.TransportProto) err
 		return err
 	}
 	peer.firstTransport.Store(nil)
+	peer.resetAutoPathState()
 	e.loadPeerTransports(cfg.PeerTransports)
 	e.recomputeMeshRoutes()
 	e.requestImmediateHeartbeat()

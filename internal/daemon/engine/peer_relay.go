@@ -100,6 +100,7 @@ func (e *Engine) SetPeerRelay(target, via string) error {
 	if err := e.stateMgr.SetPeerRelays(relays); err != nil {
 		return err
 	}
+	peer.resetAutoPathState()
 	e.loadPeerRelays(relays)
 	e.recomputeMeshRoutes()
 	return nil
