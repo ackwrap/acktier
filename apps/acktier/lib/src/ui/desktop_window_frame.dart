@@ -69,7 +69,7 @@ class _DesktopWindowFrameState extends State<DesktopWindowFrame> {
       child: Column(
         children: [
           Material(
-            color: CockpitPalette.of(context).card,
+            color: CockpitPalette.of(context).sidebar,
             child: SizedBox(
               height: 32,
               child: Row(

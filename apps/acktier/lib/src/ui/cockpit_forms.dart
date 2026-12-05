@@ -1,7 +1,15 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import 'cockpit_widgets.dart';
 import 'theme.dart';
+
+double cockpitControlHeight(BuildContext context) {
+  final base = isDesktopConsole(context) ? 34.0 : 42.0;
+  final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+  return scale > 1.0 ? (base * scale).ceilToDouble() : base;
+}
 
 /// Desktop-grade text input with external label (no floating-label notches).
 class CockpitField extends StatelessWidget {
@@ -69,27 +77,46 @@ class CockpitField extends StatelessWidget {
     final p = CockpitPalette.of(context);
     final theme = Theme.of(context);
     final desktop = isDesktopConsole(context);
+    final controlHeight = cockpitControlHeight(context);
     final singleLine = maxLines == 1 && (minLines ?? 1) == 1;
+    final fontSize = monospace ? 12.5 : (desktop ? 13.0 : 14.0);
+    final hasExtraDecoration =
+        validator != null ||
+        errorText != null ||
+        helperText != null ||
+        maxLength != null;
+    final tightHeight = singleLine && !hasExtraDecoration;
+    final verticalPad = math.max(6.0, (controlHeight - fontSize * 1.25) / 2);
     final textStyle =
         (desktop ? theme.textTheme.bodyMedium : theme.textTheme.bodyLarge)
             ?.copyWith(
               color: enabled ? p.ink : p.muted,
               fontFamily: monospace ? 'monospace' : null,
-              fontSize: monospace ? 12.5 : (desktop ? 13 : 14),
+              fontSize: fontSize,
+              height: 1.25,
             );
+    final strut = singleLine
+        ? StrutStyle(fontSize: fontSize, height: 1.25, forceStrutHeight: true)
+        : null;
     final decoration = InputDecoration(
       isDense: singleLine ? true : null,
-      constraints: singleLine
-          ? BoxConstraints(minHeight: desktop ? 36 : 42)
+      constraints: tightHeight
+          ? BoxConstraints.tightFor(height: controlHeight)
+          : singleLine
+          ? BoxConstraints(minHeight: controlHeight)
           : null,
       contentPadding: singleLine
-          ? EdgeInsets.symmetric(horizontal: 12, vertical: desktop ? 9 : 11)
+          ? EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: tightHeight ? 0 : verticalPad,
+            )
           : null,
       hintText: hint,
       hintStyle: theme.textTheme.bodySmall?.copyWith(
         color: p.muted.withValues(alpha: .72),
         fontFamily: monospace ? 'monospace' : null,
         fontSize: monospace ? 12.2 : 12.8,
+        height: 1.25,
       ),
       errorText: errorText,
       helperText: helperText,
@@ -99,7 +126,10 @@ class CockpitField extends StatelessWidget {
       suffixIcon: suffixIcon,
       prefixIconConstraints: prefixIcon == null
           ? null
-          : BoxConstraints(minWidth: desktop ? 36 : 40),
+          : BoxConstraints(
+              minWidth: desktop ? 36 : 40,
+              maxHeight: controlHeight,
+            ),
     );
 
     final field = validator != null || initialValue != null || onSaved != null
@@ -122,6 +152,8 @@ class CockpitField extends StatelessWidget {
             keyboardType: keyboardType,
             textInputAction: textInputAction,
             autofillHints: autofillHints,
+            textAlignVertical: singleLine ? TextAlignVertical.center : null,
+            strutStyle: strut,
             style: textStyle,
             decoration: decoration,
           )
@@ -141,6 +173,8 @@ class CockpitField extends StatelessWidget {
             keyboardType: keyboardType,
             textInputAction: textInputAction,
             autofillHints: autofillHints,
+            textAlignVertical: singleLine ? TextAlignVertical.center : null,
+            strutStyle: strut,
             style: textStyle,
             decoration: decoration,
           );
@@ -204,21 +238,27 @@ class CockpitSelectField<T> extends StatelessWidget {
     final p = CockpitPalette.of(context);
     final theme = Theme.of(context);
     final desktop = isDesktopConsole(context);
+    final controlHeight = cockpitControlHeight(context);
+    final fontSize = desktop ? 13.0 : 14.0;
     final control = DropdownButtonFormField<T>(
       key: fieldKey,
       initialValue: value,
       isExpanded: isExpanded,
       isDense: true,
-      iconSize: desktop ? 18 : 20,
+      dropdownColor: p.elevated,
+      borderRadius: BorderRadius.circular(p.radiusField),
+      alignment: AlignmentDirectional.centerStart,
+      icon: Icon(
+        Icons.keyboard_arrow_down_rounded,
+        size: desktop ? 16 : 18,
+        color: p.muted,
+      ),
       style: (desktop ? theme.textTheme.bodyMedium : theme.textTheme.bodyLarge)
-          ?.copyWith(color: p.ink, fontSize: desktop ? 13 : 14),
+          ?.copyWith(color: p.ink, fontSize: fontSize, height: 1.25),
       decoration: InputDecoration(
         isDense: true,
-        constraints: BoxConstraints(minHeight: desktop ? 36 : 42),
-        contentPadding: EdgeInsets.symmetric(
-          horizontal: 12,
-          vertical: desktop ? 10 : 12,
-        ),
+        constraints: BoxConstraints.tightFor(height: controlHeight),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 0),
       ),
       items: items,
       onChanged: onChanged,

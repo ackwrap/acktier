@@ -143,13 +143,16 @@ class _SegmentedOption extends StatelessWidget {
   final Color? dot;
 
   @override
-  Widget build(BuildContext context) => Material(
-    color: selected ? palette.card : Colors.transparent,
-    elevation: selected ? 0.5 : 0,
-    shadowColor: palette.shadow,
-    borderRadius: BorderRadius.circular(999),
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: selected ? palette.card : Colors.transparent,
+      borderRadius: BorderRadius.circular(999),
+      border: selected ? Border.all(color: palette.teal) : null,
+    ),
     child: InkWell(
       onTap: onTap,
+      splashFactory: NoSplash.splashFactory,
+      overlayColor: const WidgetStatePropertyAll(Colors.transparent),
       borderRadius: BorderRadius.circular(999),
       child: Center(
         widthFactor: 1,
@@ -202,12 +205,8 @@ class CockpitThemeToggle extends StatelessWidget {
       message: '${tr(context, 'Appearance')}: $targetLabel',
       child: OutlinedButton.icon(
         onPressed: () => appearance.setTheme(nextMode),
-        style:
-            (compact ? compactCockpitButtonStyle(context) : const ButtonStyle())
-                .copyWith(
-                  backgroundColor: WidgetStatePropertyAll(p.cardSubtle),
-                ),
-        icon: Icon(targetIcon, color: isDark ? p.warn : p.indigo),
+        style: compact ? compactCockpitButtonStyle(context) : null,
+        icon: Icon(targetIcon, size: 15, color: isDark ? p.warn : p.teal),
         label: Text(targetLabel),
       ),
     );
@@ -233,9 +232,8 @@ class CockpitLanguageButton extends StatelessWidget {
       message: tr(context, 'Switch language'),
       child: OutlinedButton.icon(
         onPressed: () => appearance.setLocale(Locale(isZh ? 'en' : 'zh')),
-        style: compactCockpitButtonStyle(context)
-            .copyWith(backgroundColor: WidgetStatePropertyAll(p.cardSubtle)),
-        icon: Icon(Icons.translate_rounded, color: p.teal),
+        style: compactCockpitButtonStyle(context),
+        icon: Icon(Icons.translate_rounded, size: 15, color: p.teal),
         label: Text(label),
       ),
     );

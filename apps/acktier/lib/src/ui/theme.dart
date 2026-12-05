@@ -54,67 +54,89 @@ class CockpitPalette extends ThemeExtension<CockpitPalette> {
   final Color dangerSoft;
   final Color shadow;
 
+  bool get isDark => canvas.computeLuminance() < 0.2;
+
+  Color get sidebar =>
+      isDark ? const Color(0xFF111214) : const Color(0xFFF4EEDB);
+  Color get sidebarHover =>
+      isDark ? const Color(0xFF202123) : const Color(0xFFF2ECD9);
+  Color get sidebarActive =>
+      isDark ? const Color(0xFF422F23) : const Color(0xFFFBE7B9);
+  Color get sidebarActiveBorder =>
+      isDark ? const Color(0xFF56616C) : const Color(0xFFE7C995);
+  Color get sidebarText =>
+      isDark ? const Color(0xFFDDDDDF) : const Color(0xFF4B4033);
+  Color get elevated =>
+      isDark ? const Color(0xFF202123) : const Color(0xFFFFFEFB);
+  Color get line => isDark ? const Color(0x0EFFFFFF) : const Color(0xFFECE4D6);
+  Color get sidebarDivider => isDark ? line : border;
+  Color get secondaryText =>
+      isDark ? const Color(0xFFCECED1) : const Color(0xFF4B4033);
+  Color get disabledText =>
+      isDark ? const Color(0xFF6D6E73) : const Color(0xFF9E8C76);
+  Color get buttonFill =>
+      isDark ? const Color(0xFF242527) : const Color(0xFFF2ECD9);
+  Color get buttonHover =>
+      isDark ? const Color(0xFF303134) : const Color(0xFFF1E1CE);
+  Color get buttonPrimary =>
+      isDark ? const Color(0xFFFF913F) : const Color(0xFFE9A46D);
+  Color get buttonPrimaryHover =>
+      isDark ? const Color(0xFFFFA45E) : const Color(0xFFE29A5F);
+  Color get buttonPrimaryPressed =>
+      isDark ? const Color(0xFFED7B2B) : const Color(0xFFDC9257);
+  Color get buttonText =>
+      isDark ? const Color(0xFF24170D) : const Color(0xFF211E18);
+  Color get accentBorder =>
+      isDark ? const Color(0x61FF8C38) : const Color(0x4D995120);
+  Color get accentWash =>
+      isDark ? const Color(0x24FF8C38) : const Color(0xFFFBE5AC);
+  double get radiusCard => isDark ? 16 : 14;
+  double get radiusField => isDark ? 14 : 10;
+  double get radiusButton => isDark ? 999 : 10;
+
   static const light = CockpitPalette(
-    canvas: Color(0xFFF2F5F9),
-    card: Color(0xFFFFFFFF),
-    cardSubtle: Color(0xFFF8FAFC),
-    border: Color(0xFFE2E8F0),
-    borderStrong: Color(0xFFCBD5E1),
-    ink: Color(0xFF0F172A),
-    muted: Color(0xFF64748B),
-    teal: Color(0xFF0F766E),
-    indigo: Color(0xFF3B5BDB),
-    ok: Color(0xFF0D9488),
-    okSoft: Color(0xFFE6F7F3),
-    warn: Color(0xFFD97706),
-    warnSoft: Color(0xFFFEF3C7),
-    danger: Color(0xFFDC2626),
-    dangerSoft: Color(0xFFFEE2E2),
-    shadow: Color(0x0C0F172A),
+    canvas: Color(0xFFF7F1E4),
+    card: Color(0xFFFFFEFB),
+    cardSubtle: Color(0xFFF2ECD9),
+    border: Color(0xFFDED0B6),
+    borderStrong: Color(0xFFCEBCA0),
+    ink: Color(0xFF211E18),
+    muted: Color(0xFF6A5845),
+    teal: Color(0xFF8C602F),
+    indigo: Color(0xFF4584BB),
+    ok: Color(0xFF346337),
+    okSoft: Color(0xFFE7F1DE),
+    warn: Color(0xFF834515),
+    warnSoft: Color(0xFFFBE5AC),
+    danger: Color(0xFFA13431),
+    dangerSoft: Color(0xFFFAE4DF),
+    shadow: Color(0x0F633B1B),
   );
 
   static const dark = CockpitPalette(
-    canvas: Color(0xFF0B1118),
-    card: Color(0xFF111A24),
-    cardSubtle: Color(0xFF16222F),
-    border: Color(0xFF213142),
-    borderStrong: Color(0xFF31475E),
-    ink: Color(0xFFE6EEF6),
-    muted: Color(0xFF94A3B8),
-    teal: Color(0xFF14B8A6),
-    indigo: Color(0xFF60A5FA),
-    ok: Color(0xFF34D399),
-    okSoft: Color(0xFF112E28),
-    warn: Color(0xFFFBBF24),
-    warnSoft: Color(0xFF312411),
-    danger: Color(0xFFF87171),
-    dangerSoft: Color(0xFF33181C),
-    shadow: Color(0x38000000),
+    canvas: Color(0xFF101113),
+    card: Color(0xFF191A1C),
+    cardSubtle: Color(0xFF232426),
+    border: Color(0x17FFFFFF),
+    borderStrong: Color(0x26FFFFFF),
+    ink: Color(0xFFF5F5F6),
+    muted: Color(0xFF9B9CA1),
+    teal: Color(0xFFFF8C38),
+    indigo: Color(0xFF55ADFF),
+    ok: Color(0xFFA1E88D),
+    okSoft: Color(0x1F80D666),
+    warn: Color(0xFFFFC05A),
+    warnSoft: Color(0xFF483422),
+    danger: Color(0xFFFF858C),
+    dangerSoft: Color(0xFF482A30),
+    shadow: Color(0x2E000000),
   );
 
   static CockpitPalette of(BuildContext context) {
     final theme = Theme.of(context);
     final ext = theme.extension<CockpitPalette>();
     if (ext != null) return ext;
-    final colors = theme.colorScheme;
-    return CockpitPalette(
-      canvas: colors.surface,
-      card: colors.surfaceContainerLowest,
-      cardSubtle: colors.surfaceContainer,
-      border: colors.outlineVariant,
-      borderStrong: colors.outline,
-      ink: colors.onSurface,
-      muted: colors.onSurfaceVariant,
-      teal: colors.primary,
-      indigo: colors.secondary,
-      ok: colors.tertiary,
-      okSoft: colors.tertiaryContainer,
-      warn: colors.secondary,
-      warnSoft: colors.secondaryContainer,
-      danger: colors.error,
-      dangerSoft: colors.errorContainer,
-      shadow: colors.shadow.withValues(alpha: .12),
-    );
+    return theme.brightness == Brightness.dark ? dark : light;
   }
 
   @override
@@ -178,6 +200,95 @@ class CockpitPalette extends ThemeExtension<CockpitPalette> {
   }
 }
 
+ButtonStyle _ackwrapButton(
+  CockpitPalette p, {
+  required bool primary,
+  required bool ghost,
+  required double height,
+  required double horizontalPadding,
+  required double fontSize,
+  required bool desktop,
+}) {
+  final bg = primary
+      ? p.buttonPrimary
+      : ghost
+      ? Colors.transparent
+      : p.buttonFill;
+  final hoverBg = primary
+      ? p.buttonPrimaryHover
+      : ghost
+      ? p.sidebarHover
+      : p.buttonHover;
+  final fg = primary
+      ? p.buttonText
+      : ghost
+      ? p.secondaryText
+      : p.ink;
+  final outlined = !primary && !ghost;
+  return ButtonStyle(
+    minimumSize: WidgetStatePropertyAll(Size(0, height)),
+    padding: WidgetStatePropertyAll(
+      EdgeInsets.symmetric(horizontal: horizontalPadding, vertical: 4),
+    ),
+    textStyle: WidgetStatePropertyAll(
+      TextStyle(
+        fontSize: fontSize,
+        height: 1.35,
+        fontWeight: primary ? FontWeight.w600 : FontWeight.w500,
+      ),
+    ),
+    iconSize: const WidgetStatePropertyAll(15),
+    shape: WidgetStatePropertyAll(
+      RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(p.radiusButton),
+      ),
+    ),
+    foregroundColor: WidgetStateProperty.resolveWith((states) {
+      if (states.contains(WidgetState.disabled)) {
+        return p.isDark
+            ? fg.withValues(alpha: .48)
+            : const Color(0xFF9CA3AF);
+      }
+      return fg;
+    }),
+    backgroundColor: WidgetStateProperty.resolveWith((states) {
+      if (states.contains(WidgetState.disabled)) {
+        return p.isDark || ghost
+            ? bg.withValues(alpha: bg.a * .48)
+            : const Color(0xFFE5E7EB);
+      }
+      if (states.contains(WidgetState.pressed) && primary) {
+        return p.buttonPrimaryPressed;
+      }
+      return states.contains(WidgetState.hovered) ? hoverBg : bg;
+    }),
+    side: WidgetStateProperty.resolveWith((states) {
+      if (states.contains(WidgetState.disabled)) {
+        return !p.isDark && !ghost
+            ? const BorderSide(color: Color(0xFFD1D5DB))
+            : BorderSide(color: outlined ? p.line : Colors.transparent);
+      }
+      if (states.contains(WidgetState.focused)) {
+        return BorderSide(color: p.teal, width: 1.5);
+      }
+      if (outlined && states.contains(WidgetState.hovered)) {
+        return BorderSide(color: p.accentBorder);
+      }
+      return BorderSide(
+        color: outlined && p.isDark ? p.border : Colors.transparent,
+      );
+    }),
+    overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+    splashFactory: NoSplash.splashFactory,
+    elevation: const WidgetStatePropertyAll(0),
+    tapTargetSize: desktop
+        ? MaterialTapTargetSize.shrinkWrap
+        : MaterialTapTargetSize.padded,
+    visualDensity: VisualDensity.standard,
+    animationDuration: const Duration(milliseconds: 150),
+  );
+}
+
 ThemeData ackTierTheme(Brightness brightness, {TargetPlatform? platform}) {
   final resolvedPlatform = platform ?? defaultTargetPlatform;
   final dark = brightness == Brightness.dark;
@@ -186,54 +297,51 @@ ThemeData ackTierTheme(Brightness brightness, {TargetPlatform? platform}) {
       resolvedPlatform == TargetPlatform.windows ||
       resolvedPlatform == TargetPlatform.linux;
   final p = dark ? CockpitPalette.dark : CockpitPalette.light;
-  const radius = 14.0;
-  const fieldRadius = 9.0;
+  final windows = resolvedPlatform == TargetPlatform.windows;
+  final font = windows ? 'Segoe UI' : null;
+  final fontFallback = windows
+      ? const ['Microsoft YaHei', 'Segoe UI Emoji', 'Segoe UI Symbol']
+      : null;
 
   final colors = ColorScheme(
     brightness: brightness,
     primary: p.teal,
-    onPrimary: dark ? const Color(0xFF04221F) : Colors.white,
-    primaryContainer: dark ? const Color(0xFF123632) : const Color(0xFFE3F5F2),
+    onPrimary: p.buttonText,
+    primaryContainer: Color.alphaBlend(p.accentWash, p.cardSubtle),
     onPrimaryContainer: dark
-        ? const Color(0xFF9EF3E6)
-        : const Color(0xFF0B4F4A),
+        ? const Color(0xFFFFA45E)
+        : const Color(0xFF654426),
     secondary: p.indigo,
     onSecondary: Colors.white,
     secondaryContainer: dark
-        ? const Color(0xFF1A2945)
-        : const Color(0xFFE8EFFC),
-    onSecondaryContainer: dark
-        ? const Color(0xFFC6DBFF)
-        : const Color(0xFF233B78),
+        ? const Color(0xFF1D2835)
+        : const Color(0xFFE5EEF8),
+    onSecondaryContainer: p.indigo,
     tertiary: p.ok,
-    onTertiary: Colors.white,
+    onTertiary: p.buttonText,
     tertiaryContainer: p.okSoft,
     onTertiaryContainer: p.ok,
     error: p.danger,
-    onError: Colors.white,
+    onError: dark ? const Color(0xFF281215) : Colors.white,
     errorContainer: p.dangerSoft,
-    onErrorContainer: dark ? const Color(0xFFFFC7C7) : const Color(0xFF8C1D1D),
+    onErrorContainer: p.danger,
     surface: p.card,
     onSurface: p.ink,
     surfaceDim: p.canvas,
     surfaceBright: p.card,
     surfaceContainerLowest: p.canvas,
-    surfaceContainerLow: p.cardSubtle,
-    surfaceContainer: dark ? const Color(0xFF1B2935) : const Color(0xFFE9F0F7),
-    surfaceContainerHigh: dark
-        ? const Color(0xFF223342)
-        : const Color(0xFFDFE9F3),
-    surfaceContainerHighest: dark
-        ? const Color(0xFF293D4E)
-        : const Color(0xFFD5E2EE),
-    onSurfaceVariant: p.muted,
-    outline: p.borderStrong,
+    surfaceContainerLow: p.sidebar,
+    surfaceContainer: p.cardSubtle,
+    surfaceContainerHigh: p.buttonFill,
+    surfaceContainerHighest: p.buttonHover,
+    onSurfaceVariant: p.secondaryText,
+    outline: p.muted,
     outlineVariant: p.border,
     shadow: p.shadow,
-    scrim: Colors.black54,
-    inverseSurface: dark ? const Color(0xFFE7EFF6) : const Color(0xFF111C24),
-    onInverseSurface: dark ? const Color(0xFF0F1D28) : const Color(0xFFF2F7FB),
-    inversePrimary: dark ? const Color(0xFF0F766E) : const Color(0xFF2DD4BF),
+    scrim: dark ? const Color(0xAD000000) : const Color(0x3D483122),
+    inverseSurface: dark ? const Color(0xFFF5F5F6) : const Color(0xFF191A1C),
+    onInverseSurface: dark ? const Color(0xFF101113) : const Color(0xFFF7F1E4),
+    inversePrimary: dark ? const Color(0xFF8C602F) : const Color(0xFFFF8C38),
   );
 
   final base = ThemeData(
@@ -242,115 +350,133 @@ ThemeData ackTierTheme(Brightness brightness, {TargetPlatform? platform}) {
     colorScheme: colors,
     scaffoldBackgroundColor: p.canvas,
     canvasColor: p.canvas,
+    fontFamily: font,
+    fontFamilyFallback: fontFallback,
     extensions: [p],
   );
 
   final text = base.textTheme
       .copyWith(
         headlineLarge: TextStyle(
-          fontSize: desktop ? 20 : 24,
+          fontSize: desktop ? 22 : 24,
           fontWeight: FontWeight.w700,
-          letterSpacing: -0.35,
-          height: 1.2,
+          letterSpacing: -0.45,
+          height: 1.25,
           color: p.ink,
         ),
         headlineSmall: TextStyle(
-          fontSize: desktop ? 18 : 20,
+          fontSize: desktop ? 20 : 22,
           fontWeight: FontWeight.w700,
-          letterSpacing: -0.25,
+          letterSpacing: -0.35,
           height: 1.25,
           color: p.ink,
         ),
         titleLarge: TextStyle(
-          fontSize: desktop ? 15.5 : 17,
-          fontWeight: FontWeight.w700,
+          fontSize: desktop ? 16 : 17,
+          fontWeight: FontWeight.w600,
           letterSpacing: -0.15,
-          height: 1.25,
+          height: 1.35,
           color: p.ink,
         ),
         titleMedium: TextStyle(
-          fontSize: desktop ? 14.5 : 15.5,
+          fontSize: desktop ? 14 : 15,
           fontWeight: FontWeight.w600,
-          height: 1.3,
+          height: 1.38,
           color: p.ink,
         ),
         titleSmall: TextStyle(
-          fontSize: desktop ? 13.5 : 14,
+          fontSize: desktop ? 13 : 14,
           fontWeight: FontWeight.w600,
-          height: 1.3,
+          height: 1.4,
           color: p.ink,
         ),
-        bodyLarge: TextStyle(fontSize: 14.5, height: 1.45, color: p.ink),
+        bodyLarge: TextStyle(fontSize: desktop ? 13 : 14, height: 1.45, color: p.ink),
         bodyMedium: TextStyle(
-          fontSize: desktop ? 13.5 : 14,
+          fontSize: desktop ? 13 : 14,
           height: 1.45,
           color: p.ink,
         ),
-        bodySmall: TextStyle(fontSize: 12.5, height: 1.38, color: p.muted),
+        bodySmall: TextStyle(fontSize: 12, height: 1.42, color: p.muted),
         labelLarge: TextStyle(
-          fontSize: 13.5,
-          fontWeight: FontWeight.w600,
+          fontSize: 13,
+          fontWeight: FontWeight.w500,
           color: p.ink,
         ),
         labelMedium: TextStyle(
           fontSize: 12,
-          fontWeight: FontWeight.w600,
+          fontWeight: FontWeight.w500,
+          color: p.muted,
+        ),
+        labelSmall: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w500,
           color: p.muted,
         ),
       )
-      .apply(bodyColor: p.ink, displayColor: p.ink);
+      .apply(
+        bodyColor: p.ink,
+        displayColor: p.ink,
+        fontFamily: font,
+        fontFamilyFallback: fontFallback,
+      );
 
   final inputBorder = OutlineInputBorder(
-    borderRadius: BorderRadius.circular(fieldRadius),
-    borderSide: BorderSide(color: p.borderStrong),
-  );
-  final buttonMetrics = ButtonStyle(
-    minimumSize: WidgetStatePropertyAll(Size(0, desktop ? 34 : 40)),
-    padding: WidgetStatePropertyAll(
-      EdgeInsets.symmetric(horizontal: desktop ? 14 : 16, vertical: 6),
-    ),
-    textStyle: WidgetStatePropertyAll(text.labelLarge),
-    iconSize: const WidgetStatePropertyAll(16),
-    visualDensity: VisualDensity.standard,
-    tapTargetSize: desktop
-        ? MaterialTapTargetSize.shrinkWrap
-        : MaterialTapTargetSize.padded,
-    shape: const WidgetStatePropertyAll(StadiumBorder()),
+    borderRadius: BorderRadius.circular(p.radiusField),
+    borderSide: BorderSide(color: p.border),
   );
 
   return base.copyWith(
     textTheme: text,
-    dividerColor: p.border,
+    dividerColor: p.line,
     appBarTheme: AppBarTheme(
-      backgroundColor: p.card,
+      backgroundColor: p.canvas,
       foregroundColor: p.ink,
       surfaceTintColor: Colors.transparent,
       scrolledUnderElevation: 0,
       elevation: 0,
       centerTitle: false,
       titleTextStyle: text.titleLarge,
-      shape: Border(bottom: BorderSide(color: p.border)),
+      shape: Border(bottom: BorderSide(color: p.line)),
     ),
     cardTheme: CardThemeData(
       color: p.card,
-      elevation: 0,
-      shadowColor: p.shadow,
+      elevation: 2,
+      shadowColor: dark ? const Color(0x4D000000) : const Color(0x406D532F),
       surfaceTintColor: Colors.transparent,
       margin: EdgeInsets.zero,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(radius),
-        side: BorderSide(color: p.border),
+        borderRadius: BorderRadius.circular(p.radiusCard),
+        side: BorderSide(color: dark ? p.border : p.borderStrong),
       ),
     ),
     dialogTheme: DialogThemeData(
-      backgroundColor: p.card,
+      backgroundColor: p.elevated,
+      barrierColor: colors.scrim,
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(dark ? 24 : 14),
         side: BorderSide(color: p.border),
       ),
     ),
-    dividerTheme: DividerThemeData(color: p.border, thickness: 1, space: 1),
+    dividerTheme: DividerThemeData(color: p.line, thickness: 1, space: 1),
+    checkboxTheme: CheckboxThemeData(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(3)),
+      side: WidgetStateBorderSide.resolveWith(
+        (states) => BorderSide(
+          color: states.contains(WidgetState.focused) ? p.teal : p.muted,
+        ),
+      ),
+      fillColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.disabled)) return p.buttonHover;
+        return states.contains(WidgetState.selected)
+            ? (dark ? const Color(0xFFFF8C38) : const Color(0xFFCB861C))
+            : p.buttonFill;
+      }),
+      checkColor: WidgetStatePropertyAll(p.buttonText),
+      materialTapTargetSize: desktop
+          ? MaterialTapTargetSize.shrinkWrap
+          : MaterialTapTargetSize.padded,
+    ),
     switchTheme: SwitchThemeData(
       materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
       splashRadius: 14,
@@ -365,92 +491,147 @@ ThemeData ackTierTheme(Brightness brightness, {TargetPlatform? platform}) {
       trackColor: WidgetStateProperty.resolveWith((states) {
         final disabled = states.contains(WidgetState.disabled);
         if (states.contains(WidgetState.selected)) {
-          return p.teal.withValues(alpha: disabled ? .42 : 1.0);
+          return (dark ? const Color(0xFFFF8C38) : const Color(0xFFCB861C))
+              .withValues(alpha: disabled ? .42 : 1.0);
         }
         final baseTrack = dark
-            ? const Color(0xFF263749)
-            : const Color(0xFFCBD5E1);
+            ? const Color(0xFF303134)
+            : const Color(0xFFDED0B6);
         return baseTrack.withValues(alpha: disabled ? .45 : 1.0);
       }),
     ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
-      fillColor: dark ? p.cardSubtle : p.card,
+      fillColor: p.buttonFill,
+      hoverColor: Colors.transparent,
       isDense: desktop,
+      constraints: BoxConstraints(minHeight: desktop ? 34 : 42),
       contentPadding: EdgeInsets.symmetric(
-        horizontal: 12,
-        vertical: desktop ? 10 : 12,
+        horizontal: 10,
+        vertical: desktop ? 8 : 10,
       ),
       border: inputBorder,
       enabledBorder: inputBorder,
+      disabledBorder: inputBorder,
       focusedBorder: inputBorder.copyWith(
-        borderSide: BorderSide(color: p.teal, width: 1.6),
+        borderSide: BorderSide(color: p.teal, width: 1.2),
       ),
       errorBorder: inputBorder.copyWith(
-        borderSide: BorderSide(color: p.danger, width: 1.4),
+        borderSide: BorderSide(color: p.danger, width: 1.2),
       ),
       focusedErrorBorder: inputBorder.copyWith(
-        borderSide: BorderSide(color: p.danger, width: 1.6),
+        borderSide: BorderSide(color: p.danger, width: 1.5),
       ),
       floatingLabelBehavior: FloatingLabelBehavior.auto,
     ),
     filledButtonTheme: FilledButtonThemeData(
-      style: FilledButton.styleFrom(
-        backgroundColor: p.teal,
-        foregroundColor: colors.onPrimary,
-        elevation: 0,
-      ).merge(buttonMetrics),
+      style: _ackwrapButton(
+        p,
+        primary: true,
+        ghost: false,
+        height: desktop ? 34 : 40,
+        horizontalPadding: desktop ? 14 : 16,
+        fontSize: 13,
+        desktop: desktop,
+      ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
-      style: OutlinedButton.styleFrom(
-        foregroundColor: p.ink,
-        backgroundColor: p.card,
-        side: BorderSide(color: p.borderStrong),
-      ).merge(buttonMetrics),
+      style: _ackwrapButton(
+        p,
+        primary: false,
+        ghost: false,
+        height: desktop ? 34 : 40,
+        horizontalPadding: desktop ? 14 : 16,
+        fontSize: 13,
+        desktop: desktop,
+      ),
     ),
     textButtonTheme: TextButtonThemeData(
-      style: TextButton.styleFrom(foregroundColor: p.teal).merge(buttonMetrics),
+      style: _ackwrapButton(
+        p,
+        primary: false,
+        ghost: true,
+        height: desktop ? 34 : 40,
+        horizontalPadding: desktop ? 12 : 14,
+        fontSize: 13,
+        desktop: desktop,
+      ),
+    ),
+    iconButtonTheme: IconButtonThemeData(
+      style: _ackwrapButton(
+        p,
+        primary: false,
+        ghost: true,
+        height: 32,
+        horizontalPadding: 6,
+        fontSize: 13,
+        desktop: desktop,
+      ).copyWith(
+        minimumSize: const WidgetStatePropertyAll(Size.square(32)),
+        padding: const WidgetStatePropertyAll(EdgeInsets.all(6)),
+        iconSize: const WidgetStatePropertyAll(16),
+      ),
+    ),
+    popupMenuTheme: PopupMenuThemeData(
+      color: p.elevated,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(p.radiusField),
+        side: BorderSide(color: p.border),
+      ),
+      textStyle: text.bodyMedium?.copyWith(color: p.ink),
+    ),
+    scrollbarTheme: ScrollbarThemeData(
+      radius: const Radius.circular(999),
+      thickness: const WidgetStatePropertyAll(6),
+      thumbColor: WidgetStateProperty.resolveWith(
+        (states) => states.contains(WidgetState.hovered) ? p.muted : p.border,
+      ),
+    ),
+    textSelectionTheme: TextSelectionThemeData(
+      cursorColor: p.teal,
+      selectionColor: p.teal.withValues(alpha: .32),
     ),
     segmentedButtonTheme: SegmentedButtonThemeData(
       style: ButtonStyle(
         shape: WidgetStatePropertyAll(
           RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
         ),
-        side: WidgetStatePropertyAll(BorderSide(color: p.borderStrong)),
+        side: WidgetStatePropertyAll(BorderSide(color: p.border)),
         backgroundColor: WidgetStateProperty.resolveWith(
           (states) => states.contains(WidgetState.selected)
               ? colors.primaryContainer
-              : p.card,
+              : p.buttonFill,
         ),
         foregroundColor: WidgetStateProperty.resolveWith(
-          (states) => states.contains(WidgetState.selected)
-              ? colors.onPrimaryContainer
-              : p.muted,
+          (states) => states.contains(WidgetState.selected) ? p.ink : p.muted,
         ),
+        overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+        splashFactory: NoSplash.splashFactory,
       ),
     ),
     chipTheme: ChipThemeData(
-      backgroundColor: p.cardSubtle,
+      backgroundColor: p.buttonFill,
       selectedColor: colors.primaryContainer,
       side: BorderSide(color: p.border),
       shape: const StadiumBorder(),
       labelStyle: text.labelMedium?.copyWith(color: p.ink),
     ),
     tabBarTheme: TabBarThemeData(
-      dividerColor: p.border,
+      dividerColor: p.line,
       indicatorColor: p.teal,
       indicator: UnderlineTabIndicator(
         borderSide: BorderSide(color: p.teal, width: 2.5),
       ),
       labelColor: p.ink,
       unselectedLabelColor: p.muted,
-      labelStyle: text.labelLarge?.copyWith(fontWeight: FontWeight.w700),
+      labelStyle: text.labelLarge?.copyWith(fontWeight: FontWeight.w600),
       unselectedLabelStyle: text.labelLarge?.copyWith(
         fontWeight: FontWeight.w500,
       ),
     ),
     navigationBarTheme: NavigationBarThemeData(
-      backgroundColor: p.card,
+      backgroundColor: p.sidebar,
       surfaceTintColor: Colors.transparent,
       elevation: 0,
       height: 64,
@@ -472,9 +653,12 @@ ThemeData ackTierTheme(Brightness brightness, {TargetPlatform? platform}) {
     ),
     snackBarTheme: SnackBarThemeData(
       behavior: SnackBarBehavior.floating,
-      backgroundColor: dark ? const Color(0xFF1F303E) : const Color(0xFF13222E),
-      contentTextStyle: text.bodyMedium?.copyWith(color: Colors.white),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      backgroundColor: p.elevated,
+      contentTextStyle: text.bodyMedium?.copyWith(color: p.ink),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: p.border),
+      ),
     ),
   );
 }
@@ -482,18 +666,35 @@ ThemeData ackTierTheme(Brightness brightness, {TargetPlatform? platform}) {
 ButtonStyle compactCockpitButtonStyle(
   BuildContext context, {
   bool iconOnly = false,
-}) => ButtonStyle(
-  minimumSize: WidgetStatePropertyAll(Size(iconOnly ? 32 : 0, 32)),
-  padding: WidgetStatePropertyAll(
-    iconOnly
-        ? EdgeInsets.zero
-        : const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-  ),
-  textStyle: WidgetStatePropertyAll(Theme.of(context).textTheme.labelMedium),
-  iconSize: const WidgetStatePropertyAll(15),
-  visualDensity: VisualDensity.standard,
-  tapTargetSize: Theme.of(context).filledButtonTheme.style?.tapTargetSize,
-);
+}) {
+  final p = CockpitPalette.of(context);
+  return ButtonStyle(
+    minimumSize: WidgetStatePropertyAll(Size(iconOnly ? 32 : 0, 32)),
+    maximumSize: const WidgetStatePropertyAll(Size(double.infinity, 32)),
+    padding: WidgetStatePropertyAll(
+      iconOnly
+          ? EdgeInsets.zero
+          : const EdgeInsets.symmetric(horizontal: 12, vertical: 0),
+    ),
+    textStyle: WidgetStatePropertyAll(
+      Theme.of(context).textTheme.labelMedium?.copyWith(
+        fontSize: 12.5,
+        fontWeight: FontWeight.w500,
+      ),
+    ),
+    iconSize: const WidgetStatePropertyAll(15),
+    shape: WidgetStatePropertyAll(
+      RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(p.radiusButton),
+      ),
+    ),
+    overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+    splashFactory: NoSplash.splashFactory,
+    visualDensity: VisualDensity.standard,
+    tapTargetSize: Theme.of(context).filledButtonTheme.style?.tapTargetSize,
+    animationDuration: const Duration(milliseconds: 150),
+  );
+}
 
 class CockpitActionButton extends StatelessWidget {
   const CockpitActionButton({
@@ -512,34 +713,23 @@ class CockpitActionButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = CockpitPalette.of(context);
-    final gradientStyle =
-        FilledButton.styleFrom(
-          backgroundColor: Colors.transparent,
-          disabledBackgroundColor: Colors.transparent,
-          foregroundColor: Colors.white,
-          disabledForegroundColor: Colors.white70,
-        ).copyWith(
-          backgroundBuilder: (_, states, child) {
-            final alpha = states.contains(WidgetState.disabled) ? .42 : 1.0;
-            return Ink(
-              decoration: ShapeDecoration(
-                shape: const StadiumBorder(),
-                gradient: LinearGradient(
-                  colors: [
-                    p.teal.withValues(alpha: alpha),
-                    Color.lerp(p.teal, p.indigo, .55)!.withValues(alpha: alpha),
-                  ],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                ),
-              ),
-              child: child,
-            );
-          },
-        );
+    final desktop = isDesktopConsole(context);
+    final baseStyle = _ackwrapButton(
+      p,
+      primary: true,
+      ghost: false,
+      height: compact ? 32 : (desktop ? 34 : 40),
+      horizontalPadding: compact ? 13 : (desktop ? 15 : 18),
+      fontSize: compact ? 12.5 : 13,
+      desktop: desktop,
+    );
     final style = compact
-        ? gradientStyle.merge(compactCockpitButtonStyle(context))
-        : gradientStyle;
+        ? baseStyle.copyWith(
+            maximumSize: const WidgetStatePropertyAll(
+              Size(double.infinity, 32),
+            ),
+          )
+        : baseStyle;
     final text = Text(label, maxLines: 1, overflow: TextOverflow.ellipsis);
     return icon == null
         ? FilledButton(onPressed: onPressed, style: style, child: text)

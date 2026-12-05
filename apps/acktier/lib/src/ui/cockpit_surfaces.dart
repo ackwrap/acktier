@@ -314,17 +314,15 @@ class CockpitTabStrip extends StatelessWidget {
                 ?.copyWith(fontWeight: FontWeight.w500, fontSize: 12.5),
             indicatorSize: TabBarIndicatorSize.tab,
             indicator: BoxDecoration(
-              color: dark ? p.teal.withValues(alpha: .22) : p.card,
-              border: Border.all(color: p.teal.withValues(alpha: .35)),
+              color: dark ? p.card : p.card,
+              border: Border.all(color: p.teal),
               borderRadius: tabRadius,
             ),
             splashBorderRadius: tabRadius,
+            splashFactory: NoSplash.splashFactory,
             overlayColor: WidgetStateProperty.resolveWith((states) {
               if (states.contains(WidgetState.focused)) {
-                return p.teal.withValues(alpha: .28);
-              }
-              if (states.contains(WidgetState.pressed)) {
-                return p.teal.withValues(alpha: .12);
+                return p.teal.withValues(alpha: .22);
               }
               if (states.contains(WidgetState.hovered)) {
                 return p.ink.withValues(alpha: .06);

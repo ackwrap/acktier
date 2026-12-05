@@ -238,10 +238,10 @@ class _TopBar extends StatelessWidget {
     );
 
     return Material(
-      color: p.card,
+      color: p.sidebar,
       child: DecoratedBox(
         decoration: BoxDecoration(
-          border: Border(bottom: BorderSide(color: p.border)),
+          border: Border(bottom: BorderSide(color: p.sidebarDivider)),
         ),
         child: SafeArea(
           bottom: false,
@@ -354,8 +354,10 @@ class _ConnectionPill extends StatelessWidget {
                   description,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.labelMedium
-                      ?.copyWith(color: p.ok, fontWeight: FontWeight.w600),
+                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                    color: p.ok,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
             ],
@@ -376,7 +378,7 @@ class _ConnectionPill extends StatelessWidget {
   }
 }
 
-class _TopNavTab extends StatelessWidget {
+class _TopNavTab extends StatefulWidget {
   const _TopNavTab({
     required this.label,
     required this.selected,
@@ -388,30 +390,56 @@ class _TopNavTab extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
+  State<_TopNavTab> createState() => _TopNavTabState();
+}
+
+class _TopNavTabState extends State<_TopNavTab> {
+  bool _hovered = false;
+
+  @override
   Widget build(BuildContext context) {
     final p = CockpitPalette.of(context);
     final theme = Theme.of(context);
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
-      child: Container(
-        height: 58,
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          border: Border(
-            bottom: BorderSide(
-              color: selected ? p.teal : Colors.transparent,
-              width: 2.5,
+    final selected = widget.selected;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 150),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(10),
+              color: selected
+                  ? (p.isDark ? null : p.sidebarActive)
+                  : _hovered
+                  ? p.sidebarHover
+                  : Colors.transparent,
+              gradient: selected && p.isDark
+                  ? const LinearGradient(
+                      begin: AlignmentDirectional.centerStart,
+                      end: AlignmentDirectional.centerEnd,
+                      colors: [Color(0xFF30251E), Color(0xFF343E49)],
+                    )
+                  : null,
+              border: Border.all(
+                color: selected ? p.sidebarActiveBorder : Colors.transparent,
+              ),
             ),
-          ),
-        ),
-        child: Text(
-          label,
-          style: theme.textTheme.labelLarge?.copyWith(
-            fontSize: 13.5,
-            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-            color: selected ? p.ink : p.muted,
+            child: Text(
+              widget.label,
+              style: theme.textTheme.labelLarge?.copyWith(
+                fontSize: 13,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: selected ? p.ink : p.sidebarText,
+              ),
+            ),
           ),
         ),
       ),
