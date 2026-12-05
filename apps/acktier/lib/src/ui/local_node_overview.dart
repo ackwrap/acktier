@@ -160,6 +160,12 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
     final gatewayPkts = status?['gatewayProxiedPkts'] as int?;
     final nodeState = _nodeState(status);
     final latestMbps = running ? widget.rxSeries.lastOrNull : null;
+    final latestTxMbps = running ? widget.txSeries.lastOrNull : null;
+    final trafficSubtitle = latestMbps == null
+        ? null
+        : latestTxMbps == null
+        ? '↓ ${latestMbps.toStringAsFixed(2)} Mbps'
+        : '↓ ${latestMbps.toStringAsFixed(2)}M · ↑ ${latestTxMbps.toStringAsFixed(2)}M';
 
     final exitCandidates = _exitCandidates(peers, _selectedExit);
     final topology = daemonOnline ? _buildLocalTopology(status) : null;
@@ -173,11 +179,13 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
         framed: false,
         icon: Icons.swap_vert_rounded,
         label: tr(context, 'Total traffic'),
-        value: totalBytes == null ? '—' : formatBytesCompact(totalBytes),
+        value: totalBytes != null
+            ? formatBytesCompact(totalBytes)
+            : latestMbps != null
+            ? '${latestMbps.toStringAsFixed(2)} Mbps'
+            : '—',
         tone: running ? PillTone.ok : PillTone.neutral,
-        subtitle: latestMbps == null
-            ? null
-            : '↓ ${latestMbps.toStringAsFixed(2)} Mbps',
+        subtitle: trafficSubtitle,
         trailingVisual: running && widget.rxSeries.length >= 2
             ? CockpitSparkline(values: widget.rxSeries, color: p.ok)
             : null,
@@ -269,13 +277,23 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
             status: authorizedStatus,
             exit: _selectedExit,
             onPeerTransport: widget.onPeerTransport,
+            embedded: true,
           )
         : null;
-    Widget activity(Json? peer) => Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: 12,
-      children: [_analytics(peer), ?exitLink],
-    );
+    final exitRouteBadge = authorizedStatus != null && _selectedExit.isNotEmpty
+        ? exitLinkRouteBadge(authorizedStatus, _selectedExit)
+        : null;
+    final exitPanelBuilder =
+        daemonOnline && (widget.onApplyExitNode != null || exitLink != null)
+        ? (bool sideBySide) => controlCard.buildPanel(
+            context,
+            sideBySide: sideBySide,
+            exitLink: exitLink,
+            routeBadge: exitRouteBadge,
+          )
+        : null;
+    Widget activity(Json? peer) =>
+        _analytics(peer, exitPanelBuilder: exitPanelBuilder);
 
     return AppPage.workbench(
       children: [
@@ -298,7 +316,7 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
                           alignment: WrapAlignment.spaceBetween,
                           crossAxisAlignment: WrapCrossAlignment.center,
                           spacing: 12,
-                          runSpacing: 4,
+                          runSpacing: 6,
                           children: [
                             Text(
                               tr(context, 'Network overview'),
@@ -308,11 +326,25 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
                                     fontWeight: FontWeight.w800,
                                   ),
                             ),
-                            CockpitStatusPill(
-                              label: tr(context, nodeState),
-                              tone: running ? PillTone.ok : PillTone.neutral,
-                              dot: daemonOnline,
-                              compact: true,
+                            Wrap(
+                              spacing: 10,
+                              runSpacing: 6,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                if (daemonOnline)
+                                  TransportListenerStatus(
+                                    status: status,
+                                    inline: true,
+                                  ),
+                                CockpitStatusPill(
+                                  label: tr(context, nodeState),
+                                  tone: running
+                                      ? PillTone.ok
+                                      : PillTone.neutral,
+                                  dot: daemonOnline,
+                                  compact: true,
+                                ),
+                              ],
                             ),
                           ],
                         ),
@@ -341,13 +373,6 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
                           spacing: 0,
                           children: kpis,
                         ),
-                      if (daemonOnline) ...[
-                        const Divider(height: 1),
-                        ColoredBox(
-                          color: p.cardSubtle,
-                          child: controlCard.commandBar(context, wide: wide),
-                        ),
-                      ],
                     ],
                   ),
                 ),
@@ -395,11 +420,15 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
     );
   }
 
-  Widget _analytics(Json? peer) => OverviewAnalyticsRow(
+  Widget _analytics(
+    Json? peer, {
+    Widget Function(bool sideBySide)? exitPanelBuilder,
+  }) => OverviewAnalyticsRow(
     rxSeries: widget.rxSeries,
     txSeries: widget.txSeries,
     selectedPeer: peer,
     events: widget.events,
+    exitPanelBuilder: exitPanelBuilder,
     onOpenLogs: widget.onOpenLogs,
   );
 
@@ -591,9 +620,16 @@ class _ExitOrStartCard {
         onChanged: busy ? null : (value) => onExitChanged(value ?? ''),
       );
 
-  Widget commandBar(BuildContext context, {required bool wide}) {
-    wide = wide && MediaQuery.textScalerOf(context).scale(12) <= 14.4;
+  Widget buildPanel(
+    BuildContext context, {
+    required bool sideBySide,
+    Widget? exitLink,
+    String? routeBadge,
+  }) {
+    final p = CockpitPalette.of(context);
     final style = Theme.of(context).textTheme.bodySmall;
+    final twoCol =
+        sideBySide && MediaQuery.textScalerOf(context).scale(12) <= 14.4;
     final lan = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -603,7 +639,13 @@ class _ExitOrStartCard {
           visualDensity: VisualDensity.compact,
           onChanged: busy ? null : (value) => onAllowLanChanged(value == true),
         ),
-        Text(tr(context, 'Allow local LAN'), style: style),
+        Flexible(
+          child: Text(
+            tr(context, 'Allow local LAN'),
+            style: style,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
       ],
     );
     final apply = CockpitActionButton(
@@ -611,65 +653,93 @@ class _ExitOrStartCard {
       compact: true,
       onPressed: busy ? null : onApplyExit,
     );
-    final listeners = TransportListenerStatus(
-      status: transportStatus,
-      inline: true,
+    final hint = Text(
+      tr(
+        context,
+        'Different hops can use different protocols. Match both ends of each hop.',
+      ),
+      style: style?.copyWith(color: p.muted, fontSize: 11),
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
     );
-    return Padding(
-      padding: EdgeInsets.symmetric(horizontal: wide ? 18 : 12, vertical: 9),
-      child: onApplyExit == null
-          ? listeners
-          : wide
-          ? Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              spacing: 10,
-              children: [
-                Expanded(
-                  child: _selector(
-                    context,
-                    label: tr(context, 'Global exit node'),
-                  ),
-                ),
-                SizedBox(height: 36, child: lan),
-                SizedBox(height: 36, child: Center(child: apply)),
-                Expanded(child: _bypassField(context)),
-                Flexible(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(minHeight: 36),
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: listeners,
-                    ),
-                  ),
-                ),
-              ],
-            )
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 10,
+          children: [
+            Row(
               spacing: 8,
               children: [
-                Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text(
-                      tr(context, 'Global exit node'),
-                      style: style?.copyWith(fontWeight: FontWeight.w700),
-                    ),
-                    lan,
-                  ],
+                Container(
+                  width: 26,
+                  height: 26,
+                  decoration: BoxDecoration(
+                    color: p.teal.withValues(alpha: .12),
+                    borderRadius: BorderRadius.circular(7),
+                  ),
+                  child: Icon(Icons.alt_route_rounded, size: 15, color: p.teal),
                 ),
-                Row(
-                  spacing: 7,
-                  children: [
-                    Expanded(child: _selector(context)),
-                    apply,
-                  ],
+                Expanded(
+                  child: Text(
+                    tr(context, 'Global exit & link settings'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
                 ),
-                _bypassField(context),
-                listeners,
+                if (routeBadge != null)
+                  CockpitStatusPill(
+                    label: tr(context, routeBadge),
+                    tone: PillTone.neutral,
+                    compact: true,
+                  ),
               ],
             ),
+            if (onApplyExit != null) ...[
+              if (twoCol)
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 8,
+                  children: [
+                    Expanded(
+                      child: _selector(
+                        context,
+                        label: tr(context, 'Global exit node'),
+                      ),
+                    ),
+                    Expanded(child: _bypassField(context)),
+                  ],
+                )
+              else
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: 8,
+                  children: [
+                    _selector(context, label: tr(context, 'Global exit node')),
+                    _bypassField(context),
+                  ],
+                ),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                spacing: 8,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      spacing: 2,
+                      children: [lan, hint],
+                    ),
+                  ),
+                  apply,
+                ],
+              ),
+            ],
+            ?exitLink,
+          ],
+        ),
+      ),
     );
   }
 

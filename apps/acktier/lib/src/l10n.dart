@@ -159,6 +159,9 @@ const _zh = {
   'Listening transports': '正在监听的传输协议',
   'Direct link lock': '直连锁定',
   'Exit link settings': '出口链路设置',
+  'Global exit & link settings': '全局出口与链路设置',
+  'Via center relay': '经中心转发',
+  'Waiting for route': '等待路径',
   'Different hops can use different protocols. Match both ends of each hop.':
       '不同跳可以用不同协议；同一跳的两端须一致。',
   'Waiting for the exit route.': '等待出口上报路径。',

@@ -4,6 +4,30 @@ import '../l10n.dart';
 import '../services/center.dart';
 import 'cockpit_widgets.dart';
 import 'peer_transport_control.dart';
+import 'theme.dart';
+
+Json? _findExitPeer(List<Json> peers, String target) => peers
+    .where(
+      (peer) => [
+        peer['name'],
+        peer['nodePublicKey'],
+        peer['ipv4'],
+        peer['ipv6'],
+      ].contains(target),
+    )
+    .firstOrNull;
+
+String? exitLinkRouteBadge(Json status, String exit) {
+  if (exit.isEmpty) return null;
+  final peers = (status['peers'] as List? ?? const [])
+      .whereType<Json>()
+      .toList();
+  final exitPeer = _findExitPeer(peers, exit);
+  final path = exitPeer?['activePath'];
+  if (path == 'relay') return 'Via center relay';
+  if (exitPeer == null) return 'Waiting for route';
+  return null;
+}
 
 class ExitLinkSettings extends StatelessWidget {
   const ExitLinkSettings({
@@ -11,22 +35,13 @@ class ExitLinkSettings extends StatelessWidget {
     required this.status,
     required this.exit,
     required this.onPeerTransport,
+    this.embedded = false,
   });
 
   final Json status;
   final String exit;
   final Future<void> Function(String, String)? onPeerTransport;
-
-  Json? _findPeer(List<Json> peers, String target) => peers
-      .where(
-        (peer) => [
-          peer['name'],
-          peer['nodePublicKey'],
-          peer['ipv4'],
-          peer['ipv6'],
-        ].contains(target),
-      )
-      .firstOrNull;
+  final bool embedded;
 
   @override
   Widget build(BuildContext context) {
@@ -34,7 +49,7 @@ class ExitLinkSettings extends StatelessWidget {
         .whereType<Json>()
         .toList();
     final self = status['selfName'] as String? ?? tr(context, 'This device');
-    final exitPeer = _findPeer(peers, exit);
+    final exitPeer = _findExitPeer(peers, exit);
     final target = exitPeer?['name'] as String? ?? exit;
     final path = exitPeer?['activePath'];
     final reportedHops = '${exitPeer?['meshHops'] ?? ''}'
@@ -48,39 +63,60 @@ class ExitLinkSettings extends StatelessWidget {
     };
     final validChain =
         chain.length >= (path == 'peer-relay' ? 3 : 2) && chain.last == target;
+    final p = CockpitPalette.of(context);
+    final captionStyle = Theme.of(
+      context,
+    ).textTheme.bodySmall?.copyWith(color: p.muted, fontSize: 11.5);
+
+    final hopsBody = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: embedded ? 6 : 10,
+      children: [
+        if (!embedded)
+          const CockpitPanelHeader(
+            icon: Icons.alt_route_rounded,
+            title: 'Exit link settings',
+            subtitle:
+                'Different hops can use different protocols. Match both ends of each hop.',
+          ),
+        if (!validChain)
+          Text(
+            tr(
+              context,
+              path == 'relay'
+                  ? 'This route uses the center relay.'
+                  : 'Waiting for the exit route.',
+            ),
+            style: embedded ? captionStyle : null,
+          )
+        else ...[
+          for (var i = 0; i + 1 < chain.length; i++)
+            _hop(
+              context,
+              chain[i],
+              chain[i + 1],
+              i == 0 ? _findExitPeer(peers, chain[i + 1]) : null,
+            ),
+        ],
+      ],
+    );
+
+    if (embedded) {
+      return Container(
+        key: const ValueKey('exit-link-settings'),
+        padding: const EdgeInsets.only(top: 6),
+        decoration: BoxDecoration(
+          border: Border(top: BorderSide(color: p.border)),
+        ),
+        child: hopsBody,
+      );
+    }
 
     return Card(
       key: const ValueKey('exit-link-settings'),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: 10,
-          children: [
-            const CockpitPanelHeader(
-              icon: Icons.alt_route_rounded,
-              title: 'Exit link settings',
-              subtitle: 'Different hops can use different protocols. Match both ends of each hop.',
-            ),
-            if (!validChain)
-              Text(
-                tr(
-                  context,
-                  path == 'relay'
-                      ? 'This route uses the center relay.'
-                      : 'Waiting for the exit route.',
-                ),
-              )
-            else
-              for (var i = 0; i + 1 < chain.length; i++)
-                _hop(
-                  context,
-                  chain[i],
-                  chain[i + 1],
-                  i == 0 ? _findPeer(peers, chain[i + 1]) : null,
-                ),
-          ],
-        ),
+        child: hopsBody,
       ),
     );
   }
@@ -94,16 +130,23 @@ class ExitLinkSettings extends StatelessWidget {
         setter != null && key is String && key.isNotEmpty && current is String;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: 8,
+      spacing: embedded ? 6 : 8,
       children: [
-        const Divider(height: 1),
+        if (!embedded) const Divider(height: 1),
         Wrap(
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 18,
+          spacing: 12,
           runSpacing: 6,
           children: [
-            Text('$from → $to', style: theme.textTheme.titleSmall),
+            Text(
+              '$from → $to',
+              style: embedded
+                  ? theme.textTheme.bodySmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    )
+                  : theme.textTheme.titleSmall,
+            ),
             if (editable)
               PeerTransportControl(
                 key: ValueKey(key),
