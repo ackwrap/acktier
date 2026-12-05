@@ -21,10 +21,13 @@
 
 ### 3. 节点提示「等待审批（Pending approval）」
 
-AckTier 采用先验证公钥、再签发策略的机制：
+**免入网码申请可以先提交，正式入网仍需签名审批。** `trust.json` 保存 Owner 的公开验签信息，不是入网码，也不含私钥。v0.1.1 的 `acktierd up` 会在提交前检查这份信任信息。若接入程序只需把节点放入待审队列，可以使用[中心现有的免码申请接口](../OWNER_CONTROL.md#submit-only-without-activating-the-node)，不需要重建中心或节点守护进程。
+
+待审节点尚未获得虚拟地址或网络访问权限：
+
 1. 若使用**中心托管模式**：登录 `/admin/` → **入网申请（Join requests）**，核对节点公钥无误后点击 **审核入网** 加入草稿，随后前往发布策略完成 Ed25519 签名。
 2. 若使用**可信节点模式**：在配对的可信节点运行 `acktierd trusted-node requests` 查看申请，将其加入 `policy.json` 后执行 `acktierd trusted-node apply` 签发。
-3. 签发完成后，在节点机保留原 `-state` 文件再次运行 `acktierd up --server <中心地址>`（无需再传 `--auth-key`）。
+3. 签发完成后，在节点机保留原 `-state` 文件。尚未固定 Owner 公钥的节点先导入 Owner 提供的 `trust.json`，再运行 `acktierd up --server <中心地址>`，无需传 `--auth-key`。
 
 ## 网络与数据面类
 

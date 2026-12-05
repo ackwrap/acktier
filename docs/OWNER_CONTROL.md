@@ -71,7 +71,13 @@ acktierd up --server http://127.0.0.1:8080 --auth-key "<PRE_AUTH_KEY>" --hostnam
 
 Use an enrollment key issued by the selected signing authority. It permits submitting a join request. The node saves its coordination token for its next registration. The TUN address, peer keys, ACL, and routes are installed only once signed approval is available.
 
-Both center-managed and trusted-node modes accept requests without an enrollment code by default. Provision the selected owner's `trust.json` as usual, then omit `--auth-key` or leave the code field blank. The device proves possession of its existing keys, and its request remains pending until the owner signs its membership. Unapproved requests expire after 24 hours.
+Both center-managed and trusted-node modes accept requests without an enrollment code by default. With the standard `acktierd up` command, provision the selected owner's `trust.json`, then omit `--auth-key` or leave the code field blank. `trust.json` contains the owner's public verification key and minimum authorization version; it contains no enrollment code or private key.
+
+#### Submit only, without activating the node
+
+The center can accept a pending request before the node has pinned the owner's trust. An integration can fetch `GET /api/v1/node/register/challenge` over HTTPS and submit `POST /api/v1/node/register` with the returned network ID and a keyless proof of possession of the node's existing machine and node keys. The network ID in the challenge scopes the request; it does not establish trust in the owner. Keep the original node state and save the returned coordination token only for that HTTPS origin.
+
+An accepted request still needs the owner's signed approval and does not grant an overlay address, routes, or data-plane access. Unapproved requests expire after 24 hours. Before enabling the node, provision the owner's verified trust and reuse the original state. The v0.1.1 `acktierd up` command checks for owner trust before it sends the request, so a center address alone is insufficient for that command. An integration using the existing request endpoints does not need to rebuild or upgrade the center or node daemon.
 
 ### Review and publish policy
 
