@@ -1,28 +1,8 @@
 part of 'cockpit_forms.dart';
 
-class _CockpitDesktopSelect<T> extends StatelessWidget {
-  const _CockpitDesktopSelect({
-    super.key,
-    required this.value,
-    required this.items,
-    required this.onChanged,
-  });
-
-  final T? value;
-  final List<DropdownMenuItem<T>> items;
-  final ValueChanged<T?>? onChanged;
-
-  @override
-  Widget build(BuildContext context) => _CockpitSelectFormField<T>(
-    initialValue: value,
-    enabled: onChanged != null && items.isNotEmpty,
-    onChanged: onChanged,
-    builder: (field) => _CockpitSelectTrigger<T>(items: items, field: field),
-  );
-}
-
 class _CockpitSelectFormField<T> extends FormField<T> {
   const _CockpitSelectFormField({
+    super.key,
     super.initialValue,
     super.enabled,
     required this.onChanged,
@@ -60,7 +40,12 @@ class _CockpitSelectFormFieldState<T> extends FormFieldState<T> {
   }
 }
 
-typedef _SelectMenuRoom = ({double width, double height, double offset});
+typedef _SelectMenuRoom = ({
+  double width,
+  double height,
+  double heightAbove,
+  double offset,
+});
 
 class _CockpitSelectTrigger<T> extends StatefulWidget {
   const _CockpitSelectTrigger({required this.items, required this.field});
@@ -103,6 +88,7 @@ class _CockpitSelectTriggerState<T> extends State<_CockpitSelectTrigger<T>> {
     final fieldBottom = border
         .localToGlobal(Offset(0, border.size.height), ancestor: space)
         .dy;
+    final fieldTop = border.localToGlobal(Offset.zero, ancestor: space).dy;
     final anchorBottom = anchor
         .localToGlobal(Offset(0, anchor.size.height), ancestor: space)
         .dy;
@@ -112,6 +98,12 @@ class _CockpitSelectTriggerState<T> extends State<_CockpitSelectTrigger<T>> {
     return (
       width: border.size.width,
       height: bottom - fieldBottom - _gap - _screenMargin,
+      heightAbove:
+          fieldTop -
+          media.padding.top -
+          media.viewInsets.top -
+          _gap -
+          _screenMargin,
       offset: fieldBottom - anchorBottom + _gap,
     );
   }
@@ -137,7 +129,7 @@ class _CockpitSelectTriggerState<T> extends State<_CockpitSelectTrigger<T>> {
       if (!mounted || !_enabled) return;
       room = _measure();
     }
-    if (room == null || room.height <= 0) return;
+    if (room == null) return;
     setState(() => _room = room);
     _menu.open();
   }
@@ -170,6 +162,12 @@ class _CockpitSelectTriggerState<T> extends State<_CockpitSelectTrigger<T>> {
       height: 1.25,
     );
     final room = _room;
+    // Let MenuAnchor flip upward when a usable menu cannot fit below.
+    final menuHeight = room == null
+        ? null
+        : room.height >= 42
+        ? room.height
+        : math.max(42.0, room.heightAbove);
     return MenuAnchor(
       controller: _menu,
       childFocusNode: _focus,
@@ -184,13 +182,13 @@ class _CockpitSelectTriggerState<T> extends State<_CockpitSelectTrigger<T>> {
         fixedSize: room == null
             ? null
             : WidgetStatePropertyAll(Size(room.width, double.infinity)),
-        maximumSize: room == null
+        maximumSize: menuHeight == null
             ? null
-            : WidgetStatePropertyAll(Size(double.infinity, room.height)),
+            : WidgetStatePropertyAll(Size(double.infinity, menuHeight)),
         visualDensity: VisualDensity.standard,
         padding: WidgetStatePropertyAll(
           EdgeInsets.symmetric(
-            vertical: room == null || room.height >= 48 ? 4 : 0,
+            vertical: menuHeight == null || menuHeight >= 48 ? 4 : 0,
           ),
         ),
         shape: WidgetStatePropertyAll(

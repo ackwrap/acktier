@@ -273,8 +273,10 @@ class _TopBar extends StatelessWidget {
                               ),
                               ConstrainedBox(
                                 constraints: BoxConstraints(
-                                  maxWidth: (size.maxWidth - leftReserve)
-                                      .clamp(0.0, size.maxWidth),
+                                  maxWidth: (size.maxWidth - leftReserve).clamp(
+                                    0.0,
+                                    size.maxWidth,
+                                  ),
                                 ),
                                 child: tabs,
                               ),
@@ -338,10 +340,8 @@ class _ConnectionPill extends StatelessWidget {
                   description,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                    color: p.ok,
-                    fontWeight: FontWeight.w600,
-                  ),
+                  style: Theme.of(context).textTheme.labelMedium
+                      ?.copyWith(color: p.ok, fontWeight: FontWeight.w600),
                 ),
               ),
             ],
@@ -379,19 +379,21 @@ class _TopNavTab extends StatefulWidget {
 
 class _TopNavTabState extends State<_TopNavTab> {
   bool _hovered = false;
+  bool _focused = false;
 
   @override
   Widget build(BuildContext context) {
     final p = CockpitPalette.of(context);
     final theme = Theme.of(context);
     final selected = widget.selected;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
+    return Semantics(
+      selected: selected,
+      child: InkWell(
         onTap: widget.onTap,
+        onHover: (value) => setState(() => _hovered = value),
+        onFocusChange: (value) => setState(() => _focused = value),
+        borderRadius: BorderRadius.circular(p.radiusButton),
+        overlayColor: const WidgetStatePropertyAll(Colors.transparent),
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 12),
           child: AnimatedContainer(
@@ -408,7 +410,9 @@ class _TopNavTabState extends State<_TopNavTab> {
                   ? p.sidebarHover
                   : Colors.transparent,
               border: Border.all(
-                color: selected
+                color: _focused
+                    ? p.teal
+                    : selected
                     ? (p.isDark ? p.accentBorder : p.sidebarActiveBorder)
                     : Colors.transparent,
               ),

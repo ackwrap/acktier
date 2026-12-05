@@ -60,6 +60,14 @@ extension _LocalNodeConfigBottomCards on _LocalNodeConfigTabState {
               ),
             ),
           ),
+          if (signing?.centerUrl != null)
+            OutlinedButton(
+              onPressed: widget.busy
+                  ? null
+                  : () => widget.onOpenTrustedNode(_serverCtrl.text.trim()),
+              style: compactCockpitButtonStyle(context),
+              child: Text(tr(context, 'Re-pair trusted node')),
+            ),
           OutlinedButton(
             onPressed: widget.busy ? null : _exportConfig,
             style: compactCockpitButtonStyle(context),
@@ -161,133 +169,147 @@ extension _LocalNodeConfigBottomCards on _LocalNodeConfigTabState {
       compact: true,
     ),
     children: [
-      CockpitInsetBox(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: 8,
-          children: [
-            CockpitMetaRow(
-              label: 'Local daemon',
-              value: tr(context, widget.daemonState),
-              trailing: widget.serviceStatus == null
-                  ? null
-                  : CockpitStatusPill(
-                      label:
-                          '${widget.serviceStatus!.serviceName} · ${tr(context, widget.serviceStatus!.installed ? (widget.serviceStatus!.running ? 'Service running' : 'Service stopped') : 'Not installed')}',
-                      tone: widget.serviceStatus!.running
-                          ? PillTone.ok
-                          : (widget.serviceStatus!.installed
-                                ? PillTone.warn
-                                : PillTone.neutral),
-                      dot: widget.serviceStatus!.running,
-                      compact: true,
-                      maxLines: null,
-                    ),
-            ),
-            CockpitMetaRow(
-              label: 'Active channel',
-              value: widget.activeEndpoint,
-              monospace: true,
-              copyable: true,
-              divider: true,
-            ),
-            Divider(height: 1, color: p.border),
-            Wrap(
+      CockpitResponsiveGrid(
+        minItemWidth: 360,
+        maxColumns: 2,
+        children: [
+          CockpitInsetBox(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               spacing: 8,
-              runSpacing: 8,
               children: [
-                OutlinedButton.icon(
-                  onPressed: canChangeService
-                      ? () => widget.onServiceAction(
-                          serviceInstalled ? 'uninstall' : 'install',
-                          serviceInstalled
-                              ? 'System service uninstalled'
-                              : 'System service installed',
-                        )
-                      : null,
-                  style: compactCockpitButtonStyle(context),
-                  icon: Icon(
-                    serviceInstalled
-                        ? Icons.delete_outline_rounded
-                        : Icons.install_desktop_rounded,
-                    size: 15,
-                  ),
-                  label: Text(
-                    tr(
-                      context,
-                      serviceInstalled
-                          ? 'Uninstall system service'
-                          : 'Install system service',
-                    ),
-                  ),
+                CockpitMetaRow(
+                  label: 'Local daemon',
+                  value: tr(context, widget.daemonState),
+                  trailing: widget.serviceStatus == null
+                      ? null
+                      : CockpitStatusPill(
+                          label:
+                              '${widget.serviceStatus!.serviceName} · ${tr(context, widget.serviceStatus!.installed ? (widget.serviceStatus!.running ? 'Service running' : 'Service stopped') : 'Not installed')}',
+                          tone: widget.serviceStatus!.running
+                              ? PillTone.ok
+                              : (widget.serviceStatus!.installed
+                                    ? PillTone.warn
+                                    : PillTone.neutral),
+                          dot: widget.serviceStatus!.running,
+                          compact: true,
+                          maxLines: null,
+                        ),
                 ),
-                if (serviceInstalled && widget.serviceStatus?.running != true)
-                  OutlinedButton.icon(
-                    onPressed: widget.onStartDaemon,
-                    style: compactCockpitButtonStyle(context),
-                    icon: const Icon(Icons.play_arrow_rounded, size: 16),
-                    label: Text(tr(context, 'Start service')),
-                  ),
-                if (widget.serviceStatus?.running == true)
-                  OutlinedButton.icon(
-                    onPressed: widget.busy
-                        ? null
-                        : () => widget.onServiceAction(
-                            'stop',
-                            'System service stopped',
-                          ),
-                    style: compactCockpitButtonStyle(context),
-                    icon: const Icon(Icons.stop_rounded, size: 16),
-                    label: Text(tr(context, 'Stop service')),
-                  ),
-                OutlinedButton.icon(
-                  onPressed: widget.onRestartDaemon,
-                  style: compactCockpitButtonStyle(context),
-                  icon: const Icon(Icons.restart_alt_rounded, size: 16),
-                  label: Text(tr(context, 'Restart acktierd')),
+                CockpitMetaRow(
+                  label: 'Active channel',
+                  value: widget.activeEndpoint,
+                  monospace: true,
+                  copyable: true,
+                  divider: true,
+                ),
+                Divider(height: 1, color: p.border),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: canChangeService
+                          ? () => widget.onServiceAction(
+                              serviceInstalled ? 'uninstall' : 'install',
+                              serviceInstalled
+                                  ? 'System service uninstalled'
+                                  : 'System service installed',
+                            )
+                          : null,
+                      style: compactCockpitButtonStyle(context),
+                      icon: Icon(
+                        serviceInstalled
+                            ? Icons.delete_outline_rounded
+                            : Icons.install_desktop_rounded,
+                        size: 15,
+                      ),
+                      label: Text(
+                        tr(
+                          context,
+                          serviceInstalled
+                              ? 'Uninstall system service'
+                              : 'Install system service',
+                        ),
+                      ),
+                    ),
+                    if (serviceInstalled &&
+                        widget.serviceStatus?.running != true)
+                      OutlinedButton.icon(
+                        onPressed: widget.onStartDaemon,
+                        style: compactCockpitButtonStyle(context),
+                        icon: const Icon(Icons.play_arrow_rounded, size: 16),
+                        label: Text(tr(context, 'Start service')),
+                      ),
+                    if (widget.serviceStatus?.running == true)
+                      OutlinedButton.icon(
+                        onPressed: widget.busy
+                            ? null
+                            : () => widget.onServiceAction(
+                                'stop',
+                                'System service stopped',
+                              ),
+                        style: compactCockpitButtonStyle(context),
+                        icon: const Icon(Icons.stop_rounded, size: 16),
+                        label: Text(tr(context, 'Stop service')),
+                      ),
+                    OutlinedButton.icon(
+                      onPressed: widget.onRestartDaemon,
+                      style: compactCockpitButtonStyle(context),
+                      icon: const Icon(Icons.restart_alt_rounded, size: 16),
+                      label: Text(tr(context, 'Restart acktierd')),
+                    ),
+                  ],
                 ),
               ],
             ),
-          ],
-        ),
-      ),
-      Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        spacing: 10,
-        children: [
-          Expanded(
-            child: CockpitField(
-              controller: _apiCtrl,
-              monospace: true,
-              label: tr(context, 'IPC endpoint override (blank = auto)'),
-              hint: widget.activeEndpoint,
-            ),
           ),
-          Expanded(
-            child: CockpitField(
-              controller: _exeCtrl,
-              monospace: true,
-              label: tr(context, 'acktierd executable'),
-            ),
-          ),
-        ],
-      ),
-      ButtonRow(
-        children: [
-          CockpitActionButton(
-            label: tr(context, 'Apply'),
-            icon: Icons.check_rounded,
-            onPressed: widget.busy
-                ? null
-                : () => widget.onApplyDaemonSettings(
-                    _apiCtrl.text.trim(),
-                    _exeCtrl.text.trim(),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            spacing: 12,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 10,
+                children: [
+                  Expanded(
+                    child: CockpitField(
+                      controller: _apiCtrl,
+                      monospace: true,
+                      label: tr(context, 'IPC endpoint override (blank = auto)'),
+                      hint: widget.activeEndpoint,
+                    ),
                   ),
-          ),
-          OutlinedButton.icon(
-            onPressed: widget.busy ? null : widget.onStartDaemon,
-            icon: const Icon(Icons.play_arrow_rounded, size: 16),
-            label: Text(tr(context, 'Start local daemon')),
+                  Expanded(
+                    child: CockpitField(
+                      controller: _exeCtrl,
+                      monospace: true,
+                      label: tr(context, 'acktierd executable'),
+                    ),
+                  ),
+                ],
+              ),
+              ButtonRow(
+                children: [
+                  CockpitActionButton(
+                    label: tr(context, 'Apply'),
+                    icon: Icons.check_rounded,
+                    onPressed: widget.busy
+                        ? null
+                        : () => widget.onApplyDaemonSettings(
+                            _apiCtrl.text.trim(),
+                            _exeCtrl.text.trim(),
+                          ),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: widget.busy ? null : widget.onStartDaemon,
+                    icon: const Icon(Icons.play_arrow_rounded, size: 16),
+                    label: Text(tr(context, 'Start local daemon')),
+                  ),
+                ],
+              ),
+            ],
           ),
         ],
       ),

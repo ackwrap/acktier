@@ -8,6 +8,7 @@ void main() {
     tester,
   ) async {
     final semantics = tester.ensureSemantics();
+    final fieldKey = GlobalKey<FormFieldState<String>>();
     await tester.binding.setSurfaceSize(const Size(800, 400));
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
@@ -31,6 +32,7 @@ void main() {
                 Expanded(
                   child: CockpitSelectField<String>(
                     key: const ValueKey('right-select'),
+                    fieldKey: fieldKey,
                     label: 'Relay mode',
                     value: 'auto',
                     items: const [
@@ -57,6 +59,7 @@ void main() {
     expect(leftInput.height, closeTo(34.0, 1.0));
     expect(rightSelect.height, closeTo(34.0, 1.0));
     expect(leftInput.height, closeTo(rightSelect.height, 1.0));
+    expect(fieldKey.currentState?.value, 'auto');
 
     try {
       expect(
@@ -65,7 +68,11 @@ void main() {
       );
       expect(
         tester.getSemantics(rightSelectFinder),
-        isSemantics(label: 'Relay mode\nAuto', isButton: true, hasTapAction: true),
+        isSemantics(
+          label: 'Relay mode\nAuto',
+          isButton: true,
+          hasTapAction: true,
+        ),
       );
     } finally {
       semantics.dispose();
@@ -74,7 +81,49 @@ void main() {
     await tester.tap(rightSelectFinder);
     await tester.pumpAndSettle();
     final menuItem = find.byType(MenuItemButton).first;
-    expect(tester.getRect(menuItem).top, greaterThanOrEqualTo(rightSelect.bottom));
+    expect(
+      tester.getRect(menuItem).top,
+      greaterThanOrEqualTo(rightSelect.bottom),
+    );
+  });
+
+  testWidgets('desktop dropdown opens upward when there is no room below', (
+    tester,
+  ) async {
+    String? selected;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ackTierTheme(Brightness.light, platform: TargetPlatform.windows),
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.bottomCenter,
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: SizedBox(
+                width: 260,
+                child: CockpitSelectField<String>(
+                  label: 'Relay mode',
+                  value: 'off',
+                  items: const [
+                    DropdownMenuItem(value: 'auto', child: Text('Auto')),
+                    DropdownMenuItem(value: 'off', child: Text('Off')),
+                  ],
+                  onChanged: (value) => selected = value,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final trigger = find.byType(InputDecorator);
+    await tester.tap(trigger);
+    await tester.pumpAndSettle();
+    final item = find.widgetWithText(MenuItemButton, 'Auto');
+    expect(tester.getRect(item).bottom, lessThan(tester.getRect(trigger).top));
+    await tester.tap(item);
+    await tester.pumpAndSettle();
+    expect(selected, 'auto');
   });
 
   testWidgets('switch exposes its name and state in one keyboard stop', (

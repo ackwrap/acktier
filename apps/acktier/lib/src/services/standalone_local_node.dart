@@ -64,14 +64,12 @@ class StandaloneLocalNodeRuntime
   @override
   DesktopNodeConfig get nodeConfig =>
       _savedNodeConfig ?? const DesktopNodeConfig();
-  DesktopNodeConfig? get _savedNodeConfig =>
-      settings?.savedNodeConfig ?? _memoryConfig;
-  DesktopNodeConfig? _memoryConfig;
+  late DesktopNodeConfig? _savedNodeConfig = settings?.savedNodeConfig;
 
   @override
   void saveNodeConfig(DesktopNodeConfig config) {
-    _memoryConfig = config;
     settings?.saveNodeConfig(config);
+    _savedNodeConfig = config;
   }
 
   @override

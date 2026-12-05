@@ -106,11 +106,14 @@ func isLoopbackAddr(addr string) bool {
 	return err == nil && ip.IsLoopback()
 }
 
-func runDaemon(args []string) {
+func parseDaemonOptions(args []string) *daemonFlags {
 	fs, opts := newDaemonFlagSet()
 	_ = fs.Parse(args)
 	if fs.NArg() != 0 {
 		log.Fatalf("unexpected positional arguments for acktierd daemon: %v", fs.Args())
+	}
+	if err := loadDesktopOptions(opts.statePath, fs); err != nil {
+		log.Fatalf("load desktop daemon options: %v", err)
 	}
 	if opts.exitForwarding != "auto" && opts.exitForwarding != "userspace" && opts.exitForwarding != "kernel" {
 		log.Fatalf("invalid -exit-forwarding=%s: expected auto, userspace, or kernel", opts.exitForwarding)
@@ -121,7 +124,11 @@ func runDaemon(args []string) {
 	if strings.TrimSpace(opts.apiAddr) != "" && !isLoopbackAddr(opts.apiAddr) && !opts.allowRemoteAPI {
 		log.Fatalf("refusing to bind LocalAPI on non-loopback address %s; bind 127.0.0.1 / ::1", opts.apiAddr)
 	}
+	return opts
+}
 
+func runDaemon(args []string) {
+	opts := parseDaemonOptions(args)
 	if service.IsServiceProcess() {
 		if err := service.RunAsService(func(ctx context.Context) error {
 			return serveDaemon(ctx, opts, true)
@@ -136,6 +143,7 @@ func runDaemon(args []string) {
 	for sigCtx.Err() == nil {
 		err := serveDaemon(sigCtx, opts, false)
 		if err == errDaemonRestart {
+			opts = parseDaemonOptions(args)
 			continue
 		}
 		if err != nil {

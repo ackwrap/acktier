@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/ackwrap/acktier/internal/daemon/localapi"
@@ -31,6 +32,7 @@ func runServiceCmd(args []string) {
 		tunMode := fs.String("tun", "auto", "TUN device mode: auto | os | memory")
 		requireJoined := fs.Bool("require-joined", false, "Require verified center enrollment before installing and starting")
 		importEnrollment := fs.String("import-enrollment", "", "Use enrolled node state to initialize an absent system profile")
+		desktopOptions := fs.String("desktop-options", "", "Desktop daemon options JSON")
 		_ = fs.Parse(rest)
 
 		var extra []string
@@ -47,6 +49,9 @@ func runServiceCmd(args []string) {
 			if err := requireSavedEnrollment(*statePath); err != nil {
 				failEnrollment(err)
 			}
+		}
+		if err := writeDesktopOptions(*statePath, *desktopOptions); err != nil {
+			fatalf("save desktop options: %v", err)
 		}
 		if *tunMode != "" && *tunMode != "auto" {
 			extra = append(extra, "-tun", *tunMode)
@@ -90,8 +95,41 @@ func runServiceCmd(args []string) {
 	case "join":
 		joinInstalledService(rest)
 
+	case "forget-enrollment":
+		fs := flag.NewFlagSet("service forget-enrollment", flag.ExitOnError)
+		expectedState := fs.String("expected-state", "", "Current installed service state file")
+		_ = fs.Parse(rest)
+		if fs.NArg() != 0 || *expectedState == "" {
+			fatalf("forget-enrollment requires --expected-state")
+		}
+		if !service.HasAdministratorAccess() {
+			fatalf("administrator privileges are required to delete system enrollment")
+		}
+		st := installedServiceProfile()
+		if filepath.Clean(st.StatePath) != filepath.Clean(*expectedState) {
+			fatalf("installed service profile changed; enrollment was not deleted")
+		}
+		if st.Running {
+			fatalf("stop the system service before deleting its enrollment")
+		}
+		if err := forgetServiceEnrollment(st.StatePath); err != nil {
+			fatalf("delete system enrollment: %v", err)
+		}
+
+	case "configure-desktop":
+		fs := flag.NewFlagSet("service configure-desktop", flag.ExitOnError)
+		state := fs.String("state", "", "Local desktop state file")
+		options := fs.String("desktop-options", "", "Desktop daemon options JSON")
+		_ = fs.Parse(rest)
+		if fs.NArg() != 0 || *state == "" || *options == "" {
+			fatalf("configure-desktop requires --state and --desktop-options")
+		}
+		if err := writeDesktopOptions(*state, *options); err != nil {
+			fatalf("save desktop options: %v", err)
+		}
+
 	case "start":
-		checkServiceEnrollment("start", rest)
+		prepareServiceStart("start", rest)
 		if err := service.Start(); err != nil {
 			fatalf("%v", err)
 		}
@@ -104,7 +142,7 @@ func runServiceCmd(args []string) {
 		fmt.Println("AckTier OS service stopped.")
 
 	case "restart":
-		checkServiceEnrollment("restart", rest)
+		prepareServiceStart("restart", rest)
 		if err := service.Restart(); err != nil {
 			fatalf("%v", err)
 		}
@@ -134,16 +172,41 @@ func runServiceCmd(args []string) {
 	}
 }
 
-func checkServiceEnrollment(action string, args []string) {
+func forgetServiceEnrollment(statePath string) error {
+	lock, err := lockExclusiveFile(statePath + ".lock")
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	info, err := os.Lstat(statePath)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("service state is not a regular file")
+	}
+	return os.Remove(statePath)
+}
+
+func prepareServiceStart(action string, args []string) {
 	fs := flag.NewFlagSet("service "+action, flag.ExitOnError)
 	requireJoined := fs.Bool("require-joined", false, "Require the service to have verified center enrollment")
+	options := fs.String("desktop-options", "", "Desktop daemon options JSON")
 	_ = fs.Parse(args)
-	if !*requireJoined {
+	if !*requireJoined && *options == "" {
 		return
 	}
 	st := installedServiceProfile()
-	if err := requireSavedEnrollment(st.StatePath); err != nil {
-		failEnrollment(err)
+	if *requireJoined {
+		if err := requireSavedEnrollment(st.StatePath); err != nil {
+			failEnrollment(err)
+		}
+	}
+	if err := writeDesktopOptions(st.StatePath, *options); err != nil {
+		fatalf("save desktop options: %v", err)
 	}
 }
 
@@ -195,6 +258,7 @@ func printServiceUsage() {
   acktierd service install [--state <path>] [--ipc <endpoint>] [--server <url>] [--auth-key <key>] [--owner-trust <trust.json>] [--trusted-dir <dir>] [--require-joined] [--import-enrollment <path>]
   acktierd service uninstall
   acktierd service join [--request-file <path>]
+  acktierd service forget-enrollment --expected-state <path>
   acktierd service start [--require-joined]
   acktierd service stop
   acktierd service restart [--require-joined]

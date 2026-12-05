@@ -240,7 +240,9 @@ Future<void> installLocalDaemonService(
 
   await _waitForDaemon(DaemonAction.start, () async {
     final installed = await queryDaemonServiceStatus(executable);
-    if (installed?.installed != true || installed?.running != true) return false;
+    if (installed?.installed != true || installed?.running != true) {
+      return false;
+    }
     if (!serviceMatchesEndpoint(client, installed)) return true;
     final status = await _daemonStatusIfReachable(client);
     if (status == null || !_matchesEnrollment(status, enrollment)) return false;
@@ -344,7 +346,8 @@ Future<void> changeLocalDaemon(
             desktopDaemonStatePath(),
           );
           if (!authorized &&
-              (liveStatus['wantRunning'] != true || enrollment?.ready != true)) {
+              (liveStatus['wantRunning'] != true ||
+                  enrollment?.ready != true)) {
             throw const AppFailure('daemon_join_required');
           }
           if (nodeConfig != null) {
@@ -440,6 +443,10 @@ Future<void> deleteLocalEnrollment(
         (instance.systemService && instance.pid != service.pid)) {
       throw const AppFailure('daemon_service_profile_mismatch');
     }
+    final enrollment = await querySavedEnrollment(executable, statePath);
+    if (enrollment == null || !_matchesEnrollment(live, enrollment)) {
+      throw const AppFailure('daemon_service_profile_mismatch');
+    }
   }
   if (live != null || service.running) {
     await changeLocalDaemon(client, executable, DaemonAction.stop);
@@ -450,9 +457,15 @@ Future<void> deleteLocalEnrollment(
       throw const AppFailure('daemon_service_unmatched');
     }
     if (stopped.running) throw const AppFailure('daemon_stop_timeout');
+    await controlDaemonService(
+      executable,
+      'forget-enrollment',
+      extraArgs: ['--expected-state=$statePath'],
+    );
+  } else {
+    await _deleteEnrollmentFile(File(statePath));
   }
 
-  await _deleteEnrollmentFile(File(statePath));
   if (trusted != null) {
     final dir = Directory(trusted.directory);
     for (final name in const [

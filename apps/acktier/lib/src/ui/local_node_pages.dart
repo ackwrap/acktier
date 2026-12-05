@@ -107,9 +107,7 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
   late final _trustedDirCtrl = TextEditingController(text: widget.trustedDir);
   late final _serverCtrl = TextEditingController(text: widget.joinUrl);
   final _authKeyCtrl = TextEditingController();
-  late final _hostnameCtrl = TextEditingController(
-    text: _initialHostname(),
-  );
+  late final _hostnameCtrl = TextEditingController(text: _initialHostname());
   late final _tlsCaCtrl = TextEditingController(
     text: widget.nodeConfig.tlsCaPath,
   );
@@ -482,7 +480,9 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
                       icon: Icons.bolt_rounded,
                       onPressed: widget.busy
                           ? null
-                          : widget.onFinishTrustedSetup ??
+                          : (useSigningCenter
+                                    ? widget.onFinishTrustedSetup
+                                    : null) ??
                                 (widget.onJoin == null
                                     ? null
                                     : () {
@@ -648,7 +648,7 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
             ),
           ],
         ),
-        // Row 3: Peer relay & lease | Configuration operations
+        // Row 3: Peer relay & lease + Interface preferences | Configuration operations
         CockpitResponsiveGrid(
           minItemWidth: 380,
           maxColumns: 2,
@@ -697,29 +697,19 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
                     ),
                   ],
                 ),
+                const Divider(height: 8),
+                const CockpitPreferencesSection(),
               ],
             ),
             _buildConfigOperationsCard(context, p, signing),
           ],
         ),
-        // Row 4: Local daemon & OS service | Interface preferences
-        CockpitResponsiveGrid(
-          minItemWidth: 380,
-          maxColumns: 2,
-          equalHeight: true,
-          children: [
-            _buildDaemonServiceCard(
-              context,
-              p,
-              serviceInstalled,
-              canChangeService,
-            ),
-            const CockpitSectionCard(
-              padding: EdgeInsets.all(20),
-              spacing: 12,
-              children: [CockpitPreferencesSection()],
-            ),
-          ],
+        // Row 4: Full-width compact Local daemon & OS service
+        _buildDaemonServiceCard(
+          context,
+          p,
+          serviceInstalled,
+          canChangeService,
         ),
       ],
     );

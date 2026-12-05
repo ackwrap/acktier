@@ -242,11 +242,13 @@ class CockpitSelectField<T> extends StatelessWidget {
       (controlHeight - dropdownInner) / 2 - densityPad,
     );
     final control = desktop
-        ? _CockpitDesktopSelect<T>(
+        ? _CockpitSelectFormField<T>(
             key: fieldKey,
-            value: value,
-            items: items,
+            initialValue: value,
+            enabled: onChanged != null && items.isNotEmpty,
             onChanged: onChanged,
+            builder: (field) =>
+                _CockpitSelectTrigger<T>(items: items, field: field),
           )
         : DropdownButtonFormField<T>(
             key: fieldKey,

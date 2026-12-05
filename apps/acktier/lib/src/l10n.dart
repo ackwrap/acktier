@@ -939,6 +939,8 @@ const _zh = {
   'trust.json content': 'trust.json 内容',
   'Clear saved trust': '清除已保存信任',
   'Import config JSON': '导入恢复配置',
+  'Re-pair trusted node': '重新配对可信节点',
+  'Detect signing directory': '检测签名目录',
   'Delete local mesh config': '删除本机组网配置',
   'Stops the local AckTier daemon and removes saved enrollment and trusted-node signing files from this device.':
       '将停止本机 AckTier 服务，并移除本机保存的入网状态与可信节点签名文件。',

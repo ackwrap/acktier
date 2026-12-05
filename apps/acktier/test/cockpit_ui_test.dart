@@ -516,10 +516,7 @@ void main() {
         of: find.widgetWithText(CockpitField, label),
         matching: find.byType(TextField),
       );
-      await tester.enterText(
-        fieldByLabel('Node control URL'),
-        nodeUrl,
-      );
+      await tester.enterText(fieldByLabel('Node control URL'), nodeUrl);
       await tester.pumpAndSettle();
       expect(find.text('Center administration'), findsNothing);
       expect(
@@ -641,6 +638,51 @@ void main() {
   );
 
   testWidgets(
+    'desktop config does not use a signer paired to a different center',
+    (tester) async {
+      final local = _FakeLocalNodeClient()..authorized = false;
+      addTearDown(local.close);
+      tester.view.physicalSize = const Size(1280, 860);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      var finishedTrustedSetup = false;
+
+      await tester.pumpWidget(
+        _Harness(
+          child: StandaloneLocalNodeConsole(
+            client: local,
+            autoPoll: false,
+            detectTrustedOnDisk: false,
+            initialTrustedNode: const TrustedNodeIdentity(
+              directory: r'C:\acktier\trusted-node',
+              version: 5,
+              networkId: 'other-network',
+              centerUrl: 'https://signer.example.test:8443',
+            ),
+            completeTrustedSetup: (_, _, _) async =>
+                finishedTrustedSetup = true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Config'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Config'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Node control URL'), findsOneWidget);
+      final submit = find.text('Submit join request');
+      await tester.ensureVisible(submit);
+      await tester.pumpAndSettle();
+      await tester.tap(submit);
+      await tester.pumpAndSettle();
+      expect(local.joinedServer, 'https://mesh.example.com:8443');
+      expect(finishedTrustedSetup, isFalse);
+    },
+  );
+
+  testWidgets(
     'desktop hides network data without confirmed center authorization',
     (tester) async {
       final local = _FakeLocalNodeClient()..authorized = false;
@@ -733,6 +775,7 @@ class _FakeLocalNodeClient extends LocalNodeClient {
   bool relayConnected = true;
   bool signalingOnly = false;
   String ipv4 = '10.77.0.10';
+  String? joinedServer;
   Stream<Json>? watchEvents;
 
   @override
@@ -784,6 +827,12 @@ class _FakeLocalNodeClient extends LocalNodeClient {
 
   @override
   Future<Json> mesh() async => {'canRelay': false, 'routes': <Json>[]};
+
+  @override
+  Future<Json> up(Json body) async {
+    joinedServer = body['serverUrl'] as String?;
+    return {};
+  }
 
   @override
   Future<void> setExitNode(

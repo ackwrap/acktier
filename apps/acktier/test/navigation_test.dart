@@ -1,9 +1,32 @@
 import 'package:acktier_app/src/ui/navigation.dart';
 import 'package:acktier_app/src/ui/theme.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  testWidgets('desktop tabs support keyboard navigation', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ackTierTheme(Brightness.light, platform: TargetPlatform.windows),
+        home: const AdaptiveNavigation(
+          title: 'AckTier',
+          showAppearance: false,
+          nodeWorkbench: true,
+          destinations: [
+            AppDestination('Overview', Icons.home, Text('Overview content')),
+            AppDestination('Nodes', Icons.devices, Text('Nodes content')),
+          ],
+        ),
+      ),
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.text('Nodes content'), findsOneWidget);
+  });
+
   testWidgets('desktop IP does not shift the navigation from its usual place', (
     tester,
   ) async {
