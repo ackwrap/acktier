@@ -582,7 +582,7 @@ class _LocalNodeEnrollmentCodeFieldState
         : widget.controller.text.trim().isEmpty
         ? tr(
             context,
-            'If the center allows it, leave blank and use imported network trust.',
+            'Leave the code blank to request approval using imported network trust.',
           )
         : bundled
         ? tr(

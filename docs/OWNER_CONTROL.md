@@ -71,7 +71,7 @@ acktierd up --server http://127.0.0.1:8080 --auth-key "<PRE_AUTH_KEY>" --hostnam
 
 Use an enrollment key issued by the selected signing authority. It permits submitting a join request. The node saves its coordination token for its next registration. The TUN address, peer keys, ACL, and routes are installed only once signed approval is available.
 
-In center-managed or trusted-node mode, the center can accept requests without an enrollment code when started with `-allow-keyless-join`. Provision the selected owner's `trust.json` as usual, then omit `--auth-key` or leave the code field blank. The device proves possession of its existing keys, and its request remains pending until the owner signs its membership. Unapproved requests expire after 24 hours.
+Both center-managed and trusted-node modes accept requests without an enrollment code by default. Provision the selected owner's `trust.json` as usual, then omit `--auth-key` or leave the code field blank. The device proves possession of its existing keys, and its request remains pending until the owner signs its membership. Unapproved requests expire after 24 hours.
 
 ### Review and publish policy
 

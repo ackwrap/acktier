@@ -33,16 +33,16 @@ const (
 
 // Config configures the AckTier Control & Relay Server.
 type Config struct {
-	AdminToken       string
-	PublicHost       string // Hostname or IP advertised in RelayNode
-	RelayAddr        string // host:port advertised for TCP/HTTPS relay
-	STUNAddr         string // Primary UDP STUN address host:port
-	STUNAltAddr      string // Secondary UDP STUN address host:port for Cone/Symmetric classification
-	UseTLS           bool   // Advertise TLS requirement for Relay connections
-	RequireOwner     bool   // Serve the Web console and disallow legacy admission. Production must set this.
-	AllowKeylessJoin bool   // Allow proof-verified join requests without enrollment codes in signed-owner mode.
+	AdminToken   string
+	PublicHost   string // Hostname or IP advertised in RelayNode
+	RelayAddr    string // host:port advertised for TCP/HTTPS relay
+	STUNAddr     string // Primary UDP STUN address host:port
+	STUNAltAddr  string // Secondary UDP STUN address host:port for Cone/Symmetric classification
+	UseTLS       bool   // Advertise TLS requirement for Relay connections
+	RequireOwner bool   // Serve the Web console and disallow legacy admission. Production must set this.
 
-	DisableRelayData bool // Keep peer signaling on the center relay, but disable data forwarding.
+	DisableKeylessJoin bool // Require an enrollment code even in signed-owner mode.
+	DisableRelayData   bool // Keep peer signaling on the center relay, but disable data forwarding.
 
 	ManagedSignerPath  string        // Optional private file path for center-managed signing key.
 	ManagedValidFor    time.Duration // Default validity for center-managed signed snapshots (default 7d).
@@ -139,7 +139,7 @@ func NewServer(cfg Config, st *store.FileStore) *Server {
 		broadcastCoalesce: 50 * time.Millisecond,
 	}
 	s.revision.Store(1)
-	if cfg.AllowKeylessJoin {
+	if !cfg.DisableKeylessJoin {
 		s.keyless = &keylessJoinAuth{challenges: newControllerAuth()}
 	}
 	s.relay = relay.NewServer(func(key types.PublicKey, token string) bool {

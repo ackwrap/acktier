@@ -13,7 +13,6 @@ import (
 
 	"github.com/ackwrap/acktier/internal/daemon/trustednode"
 	"github.com/ackwrap/acktier/internal/owner"
-	"github.com/ackwrap/acktier/internal/server/control"
 	"github.com/ackwrap/acktier/pkg/client"
 	trustedSDK "github.com/ackwrap/acktier/pkg/trustednode"
 	"github.com/ackwrap/acktier/pkg/types"
@@ -22,9 +21,7 @@ import (
 func TestKeylessJoinRequiresSignedApproval(t *testing.T) {
 	for _, mode := range []string{"managed", "trusted-node"} {
 		t.Run(mode, func(t *testing.T) {
-			st, srv, admin, _, _ := newTestManagedEnv(t, func(cfg *control.Config) {
-				cfg.AllowKeylessJoin = true
-			})
+			st, srv, admin, _, _ := newTestManagedEnv(t, nil)
 			dir := filepath.Join(t.TempDir(), "signer")
 			var trust owner.Trust
 			var cc *client.ControllerClient
