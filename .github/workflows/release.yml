@@ -243,28 +243,6 @@ jobs:
           path: ~/.cache/acktier-wintun
           key: acktier-wintun-0.14.1
 
-      - name: Cache Linux apt packages
-        if: matrix.target == 'linux'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/acktier-apt
-          key: acktier-linux-apt-ubuntu2404-v1
-
-      - name: Install Linux desktop build dependencies
-        if: matrix.target == 'linux'
-        run: |
-          set -euo pipefail
-          mkdir -p "$HOME/.cache/acktier-apt/partial"
-          sudo apt-get update
-          sudo apt-get \
-            -o Dir::Cache::archives="$HOME/.cache/acktier-apt" \
-            -o APT::Keep-Downloaded-Packages="true" \
-            install --yes --no-install-recommends \
-            clang cmake ninja-build pkg-config \
-            libgtk-3-dev libx11-dev libxi-dev libayatana-appindicator3-dev
-          sudo rm -rf "$HOME/.cache/acktier-apt/lock" "$HOME/.cache/acktier-apt/partial"
-          sudo chown -R "$(id -u):$(id -g)" "$HOME/.cache/acktier-apt"
-
       - name: Build and package desktop bundle
         run: |
           set -euo pipefail

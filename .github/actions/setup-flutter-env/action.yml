@@ -1,17 +1,40 @@
 name: Set up Flutter environment
-description: Install Flutter stable with SDK, pub cache, and native build-hook caches.
+description: Install Flutter stable with SDK, pub cache, Linux native headers, and build-hook caches.
 inputs:
   flutter-version:
     description: Flutter SDK version
     required: false
     default: "3.50.1"
   cache-hooks:
-    description: Cache Dart native build hooks (.dart_tool/hooks_runner) for desktop builds
+    description: Cache Dart native build hooks (.dart_tool/hooks_runner) for native assets
     required: false
-    default: "false"
+    default: "true"
 runs:
   using: composite
   steps:
+    - name: Cache Linux native build packages
+      if: runner.os == 'Linux'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/acktier-apt
+        key: acktier-linux-apt-ubuntu2404-v1
+
+    - name: Install Linux native build dependencies
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p "$HOME/.cache/acktier-apt/partial"
+        sudo apt-get update
+        sudo apt-get \
+          -o Dir::Cache::archives="$HOME/.cache/acktier-apt" \
+          -o APT::Keep-Downloaded-Packages="true" \
+          install --yes --no-install-recommends \
+          clang cmake ninja-build pkg-config \
+          libgtk-3-dev libx11-dev libxi-dev libayatana-appindicator3-dev
+        sudo rm -rf "$HOME/.cache/acktier-apt/lock" "$HOME/.cache/acktier-apt/partial"
+        sudo chown -R "$(id -u):$(id -g)" "$HOME/.cache/acktier-apt"
+
     - name: Configure shared PUB_CACHE path
       shell: bash
       run: |
