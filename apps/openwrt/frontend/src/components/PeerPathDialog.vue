@@ -76,13 +76,17 @@ const lockedProtocolLabel = computed(() => {
   return match?.label || String(props.peer.peerTransport || '').toUpperCase();
 });
 
+function relayAvailable(candidate) {
+  return candidate.online && candidate.canRelay;
+}
+
 const candidates = computed(() => {
   const target = props.peer;
   if (!target) return [];
   const list = props.peers.filter((candidate) =>
     candidate.nodePublicKey &&
     candidate.nodePublicKey !== target.nodePublicKey &&
-    (candidate.nodePublicKey === target.peerRelay || (candidate.online && candidate.canRelay)),
+    (candidate.nodePublicKey === target.peerRelay || relayAvailable(candidate)),
   );
   return [...list].sort((a, b) => {
     const aSel = a.nodePublicKey === target.peerRelay ? 0 : 1;
@@ -107,10 +111,17 @@ const missingSelectedRelay = computed(() => {
 const firstHop = computed(() => {
   const target = props.peer;
   if (!target) return undefined;
-  const key = target.pathHops?.[0]?.toKey ||
-    (target.peerRelay && target.peerRelay !== 'auto' ? target.peerRelay : undefined);
+  const key = target.peerRelay && target.peerRelay !== 'auto'
+    ? target.peerRelay
+    : target.pathHops?.[0]?.toKey;
   return key ? props.peers.find((p) => p.nodePublicKey === key) : undefined;
 });
+
+const firstHopEditable = computed(() => Boolean(
+  props.canSetPeerTransport &&
+  firstHop.value?.peerTransport &&
+  firstHop.value.nodePublicKey === props.peer?.pathHops?.[0]?.toKey,
+));
 
 const originLabel = computed(() =>
   props.peer?.pathHops?.[0]?.from || props.selfName || props.t.routerCoreLabel || 'Local',
@@ -135,7 +146,11 @@ const pathStatusText = computed(() => {
   return props.t.peerRelayNoPath || 'No path';
 });
 
-const pathStatusTone = computed(() => (props.peer ? pathTone(props.peer) : 'muted'));
+const pathStatusTone = computed(() => {
+  if (unavailableTransport(props.peer, props.t)) return 'warn';
+  const tone = pathTone(pathKind(props.peer));
+  return tone === 'mesh' ? 'info' : tone;
+});
 
 function hopName(name) {
   return name === 'Center relay' ? props.t.peerRelayCenter : name;
@@ -151,7 +166,7 @@ function candidateLinkBadge(candidate) {
   if (active.startsWith('direct-')) {
     return protocolLabel(active.slice('direct-'.length));
   }
-  if (active === 'peer-relay') return props.t.pathMesh || 'Mesh';
+  if (active === 'peer-relay') return props.t.filterMesh;
   if (active === 'relay') return props.t.peerRelayCenter || 'Relay';
   return '';
 }
@@ -221,7 +236,7 @@ function unlockDirectLink() {
           <div class="relay-sec-head">
             <h2>{{ t.colPath }}</h2>
             <span v-if="peer.pathHops?.length" class="relay-hop-count num">
-              {{ peer.pathHops.length }} {{ peer.pathHops.length > 1 ? 'hops' : 'hop' }}
+              {{ peer.pathHops.length === 1 ? t.peerRelayOneHop : t.peerRelayHopCount.replace('{0}', peer.pathHops.length) }}
             </span>
           </div>
           <p v-if="!peer.pathHops?.length" class="relay-path-surface relay-empty-path">
@@ -240,13 +255,13 @@ function unlockDirectLink() {
             >
               <div class="relay-path-link">
                 <span class="relay-proto-tag">{{ protocolLabel(hop.protocol) }}</span>
-                <span class="relay-hop-hint">
+                <span v-if="index > 0 || firstHopEditable" class="relay-hop-hint">
                   {{ index === 0 ? t.peerRelayHopEditable : t.peerRelayHopAuto }}
                 </span>
               </div>
               <div class="relay-path-node" :class="{ 'is-dest': index === peer.pathHops.length - 1 }">
                 <span class="relay-node-name">{{ hopName(hop.to) }}</span>
-                <span v-if="index === 0 && peer.pathHops.length > 1" class="relay-node-role is-accent">
+                <span v-if="index === 0 && peer.pathHops.length > 1 && hop.to !== 'Center relay'" class="relay-node-role is-accent">
                   {{ t.peerRelayRoleFirstHop }}
                 </span>
                 <span v-else-if="index === 0 && peer.pathHops.length === 1 && hop.to !== 'Center relay'" class="relay-node-role">
@@ -327,17 +342,17 @@ function unlockDirectLink() {
                 class="relay-option-card"
                 :class="{
                   active: peer.peerRelay === candidate.nodePublicKey,
-                  'is-warn': !candidate.online,
+                  'is-warn': !relayAvailable(candidate),
                 }"
                 :aria-checked="peer.peerRelay === candidate.nodePublicKey"
-                :disabled="transportBusy || (!candidate.online && peer.peerRelay !== candidate.nodePublicKey)"
+                :disabled="transportBusy || !relayAvailable(candidate)"
                 @click="selectRelay(candidate.nodePublicKey)"
               >
                 <span class="relay-radio-dot" aria-hidden="true"></span>
                 <span class="relay-option-main">
                   <strong>{{ candidate.name || candidate.ipv4 }}</strong>
-                  <small v-if="candidate.ipv4 || !candidate.online" class="num">
-                    {{ candidate.online ? candidate.ipv4 : t.peerRelayUnavailable }}
+                  <small v-if="candidate.ipv4 || !relayAvailable(candidate)" class="num">
+                    {{ relayAvailable(candidate) ? candidate.ipv4 : t.peerRelayUnavailable }}
                   </small>
                 </span>
                 <span class="relay-option-meta num">

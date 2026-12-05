@@ -184,9 +184,7 @@ class _ProtocolPill extends StatelessWidget {
       color: selected ? palette.accentWash : palette.card,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(8),
-        side: BorderSide(
-          color: selected ? palette.teal : palette.border,
-        ),
+        side: BorderSide(color: selected ? palette.teal : palette.border),
       ),
       child: InkWell(
         borderRadius: BorderRadius.circular(8),
@@ -213,17 +211,15 @@ class _ProtocolPill extends StatelessWidget {
 class _PeerPathDiagram extends StatelessWidget {
   const _PeerPathDiagram({
     required this.path,
-    required this.unavailable,
+    required this.emptyLabel,
+    required this.firstHopEditable,
     this.maxHeight = 260,
-    this.selectedRelayName,
-    this.selectedFirstProtocol,
   });
 
   final List<Json> path;
-  final bool unavailable;
+  final String emptyLabel;
+  final bool firstHopEditable;
   final double maxHeight;
-  final String? selectedRelayName;
-  final String? selectedFirstProtocol;
 
   @override
   Widget build(BuildContext context) {
@@ -291,14 +287,14 @@ class _PeerPathDiagram extends StatelessWidget {
       ],
     );
 
-    Widget hopConnector(String protocol, {required bool editable}) => Row(
+    Widget hopConnector(String protocol, {required bool first}) => Row(
       spacing: 12,
       children: [
         SizedBox(
           width: 10,
           height: 28,
           child: Center(
-            child: editable
+            child: first
                 ? Container(
                     width: 2,
                     height: 28,
@@ -320,24 +316,25 @@ class _PeerPathDiagram extends StatelessWidget {
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
           decoration: BoxDecoration(
-            color: editable ? palette.accentWash : palette.cardSubtle,
+            color: first ? palette.accentWash : palette.cardSubtle,
             borderRadius: BorderRadius.circular(999),
             border: Border.all(
-              color: editable ? palette.accentBorder : palette.border,
+              color: first ? palette.accentBorder : palette.border,
             ),
           ),
           child: Text(
             protocol,
             style: text.labelSmall?.copyWith(
               fontWeight: FontWeight.w600,
-              color: editable ? palette.teal : palette.muted,
+              color: first ? palette.teal : palette.muted,
             ),
           ),
         ),
-        Text(
-          tr(context, editable ? 'Editable hop' : 'Auto hop'),
-          style: text.labelSmall?.copyWith(color: palette.muted),
-        ),
+        if (!first || firstHopEditable)
+          Text(
+            tr(context, first ? 'Editable hop' : 'Auto hop'),
+            style: text.labelSmall?.copyWith(color: palette.muted),
+          ),
       ],
     );
 
@@ -360,14 +357,11 @@ class _PeerPathDiagram extends StatelessWidget {
               ? Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 8),
                   child: Text(
-                    tr(
-                      context,
-                      unavailable
-                          ? 'Selected relay unavailable'
-                          : 'No path reported',
-                    ),
+                    tr(context, emptyLabel),
                     style: text.bodyMedium?.copyWith(
-                      color: unavailable ? palette.warn : palette.muted,
+                      color: emptyLabel == 'Selected relay unavailable'
+                          ? palette.warn
+                          : palette.muted,
                     ),
                   ),
                 )
@@ -401,22 +395,18 @@ class _PeerPathDiagram extends StatelessWidget {
                         child: Column(
                           children: [
                             hopConnector(
-                              index == 0 && selectedFirstProtocol != null
-                                  ? selectedFirstProtocol!
-                                  : (peerTransportNames[hop['protocol']] ??
-                                        '${hop['protocol'] ?? '—'}'),
-                              editable: index == 0,
+                              peerTransportNames[hop['protocol']] ??
+                                  '${hop['protocol'] ?? '—'}',
+                              first: index == 0,
                             ),
                             node(
-                              index == 0 &&
-                                      path.length > 1 &&
-                                      selectedRelayName != null &&
-                                      selectedRelayName!.isNotEmpty
-                                  ? selectedRelayName!
-                                  : hop['to'],
+                              hop['to'],
                               solid: index == path.length - 1,
                               muted: index > 0 && index < path.length - 1,
-                              role: index == 0 && path.length > 1
+                              role:
+                                  index == 0 &&
+                                      path.length > 1 &&
+                                      hop['to'] != 'Center relay'
                                   ? tr(context, 'First hop')
                                   : (index == 0 &&
                                             path.length == 1 &&

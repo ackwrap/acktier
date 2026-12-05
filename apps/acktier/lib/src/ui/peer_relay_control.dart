@@ -10,7 +10,7 @@ import 'theme.dart';
 
 part 'peer_relay_widgets.dart';
 
-class PeerRelayControl extends StatelessWidget {
+class PeerRelayControl extends StatefulWidget {
   const PeerRelayControl({
     super.key,
     required this.peer,
@@ -27,22 +27,55 @@ class PeerRelayControl extends StatelessWidget {
   final Object? listeners;
 
   @override
+  State<PeerRelayControl> createState() => _PeerRelayControlState();
+}
+
+class _PeerRelayControlState extends State<PeerRelayControl> {
+  ValueNotifier<PeerRelayControl>? _openDialog;
+
+  @override
+  void didUpdateWidget(covariant PeerRelayControl oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final dialog = _openDialog;
+    if (dialog == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && identical(_openDialog, dialog)) dialog.value = widget;
+    });
+  }
+
+  Future<void> _showDialog() async {
+    if (_openDialog != null) return;
+    final updates = ValueNotifier(widget);
+    _openDialog = updates;
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (_) => ValueListenableBuilder(
+          valueListenable: updates,
+          builder: (_, control, _) => _PeerRelayDialog(
+            peer: control.peer,
+            peers: control.peers,
+            onSelected: control.onSelected,
+            onSetTransport: control.onSetTransport,
+            listeners: control.listeners,
+          ),
+        ),
+      );
+    } finally {
+      _openDialog = null;
+      updates.dispose();
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    if (peer['nodePublicKey'] is! String || peer['peerRelay'] is! String) {
+    if (widget.peer['nodePublicKey'] is! String ||
+        widget.peer['peerRelay'] is! String) {
       return const SizedBox.shrink();
     }
     return OutlinedButton(
       style: compactCockpitButtonStyle(context),
-      onPressed: () => showDialog<void>(
-        context: context,
-        builder: (_) => _PeerRelayDialog(
-          peer: peer,
-          peers: peers,
-          onSelected: onSelected,
-          onSetTransport: onSetTransport,
-          listeners: listeners,
-        ),
-      ),
+      onPressed: _showDialog,
       child: Text(tr(context, 'Path settings')),
     );
   }
@@ -75,6 +108,24 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
   late String _directTransport = '${widget.peer['peerTransport'] ?? 'auto'}';
   final Map<String, String> _hopTransports = {};
 
+  @override
+  void didUpdateWidget(covariant _PeerRelayDialog oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.peer['peerRelay'] != widget.peer['peerRelay']) {
+      _selectedRelay = '${widget.peer['peerRelay'] ?? 'auto'}';
+    }
+    if (oldWidget.peer['peerTransport'] != widget.peer['peerTransport']) {
+      _directTransport = '${widget.peer['peerTransport'] ?? 'auto'}';
+    }
+    if (_hopTransports.isEmpty) return;
+    for (final peer in widget.peers) {
+      final key = peer['nodePublicKey'];
+      if (_hopTransports[key] == peer['peerTransport']) {
+        _hopTransports.remove(key);
+      }
+    }
+  }
+
   Future<void> _selectRelay(String via) async {
     if (_saving || via == _selectedRelay) return;
     final previous = _selectedRelay;
@@ -99,20 +150,17 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
     }
   }
 
-  Future<void> _selectProtocol(
-    String peerKey,
-    String protocol, {
-    bool isDirectUnlock = false,
-  }) async {
+  Future<void> _selectProtocol(String peerKey, String protocol) async {
     final setTransport = widget.onSetTransport;
     if (_saving || setTransport == null) return;
+    final isDirectLink = peerKey == widget.peer['nodePublicKey'];
     final previousDirect = _directTransport;
     final previousHop = _hopTransports[peerKey];
     setState(() {
       _saving = true;
       _saved = false;
       _error = null;
-      if (isDirectUnlock) {
+      if (isDirectLink) {
         _directTransport = protocol;
       } else {
         _hopTransports[peerKey] = protocol;
@@ -145,8 +193,7 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
       if (candidateKey is String &&
           candidateKey.isNotEmpty &&
           candidateKey != targetKey &&
-          (candidateKey == _selectedRelay ||
-              (candidate['online'] == true && candidate['canRelay'] == true))) {
+          (candidateKey == _selectedRelay || _relayAvailable(candidate))) {
         list.add(candidate);
       }
     }
@@ -164,6 +211,9 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
     });
     return list;
   }
+
+  bool _relayAvailable(Json candidate) =>
+      candidate['online'] == true && candidate['canRelay'] == true;
 
   double? _positiveRtt(Object? raw) {
     if (raw is num && raw.isFinite && raw > 0) return raw.toDouble();
@@ -221,9 +271,12 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
     final missingSelected =
         _selectedRelay != 'auto' &&
         !widget.peers.any((p) => p['nodePublicKey'] == _selectedRelay);
-    final path = (widget.peer['pathHops'] as List? ?? const [])
-        .whereType<Json>()
-        .toList(growable: false);
+    final awaitingPath = _selectedRelay != widget.peer['peerRelay'];
+    final path = awaitingPath
+        ? const <Json>[]
+        : (widget.peer['pathHops'] as List? ?? const [])
+              .whereType<Json>()
+              .toList(growable: false);
     final firstHopKey =
         (_selectedRelay != 'auto' ? _selectedRelay : null) ??
         path.firstOrNull?['toKey'];
@@ -232,7 +285,9 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
               .where((peer) => peer['nodePublicKey'] == firstHopKey)
               .firstOrNull
         : null;
-    final rawHopTransport = firstHop?['peerTransport'];
+    final rawHopTransport = firstHopKey == key
+        ? _directTransport
+        : firstHop?['peerTransport'];
     final currentHopTransport = firstHopKey is String
         ? (_hopTransports[firstHopKey] ??
               (rawHopTransport is String ? rawHopTransport : null))
@@ -243,8 +298,12 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
       '${widget.peer['name'] ?? widget.peer['ipv4'] ?? key}',
     );
     final ipv4 = '${widget.peer['ipv4'] ?? ''}'.trim();
-    final targetRtt = _positiveRtt(widget.peer['rttMillis']);
-    final (statusLabel, statusTone) = _pathStatus(context);
+    final targetRtt = awaitingPath
+        ? null
+        : _positiveRtt(widget.peer['rttMillis']);
+    final (statusLabel, statusTone) = awaitingPath
+        ? (tr(context, 'Waiting for route'), PillTone.neutral)
+        : _pathStatus(context);
     final theme = Theme.of(context);
     final palette = CockpitPalette.of(context);
     final originName = tr(context, '${path.firstOrNull?['from'] ?? 'Local'}');
@@ -254,6 +313,10 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
             firstHop,
             '${firstHop['name'] ?? firstHop['ipv4'] ?? firstHopKey}',
           );
+    final canEditProtocol =
+        firstHopKey is String &&
+        currentHopTransport != null &&
+        setTransport != null;
 
     Widget buildRoute({required double maxDiagramHeight}) => Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -269,7 +332,12 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
             ),
             if (path.isNotEmpty)
               Text(
-                '${path.length} ${path.length == 1 ? 'hop' : 'hops'}',
+                path.length == 1
+                    ? tr(context, '1 hop')
+                    : tr(
+                        context,
+                        '{0} hops',
+                      ).replaceFirst('{0}', '${path.length}'),
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: palette.muted,
                 ),
@@ -279,13 +347,13 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
         _PeerPathDiagram(
           path: path,
           maxHeight: maxDiagramHeight,
-          unavailable: widget.peer['activePath'] == 'unavailable-peer-relay',
-          selectedRelayName: _selectedRelay == 'auto' ? null : firstHopName,
-          selectedFirstProtocol:
-              currentHopTransport != null &&
-                  peerTransportNames.containsKey(currentHopTransport)
-              ? peerTransportNames[currentHopTransport]
-              : null,
+          emptyLabel: awaitingPath
+              ? 'Waiting for route'
+              : widget.peer['activePath'] == 'unavailable-peer-relay'
+              ? 'Selected relay unavailable'
+              : 'No path reported',
+          firstHopEditable:
+              canEditProtocol && firstHopKey == path.firstOrNull?['toKey'],
         ),
       ],
     );
@@ -350,11 +418,7 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
                         ),
                         onPressed: _saving
                             ? null
-                            : () => _selectProtocol(
-                                key,
-                                'auto',
-                                isDirectUnlock: true,
-                              ),
+                            : () => _selectProtocol(key, 'auto'),
                         child: Text(tr(context, 'Switch direct link to Auto')),
                       ),
                   ],
@@ -395,7 +459,7 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
                             candidate,
                             '${candidate['name'] ?? candidate['ipv4'] ?? candidate['nodePublicKey']}',
                           ),
-                          subtitle: candidate['online'] == true
+                          subtitle: _relayAvailable(candidate)
                               ? '${candidate['ipv4'] ?? ''}'.trim()
                               : tr(context, 'Selected relay unavailable'),
                           badge: _candidateLinkBadge(context, candidate),
@@ -404,8 +468,7 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
                                   _positiveRtt(candidate['rttMillis']) != null
                               ? '${_positiveRtt(candidate['rttMillis'])!.toStringAsFixed(1)} ms'
                               : null,
-                          rttColor:
-                              _positiveRtt(candidate['rttMillis']) != null
+                          rttColor: _positiveRtt(candidate['rttMillis']) != null
                               ? _rttColor(
                                   palette,
                                   _positiveRtt(candidate['rttMillis'])!,
@@ -413,12 +476,8 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
                               : null,
                           selected:
                               _selectedRelay == candidate['nodePublicKey'],
-                          warn: candidate['online'] != true,
-                          enabled:
-                              !_saving &&
-                              (candidate['online'] == true ||
-                                  _selectedRelay ==
-                                      candidate['nodePublicKey']),
+                          warn: !_relayAvailable(candidate),
+                          enabled: !_saving && _relayAvailable(candidate),
                           onTap: () => _selectRelay(
                             candidate['nodePublicKey'] as String,
                           ),
@@ -427,7 +486,10 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
                         Padding(
                           padding: const EdgeInsets.symmetric(vertical: 4),
                           child: Text(
-                            tr(context, 'No other online relay nodes available'),
+                            tr(
+                              context,
+                              'No other online relay nodes available',
+                            ),
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: palette.muted,
                             ),
@@ -439,9 +501,7 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
               ),
           ],
         ),
-        if (firstHopKey is String &&
-            currentHopTransport != null &&
-            setTransport != null)
+        if (canEditProtocol)
           Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             spacing: 8,
@@ -539,11 +599,7 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
                       color: palette.accentWash,
                       borderRadius: BorderRadius.circular(10),
                     ),
-                    child: Icon(
-                      Icons.alt_route,
-                      color: palette.teal,
-                      size: 22,
-                    ),
+                    child: Icon(Icons.alt_route, color: palette.teal, size: 22),
                   ),
                   Expanded(
                     child: Column(

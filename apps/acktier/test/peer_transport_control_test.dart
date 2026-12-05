@@ -13,43 +13,55 @@ void main() {
   ) async {
     (String, String)? selection;
     (String, String)? transportSelection;
+    final report = ValueNotifier<Map<String, Object?>>(const {
+      'nodePublicKey': 'target-key',
+      'name': 'Target',
+      'peerRelay': 'auto',
+      'pathHops': [
+        {
+          'from': 'Local',
+          'to': 'Relay',
+          'toKey': 'relay-key',
+          'protocol': 'udp',
+        },
+        {'from': 'Relay', 'to': 'Later hop', 'protocol': 'hy2'},
+        {'from': 'Later hop', 'to': 'Target', 'protocol': 'anytls'},
+      ],
+    });
+    addTearDown(report.dispose);
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
-          body: PeerRelayControl(
-            peer: const {
-              'nodePublicKey': 'target-key',
-              'name': 'Target',
-              'peerRelay': 'auto',
-              'pathHops': [
+          body: ValueListenableBuilder(
+            valueListenable: report,
+            builder: (_, peer, _) => PeerRelayControl(
+              peer: peer,
+              peers: const [
                 {
-                  'from': 'Local',
-                  'to': 'Relay',
-                  'toKey': 'relay-key',
-                  'protocol': 'udp',
+                  'nodePublicKey': 'relay-key',
+                  'name': 'Relay',
+                  'online': true,
+                  'canRelay': true,
+                  'peerTransport': 'auto',
                 },
-                {'from': 'Relay', 'to': 'Later hop', 'protocol': 'hy2'},
-                {'from': 'Later hop', 'to': 'Target', 'protocol': 'anytls'},
+                {
+                  'nodePublicKey': 'new-relay-key',
+                  'name': 'New relay',
+                  'online': true,
+                  'canRelay': true,
+                  'peerTransport': 'tcp',
+                },
+                {
+                  'nodePublicKey': 'offline-key',
+                  'name': 'Offline relay',
+                  'online': false,
+                  'canRelay': true,
+                },
               ],
-            },
-            peers: const [
-              {
-                'nodePublicKey': 'relay-key',
-                'name': 'Relay',
-                'online': true,
-                'canRelay': true,
-                'peerTransport': 'auto',
-              },
-              {
-                'nodePublicKey': 'offline-key',
-                'name': 'Offline relay',
-                'online': false,
-                'canRelay': true,
-              },
-            ],
-            onSelected: (target, relay) async => selection = (target, relay),
-            onSetTransport: (peer, protocol) async =>
-                transportSelection = (peer, protocol),
+              onSelected: (target, relay) async => selection = (target, relay),
+              onSetTransport: (peer, protocol) async =>
+                  transportSelection = (peer, protocol),
+            ),
           ),
         ),
       ),
@@ -63,7 +75,10 @@ void main() {
         findsOneWidget,
       );
     }
-    expect(find.descendant(of: diagram, matching: find.text('UDP')), findsOneWidget);
+    expect(
+      find.descendant(of: diagram, matching: find.text('UDP')),
+      findsOneWidget,
+    );
     expect(
       find.descendant(of: diagram, matching: find.text('Hysteria2')),
       findsOneWidget,
@@ -79,68 +94,137 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(transportSelection, ('relay-key', 'tcp'));
+    expect(
+      find.descendant(of: diagram, matching: find.text('UDP')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: diagram, matching: find.text('TCP')),
+      findsNothing,
+    );
 
     // Dialog stays open for continuous editing of relay & protocol in one pass.
     final relayPicker = find.byKey(const ValueKey('peer-relay-target-key'));
     expect(find.text('Offline relay'), findsNothing);
     await tester.tap(
-      find.descendant(of: relayPicker, matching: find.text('Relay')),
+      find.descendant(of: relayPicker, matching: find.text('New relay')),
     );
     await tester.pumpAndSettle();
-    expect(selection, ('target-key', 'relay-key'));
+    expect(selection, ('target-key', 'new-relay-key'));
     expect(find.text('Relay selection saved'), findsOneWidget);
+    expect(
+      find.descendant(of: diagram, matching: find.text('Waiting for route')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: diagram, matching: find.text('Later hop')),
+      findsNothing,
+    );
+
+    report.value = {
+      ...report.value,
+      'peerRelay': 'new-relay-key',
+      'pathHops': [
+        {'from': 'Local', 'to': 'New relay', 'toKey': 'new-relay-key'},
+        {'from': 'New relay', 'to': 'Target', 'protocol': 'hy2'},
+      ],
+    };
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: diagram, matching: find.text('New relay')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: diagram, matching: find.text('Hysteria2')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: diagram, matching: find.text('—')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: diagram, matching: find.text('TCP')),
+      findsNothing,
+    );
+
+    report.value = {
+      ...report.value,
+      'peerRelay': 'auto',
+      'activePath': 'relay',
+      'pathHops': [
+        {'from': 'Local', 'to': 'Center relay', 'protocol': 'HTTPS'},
+        {'from': 'Center relay', 'to': 'Target'},
+      ],
+    };
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: diagram, matching: find.text('HTTPS')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: diagram, matching: find.text('Editable hop')),
+      findsNothing,
+    );
+    expect(find.byKey(const ValueKey('peer-transport')), findsNothing);
   });
 
-  testWidgets('relay dialog offers one-click unlock when direct link is locked', (
-    tester,
-  ) async {
-    (String, String)? transportSelection;
-    (String, String)? relaySelection;
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: PeerRelayControl(
-            peer: const {
-              'nodePublicKey': 'target-key',
-              'name': 'Target',
-              'peerRelay': 'auto',
-              'peerTransport': 'udp',
-              'activePath': 'direct-udp',
-              'pathHops': [
-                {'from': 'Local', 'to': 'Target', 'toKey': 'target-key', 'protocol': 'udp'},
-              ],
-            },
-            peers: const [
-              {
-                'nodePublicKey': 'relay-key',
-                'name': 'SG Relay',
-                'online': true,
-                'canRelay': true,
-                'rttMillis': 18.4,
-                'activePath': 'direct-hy2',
-                'peerTransport': 'auto',
+  testWidgets(
+    'relay dialog offers one-click unlock when direct link is locked',
+    (tester) async {
+      (String, String)? transportSelection;
+      (String, String)? relaySelection;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: PeerRelayControl(
+              peer: const {
+                'nodePublicKey': 'target-key',
+                'name': 'Target',
+                'peerRelay': 'auto',
+                'peerTransport': 'udp',
+                'activePath': 'direct-udp',
+                'pathHops': [
+                  {
+                    'from': 'Local',
+                    'to': 'Target',
+                    'toKey': 'target-key',
+                    'protocol': 'udp',
+                  },
+                ],
               },
-            ],
-            onSelected: (target, relay) async => relaySelection = (target, relay),
-            onSetTransport: (peer, protocol) async =>
-                transportSelection = (peer, protocol),
+              peers: const [
+                {
+                  'nodePublicKey': 'relay-key',
+                  'name': 'SG Relay',
+                  'online': true,
+                  'canRelay': true,
+                  'rttMillis': 18.4,
+                  'activePath': 'direct-hy2',
+                  'peerTransport': 'auto',
+                },
+              ],
+              onSelected: (target, relay) async =>
+                  relaySelection = (target, relay),
+              onSetTransport: (peer, protocol) async =>
+                  transportSelection = (peer, protocol),
+            ),
           ),
         ),
-      ),
-    );
-    await tester.tap(find.text('Path settings'));
-    await tester.pumpAndSettle();
-    expect(find.text('Switch direct link to Auto'), findsOneWidget);
+      );
+      await tester.tap(find.text('Path settings'));
+      await tester.pumpAndSettle();
+      expect(find.text('Switch direct link to Auto'), findsOneWidget);
 
-    await tester.tap(find.text('Switch direct link to Auto'));
-    await tester.pumpAndSettle();
-    expect(transportSelection, ('target-key', 'auto'));
-    expect(find.text('18.4 ms'), findsOneWidget);
+      await tester.tap(find.text('Switch direct link to Auto'));
+      await tester.pumpAndSettle();
+      expect(transportSelection, ('target-key', 'auto'));
+      expect(find.text('18.4 ms'), findsOneWidget);
 
-    await tester.tap(find.text('SG Relay'));
-    await tester.pumpAndSettle();
-    expect(relaySelection, ('target-key', 'relay-key'));
-  });
+      await tester.tap(find.text('SG Relay'));
+      await tester.pumpAndSettle();
+      expect(relaySelection, ('target-key', 'relay-key'));
+    },
+  );
 
   testWidgets('long relay paths scroll independently on narrow screens', (
     tester,
