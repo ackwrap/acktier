@@ -188,7 +188,7 @@ void main() {
 
       await tester.tap(find.text('Nodes'));
       await tester.pumpAndSettle();
-      expect(find.text('tokyo-exit'), findsOneWidget);
+      expect(find.text('tokyo-exit'), findsWidgets);
       await tester.tap(find.text('Ping').first);
       await tester.pumpAndSettle();
       expect(local.pingCalls, 1);
@@ -388,7 +388,7 @@ void main() {
       local.includePeer = true;
       await pushSnapshot();
       expect(find.text('1 / 1'), findsOneWidget);
-      expect(find.text('tokyo-exit'), findsOneWidget);
+      expect(find.text('tokyo-exit'), findsWidgets);
 
       local.peerOnline = false;
       await pushSnapshot();
@@ -762,7 +762,7 @@ void main() {
       local.authorized = true;
       await tester.tap(find.byTooltip('Refresh'));
       await tester.pumpAndSettle();
-      expect(find.text('tokyo-exit'), findsOneWidget);
+      expect(find.text('tokyo-exit'), findsWidgets);
       expect(find.text('Connected · 10.77.0.10'), findsOneWidget);
     },
   );

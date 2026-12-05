@@ -120,6 +120,7 @@ type Engine struct {
 	returnPaths         returnPathTable
 	peerTransports      atomic.Pointer[map[types.PublicKey]types.TransportProto]
 	peerRelays          atomic.Pointer[map[types.PublicKey]types.PublicKey]
+	peerRoutes          atomic.Pointer[map[types.PublicKey][]types.PeerRouteHop]
 	holdPeerTransport   bool
 	underlay            *underlay.Network
 	unmanagedUnderlay   bool
@@ -310,7 +311,7 @@ func New(opts Options) (*Engine, error) {
 		closedCh:           make(chan struct{}),
 	}
 	e.loadPeerTransports(st.PeerTransports)
-	e.loadPeerRelays(st.PeerRelays)
+	e.loadPeerRelayState(st.PeerRelays, st.PeerRoutes)
 	if trust != nil {
 		e.ownerNetworkID = trust.NetworkID()
 		plan := trust.Overlay

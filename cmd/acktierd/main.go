@@ -119,7 +119,7 @@ Usage:
     acktierd dns <hostname>
     acktierd exit-node [--allow-lan-access[=true|false]] [--exit-bypass <ip-or-cidr,...>] <peer-name-or-none>
   acktierd transport [<peer> <udp|tcp|hy2|anytls>]
-  acktierd peer-relay <peer> <relay|auto>
+  acktierd peer-relay <peer> <auto | relay[@proto] [hop[@proto] ...]>
     acktierd ping <peer-name-or-ip> [-c <count>]
     acktierd service install|uninstall|start|stop|restart|status [flags]
 

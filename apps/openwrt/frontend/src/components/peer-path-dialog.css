@@ -282,7 +282,7 @@
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--route-color) 18%, transparent);
 }
 
-.relay-hop-item.is-first-hop {
+.relay-hop-item.is-controlled {
   margin: 4px -8px;
   padding: 6px 8px;
   border-radius: 10px;
@@ -512,6 +512,95 @@
 .relay-proto-btn:disabled {
   opacity: .42;
   cursor: not-allowed;
+}
+
+.relay-add-hop-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-block-start: 2px;
+}
+
+.relay-add-hop-label {
+  font-size: .76rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.relay-add-hop-select {
+  font: inherit;
+  font-size: .78rem;
+  min-block-size: 32px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--text-main);
+  cursor: pointer;
+}
+
+.relay-hop-proto-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-block-size: 240px;
+  overflow: auto;
+  padding: 1px;
+}
+
+.relay-hop-proto-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-hairline);
+  background: color-mix(in srgb, var(--bg-panel) 55%, var(--bg-surface));
+}
+
+.relay-hop-proto-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.relay-hop-proto-title {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin: 0;
+  font-size: .8rem;
+  font-weight: 650;
+  color: var(--text-main);
+}
+
+.relay-hop-step-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: .69rem;
+  font-weight: 700;
+  color: var(--route-color);
+  background: color-mix(in srgb, var(--route-color) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--route-color) 35%, transparent);
+}
+
+.relay-hop-remove-btn {
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-hairline);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: .72rem;
+  cursor: pointer;
+}
+
+.relay-hop-remove-btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--status-warn) 50%, transparent);
+  color: var(--status-warn);
 }
 
 .relay-path-footer {

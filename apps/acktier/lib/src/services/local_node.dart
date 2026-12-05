@@ -236,11 +236,19 @@ class LocalNodeClient extends LocalNodeBackend {
   }
 
   @override
-  Future<void> setPeerRelay(String peer, String relay) async {
+  Future<void> setPeerRelay(
+    String peer,
+    String relay, {
+    List<Json>? hops,
+  }) async {
     await _call(
       'POST',
       '/local/v1/peer-relay',
-      body: {'peer': peer, 'peerRelay': relay},
+      body: {
+        'peer': peer,
+        'peerRelay': relay,
+        if (hops != null && hops.isNotEmpty) 'hops': hops,
+      },
     );
   }
 

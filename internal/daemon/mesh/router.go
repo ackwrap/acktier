@@ -69,10 +69,14 @@ type incumbentRouteState struct {
 
 type routeSnapshot struct {
 	routes      map[types.PublicKey]Route
+	rawRoutes   map[types.PublicKey]Route
 	relayRoutes map[types.PublicKey]Route // Best stepping-stone route with len(Hops) >= 2
+	adj         map[types.PublicKey][]edge
+	canTransit  map[types.PublicKey]bool
 	names       map[types.PublicKey]string
 	pinned      map[types.PublicKey]Route
 	protocols   map[linkDirection]types.TransportProto
+	linkProtos  map[linkDirection][]types.TransportProto
 }
 
 type linkDirection struct{ from, to types.PublicKey }
@@ -103,6 +107,21 @@ func (r *Router) Recompute(selfDirect []types.PeerLink, peers []types.PeerNode) 
 // RecomputeWithPins also calculates routes whose first hop must be the
 // configured relay for that destination.
 func (r *Router) RecomputeWithPins(selfDirect []types.PeerLink, peers []types.PeerNode, pins map[types.PublicKey]types.PublicKey) {
+	var routes map[types.PublicKey][]types.PeerRouteHop
+	if len(pins) > 0 {
+		routes = make(map[types.PublicKey][]types.PeerRouteHop, len(pins))
+		for dst, relay := range pins {
+			if !relay.IsZero() {
+				routes[dst] = []types.PeerRouteHop{{Target: relay}}
+			}
+		}
+	}
+	r.RecomputeWithRoutes(selfDirect, peers, routes)
+}
+
+// RecomputeWithRoutes calculates both automatic mesh routes and source-controlled routes
+// (supporting either a pinned transit prefix with auto tail discovery, or an explicit full hop chain).
+func (r *Router) RecomputeWithRoutes(selfDirect []types.PeerLink, peers []types.PeerNode, configured map[types.PublicKey][]types.PeerRouteHop) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -111,6 +130,7 @@ func (r *Router) RecomputeWithPins(selfDirect []types.PeerLink, peers []types.Pe
 	canTransit := make(map[types.PublicKey]bool, len(peers))
 	names := make(map[types.PublicKey]string, len(peers))
 	protocols := make(map[linkDirection]types.TransportProto)
+	linkProtos := make(map[linkDirection][]types.TransportProto)
 
 	peerOnline := make(map[types.PublicKey]bool, len(peers))
 	for _, p := range peers {
@@ -166,6 +186,14 @@ func (r *Router) RecomputeWithPins(selfDirect []types.PeerLink, peers []types.Pe
 			if lk.Proto.Valid() {
 				protocols[dir] = lk.Proto
 			}
+			for _, pr := range lk.Protos {
+				if pr.Valid() && !slices.Contains(linkProtos[dir], pr) {
+					linkProtos[dir] = append(linkProtos[dir], pr)
+				}
+			}
+			if lk.Proto.Valid() && !slices.Contains(linkProtos[dir], lk.Proto) {
+				linkProtos[dir] = append(linkProtos[dir], lk.Proto)
+			}
 		}
 	}
 
@@ -207,29 +235,73 @@ func (r *Router) RecomputeWithPins(selfDirect []types.PeerLink, peers []types.Pe
 	computed := stabilizeRoutes(r.selfKey, now, 1, rawRoutes, r.incumbents, adj, canTransit)
 	computedRelay := stabilizeRoutes(r.selfKey, now, 2, rawRelay, r.relayIncumbents, adj, canTransit)
 
-	pinned := make(map[types.PublicKey]Route, len(pins))
-	activePins := make(map[linkDirection]bool, len(pins))
+	pinned := make(map[types.PublicKey]Route, len(configured))
+	activePins := make(map[linkDirection]bool, len(configured))
 	byRelay := make(map[types.PublicKey]map[types.PublicKey]Route)
-	for destination, relay := range pins {
-		if !canTransit[relay] || destination == relay {
+	for destination, chain := range configured {
+		if len(chain) == 0 || !peerOnline[destination] {
 			continue
 		}
-		routes, found := byRelay[relay]
-		if !found {
-			if hopCost, ok := lookupEdgeCost(adj[r.selfKey], relay); ok {
-				_, routes = shortestRoutes(r.selfKey, dijkstraItem{
-					node: relay, cost: hopCost, path: []types.PublicKey{relay},
-				}, adj, canTransit)
-			}
-			byRelay[relay] = routes
+		firstRelay := chain[0].Target
+		if !canTransit[firstRelay] || destination == firstRelay {
+			continue
 		}
-		if cand, ok := routes[destination]; ok {
-			pinKey := linkDirection{from: destination, to: relay}
+		// Case A: Explicit multi-hop chain ending at destination (e.g. A -> B -> C or A -> B -> D -> C).
+		if chain[len(chain)-1].Target == destination {
+			hops := make([]types.PublicKey, len(chain))
+			for i, h := range chain {
+				hops[i] = h.Target
+			}
+			if cost, ok := evaluatePathCost(r.selfKey, hops, 2, adj, canTransit); ok {
+				pinned[destination] = Route{
+					Destination:   destination,
+					NextHop:       firstRelay,
+					Hops:          hops,
+					TotalCostMs:   cost,
+					IsPeerRelayed: true,
+				}
+			}
+			continue
+		}
+		// Case B: Pinned transit prefix (1..N transit hops) + automatic shortest tail to destination.
+		prefixHops := make([]types.PublicKey, len(chain))
+		for i, h := range chain {
+			prefixHops[i] = h.Target
+		}
+		lastTransit := prefixHops[len(prefixHops)-1]
+		if !canTransit[lastTransit] {
+			continue
+		}
+		var cand Route
+		var hasCand bool
+		if len(prefixHops) == 1 {
+			routes, found := byRelay[firstRelay]
+			if !found {
+				if hopCost, ok := lookupEdgeCost(adj[r.selfKey], firstRelay); ok {
+					_, routes = shortestRoutes(r.selfKey, dijkstraItem{
+						node: firstRelay, cost: hopCost, path: []types.PublicKey{firstRelay},
+					}, adj, canTransit)
+				}
+				byRelay[firstRelay] = routes
+			}
+			cand, hasCand = routes[destination]
+		} else if prefixCost, ok := evaluatePathCost(r.selfKey, prefixHops, 1, adj, canTransit); ok {
+			_, tailRoutes := shortestRoutes(r.selfKey, dijkstraItem{
+				node: lastTransit, cost: prefixCost, path: prefixHops,
+			}, adj, canTransit)
+			cand, hasCand = tailRoutes[destination]
+		}
+		if hasCand {
+			pinKey := linkDirection{from: destination, to: lastTransit}
 			activePins[pinKey] = true
 			inc := r.pinnedIncumbents[pinKey]
 			chosen, nextInc := stabilizeSingleRoute(r.selfKey, now, 2, cand, inc, adj, canTransit)
-			r.pinnedIncumbents[pinKey] = nextInc
-			pinned[destination] = chosen
+			if len(chosen.Hops) >= len(prefixHops) && slices.Equal(chosen.Hops[:len(prefixHops)], prefixHops) {
+				r.pinnedIncumbents[pinKey] = nextInc
+				pinned[destination] = chosen
+			} else {
+				pinned[destination] = cand
+			}
 		}
 	}
 	for pinKey := range r.pinnedIncumbents {
@@ -239,8 +311,9 @@ func (r *Router) RecomputeWithPins(selfDirect []types.PeerLink, peers []types.Pe
 	}
 
 	r.current.Store(&routeSnapshot{
-		routes: computed, relayRoutes: computedRelay, names: names,
-		pinned: pinned, protocols: protocols,
+		routes: computed, rawRoutes: rawRoutes, relayRoutes: computedRelay,
+		adj: adj, canTransit: canTransit, names: names,
+		pinned: pinned, protocols: protocols, linkProtos: linkProtos,
 	})
 }
 
@@ -324,8 +397,24 @@ func stabilizeSingleRoute(
 		return adopt()
 	}
 
-	if !slices.Equal(inc.challengerHops, cand.Hops) {
-		inc.challengerHops = slices.Clone(cand.Hops)
+	// Preserve confirmation progress for an active challenger when two faster alternates trade #1 place,
+	// as long as the tracked challenger remains valid and still beats the incumbent by more than margin.
+	evalCand := cand
+	if len(inc.challengerHops) > 0 && !slices.Equal(inc.challengerHops, cand.Hops) {
+		if chalCost, chalOK := evaluatePathCost(self, inc.challengerHops, minHops, adj, canTransit); chalOK && incCost-chalCost > margin {
+			hopsCopy := slices.Clone(inc.challengerHops)
+			evalCand = Route{
+				Destination:   cand.Destination,
+				NextHop:       hopsCopy[0],
+				Hops:          hopsCopy,
+				TotalCostMs:   chalCost,
+				IsPeerRelayed: len(hopsCopy) > 1,
+			}
+		}
+	}
+
+	if !slices.Equal(inc.challengerHops, evalCand.Hops) {
+		inc.challengerHops = slices.Clone(evalCand.Hops)
 		inc.challengerWins = 1
 		inc.lastChallengerT = now
 		return keepIncumbent()
@@ -335,7 +424,10 @@ func stabilizeSingleRoute(
 		inc.lastChallengerT = now
 	}
 	if inc.challengerWins >= routeChallengerWins && now.Sub(inc.switchedAt) >= routeHoldDownDuration {
-		return adopt()
+		return evalCand, &incumbentRouteState{
+			hops:       slices.Clone(evalCand.Hops),
+			switchedAt: now,
+		}
 	}
 	return keepIncumbent()
 }
@@ -521,6 +613,112 @@ func (r *Router) Lookup(dst types.PublicKey) (Route, bool) {
 	return rt, ok
 }
 
+// LookupForward returns a loop-free route to dst for transit forwarding that avoids sending
+// back through excludeA or excludeB (e.g. frame.Source and frame.Previous). If the hysteresis-retained
+// incumbent points back to the sender/previous hop, it immediately selects from remaining valid paths.
+func (r *Router) LookupForward(dst, excludeA, excludeB types.PublicKey) (Route, bool) {
+	snapshot := r.current.Load()
+	if snapshot == nil || dst.IsZero() || dst == excludeA || dst == excludeB {
+		return Route{}, false
+	}
+	avoidsExcluded := func(hops []types.PublicKey) bool {
+		if len(hops) == 0 {
+			return false
+		}
+		for _, h := range hops {
+			if (!excludeA.IsZero() && h == excludeA) || (!excludeB.IsZero() && h == excludeB) {
+				return false
+			}
+		}
+		return true
+	}
+	if rt, ok := snapshot.routes[dst]; ok && avoidsExcluded(rt.Hops) {
+		return rt, true
+	}
+	if rawRt, ok := snapshot.rawRoutes[dst]; ok && avoidsExcluded(rawRt.Hops) {
+		return rawRt, true
+	}
+	return shortestRouteExcluding(r.selfKey, dst, snapshot.adj, snapshot.canTransit, excludeA, excludeB)
+}
+
+func shortestRouteExcluding(
+	self, dst types.PublicKey,
+	adj map[types.PublicKey][]edge,
+	canTransit map[types.PublicKey]bool,
+	excludeA, excludeB types.PublicKey,
+) (Route, bool) {
+	if len(adj) == 0 {
+		return Route{}, false
+	}
+	type stateKey struct {
+		node types.PublicKey
+		hops int
+	}
+	type visitedState struct {
+		cost float64
+		path []types.PublicKey
+	}
+	pq := &dijkstraHeap{{node: self}}
+	heap.Init(pq)
+	visited := make(map[stateKey]visitedState)
+	var bestCost float64
+	var bestPath []types.PublicKey
+
+	for pq.Len() > 0 {
+		cur := heap.Pop(pq).(dijkstraItem)
+		if len(cur.path) >= MaxMeshHops {
+			continue
+		}
+		if cur.node != self && !canTransit[cur.node] {
+			continue
+		}
+		for _, e := range adj[cur.node] {
+			if e.to == self || e.to == excludeA || e.to == excludeB || containsKey(cur.path, e.to) {
+				continue
+			}
+			nextHops := len(cur.path) + 1
+			penalty := 0.0
+			if nextHops > 1 {
+				penalty = HopPenaltyMs
+			}
+			newCost := cur.cost + e.costMs + penalty
+			if len(bestPath) > 0 && newCost > bestCost+costTieEpsilon {
+				continue
+			}
+			newPath := make([]types.PublicKey, nextHops)
+			copy(newPath, cur.path)
+			newPath[nextHops-1] = e.to
+
+			sk := stateKey{node: e.to, hops: nextHops}
+			if prev, seen := visited[sk]; seen && compareCandidatePaths(prev.cost, prev.path, newCost, newPath) <= 0 {
+				continue
+			}
+			visited[sk] = visitedState{cost: newCost, path: newPath}
+
+			if e.to == dst {
+				if len(bestPath) == 0 || compareCandidatePaths(newCost, newPath, bestCost, bestPath) < 0 {
+					bestCost = newCost
+					bestPath = newPath
+				}
+				continue
+			}
+			if nextHops < MaxMeshHops && canTransit[e.to] {
+				heap.Push(pq, dijkstraItem{node: e.to, cost: newCost, path: newPath})
+			}
+		}
+	}
+	if len(bestPath) == 0 {
+		return Route{}, false
+	}
+	return Route{
+		Destination:   dst,
+		NextHop:       bestPath[0],
+		Hops:          bestPath,
+		TotalCostMs:   math.Round(bestCost*100) / 100,
+		IsPeerRelayed: len(bestPath) > 1,
+	}, true
+}
+
 // LookupRelay returns the lowest-cost multi-hop Peer-Relay stepping-stone route (len(Hops) >= 2) to dst.
 // The returned Hops slice is read-only.
 func (r *Router) LookupRelay(dst types.PublicKey) (Route, bool) {
@@ -548,6 +746,14 @@ func (r *Router) LinkProtocol(from, to types.PublicKey) types.TransportProto {
 		return snapshot.protocols[linkDirection{from, to}]
 	}
 	return ""
+}
+
+// LinkProtocols returns all reported verified outbound protocols on from -> to.
+func (r *Router) LinkProtocols(from, to types.PublicKey) []types.TransportProto {
+	if snapshot := r.current.Load(); snapshot != nil {
+		return slices.Clone(snapshot.linkProtos[linkDirection{from, to}])
+	}
+	return nil
 }
 
 // AllRoutes returns a deterministic snapshot of all computed mesh routes and node display names.

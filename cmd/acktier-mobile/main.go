@@ -30,6 +30,7 @@ import (
 type command struct {
 	PeerTransport      types.TransportProto      `json:"peerTransport"`
 	PeerRelay          string                    `json:"peerRelay"`
+	Hops               []types.PeerRelayHopSpec  `json:"hops"`
 	Action             string                    `json:"action"`
 	Directory          string                    `json:"directory"`
 	Join               mobilevpn.JoinRequest     `json:"join"`
@@ -199,7 +200,7 @@ func runDiagnostic(core *mobilevpn.Controller, cmd command) reply {
 	case "setPeerTransport":
 		err = core.SetPeerTransport(cmd.Target, cmd.PeerTransport)
 	case "setPeerRelay":
-		err = core.SetPeerRelay(cmd.Target, cmd.PeerRelay)
+		err = core.SetPeerRelayPath(cmd.Target, cmd.PeerRelay, cmd.Hops)
 	}
 	return commandReply(core, data, err)
 }

@@ -253,7 +253,7 @@ func (e *Engine) allowExitDNS(pr *peerRuntime, kind byte, inbound bool) bool {
 			return false
 		}
 		if !confirmed && !peer.Online {
-			mode, _, _, _ := e.selectPathDecision(pr, peer.NodeKey)
+			mode, _, _, _ := e.peekPathDecision(pr, peer.NodeKey)
 			active := mode == pathDecisionDirect || mode == pathDecisionPeerMesh ||
 				(mode == pathDecisionCenterRelay && e.cryptoMgr.HasActiveSession(peer.NodeKey))
 			if exitPathUnavailable(confirmed, missed, peer.Online, active) {

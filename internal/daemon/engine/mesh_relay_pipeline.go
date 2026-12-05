@@ -7,7 +7,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ackwrap/acktier/internal/daemon/tun"
 	"github.com/ackwrap/acktier/pkg/protocol"
 	"github.com/ackwrap/acktier/pkg/types"
 )
@@ -18,9 +17,9 @@ const (
 	relayWorkerIdleTimeout = 30 * time.Second
 	minCircuitSendMargin   = 50 * time.Millisecond
 	// meshRelayHeadroom reserves enough leading space before frame.Inner so
-	// PacketMeshCircuitData (20B), PacketMeshBound (68B), and PacketMeshFast
-	// (116B + 16B tag) can all be written in place with zero payload copy.
-	meshRelayHeadroom       = 128
+	// PacketMeshCircuitData (36B), PacketMeshBound (68B + source route), and PacketMeshFast
+	// (116B + source route + 16B tag) can all be written in place with zero payload copy.
+	meshRelayHeadroom       = 256
 	meshRelayMaxPooledInner = outboundWireBufSize - meshRelayHeadroom - protocol.ControlAuthTagSize
 )
 
@@ -35,6 +34,7 @@ func (f *queuedRelayFrame) release() {
 	}
 	f.wire = nil
 	f.frame.Inner = nil
+	f.retryFrame.Inner = nil
 	f.lease = nil
 }
 
@@ -282,8 +282,8 @@ func (e *Engine) flushQueuedRelayFrames(items []queuedRelayFrame, scratchBufs *[
 		}
 		ep := items[i].ep
 		nextPeer := items[i].nextPeer
-		if !e.allowPeerTransport(nextPeer, ep, sourceDirect) {
-			e.retryRelayFrameFallback(items[i].frame, lease)
+		if !e.allowSourceRouteEndpoint(nextPeer, ep, items[i].forcedProto) {
+			e.retryRelayFrameFallback(items[i].retryFrame, lease)
 			i++
 			continue
 		}
@@ -442,7 +442,7 @@ func (e *Engine) flushQueuedRelayFrames(items []queuedRelayFrame, scratchBufs *[
 					clear(g)
 					return
 				}
-				e.retryRelayFrameFallback(items[runStart+k].frame, lease)
+				e.retryRelayFrameFallback(items[runStart+k].retryFrame, lease)
 			}
 		}
 		clear(g)
@@ -467,10 +467,18 @@ func (e *Engine) encodeRelayItemZeroCopy(
 	if item.lease != nil && !e.isLeaseActive(item.lease) {
 		return nil, 0, time.Time{}, context.Canceled
 	}
+	routeLen, err := protocol.MeshSourceRouteWireSize(item.frame.Route, item.frame.Target)
+	if err != nil {
+		return nil, 0, time.Time{}, err
+	}
 	if connID, ok := e.hub.BoundStreamTxConnID(item.ep, item.nextPeer); ok {
-		dst := pb[meshRelayHeadroom-protocol.MeshBoundHeaderSize:]
-		wire, err := protocol.EncodeMeshBoundInto(dst, item.frame)
-		return wire, connID, time.Time{}, err
+		boundHdr := protocol.MeshBoundHeaderSize + routeLen
+		dst := scratch
+		if boundHdr <= meshRelayHeadroom {
+			dst = pb[meshRelayHeadroom-boundHdr:]
+		}
+		wire, encErr := protocol.EncodeMeshBoundInto(dst, item.frame)
+		return wire, connID, time.Time{}, encErr
 	}
 	enc := item.frame
 	enc.Previous = e.cryptoMgr.LocalPublicKey()
@@ -486,10 +494,13 @@ func (e *Engine) encodeRelayItemZeroCopy(
 		pr = e.getPeerRuntime(item.nextPeer)
 	}
 	if pr != nil && pr.meshFastTxReady.Load() {
-		// PacketMeshFast header is 116 bytes; 128B headroom fits it right before Inner.
-		dst := pb[meshRelayHeadroom-116:]
-		if wire, err := e.cryptoMgr.EncodeMeshFast(dst, item.nextPeer, enc, false); wire != nil || err != nil {
-			return wire, 0, time.Time{}, err
+		fastHdr := 116 + routeLen
+		dst := scratch
+		if fastHdr <= meshRelayHeadroom {
+			dst = pb[meshRelayHeadroom-fastHdr:]
+		}
+		if wire, encErr := e.cryptoMgr.EncodeMeshFast(dst, item.nextPeer, enc, false); wire != nil || encErr != nil {
+			return wire, 0, time.Time{}, encErr
 		}
 	}
 	enc.Sequence = e.meshSeq.Add(1)
@@ -609,7 +620,7 @@ func (e *Engine) encodeMeshCircuitCached(
 	ep.IsLAN = false
 	key := meshCircuitKey{
 		peer: next, ep: ep, connID: connID,
-		route: protocol.MeshCircuitRoute{Source: frame.Source, Target: frame.Target, TTL: frame.TTL},
+		route: protocol.NewMeshCircuitRoute(frame.Source, frame.Target, frame.TTL, frame.Route),
 	}
 	var (
 		id    protocol.MeshCircuitID
@@ -719,7 +730,7 @@ func (e *Engine) processInboundMeshFrameCached(
 		}
 		frame = protocol.MeshForward{
 			Previous: circuit.key.peer, Source: circuit.key.route.Source, Target: circuit.key.route.Target,
-			TTL: circuit.key.route.TTL, Inner: cd.Inner,
+			TTL: circuit.key.route.TTL, Route: circuit.key.route.SourceRoute(), Inner: cd.Inner,
 		}
 	case protocol.PacketMeshBound:
 		boundPeer, ok := e.hub.BoundStreamRxPeer(srcEp, srcConnID)
@@ -784,8 +795,9 @@ func (e *Engine) processInboundMeshFrameCached(
 		return
 	}
 	frame.TTL--
-	nextPeer, ep := circuit.next, circuit.nextEP
-	if pType == protocol.PacketMeshCircuitData && e.allowPeerTransport(nextPeer, ep, sourceDirect) {
+	retryFrame := frame
+	nextPeer, ep, forcedProto := circuit.next, circuit.nextEP, circuit.forcedProto
+	if pType == protocol.PacketMeshCircuitData && e.allowSourceRouteEndpoint(nextPeer, ep, forcedProto) {
 		var nextPR *peerRuntime
 		if cache != nil {
 			nextPR = cache.peer(e, nextPeer)
@@ -795,174 +807,26 @@ func (e *Engine) processInboundMeshFrameCached(
 		if nextPR == nil {
 			return
 		}
+		frame.Route = circuit.remainingRoute()
 	} else {
+		var remRoute []protocol.MeshRouteHop
 		var ok bool
-		nextPeer, ep, ok = e.nextHopForMeshFrame(frame)
+		nextPeer, ep, remRoute, forcedProto, ok = e.advanceMeshHop(retryFrame)
 		if !ok {
 			return
 		}
+		frame.Route = remRoute
 	}
 	ownedInner, pb := cloneRelayInnerOwned(frame.Inner)
 	frame.Inner = ownedInner
+	retryFrame.Inner = ownedInner
 	return queuedRelayFrame{
-		nextPeer: nextPeer,
-		ep:       ep,
-		frame:    frame,
-		poolBuf:  pb,
-		lease:    lease,
+		nextPeer:    nextPeer,
+		ep:          ep,
+		forcedProto: forcedProto,
+		frame:       frame,
+		retryFrame:  retryFrame,
+		poolBuf:     pb,
+		lease:       lease,
 	}, true, types.PublicKey{}, nil, false
-}
-
-// deliverRelayedInnerBatch coalesces verified PacketData frames arriving at this
-// destination node via either Peer Mesh or Center Relay into parallel batch AEAD
-// decryption and WritePacketBatch / async tunWriteLoop (enabling Linux GRO and
-// WinTUN batch writes on multi-hop paths).
-func (e *Engine) deliverRelayedInnerBatch(srcMode incomingSource, srcs []types.PublicKey, inners [][]byte, lease *time.Time) {
-	if len(inners) == 0 || lease == nil || !time.Now().Before(*lease) {
-		return
-	}
-	if len(inners) == 1 {
-		e.handleIncomingWirePacket(inners[0], types.Endpoint{}, srcMode, srcs[0], 0)
-		return
-	}
-	writer, _ := e.tunDev.(tun.PacketBatchWriter)
-	if writer != nil && !tun.AcceptsBorrowedPackets(e.tunDev) {
-		writer = nil
-	}
-	asyncWrite := e.tunWriteCh != nil && writer != nil
-	if asyncWrite && len(inners) >= 16 && len(inners) <= maxInboundBatch {
-		if !e.isRunning() {
-			return
-		}
-		allSmallData := true
-		for _, pkt := range inners {
-			if len(pkt) < protocol.HeaderMinSize || len(pkt) > outboundWireBufSize || protocol.PacketType(pkt[2]) != protocol.PacketData {
-				allSmallData = false
-				break
-			}
-		}
-		if allSmallData {
-			rxBatch := tunWriteBatchPool.Get().(*tunWriteBatch)
-			var dsts [maxInboundBatch][]byte
-			var peers [maxInboundBatch]types.PublicKey
-			var plains [maxInboundBatch][]byte
-			var errs [maxInboundBatch]error
-			for i := range inners {
-				dsts[i] = rxBatch.bufs[i][protocol.DataHeaderSize:protocol.DataHeaderSize]
-			}
-			e.cryptoMgr.OpenPacketBatchInto(inners, dsts[:len(inners)], peers[:len(inners)], plains[:len(inners)], errs[:len(inners)])
-			for i := range inners {
-				if plain := e.acceptDecryptedInboundData(peers[i], plains[i], errs[i], types.Endpoint{}, srcMode, srcs[i]); plain != nil {
-					end := protocol.DataHeaderSize + len(plain)
-					rxBatch.packets[rxBatch.count] = rxBatch.bufs[i][:end:end]
-					rxBatch.count++
-				}
-			}
-			if rxBatch.count == 0 {
-				tunWriteBatchPool.Put(rxBatch)
-				return
-			}
-			rxBatch.lease = lease
-			select {
-			case e.tunWriteCh <- rxBatch:
-			case <-e.closedCh:
-				clear(rxBatch.packets[:rxBatch.count])
-				rxBatch.count = 0
-				rxBatch.lease = nil
-				tunWriteBatchPool.Put(rxBatch)
-			}
-			return
-		}
-	}
-	var incoming [maxInboundBatch][]byte
-	var rxBatch *tunWriteBatch
-	count := 0
-	flushTUN := func() {
-		if asyncWrite {
-			if rxBatch == nil || rxBatch.count == 0 {
-				return
-			}
-			b := rxBatch
-			rxBatch = nil
-			b.lease = lease
-			select {
-			case e.tunWriteCh <- b:
-			case <-e.closedCh:
-				clear(b.packets[:b.count])
-				b.count = 0
-				b.lease = nil
-				tunWriteBatchPool.Put(b)
-			}
-			return
-		}
-		if count == 0 {
-			return
-		}
-		if e.controlUntil.Load() == lease && time.Now().Before(*lease) {
-			_ = writer.WritePacketBatch(incoming[:count], protocol.DataHeaderSize)
-		}
-		count = 0
-	}
-	defer func() {
-		if rxBatch != nil {
-			clear(rxBatch.packets[:rxBatch.count])
-			rxBatch.count = 0
-			rxBatch.lease = nil
-			tunWriteBatchPool.Put(rxBatch)
-		}
-	}()
-
-	for i, pkt := range inners {
-		pType, _, _, err := protocol.ParseHeader(pkt)
-		if err != nil {
-			continue
-		}
-		if pType == protocol.PacketData && writer != nil {
-			if !e.isRunning() {
-				return
-			}
-			if asyncWrite && len(pkt) <= outboundWireBufSize {
-				if rxBatch == nil {
-					rxBatch = tunWriteBatchPool.Get().(*tunWriteBatch)
-				}
-				slot := &rxBatch.bufs[rxBatch.count]
-				if plain := e.acceptInboundDataInto(slot[protocol.DataHeaderSize:protocol.DataHeaderSize], pkt, types.Endpoint{}, srcMode, srcs[i]); plain != nil {
-					end := protocol.DataHeaderSize + len(plain)
-					rxBatch.packets[rxBatch.count] = slot[:end:end]
-					rxBatch.count++
-					if rxBatch.count == maxInboundBatch {
-						flushTUN()
-					}
-				}
-				continue
-			}
-			if asyncWrite {
-				if plain := e.acceptInboundData(pkt, types.Endpoint{}, srcMode, srcs[i]); plain != nil {
-					if rxBatch == nil {
-						rxBatch = tunWriteBatchPool.Get().(*tunWriteBatch)
-					}
-					owned := make([]byte, protocol.DataHeaderSize+len(plain))
-					copy(owned[protocol.DataHeaderSize:], plain)
-					rxBatch.packets[rxBatch.count] = owned
-					rxBatch.count++
-					if rxBatch.count == maxInboundBatch {
-						flushTUN()
-					}
-				}
-				continue
-			}
-			if plain := e.acceptInboundData(pkt, types.Endpoint{}, srcMode, srcs[i]); plain != nil {
-				end := protocol.DataHeaderSize + len(plain)
-				incoming[count] = pkt[:end:end]
-				count++
-				if count == len(incoming) {
-					flushTUN()
-				}
-			}
-			continue
-		}
-		flushTUN()
-		e.handleIncomingWirePacket(pkt, types.Endpoint{}, srcMode, srcs[i], 0)
-	}
-	flushTUN()
 }

@@ -296,12 +296,16 @@ func (c *Controller) SetPeerTransport(peer string, proto types.TransportProto) e
 }
 
 func (c *Controller) SetPeerRelay(peer, via string) error {
+	return c.SetPeerRelayPath(peer, via, nil)
+}
+
+func (c *Controller) SetPeerRelayPath(peer, via string, hops []types.PeerRelayHopSpec) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.node == nil {
 		return ErrNotRunning
 	}
-	return c.node.SetPeerRelay(peer, via)
+	return c.node.SetPeerRelayPath(peer, via, hops)
 }
 
 func (c *Controller) Roam() error {

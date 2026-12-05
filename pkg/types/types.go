@@ -52,17 +52,31 @@ const (
 	RelayModeOff  RelayMode = "off"  // Never relay transit traffic for other peers (e.g. metered VPS)
 )
 
+// PeerRouteHop configures one outbound hop in a source-controlled multi-hop path.
+// Target is the peer reached by this hop; Proto optionally locks the hop's transport protocol ("" means auto).
+type PeerRouteHop struct {
+	Target PublicKey      `json:"target"`
+	Proto  TransportProto `json:"proto,omitempty"`
+}
+
+// PeerRelayHopSpec is the LocalAPI / RPC / CLI payload item describing one hop in a configured peer path.
+type PeerRelayHopSpec struct {
+	Peer     string         `json:"peer"`
+	Protocol TransportProto `json:"protocol,omitempty"`
+}
+
 // PeerLink reports a verified direct L4/L7 link, smoothed RTT, jitter, and packet loss rate to a neighbor peer.
 type PeerLink struct {
-	Target          PublicKey      `json:"target"`
-	RTTMillis       float64        `json:"rttMillis"`
-	JitterMillis    float64        `json:"jitterMillis,omitempty"`
-	LossRate        float64        `json:"lossRate,omitempty"` // 0.0 .. 1.0
-	Proto           TransportProto `json:"proto,omitempty"`
-	Delivery        PathDelivery   `json:"pathDelivery,omitzero"`
-	ReverseDelivery PathDelivery   `json:"reversePathDelivery,omitzero"`
-	Load            PathLoad       `json:"pathLoad,omitzero"`
-	ReverseLoad     PathLoad       `json:"reversePathLoad,omitzero"`
+	Target          PublicKey        `json:"target"`
+	RTTMillis       float64          `json:"rttMillis"`
+	JitterMillis    float64          `json:"jitterMillis,omitempty"`
+	LossRate        float64          `json:"lossRate,omitempty"` // 0.0 .. 1.0
+	Proto           TransportProto   `json:"proto,omitempty"`
+	Protos          []TransportProto `json:"protos,omitempty"`
+	Delivery        PathDelivery     `json:"pathDelivery,omitzero"`
+	ReverseDelivery PathDelivery     `json:"reversePathDelivery,omitzero"`
+	Load            PathLoad         `json:"pathLoad,omitzero"`
+	ReverseLoad     PathLoad         `json:"reversePathLoad,omitzero"`
 }
 
 // EffectiveCostMs computes the quality-adjusted link cost in ms (penalizing jitter and packet loss).

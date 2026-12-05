@@ -374,6 +374,11 @@ func (n *Node) SetPeerRelay(peer, via string) error {
 	return n.eng.SetPeerRelay(peer, via)
 }
 
+// SetPeerRelayPath configures a multi-hop relay chain and optional per-hop transport protocols.
+func (n *Node) SetPeerRelayPath(peer, via string, hops []types.PeerRelayHopSpec) error {
+	return n.eng.SetPeerRelayPath(peer, via, hops)
+}
+
 // SetHostname persists a new device display name and immediately reports it to
 // the active control server without interrupting running data-plane tunnels.
 func (n *Node) SetHostname(ctx context.Context, hostname string) error {

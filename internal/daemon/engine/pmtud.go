@@ -37,7 +37,7 @@ func (e *Engine) effectivePeerMTU(pr *peerRuntime) int {
 	if tunMTU <= tun.MinPathMTU || pr == nil {
 		return tunMTU
 	}
-	decision, bestEp, _, _ := e.selectPathDecision(pr, pr.nodeKey)
+	decision, bestEp, _, _ := e.peekPathDecision(pr, pr.nodeKey)
 	return e.pathMTUForDecision(pr, decision, bestEp, tunMTU)
 }
 

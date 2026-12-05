@@ -351,3 +351,99 @@ func TestReadFrameIntoAndMTUProbeWire(t *testing.T) {
 		t.Fatal("tampered MTU probe padding was accepted")
 	}
 }
+
+func TestMeshSourceRouteFramingAndCircuitSetup(t *testing.T) {
+	hopA, hopB, hopD, target := types.PublicKey{1}, types.PublicKey{2}, types.PublicKey{4}, types.PublicKey{9}
+	inner := protocol.EncodeDataPacket(hopA, 1, []byte("0123456789abcdef-payload"))
+	route := []protocol.MeshRouteHop{
+		{Peer: hopD, Proto: types.ProtoTCP},
+		{Peer: types.PublicKey{}, Proto: types.ProtoHY2},
+	}
+
+	signHop := func(next types.PublicKey, body []byte) ([protocol.ControlAuthTagSize]byte, error) {
+		mac := hmac.New(sha256.New, append([]byte("sr-"), next[:]...))
+		_, _ = mac.Write(body)
+		return [protocol.ControlAuthTagSize]byte(mac.Sum(nil)), nil
+	}
+	verifyHop := func(expectedPrev, local types.PublicKey) func(types.PublicKey, []byte, [protocol.ControlAuthTagSize]byte) bool {
+		return func(prev types.PublicKey, body []byte, tag [protocol.ControlAuthTagSize]byte) bool {
+			want, _ := signHop(local, body)
+			return prev == expectedPrev && hmac.Equal(want[:], tag[:])
+		}
+	}
+
+	frame := protocol.MeshForward{
+		TTL: protocol.DefaultHopTTL, Previous: hopA, Source: hopA, Target: target,
+		SentAt: 1700000100, Sequence: 5, Route: route, Inner: inner,
+	}
+
+	// 1. PacketMeshForward with source route + tamper rejection.
+	fwdWire, err := protocol.EncodeMeshForwardWithSigner(frame, hopB, signHop)
+	if err != nil {
+		t.Fatalf("EncodeMeshForwardWithSigner: %v", err)
+	}
+	gotFwd, err := protocol.DecodeMeshForwardWithVerifier(fwdWire, verifyHop(hopA, hopB))
+	if err != nil || len(gotFwd.Route) != 2 || gotFwd.Route[0].Peer != hopD || gotFwd.Route[0].Proto != types.ProtoTCP ||
+		gotFwd.Route[1].Proto != types.ProtoHY2 || !bytes.Equal(gotFwd.Inner, inner) {
+		t.Fatalf("DecodeMeshForwardWithVerifier source route mismatch: %+v err=%v", gotFwd, err)
+	}
+	fwdWire[117] ^= 0x01 // tamper encoded source-route hop byte
+	if _, err := protocol.DecodeMeshForwardWithVerifier(fwdWire, verifyHop(hopA, hopB)); err == nil {
+		t.Fatal("tampered source route in PacketMeshForward was accepted")
+	}
+
+	// 2. PacketMeshFast & PacketMeshBound round-trip (including compact 2-byte final hop).
+	signFast := func(next types.PublicKey, _ int64, _ uint64, body []byte) ([protocol.ControlAuthTagSize]byte, error) {
+		return signHop(next, body)
+	}
+	verifyFast := func(prev types.PublicKey, _ int64, _ uint64, body []byte, tag [protocol.ControlAuthTagSize]byte) bool {
+		return verifyHop(hopA, hopB)(prev, body, tag)
+	}
+	twoHopFrame := frame
+	twoHopFrame.Route = []protocol.MeshRouteHop{{Proto: types.ProtoHY2}}
+	fastWire, err := protocol.EncodeMeshFastInto(nil, twoHopFrame, hopB, signFast)
+	if err != nil {
+		t.Fatalf("EncodeMeshFastInto: %v", err)
+	}
+	// Compact 2-hop source route adds exactly 2 bytes over baseline PacketMeshFast.
+	baseFrame := twoHopFrame
+	baseFrame.Route = nil
+	baseWire, _ := protocol.EncodeMeshFastInto(nil, baseFrame, hopB, signFast)
+	if len(fastWire)-len(baseWire) != 2 {
+		t.Fatalf("expected 2-byte compact source route overhead, got %d", len(fastWire)-len(baseWire))
+	}
+	gotFast, err := protocol.DecodeMeshFastWithVerifier(fastWire, verifyFast)
+	if err != nil || len(gotFast.Route) != 1 || gotFast.Route[0].Proto != types.ProtoHY2 || !bytes.Equal(gotFast.Inner, inner) {
+		t.Fatalf("DecodeMeshFastWithVerifier mismatch: %+v err=%v", gotFast, err)
+	}
+
+	boundWire, err := protocol.EncodeMeshBoundInto(nil, frame)
+	if err != nil {
+		t.Fatalf("EncodeMeshBoundInto: %v", err)
+	}
+	gotBound, err := protocol.DecodeMeshBound(boundWire, hopA)
+	if err != nil || len(gotBound.Route) != 2 || gotBound.Route[0].Peer != hopD || gotBound.Route[1].Proto != types.ProtoHY2 {
+		t.Fatalf("DecodeMeshBound mismatch: %+v err=%v", gotBound, err)
+	}
+
+	// 3. PacketMeshCircuitSetup source route round-trip + tamper rejection.
+	setup := protocol.MeshCircuitSetup{
+		MeshCircuitRoute: protocol.NewMeshCircuitRoute(hopA, target, protocol.DefaultHopTTL, route),
+		Phase:            protocol.MeshCircuitOpen,
+		Sender:           hopA,
+		SentAt:           1700000200,
+		Nonce:            [16]byte{1, 2, 3, 4},
+	}
+	setupWire, err := protocol.EncodeMeshCircuitSetup(setup, hopB, signHop)
+	if err != nil {
+		t.Fatalf("EncodeMeshCircuitSetup: %v", err)
+	}
+	gotSetup, err := protocol.DecodeMeshCircuitSetup(setupWire, verifyHop(hopA, hopB))
+	if err != nil || gotSetup.MeshCircuitRoute != setup.MeshCircuitRoute {
+		t.Fatalf("DecodeMeshCircuitSetup mismatch: %+v want %+v err=%v", gotSetup, setup, err)
+	}
+	setupWire[141] ^= 0x01
+	if _, err := protocol.DecodeMeshCircuitSetup(setupWire, verifyHop(hopA, hopB)); err == nil {
+		t.Fatal("tampered circuit setup source route was accepted")
+	}
+}

@@ -26,11 +26,32 @@ type meshCircuitKey struct {
 }
 
 type meshCircuitIn struct {
-	key      meshCircuitKey
-	next     types.PublicKey
-	nextEP   types.Endpoint
-	expires  time.Time
-	openedAt int64
+	key         meshCircuitKey
+	next        types.PublicKey
+	nextEP      types.Endpoint
+	forcedProto types.TransportProto
+	remCount    uint8
+	remHops     [protocol.MaxSourceRouteHops]protocol.MeshRouteHop
+	expires     time.Time
+	openedAt    int64
+}
+
+func (in *meshCircuitIn) setRemainingRoute(route []protocol.MeshRouteHop) {
+	n := min(len(route), protocol.MaxSourceRouteHops)
+	in.remCount = uint8(n)
+	in.remHops = [protocol.MaxSourceRouteHops]protocol.MeshRouteHop{}
+	for i := range n {
+		in.remHops[i] = route[i]
+	}
+}
+
+func (in meshCircuitIn) remainingRoute() []protocol.MeshRouteHop {
+	if in.remCount == 0 || int(in.remCount) > len(in.remHops) {
+		return nil
+	}
+	out := make([]protocol.MeshRouteHop, in.remCount)
+	copy(out, in.remHops[:in.remCount])
+	return out
 }
 
 type meshCircuitOut struct {
@@ -149,7 +170,8 @@ func (c *meshCircuits) accept(in meshCircuitIn, setup protocol.MeshCircuitSetup,
 	}
 	if setup.Phase == protocol.MeshCircuitOpen {
 		if oldID != zero && setup.ID == oldID && now.Before(old.expires) &&
-			old.next == in.next && old.nextEP == in.nextEP {
+			old.next == in.next && old.nextEP == in.nextEP &&
+			old.forcedProto == in.forcedProto && old.remCount == in.remCount && old.remHops == in.remHops {
 			c.in[oldID] = in
 			return protocol.MeshCircuitReady, oldID
 		}
@@ -301,7 +323,7 @@ func (e *Engine) encodeMeshCircuit(dst []byte, next types.PublicKey, ep types.En
 	ep.IsLAN = false
 	key := meshCircuitKey{
 		peer: next, ep: ep, connID: connID,
-		route: protocol.MeshCircuitRoute{Source: frame.Source, Target: frame.Target, TTL: frame.TTL},
+		route: protocol.NewMeshCircuitRoute(frame.Source, frame.Target, frame.TTL, frame.Route),
 	}
 	now := time.Now()
 	id, nonce := e.meshCircuits.outgoing(key, now)
@@ -387,13 +409,15 @@ func (e *Engine) handleMeshCircuitSetup(pkt []byte, ep types.Endpoint, connID ui
 		if setup.TTL <= 1 || !e.effectiveCanRelay() {
 			return
 		}
-		next, nextEP, ok := e.nextHopForMeshFrame(protocol.MeshForward{
+		next, nextEP, remRoute, forcedProto, ok := e.advanceMeshHop(protocol.MeshForward{
 			Previous: setup.Sender, Source: setup.Source, Target: setup.Target,
+			TTL: setup.TTL - 1, Route: setup.SourceRoute(),
 		})
 		if !ok {
 			return
 		}
-		in.next, in.nextEP = next, nextEP
+		in.next, in.nextEP, in.forcedProto = next, nextEP, forcedProto
+		in.setRemainingRoute(remRoute)
 	}
 
 	// Install against the current signed membership. Revocation removes the

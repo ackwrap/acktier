@@ -23,8 +23,9 @@ type PeerStatus struct {
 	OS              string             `json:"os"`
 	NodeKey         string             `json:"nodeKey"`
 	NodePublicKey   string             `json:"nodePublicKey"`
-	PeerTransport   string             `json:"peerTransport"`
-	PeerRelay       string             `json:"peerRelay"` // "auto" or the selected relay's public key.
+	PeerTransport   string               `json:"peerTransport"`
+	PeerRelay       string               `json:"peerRelay"` // "auto" or the selected relay's public key.
+	PeerRelayHops   []PeerRelayHopStatus `json:"peerRelayHops,omitempty"`
 	IPv4            string             `json:"ipv4"`
 	IPv6            string             `json:"ipv6"`
 	Online          bool               `json:"online"`
@@ -184,6 +185,7 @@ func (e *Engine) Status() StatusResponse {
 		}
 		if relay := e.pinnedPeerRelay(p.NodeKey); !relay.IsZero() {
 			ps.PeerRelay = relay.String()
+			ps.PeerRelayHops = e.peerRelayHopStatuses(p.NodeKey, namesMap)
 		}
 		if p.IPv4.IsValid() {
 			ps.IPv4 = p.IPv4.String()
@@ -192,13 +194,17 @@ func (e *Engine) Status() StatusResponse {
 			ps.IPv6 = p.IPv6.String()
 		}
 		if pr != nil {
-			mode, bestEp, meshRt, _ := e.selectPathDecision(pr, p.NodeKey)
+			mode, bestEp, meshRt, _ := e.peekPathDecision(pr, p.NodeKey)
 			switch mode {
 			case pathDecisionNone:
 				if e.peerDirectOnly(p.NodeKey) {
 					ps.ActivePath = "unavailable-direct"
 				} else if ps.PeerRelay != "auto" {
-					ps.ActivePath = "unavailable-peer-relay"
+					if _, _, _, _, reason, _ := e.resolveOutboundMeshPlan(p.NodeKey); reason != "" {
+						ps.ActivePath = reason
+					} else {
+						ps.ActivePath = "unavailable-peer-relay"
+					}
 				} else if p := e.fixedPeerTransport(pr); p != "" {
 					ps.ActivePath = "unavailable-" + string(p)
 				}
@@ -206,7 +212,7 @@ func (e *Engine) Status() StatusResponse {
 				ps.ActivePath = "peer-relay"
 				ps.MeshHops = formatHopNames(meshRt.Hops, namesMap)
 				ps.EffectiveCostMs = meshRt.TotalCostMs
-				ps.PathHops = e.meshPathHops(nm.Self, meshRt.Hops, namesMap)
+				ps.PathHops = e.meshPathHopsForPeer(p.NodeKey, nm.Self, meshRt.Hops, namesMap)
 			case pathDecisionDirect:
 				ps.ActivePath = "direct-" + string(bestEp.Proto)
 				ps.DirectAddr = bestEp.Addr

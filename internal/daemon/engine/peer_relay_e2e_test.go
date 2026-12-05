@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/netip"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -105,4 +106,127 @@ func TestPinnedPeerRelayOverridesDirectAndDoesNotFallBack(t *testing.T) {
 	}
 	awaitPeerPath(t, ctx, a, target.Name, "direct-udp")
 	checkPeerCarrierPacket(t, ctx, ta, tb, packet(source.IPv4, target.IPv4, "automatic again"))
+}
+
+func TestSourceRoutedPerHopProtocolsConfiguredOnOriginOnly(t *testing.T) {
+	ctrl := startSystemExitControl(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	statePath := filepath.Join(t.TempDir(), "origin-a.json")
+
+	startNode := func(name, path string, mode types.RelayMode, hy2Addr string) (*client.Node, *tun.MemoryDevice, types.PeerNode) {
+		t.Helper()
+		device := tun.NewMemoryDevice(name, tun.DefaultMTU)
+		node, err := client.NewNode(client.NodeConfig{
+			StatePath:     path,
+			TUNMode:       client.TUNCustom,
+			CustomTUN:     device,
+			UDPListenAddr: "127.0.0.1:0",
+			TCPListenAddr: "127.0.0.1:0",
+			HY2ListenAddr: hy2Addr,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = node.Close() })
+		nm, err := node.Up(ctx, client.UpOptions{ServerURL: ctrl.url, AuthKey: ctrl.key, Hostname: name, RelayMode: mode})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return node, device, nm.Self
+	}
+
+	// Node A and Relay B enable UDP + TCP; Target C enables UDP + TCP (HY2 disabled on C).
+	nodeA, tunA, selfA := startNode("node-a", statePath, types.RelayModeOff, "")
+	relayB, _, selfB := startNode("relay-b", "", types.RelayModeOn, "127.0.0.1:0")
+	_, tunC, selfC := startNode("node-c", "", types.RelayModeOff, "")
+
+	awaitDirect := func(node *client.Node, peer string) {
+		t.Helper()
+		for {
+			probeCtx, stop := context.WithTimeout(ctx, time.Second)
+			ping, err := node.Ping(probeCtx, peer)
+			stop()
+			if err == nil && strings.HasPrefix(ping.Via, "direct-") {
+				return
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("direct path to %s did not establish: %v", peer, err)
+			case <-time.After(30 * time.Millisecond):
+			}
+		}
+	}
+	awaitDirect(nodeA, selfB.Name)
+	awaitDirect(relayB, selfC.Name)
+	awaitDirect(nodeA, selfC.Name)
+
+	// Configure on Node A ONLY: A --[UDP]--> B --[TCP]--> C (without touching Relay B's settings!).
+	if err := nodeA.SetPeerRelayPath(selfC.Name, selfB.Name, []types.PeerRelayHopSpec{
+		{Peer: selfB.Name, Protocol: types.ProtoUDP},
+		{Peer: selfC.Name, Protocol: types.ProtoTCP},
+	}); err != nil {
+		t.Fatalf("SetPeerRelayPath(A->B@udp->C@tcp): %v", err)
+	}
+
+	for {
+		ready := false
+		for _, peer := range nodeA.Status().Peers {
+			if peer.Name == selfC.Name && peer.ActivePath == "peer-relay" && len(peer.PathHops) == 2 {
+				if peer.PathHops[0].Protocol != "udp" || peer.PathHops[1].Protocol != "tcp" ||
+					len(peer.PeerRelayHops) != 2 || peer.PeerRelayHops[0].Protocol != "udp" || peer.PeerRelayHops[1].Protocol != "tcp" {
+					t.Fatalf("unexpected PathHops / PeerRelayHops on A: %+v", peer)
+				}
+				ready = true
+			}
+		}
+		if ready {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("source-routed per-hop path did not converge")
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+
+	makePkt := func(body string) []byte {
+		return pktutil.BuildUDPPacket(selfA.IPv4, selfC.IPv4, 35000, 39000, []byte(body))
+	}
+
+	// Send several bursts (exercising both initial GMAC/HMAC hop framing and fast circuit setup/data).
+	prevRelayed := relayB.Status().PeerRelayedFrames
+	for i := range 4 {
+		checkPeerCarrierPacket(t, ctx, tunA, tunC, makePkt("source-routed-b-to-c-tcp-"+string(rune('0'+i))))
+	}
+	if relayB.Status().PeerRelayedFrames <= prevRelayed {
+		t.Fatal("expected relay-b to forward source-routed packets")
+	}
+
+	// Now configure on Node A: A --[TCP]--> B --[HY2]--> C.
+	// Because Target C disabled HY2, Relay B MUST strictly enforce B->C == HY2 and drop rather than leaking over UDP/TCP!
+	if err := nodeA.SetPeerRelayPath(selfC.Name, selfB.Name, []types.PeerRelayHopSpec{
+		{Peer: selfB.Name, Protocol: types.ProtoTCP},
+		{Peer: selfC.Name, Protocol: types.ProtoHY2},
+	}); err != nil {
+		t.Fatalf("SetPeerRelayPath(A->B@tcp->C@hy2): %v", err)
+	}
+	if err := tunA.InjectOutbound(makePkt("must-not-downgrade-b-to-c-from-hy2")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-tunC.ReceiveInbound():
+		t.Fatal("relay-b silently downgraded B->C from pinned HY2 to another transport")
+	case <-time.After(220 * time.Millisecond):
+	}
+
+	// Switching B->C on Node A to TCP while keeping A->B on TCP immediately restores end-to-end connectivity!
+	if err := nodeA.SetPeerRelayPath(selfC.Name, selfB.Name, []types.PeerRelayHopSpec{
+		{Peer: selfB.Name, Protocol: types.ProtoTCP},
+		{Peer: selfC.Name, Protocol: types.ProtoTCP},
+	}); err != nil {
+		t.Fatalf("SetPeerRelayPath(A->B@tcp->C@tcp): %v", err)
+	}
+	awaitPeerPath(t, ctx, nodeA, selfC.Name, "peer-relay")
+	checkPeerCarrierPacket(t, ctx, tunA, tunC, makePkt("both-hops-tcp-controlled-from-a"))
 }

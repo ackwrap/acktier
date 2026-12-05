@@ -528,6 +528,109 @@ void main() {
     await tester.pumpAndSettle();
     expect(client.changes, [('nodekey:c', 'tcp'), ('nodekey:d', 'direct')]);
   });
+
+  testWidgets(
+    'configures per-hop protocols and multi-hop relay chain from origin',
+    (tester) async {
+      (String, String, List<Map<String, Object?>>)? savedChain;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: PeerRelayControl(
+              peer: const {
+                'nodePublicKey': 'key-c',
+                'name': 'Node C',
+                'peerRelay': 'key-b',
+                'activePath': 'peer-relay',
+                'peerRelayHops': [
+                  {'peer': 'key-b', 'name': 'Node B', 'protocol': 'auto'},
+                  {'peer': 'key-c', 'name': 'Node C', 'protocol': 'auto'},
+                ],
+                'pathHops': [
+                  {
+                    'from': 'Node A',
+                    'to': 'Node B',
+                    'toKey': 'key-b',
+                    'protocol': 'udp',
+                  },
+                  {
+                    'from': 'Node B',
+                    'to': 'Node C',
+                    'toKey': 'key-c',
+                    'protocol': 'udp',
+                  },
+                ],
+              },
+              peers: const [
+                {
+                  'nodePublicKey': 'key-b',
+                  'name': 'Node B',
+                  'online': true,
+                  'canRelay': true,
+                  'peerTransport': 'auto',
+                },
+                {
+                  'nodePublicKey': 'key-d',
+                  'name': 'Node D',
+                  'online': true,
+                  'canRelay': true,
+                  'peerTransport': 'auto',
+                },
+              ],
+              listeners: const {'tcp': '0.0.0.0:41642'},
+              onSelected: (_, _) async {},
+              onSelectRelayHops: (target, relay, hops) async {
+                savedChain = (target, relay, hops);
+              },
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Path settings'));
+      await tester.pumpAndSettle();
+
+      // Hop 1 (Node A → Node B): set TCP; Hop 2 (Node B → Node C): set Hysteria2
+      // even though Node A itself only has TCP locally!
+      final hop0 = find.byKey(const ValueKey('peer-hop-proto-0'));
+      final hop1 = find.byKey(const ValueKey('peer-hop-proto-1'));
+      expect(find.text('Node A → Node B'), findsOneWidget);
+      expect(find.text('Node B → Node C'), findsOneWidget);
+
+      await tester.tap(find.descendant(of: hop0, matching: find.text('TCP')));
+      await tester.pumpAndSettle();
+      expect(savedChain?.$1, 'key-c');
+      expect(savedChain?.$2, 'key-b');
+      expect(savedChain?.$3, [
+        {'peer': 'key-b', 'protocol': 'tcp'},
+        {'peer': 'key-c', 'protocol': 'auto'},
+      ]);
+
+      await tester.ensureVisible(hop1);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(of: hop1, matching: find.text('Hysteria2')),
+      );
+      await tester.pumpAndSettle();
+      expect(savedChain?.$3, [
+        {'peer': 'key-b', 'protocol': 'tcp'},
+        {'peer': 'key-c', 'protocol': 'hy2'},
+      ]);
+
+      // Add transit hop Node D to build Node A → Node B → Node D → Node C.
+      await tester.ensureVisible(find.text('Add transit hop'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add transit hop'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Node D').last);
+      await tester.pumpAndSettle();
+      expect(savedChain?.$3, [
+        {'peer': 'key-b', 'protocol': 'tcp'},
+        {'peer': 'key-d', 'protocol': 'auto'},
+        {'peer': 'key-c', 'protocol': 'hy2'},
+      ]);
+    },
+  );
 }
 
 class _LinkClient extends LocalNodeClient {

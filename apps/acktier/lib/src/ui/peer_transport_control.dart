@@ -17,8 +17,9 @@ bool hasPinnedPeerRelay(Object? relay) =>
     relay is String && relay.isNotEmpty && relay != 'auto';
 
 String unavailablePeerTransport(BuildContext context, String path) {
-  if (path == 'unavailable-direct')
+  if (path == 'unavailable-direct') {
     return tr(context, 'Direct path unavailable');
+  }
   if (path == 'unavailable-peer-relay') {
     return tr(context, 'Selected relay unavailable');
   }

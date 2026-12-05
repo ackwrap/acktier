@@ -392,6 +392,14 @@ const _zh = {
   'No path reported': '暂无线路',
   'First-hop relay': '首跳中继',
   'First-hop protocol': '首跳协议',
+  'Per-hop protocols': '逐跳协议',
+  'Hop {0}': '第 {0} 跳',
+  'Hop {0} relay': '第 {0} 跳中继',
+  'Source-routed': '本机可控',
+  'Add transit hop': '添加下一跳中继',
+  'Remove hop': '移除此跳',
+  'Per-hop relays and protocols are source-routed from this device and apply only to traffic sent from here.':
+      '各跳节点与传输协议由本机源路由指定，仅对本机发出的流量生效。',
   'Each relay chooses its next hop automatically. The displayed downstream route is estimated from node reports.':
       '各中继自动选择下一跳；所示后续线路根据节点上报推算。',
   'Selected relay unavailable': '指定中继不可用',

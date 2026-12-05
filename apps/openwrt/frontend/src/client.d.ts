@@ -7,6 +7,12 @@ type Details = Record<string, unknown>;
 type ErrorResult = { error: string };
 type ActionResult = void | { ok?: boolean; error?: string; message?: string };
 
+export interface PeerRelayHop {
+  peer: string;
+  name?: string;
+  protocol?: Transport | 'auto';
+}
+
 export interface PeerStatus extends Details {
   name: string;
   ipv4?: string;
@@ -15,7 +21,16 @@ export interface PeerStatus extends Details {
   nodePublicKey?: string;
   peerTransport?: Transport | 'auto' | 'first' | 'direct';
   peerRelay?: string;
-  pathHops?: Array<{ from: string; to: string; toKey?: string; protocol?: string }>;
+  peerRelayHops?: PeerRelayHop[];
+  pathHops?: Array<{
+    from: string;
+    fromKey?: string;
+    to: string;
+    toKey?: string;
+    protocol?: string;
+    configuredProtocol?: string;
+    availableProtocols?: string[];
+  }>;
   activePath?: string;
   rttMillis?: number;
   lossRate?: number;
@@ -181,7 +196,7 @@ export interface AckTierBridge {
   networkChange?(): Awaitable<ActionResult>;
   setExitNode?(nodeName: string, allowLanAccess: boolean, exitBypass?: string[]): Awaitable<ActionResult>;
   setPeerTransport?(peerKey: string, protocol: Transport | 'auto' | 'direct'): Awaitable<ActionResult>;
-  setPeerRelay?(peerKey: string, relayKey: string): Awaitable<ActionResult>;
+  setPeerRelay?(peerKey: string, relayKey: string, hops?: PeerRelayHop[]): Awaitable<ActionResult>;
   up?(options: JoinOptions): Awaitable<ActionResult>;
   /** Forget this node's saved enrollment without contacting its center. */
   deleteEnrollment?(): Awaitable<{ ok: true } | ErrorResult>;

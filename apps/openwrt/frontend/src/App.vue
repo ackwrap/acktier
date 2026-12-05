@@ -283,9 +283,12 @@ function handlePeerTransport(peer, protocol) {
   return runDaemonAction(() => bridge.setPeerTransport(peer, protocol), msg);
 }
 
-function handlePeerRelay(peer, relay) {
+function handlePeerRelay(peer, relay, hops) {
   if (!supports('setPeerRelay')) return;
-  return runDaemonAction(() => bridge.setPeerRelay(peer, relay), t.value.peerRelaySaved);
+  return runDaemonAction(
+    () => (Array.isArray(hops) && hops.length ? bridge.setPeerRelay(peer, relay, hops) : bridge.setPeerRelay(peer, relay)),
+    t.value.peerRelaySaved,
+  );
 }
 
 async function handlePing(target) {

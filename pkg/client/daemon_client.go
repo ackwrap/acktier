@@ -306,9 +306,16 @@ func (c *DaemonClient) SetPeerTransport(ctx context.Context, peer string, proto 
 
 // SetPeerRelay selects the first transit peer or restores automatic routing with "auto".
 func (c *DaemonClient) SetPeerRelay(ctx context.Context, peer, via string) error {
-	return c.doJSON(ctx, http.MethodPost, "/local/v1/peer-relay", map[string]string{
-		"peer": peer, "peerRelay": via,
-	}, nil)
+	return c.SetPeerRelayPath(ctx, peer, via, nil)
+}
+
+// SetPeerRelayPath configures a multi-hop relay chain and optional per-hop transport protocols.
+func (c *DaemonClient) SetPeerRelayPath(ctx context.Context, peer, via string, hops []types.PeerRelayHopSpec) error {
+	body := map[string]any{"peer": peer, "peerRelay": via}
+	if len(hops) > 0 {
+		body["hops"] = hops
+	}
+	return c.doJSON(ctx, http.MethodPost, "/local/v1/peer-relay", body, nil)
 }
 
 func (c *DaemonClient) NotifyNetworkChange(ctx context.Context) error {

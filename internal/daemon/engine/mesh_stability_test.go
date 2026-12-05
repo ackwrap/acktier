@@ -2,6 +2,8 @@ package engine
 
 import (
 	"net/netip"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -11,6 +13,7 @@ import (
 	"github.com/ackwrap/acktier/internal/daemon/state"
 	"github.com/ackwrap/acktier/internal/daemon/transport"
 	"github.com/ackwrap/acktier/internal/daemon/tun"
+	"github.com/ackwrap/acktier/pkg/protocol"
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
@@ -208,5 +211,135 @@ func TestUncalibratedDirectHandshakeUsesConservativeMeshLinkCost(t *testing.T) {
 	links = e.collectDirectLinks()
 	if len(links) != 1 || links[0].RTTMillis > 10.0 {
 		t.Fatalf("calibrated link did not report measured RTT: %+v", links)
+	}
+}
+
+func TestTransitNextHopBypassesIncumbentPointingBackToSource(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	kSourceA := types.PublicKey{1}
+	kRelayB := types.PublicKey{2}
+	kRelayD := types.PublicKey{4}
+	kTargetC := types.PublicKey{9}
+
+	hub := transport.NewHub()
+	hub.Register(&scriptedRelayDriver{})
+	e := &Engine{
+		hub:        hub,
+		selector:   transport.NewSelector(),
+		meshRouter: mesh.NewRouterWithClock(kRelayB, func() time.Time { return now }),
+		peersByKey: map[types.PublicKey]*peerRuntime{
+			kSourceA: {nodeKey: kSourceA},
+			kRelayD:  {nodeKey: kRelayD},
+			kTargetC: {nodeKey: kTargetC},
+		},
+	}
+	epA := types.Endpoint{Proto: types.ProtoUDP, Addr: "198.51.100.1:51820"}
+	epD := types.Endpoint{Proto: types.ProtoUDP, Addr: "198.51.100.4:51820"}
+	e.selector.RecordRx(kSourceA, epA, 15*time.Millisecond)
+	e.selector.RecordRx(kRelayD, epD, 25*time.Millisecond)
+
+	// Relay B's incumbent route to Target C points through Source A.
+	e.meshRouter.Recompute(
+		[]types.PeerLink{{Target: kSourceA, RTTMillis: 15}, {Target: kRelayD, RTTMillis: 25}},
+		[]types.PeerNode{
+			{NodeKey: kSourceA, Online: true, CanRelay: true, Links: []types.PeerLink{{Target: kTargetC, RTTMillis: 15}}},
+			{NodeKey: kRelayD, Online: true, CanRelay: true, Links: []types.PeerLink{{Target: kTargetC, RTTMillis: 25}}},
+			{NodeKey: kTargetC, Online: true},
+		},
+	)
+
+	// Source A sends a transit packet via Relay B to Target C: nextHopForMeshFrame MUST pick Relay D!
+	nextPeer, nextEp, ok := e.nextHopForMeshFrame(protocol.MeshForward{
+		TTL:      3,
+		Previous: kSourceA,
+		Source:   kSourceA,
+		Target:   kTargetC,
+	})
+	if !ok || nextPeer != kRelayD || nextEp != epD {
+		t.Fatalf("transit relay dropped frame instead of using alternate kRelayD: next=%v ep=%v ok=%v", nextPeer, nextEp, ok)
+	}
+}
+
+func TestConcurrentPathDecisionCommitsAtomicStateAndPeekIsReadOnly(t *testing.T) {
+	var nowNano atomic.Int64
+	nowNano.Store(time.Unix(1_700_000_000, 0).UnixNano())
+	clock := func() time.Time { return time.Unix(0, nowNano.Load()) }
+
+	selfKey := types.PublicKey{1}
+	relayKey := types.PublicKey{2}
+	peerKey := types.PublicKey{3}
+
+	hub := transport.NewHub()
+	hub.Register(&scriptedRelayDriver{})
+	pr := &peerRuntime{nodeKey: peerKey}
+	e := &Engine{
+		hub:        hub,
+		selector:   transport.NewSelector(),
+		meshRouter: mesh.NewRouterWithClock(selfKey, clock),
+		relayCli:   &RelayClient{},
+		peersByKey: map[types.PublicKey]*peerRuntime{peerKey: pr},
+		nowFn:      clock,
+	}
+	e.meshRouter.Recompute(
+		[]types.PeerLink{{Target: relayKey, RTTMillis: 15}},
+		[]types.PeerNode{
+			{NodeKey: relayKey, Online: true, CanRelay: true, Links: []types.PeerLink{{Target: peerKey, RTTMillis: 15}}},
+			{NodeKey: peerKey, Online: true},
+		},
+	)
+	directEp := types.Endpoint{Proto: types.ProtoUDP, Addr: "198.51.100.30:51820"}
+	e.selector.RecordRx(peerKey, directEp, 20*time.Millisecond)
+
+	// Read-only peekPathDecision must never initialize or mutate pr.autoPath.
+	if mode, _, _, _ := e.peekPathDecision(pr, peerKey); mode != pathDecisionDirect {
+		t.Fatalf("peekPathDecision = %v, want Direct", mode)
+	}
+	if pr.autoPath.Load() != nil {
+		t.Fatal("peekPathDecision mutated autoPath state")
+	}
+
+	// Hammer concurrent selectPathDecision + peekPathDecision while Direct degrades and recovers;
+	// Direct stays verified throughout, so any PeerMesh state MUST carry a non-zero demotedFromDirectNano!
+	var wg sync.WaitGroup
+	var stop atomic.Bool
+	errCh := make(chan string, 1)
+
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for !stop.Load() {
+				_, _, _, _ = e.selectPathDecision(pr, peerKey)
+				_, _, _, _ = e.peekPathDecision(pr, peerKey)
+				if st := pr.autoPath.Load(); st != nil && st.mode == pathDecisionPeerMesh && st.demotedFromDirectNano == 0 {
+					select {
+					case errCh <- "torn autoPathState: mode=PeerMesh with demotedFromDirectNano=0":
+					default:
+					}
+					return
+				}
+			}
+		}()
+	}
+
+	for iter := range 60 {
+		if iter%2 == 0 {
+			for range 6 {
+				e.selector.RecordRx(peerKey, directEp, 85*time.Millisecond)
+			}
+		} else {
+			for range 6 {
+				e.selector.RecordRx(peerKey, directEp, 15*time.Millisecond)
+			}
+		}
+		nowNano.Add(int64(11 * time.Second))
+	}
+	stop.Store(true)
+	wg.Wait()
+
+	select {
+	case msg := <-errCh:
+		t.Fatal(msg)
+	default:
 	}
 }

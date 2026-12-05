@@ -252,3 +252,98 @@ func TestInstantFailoverOnHopOutageAndAsymmetricRemoteLoss(t *testing.T) {
 		t.Fatalf("expected instant failover when R1 went offline, got %+v", rt)
 	}
 }
+
+func TestTwoAlternatingFasterChallengersReplaceSlowIncumbent(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	kSelf := types.PublicKey{1}
+	kOld := types.PublicKey{2}
+	kAlt1 := types.PublicKey{3}
+	kAlt2 := types.PublicKey{4}
+	kTarget := types.PublicKey{9}
+
+	r := mesh.NewRouterWithClock(kSelf, func() time.Time { return now })
+
+	recomputeWithCosts := func(oldHop, alt1Hop, alt2Hop float64) {
+		selfLinks := []types.PeerLink{
+			{Target: kOld, RTTMillis: oldHop},
+			{Target: kAlt1, RTTMillis: alt1Hop},
+			{Target: kAlt2, RTTMillis: alt2Hop},
+		}
+		peers := []types.PeerNode{
+			{NodeKey: kOld, Online: true, CanRelay: true, Links: []types.PeerLink{{Target: kTarget, RTTMillis: oldHop}}},
+			{NodeKey: kAlt1, Online: true, CanRelay: true, Links: []types.PeerLink{{Target: kTarget, RTTMillis: alt1Hop}}},
+			{NodeKey: kAlt2, Online: true, CanRelay: true, Links: []types.PeerLink{{Target: kTarget, RTTMillis: alt2Hop}}},
+			{NodeKey: kTarget, Online: true},
+		}
+		r.Recompute(selfLinks, peers)
+	}
+
+	// Start with kOld = 30+30+1.5 = 61.5ms while alternates are slower (40+40+1.5 = 81.5ms).
+	recomputeWithCosts(30.0, 40.0, 40.0)
+	if rt, _ := r.LookupRelay(kTarget); rt.NextHop != kOld {
+		t.Fatalf("initial NextHop = %v, want kOld", rt.NextHop)
+	}
+
+	// Now kAlt1 and kAlt2 alternate between 41.5ms (20+20+1.5) and 42.5ms (20.5+20.5+1.5)
+	// while kOld stays at 61.5ms: must promote a faster alternate on the second confirmation!
+	now = now.Add(15 * time.Second)
+	recomputeWithCosts(30.0, 20.0, 20.5) // kAlt1 = 41.5ms (#1), kAlt2 = 42.5ms (#2)
+	now = now.Add(15 * time.Second)
+	recomputeWithCosts(30.0, 20.5, 20.0) // kAlt2 = 41.5ms (#1), kAlt1 = 42.5ms (#2, still >> margin better than 61.5ms)
+
+	rt, ok := r.LookupRelay(kTarget)
+	if !ok || rt.NextHop == kOld {
+		t.Fatalf("slow 61.5ms incumbent survived alternating 41.5/42.5ms challengers: %+v", rt)
+	}
+	chosen := rt.NextHop
+	// Subsequent 1ms swaps between kAlt1 and kAlt2 must NOT flap the newly promoted route.
+	for i := range 6 {
+		now = now.Add(15 * time.Second)
+		if i%2 == 0 {
+			recomputeWithCosts(30.0, 20.0, 20.5)
+		} else {
+			recomputeWithCosts(30.0, 20.5, 20.0)
+		}
+		if cur, _ := r.LookupRelay(kTarget); cur.NextHop != chosen {
+			t.Fatalf("promoted route flapped between equal alternates at step %d: got %v, want %v", i, cur.NextHop, chosen)
+		}
+	}
+}
+
+func TestLookupForwardBypassesIncumbentPointingBackToSourceOrPrevious(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	kRelayB := types.PublicKey{2}
+	kSourceA := types.PublicKey{1}
+	kRelayD := types.PublicKey{4}
+	kTargetC := types.PublicKey{9}
+
+	r := mesh.NewRouterWithClock(kRelayB, func() time.Time { return now })
+
+	// Initially Relay B's best path to Target C goes through Source A (20+20+1.5 = 41.5ms vs D 25+25+1.5 = 51.5ms).
+	selfLinks := []types.PeerLink{
+		{Target: kSourceA, RTTMillis: 20},
+		{Target: kRelayD, RTTMillis: 25},
+	}
+	peers := []types.PeerNode{
+		{NodeKey: kSourceA, Online: true, CanRelay: true, Links: []types.PeerLink{{Target: kTargetC, RTTMillis: 20}}},
+		{NodeKey: kRelayD, Online: true, CanRelay: true, Links: []types.PeerLink{{Target: kTargetC, RTTMillis: 25}}},
+		{NodeKey: kTargetC, Online: true},
+	}
+	r.Recompute(selfLinks, peers)
+	if rt, _ := r.Lookup(kTargetC); rt.NextHop != kSourceA {
+		t.Fatalf("expected initial Lookup via kSourceA, got %+v", rt)
+	}
+
+	// 1s later (inside 12s hold-down!), D improves to 12+12+1.5 = 25.5ms, so Source A switches to Relay B.
+	// Even while B's local Lookup(C) still retains incumbent kSourceA during hold-down,
+	// LookupForward(C, kSourceA, kSourceA) MUST immediately forward via kRelayD instead of dropping!
+	now = now.Add(time.Second)
+	selfLinks[1].RTTMillis = 12
+	peers[1].Links[0].RTTMillis = 12
+	r.Recompute(selfLinks, peers)
+
+	fwd, ok := r.LookupForward(kTargetC, kSourceA, kSourceA)
+	if !ok || fwd.NextHop != kRelayD {
+		t.Fatalf("LookupForward failed to bypass incumbent pointing back to sender: got %+v ok=%v, want kRelayD", fwd, ok)
+	}
+}

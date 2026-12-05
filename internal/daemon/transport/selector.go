@@ -446,6 +446,35 @@ func (s *Selector) HasVerifiedEndpoint(peer types.PublicKey, ep types.Endpoint) 
 	return alive
 }
 
+// VerifiedProtos returns all currently active verified transport protocols for peer in canonical order.
+func (s *Selector) VerifiedProtos(peer types.PublicKey) []types.TransportProto {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	m := s.peers[peer]
+	if len(m) == 0 {
+		return nil
+	}
+	now := time.Now()
+	var active [4]bool
+	order := types.PeerTransports()
+	for _, pm := range m {
+		if q, ok := pm.Quality(now, s.blackholeTimeout); ok {
+			for i, p := range order {
+				if q.Endpoint.Proto == p {
+					active[i] = true
+				}
+			}
+		}
+	}
+	var out []types.TransportProto
+	for i, p := range order {
+		if active[i] {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // RefreshVerifiedRx updates LastRx ONLY if ep is ALREADY verified for peer (preventing source-IP spoofing redirection).
 func (s *Selector) RefreshVerifiedRx(peer types.PublicKey, ep types.Endpoint) bool {
 	s.mu.RLock()

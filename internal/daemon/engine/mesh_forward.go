@@ -115,12 +115,14 @@ func (e *Engine) handleIncomingMeshBind(pkt []byte, srcEp types.Endpoint, srcMod
 }
 
 func (e *Engine) nextHopForMeshFrame(frame protocol.MeshForward) (types.PublicKey, types.Endpoint, bool) {
-	if frame.Target != frame.Previous && frame.Target != frame.Source {
-		if ep, ok := e.meshHopEndpoint(frame.Target); ok {
-			return frame.Target, ep, true
-		}
+	if frame.Target == frame.Previous || frame.Target == frame.Source {
+		return types.PublicKey{}, types.Endpoint{}, false
 	}
-	if rt, ok := e.meshRouter.Lookup(frame.Target); ok && rt.NextHop != frame.Source && rt.NextHop != frame.Previous {
+	if ep, ok := e.meshHopEndpoint(frame.Target); ok {
+		return frame.Target, ep, true
+	}
+	if rt, ok := e.meshRouter.LookupForward(frame.Target, frame.Source, frame.Previous); ok &&
+		rt.NextHop != frame.Source && rt.NextHop != frame.Previous {
 		if ep, ok := e.meshHopEndpoint(rt.NextHop); ok {
 			return rt.NextHop, ep, true
 		}
@@ -169,7 +171,8 @@ func (e *Engine) reencodeMeshRelayFrame(rawPkt []byte, inType protocol.PacketTyp
 	frame.Previous = e.cryptoMgr.LocalPublicKey()
 	frame.SentAt = time.Now().Unix()
 	if pr := e.getPeerRuntime(next); pr != nil && pr.meshFastTxReady.Load() {
-		inPlace := inType == protocol.PacketMeshFast
+		inPlace := inType == protocol.PacketMeshFast && len(frame.Route) == 0 &&
+			len(rawPkt) >= protocol.HeaderMinSize && rawPkt[3]&protocol.MeshFlagSourceRoute == 0
 		if inPlace {
 			dst = rawPkt
 		}
@@ -189,7 +192,11 @@ func (e *Engine) sendViaPeerMeshBatch(dstPeer types.PublicKey, innerPkts [][]byt
 	if !e.isRunning() {
 		return 0, errors.New("data plane is not authorized")
 	}
-	rt, ok := e.outboundMeshRelay(dstPeer)
+	var firstProto types.TransportProto
+	if cfg := e.configuredPeerRoute(dstPeer); len(cfg) > 0 {
+		firstProto = cfg[0].Proto
+	}
+	nextHop, _, remRoute, _, _, ok := e.resolveOutboundMeshPlan(dstPeer)
 	if !ok {
 		return 0, errors.New("no multi-hop peer route available")
 	}
@@ -203,7 +210,7 @@ func (e *Engine) sendViaPeerMeshBatch(dstPeer types.PublicKey, innerPkts [][]byt
 		if !e.isRunning() {
 			return totalSent, errors.New("data plane is not authorized")
 		}
-		ep, ok := e.meshHopEndpoint(rt.NextHop)
+		ep, ok := e.meshHopEndpointWithProto(nextHop, firstProto)
 		if !ok {
 			return totalSent, errors.New("next-hop direct endpoint unavailable")
 		}
@@ -215,9 +222,10 @@ func (e *Engine) sendViaPeerMeshBatch(dstPeer types.PublicKey, innerPkts [][]byt
 				TTL:    protocol.DefaultHopTTL,
 				Source: localPub,
 				Target: dstPeer,
+				Route:  remRoute,
 				Inner:  innerPkts[totalSent+i],
 			}
-			encoded, connID, err := e.encodeMeshHopInto(bufs[i][:], rt.NextHop, ep, frame)
+			encoded, connID, err := e.encodeMeshHopInto(bufs[i][:], nextHop, ep, frame)
 			if err != nil {
 				if count == 0 {
 					return totalSent, err
@@ -241,7 +249,7 @@ func (e *Engine) sendViaPeerMeshBatch(dstPeer types.PublicKey, innerPkts [][]byt
 		var sent int
 		var err error
 		if batchConnID != 0 {
-			sent, err = e.sendBoundPeerBatch(ctx, ep, batchConnID, rt.NextHop, batch[:count])
+			sent, err = e.sendBoundPeerBatch(ctx, ep, batchConnID, nextHop, batch[:count])
 		} else {
 			sent, err = e.sendSanitizedPeerBatch(ctx, ep, batch[:count])
 		}
@@ -250,7 +258,7 @@ func (e *Engine) sendViaPeerMeshBatch(dstPeer types.PublicKey, innerPkts [][]byt
 		}
 		totalSent += sent
 		if err != nil {
-			e.selector.RecordSendFailure(rt.NextHop, ep)
+			e.selector.RecordSendFailure(nextHop, ep)
 			continue
 		}
 		attempts = -1 // Reset failure attempt budget on successful chunk progress.
@@ -262,13 +270,15 @@ func (e *Engine) sendViaPeerMeshBatch(dstPeer types.PublicKey, innerPkts [][]byt
 }
 
 type queuedRelayFrame struct {
-	nextPeer types.PublicKey
-	ep       types.Endpoint
-	connID   uint64
-	wire     []byte
-	frame    protocol.MeshForward // Retained for fallback re-encoding if primary next-hop write fails.
-	poolBuf  *[outboundWireBufSize]byte
-	lease    *time.Time
+	nextPeer    types.PublicKey
+	ep          types.Endpoint
+	forcedProto types.TransportProto
+	connID      uint64
+	wire        []byte
+	frame       protocol.MeshForward // Outbound frame with remaining downstream Route for nextPeer.
+	retryFrame  protocol.MeshForward // Pre-advance frame retained for fallback re-selection if next-hop write fails.
+	poolBuf     *[outboundWireBufSize]byte
+	lease       *time.Time
 }
 
 type inboundOpenScratch struct {
@@ -536,8 +546,8 @@ func (e *Engine) flushRelayForwardBatch(items []queuedRelayFrame) {
 		}
 		ep := items[i].ep
 		nextPeer := items[i].nextPeer
-		if !e.allowPeerTransport(nextPeer, ep, sourceDirect) {
-			e.retryRelayFrameFallback(items[i].frame, e.controlUntil.Load())
+		if !e.allowSourceRouteEndpoint(nextPeer, ep, items[i].forcedProto) {
+			e.retryRelayFrameFallback(items[i].retryFrame, e.controlUntil.Load())
 			items[i].wire = nil
 			continue
 		}
@@ -578,7 +588,7 @@ func (e *Engine) flushRelayForwardBatch(items []queuedRelayFrame) {
 			e.selector.RecordSendFailure(nextPeer, ep)
 			lease := e.controlUntil.Load()
 			for k := sent; k < len(g); k++ {
-				e.retryRelayFrameFallback(items[idx[k]].frame, lease)
+				e.retryRelayFrameFallback(items[idx[k]].retryFrame, lease)
 			}
 		}
 		clear(g)
@@ -590,10 +600,11 @@ func (e *Engine) retryRelayFrameFallback(frame protocol.MeshForward, lease *time
 	if !e.isLeaseActive(lease) || len(frame.Inner) == 0 {
 		return
 	}
-	nextPeer, ep, ok := e.nextHopForMeshFrame(frame)
+	nextPeer, ep, remRoute, _, ok := e.advanceMeshHop(frame)
 	if !ok {
 		return
 	}
+	frame.Route = remRoute
 	wire, connID, circuitExp, err := e.encodeMeshHopCached(nil, nextPeer, ep, frame, lease, true, nil)
 	if err != nil || !e.isLeaseActive(lease) {
 		return
@@ -677,7 +688,7 @@ func (e *Engine) processInboundMeshFrame(pkt []byte, pType protocol.PacketType, 
 		}
 		frame = protocol.MeshForward{
 			Previous: circuit.key.peer, Source: circuit.key.route.Source, Target: circuit.key.route.Target,
-			TTL: circuit.key.route.TTL, Inner: cd.Inner,
+			TTL: circuit.key.route.TTL, Route: circuit.key.route.SourceRoute(), Inner: cd.Inner,
 		}
 	case protocol.PacketMeshBound:
 		boundPeer, ok := e.hub.BoundStreamRxPeer(srcEp, srcConnID)
@@ -716,21 +727,28 @@ func (e *Engine) processInboundMeshFrame(pkt []byte, pType protocol.PacketType, 
 		return queuedRelayFrame{}, false
 	}
 	frame.TTL--
-	nextPeer, ep := circuit.next, circuit.nextEP
-	if pType == protocol.PacketMeshCircuitData && e.allowPeerTransport(nextPeer, ep, sourceDirect) {
+	retryFrame := frame
+	nextPeer, ep, forcedProto := circuit.next, circuit.nextEP, circuit.forcedProto
+	if pType == protocol.PacketMeshCircuitData && e.allowSourceRouteEndpoint(nextPeer, ep, forcedProto) {
 		if e.getPeerRuntime(nextPeer) == nil {
 			return queuedRelayFrame{}, false
 		}
+		frame.Route = circuit.remainingRoute()
 	} else {
+		var remRoute []protocol.MeshRouteHop
 		var ok bool
-		nextPeer, ep, ok = e.nextHopForMeshFrame(frame)
+		nextPeer, ep, remRoute, forcedProto, ok = e.advanceMeshHop(retryFrame)
 		if !ok {
 			return queuedRelayFrame{}, false
 		}
+		frame.Route = remRoute
 	}
 	wire, connID, err := e.reencodeMeshRelayFrame(pkt, pType, dst, nextPeer, ep, frame)
 	if err != nil {
 		return queuedRelayFrame{}, false
 	}
-	return queuedRelayFrame{nextPeer: nextPeer, ep: ep, connID: connID, wire: wire, frame: frame}, true
+	return queuedRelayFrame{
+		nextPeer: nextPeer, ep: ep, forcedProto: forcedProto, connID: connID,
+		wire: wire, frame: frame, retryFrame: retryFrame,
+	}, true
 }

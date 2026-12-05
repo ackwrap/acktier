@@ -8,6 +8,7 @@ export function createSimulatorBridge() {
   let exitNode = 'tokyo-cn2-exit';
   const peerTransports = new Map();
   const peerRelays = new Map();
+  const peerRelayChains = new Map();
   let allowLanAccess = true;
   let exitBypass = [];
   let revision = 48;
@@ -428,24 +429,37 @@ export function createSimulatorBridge() {
       peers: peers.map((p) => {
         const peerTransport = peerTransports.get(p.nodeKey) || 'first';
         const peerRelay = peerRelays.get(p.nodeKey) || 'auto';
+        const savedChain = peerRelayChains.get(p.nodeKey);
         const relay = peers.find((candidate) => candidate.nodeKey === peerRelay);
         const directUnavailable = peerTransport === 'direct' && !p.activePath.startsWith('direct-');
         const activePath = directUnavailable ? 'unavailable-direct' : relay ? 'peer-relay' : p.activePath;
-        const chain = directUnavailable ? [] : relay ? [relay.name, p.name]
+        const peerRelayHops = relay
+          ? (savedChain || [
+              { peer: relay.nodeKey, name: relay.name, protocol: 'auto' },
+              { peer: p.nodeKey, name: p.name, protocol: 'auto' },
+            ])
+          : undefined;
+        const chain = directUnavailable ? [] : peerRelayHops
+          ? peerRelayHops.map((h) => peers.find((c) => c.nodeKey === h.peer)?.name || h.name || h.peer)
           : p.meshHops ? p.meshHops.split(' -> ').slice(1)
           : activePath.startsWith('direct-') ? [p.name] : [];
         const pathHops = chain.map((name, index) => {
           const hop = peers.find((candidate) => candidate.name === name);
+          const cfgProto = peerRelayHops?.[index]?.protocol;
+          const liveProto = index === 0 && hop?.activePath.startsWith('direct-')
+            ? hop.activePath.slice('direct-'.length)
+            : 'udp';
           return {
             from: index === 0 ? config.hostname : chain[index - 1],
             to: name,
             toKey: hop?.nodeKey,
-            protocol: index === 0 && hop?.activePath.startsWith('direct-')
-              ? hop.activePath.slice('direct-'.length) : undefined,
+            protocol: cfgProto && cfgProto !== 'auto' ? cfgProto : liveProto,
+            configuredProtocol: cfgProto,
           };
         });
         return {
           ...p, activePath, pathHops, peerRelay,
+          ...(peerRelayHops ? { peerRelayHops } : {}),
           ...(relay ? { directAddr: '', meshHops: [config.hostname, ...chain].join(' -> ') } : {}),
           ...(directUnavailable ? { meshHops: '', rttMillis: 0, lossRate: undefined } : {}),
           nodePublicKey: p.nodeKey,
@@ -572,6 +586,7 @@ export function createSimulatorBridge() {
       allowLanAccess = true;
       peerTransports.clear();
       peerRelays.clear();
+      peerRelayChains.clear();
       Object.assign(config, {
         enabled: false,
         server_url: '',
@@ -605,9 +620,10 @@ export function createSimulatorBridge() {
       peerTransports.set(peer, protocol);
       return { peer, peerTransport: protocol };
     },
-    async setPeerRelay(peer, relay) {
+    async setPeerRelay(peer, relay, hops) {
       if (relay === 'auto') {
         peerRelays.delete(peer);
+        peerRelayChains.delete(peer);
       } else {
         if (peerTransports.has(peer) && peerTransports.get(peer) !== 'auto') {
           return { error: 'Restore automatic transport selection before setting a relay' };
@@ -616,6 +632,15 @@ export function createSimulatorBridge() {
           return { error: 'Selected relay unavailable' };
         }
         peerRelays.set(peer, relay);
+        if (Array.isArray(hops) && hops.length >= 2) {
+          peerRelayChains.set(peer, hops.map((h) => ({
+            peer: h.peer,
+            name: peers.find((c) => c.nodeKey === h.peer)?.name || h.peer,
+            protocol: h.protocol || 'auto',
+          })));
+        } else {
+          peerRelayChains.delete(peer);
+        }
       }
       return { ok: true };
     },

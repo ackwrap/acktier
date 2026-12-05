@@ -43,12 +43,11 @@ type peerRuntime struct {
 	lastPunch            time.Time
 	lastDirectChallenge  time.Time
 	lastInboundPingWin   time.Time
-	inboundPingCount      int
-	outboundProbeWindow   peerProbeWindow
-	lastRTTMicros         int64
-	activePathMode        atomic.Uint32
-	activePathChangedNano atomic.Int64
-	demotedFromDirectNano atomic.Int64
+	inboundPingCount   int
+	outboundProbeWindow peerProbeWindow
+	lastRTTMicros      int64
+	autoPath           atomic.Pointer[autoPathState]
+	lastProtoProbeNano atomic.Int64
 	lastExitProbe        time.Time
 	exitProbeMisses      int
 	hasExitV4            bool
@@ -122,7 +121,9 @@ func (e *Engine) recomputeMeshRoutes() {
 	peers := make([]types.PeerNode, len(e.netMap.Peers))
 	copy(peers, e.netMap.Peers)
 	e.mu.RUnlock()
-	if pins := e.peerRelays.Load(); pins != nil && len(*pins) != 0 {
+	if routes := e.peerRoutes.Load(); routes != nil && len(*routes) != 0 {
+		e.meshRouter.RecomputeWithRoutes(links, peers, *routes)
+	} else if pins := e.peerRelays.Load(); pins != nil && len(*pins) != 0 {
 		e.meshRouter.RecomputeWithPins(links, peers, *pins)
 	} else {
 		e.meshRouter.Recompute(links, peers)
@@ -159,6 +160,7 @@ func (e *Engine) collectDirectLinks() []types.PeerLink {
 				JitterMillis:    q.JitterMillis,
 				LossRate:        q.LossRate,
 				Proto:           q.Endpoint.Proto,
+				Protos:          e.selector.VerifiedProtos(k),
 				Delivery:        q.Delivery,
 				ReverseDelivery: q.ReverseDelivery,
 				Load:            q.Load,
@@ -201,36 +203,37 @@ func (e *Engine) estimateCenterRelayCostMs(pr *peerRuntime) (rttMs float64, cost
 	return rttMs, rttMs + centerRelayPenaltyMs, true
 }
 
+type autoPathState struct {
+	mode                  pathDecisionKind
+	changedAtNano         int64
+	demotedFromDirectNano int64
+}
+
 func (pr *peerRuntime) resetAutoPathState() {
 	if pr == nil {
 		return
 	}
-	pr.activePathMode.Store(uint32(pathDecisionNone))
-	pr.activePathChangedNano.Store(0)
-	pr.demotedFromDirectNano.Store(0)
+	pr.autoPath.Store(nil)
 }
 
-func (pr *peerRuntime) commitAutoPathDecision(next pathDecisionKind, nowNano int64, stampHoldDown bool, setDemoted bool, clearDemoted bool) {
-	if pr == nil {
-		return
-	}
-	prev := pathDecisionKind(pr.activePathMode.Load())
-	if prev != next {
-		if pr.activePathMode.CompareAndSwap(uint32(prev), uint32(next)) {
-			if stampHoldDown {
-				pr.activePathChangedNano.Store(nowNano)
-			} else {
-				pr.activePathChangedNano.Store(0)
-			}
+func nextAutoPathState(cur autoPathState, next pathDecisionKind, nowNano int64, stampHoldDown bool, setDemoted bool, clearDemoted bool) autoPathState {
+	out := cur
+	if cur.mode != next {
+		out.mode = next
+		if stampHoldDown {
+			out.changedAtNano = nowNano
+		} else {
+			out.changedAtNano = 0
 		}
-	} else if stampHoldDown && pr.activePathChangedNano.Load() == 0 {
-		pr.activePathChangedNano.CompareAndSwap(0, nowNano)
+	} else if stampHoldDown && out.changedAtNano == 0 {
+		out.changedAtNano = nowNano
 	}
 	if setDemoted {
-		pr.demotedFromDirectNano.Store(nowNano)
+		out.demotedFromDirectNano = nowNano
 	} else if clearDemoted {
-		pr.demotedFromDirectNano.Store(0)
+		out.demotedFromDirectNano = 0
 	}
+	return out
 }
 
 func isSevereRelaySwitchGap(incCost, candCost float64) bool {
@@ -241,33 +244,68 @@ func isSevereRelaySwitchGap(incCost, candCost float64) bool {
 	return (diff >= 50.0 && incCost >= candCost*1.8) || (diff >= 25.0 && incCost >= candCost*2.5)
 }
 
+// peekPathDecision evaluates the current path for read-only callers (Status, PMTUD, DNS)
+// without mutating hysteresis or hold-down state.
+func (e *Engine) peekPathDecision(pr *peerRuntime, peerKey types.PublicKey) (pathDecisionKind, types.Endpoint, mesh.Route, float64) {
+	var cur autoPathState
+	if pr != nil {
+		if p := pr.autoPath.Load(); p != nil {
+			cur = *p
+		}
+	}
+	mode, ep, rt, cost, _, _ := e.computePathDecision(pr, peerKey, e.now().UnixNano(), cur)
+	return mode, ep, rt, cost
+}
+
 func (e *Engine) selectPathDecision(pr *peerRuntime, peerKey types.PublicKey) (pathDecisionKind, types.Endpoint, mesh.Route, float64) {
+	for {
+		var oldPtr *autoPathState
+		var cur autoPathState
+		if pr != nil {
+			oldPtr = pr.autoPath.Load()
+			if oldPtr != nil {
+				cur = *oldPtr
+			}
+		}
+		mode, ep, rt, cost, next, stateful := e.computePathDecision(pr, peerKey, e.now().UnixNano(), cur)
+		if pr == nil || !stateful {
+			return mode, ep, rt, cost
+		}
+		if oldPtr != nil && *oldPtr == next {
+			return mode, ep, rt, cost
+		}
+		if oldPtr == nil && next == (autoPathState{}) {
+			return mode, ep, rt, cost
+		}
+		committed := next
+		if pr.autoPath.CompareAndSwap(oldPtr, &committed) {
+			return mode, ep, rt, cost
+		}
+	}
+}
+
+func (e *Engine) computePathDecision(
+	pr *peerRuntime, peerKey types.PublicKey, nowNano int64, cur autoPathState,
+) (pathDecisionKind, types.Endpoint, mesh.Route, float64, autoPathState, bool) {
 	directOnly := e.peerDirectOnly(peerKey)
 	if relay := e.pinnedPeerRelay(peerKey); !relay.IsZero() && !directOnly {
-		if route, ok := e.meshRouter.LookupVia(peerKey, relay); ok {
-			return pathDecisionPeerMesh, types.Endpoint{}, route, route.TotalCostMs
+		if _, _, _, route, _, ok := e.resolveOutboundMeshPlan(peerKey); ok {
+			return pathDecisionPeerMesh, types.Endpoint{}, route, route.TotalCostMs, cur, false
 		}
-		return pathDecisionNone, types.Endpoint{}, mesh.Route{}, 0
+		return pathDecisionNone, types.Endpoint{}, mesh.Route{}, 0, cur, false
 	}
 	bestQ, hasDirect := e.directPathQuality(pr, peerKey)
 	if directOnly || e.fixedPeerTransport(pr) != "" {
 		if hasDirect {
-			return pathDecisionDirect, bestQ.Endpoint, mesh.Route{}, bestQ.RTTMillis
+			return pathDecisionDirect, bestQ.Endpoint, mesh.Route{}, bestQ.RTTMillis, cur, false
 		}
-		return pathDecisionNone, types.Endpoint{}, mesh.Route{}, 0
+		return pathDecisionNone, types.Endpoint{}, mesh.Route{}, 0, cur, false
 	}
 
-	nowNano := e.now().UnixNano()
-	var prevMode pathDecisionKind
-	var inHoldDown bool
-	var demotedNano int64
-	if pr != nil {
-		prevMode = pathDecisionKind(pr.activePathMode.Load())
-		if changedAt := pr.activePathChangedNano.Load(); changedAt != 0 && nowNano >= changedAt {
-			inHoldDown = (nowNano - changedAt) < int64(pathModeHoldDown)
-		}
-		demotedNano = pr.demotedFromDirectNano.Load()
-	}
+	prevMode := cur.mode
+	inHoldDown := cur.changedAtNano != 0 && nowNano >= cur.changedAtNano &&
+		(nowNano-cur.changedAtNano) < int64(pathModeHoldDown)
+	demotedNano := cur.demotedFromDirectNano
 
 	meshRt, hasPeerRelay := e.meshRouter.LookupRelay(peerKey)
 	centerRTT, centerCost, hasCenter := e.estimateCenterRelayCostMs(pr)
@@ -316,8 +354,8 @@ func (e *Engine) selectPathDecision(pr *peerRuntime, peerKey types.PublicKey) (p
 	if hasDirect {
 		directMeasured := bestQ.ObservedRTTMillis > 0 || bestQ.Endpoint.IsLAN
 		if bestRelayKind == pathDecisionNone {
-			pr.commitAutoPathDecision(pathDecisionDirect, nowNano, directMeasured, false, true)
-			return pathDecisionDirect, bestQ.Endpoint, mesh.Route{}, bestQ.RTTMillis
+			next := nextAutoPathState(cur, pathDecisionDirect, nowNano, directMeasured, false, true)
+			return pathDecisionDirect, bestQ.Endpoint, mesh.Route{}, bestQ.RTTMillis, next, true
 		}
 		directCost := bestQ.EffectiveCostMs
 		onRelayFromDemotion := (prevMode == pathDecisionPeerMesh || prevMode == pathDecisionCenterRelay) && demotedNano != 0
@@ -327,11 +365,11 @@ func (e *Engine) selectPathDecision(pr *peerRuntime, peerKey types.PublicKey) (p
 				directCost <= bestRelayCost+relayToDirectExitMarginMs && bestQ.RoutingLossRate() < 0.05
 			relaySeverelyWorse := directMeasured && directCost > 0 && bestRelayCost-directCost >= 50.0
 			if (directHealthy && holdElapsed) || relaySeverelyWorse {
-				pr.commitAutoPathDecision(pathDecisionDirect, nowNano, true, false, true)
-				return pathDecisionDirect, bestQ.Endpoint, mesh.Route{}, bestQ.RTTMillis
+				next := nextAutoPathState(cur, pathDecisionDirect, nowNano, true, false, true)
+				return pathDecisionDirect, bestQ.Endpoint, mesh.Route{}, bestQ.RTTMillis, next, true
 			}
-			pr.commitAutoPathDecision(bestRelayKind, nowNano, true, false, false)
-			return bestRelayKind, types.Endpoint{}, meshRt, bestRelayRTT
+			next := nextAutoPathState(cur, bestRelayKind, nowNano, true, false, false)
+			return bestRelayKind, types.Endpoint{}, meshRt, bestRelayRTT, next, true
 		}
 
 		entryMargin := max(directToRelayMinMarginMs, directCost*directToRelayRelMargin)
@@ -339,20 +377,20 @@ func (e *Engine) selectPathDecision(pr *peerRuntime, peerKey types.PublicKey) (p
 			canDemoteNow := prevMode != pathDecisionDirect || !inHoldDown ||
 				bestQ.RoutingLossRate() >= 0.08 || directCost-bestRelayCost >= 50.0
 			if canDemoteNow {
-				pr.commitAutoPathDecision(bestRelayKind, nowNano, true, true, false)
-				return bestRelayKind, types.Endpoint{}, meshRt, bestRelayRTT
+				next := nextAutoPathState(cur, bestRelayKind, nowNano, true, true, false)
+				return bestRelayKind, types.Endpoint{}, meshRt, bestRelayRTT, next, true
 			}
 		}
-		pr.commitAutoPathDecision(pathDecisionDirect, nowNano, directMeasured, false, true)
-		return pathDecisionDirect, bestQ.Endpoint, mesh.Route{}, bestQ.RTTMillis
+		next := nextAutoPathState(cur, pathDecisionDirect, nowNano, directMeasured, false, true)
+		return pathDecisionDirect, bestQ.Endpoint, mesh.Route{}, bestQ.RTTMillis, next, true
 	}
 
 	if bestRelayKind != pathDecisionNone {
-		pr.commitAutoPathDecision(bestRelayKind, nowNano, true, false, true)
-		return bestRelayKind, types.Endpoint{}, meshRt, bestRelayRTT
+		next := nextAutoPathState(cur, bestRelayKind, nowNano, true, false, true)
+		return bestRelayKind, types.Endpoint{}, meshRt, bestRelayRTT, next, true
 	}
-	pr.commitAutoPathDecision(pathDecisionNone, nowNano, false, false, true)
-	return pathDecisionNone, types.Endpoint{}, mesh.Route{}, 0
+	next := nextAutoPathState(cur, pathDecisionNone, nowNano, false, false, true)
+	return pathDecisionNone, types.Endpoint{}, mesh.Route{}, 0, next, true
 }
 
 func (e *Engine) sendWireBatch(pr *peerRuntime, wirePkts [][]byte, flows []uint64) {
@@ -491,7 +529,11 @@ func (e *Engine) recordDirectSent(peer types.PublicKey, endpoint types.Endpoint,
 }
 
 func (e *Engine) sendMeshHop(next types.PublicKey, frame protocol.MeshForward) error {
-	ep, ok := e.meshHopEndpoint(next)
+	return e.sendMeshHopWithProto(next, "", frame)
+}
+
+func (e *Engine) sendMeshHopWithProto(next types.PublicKey, requestedProto types.TransportProto, frame protocol.MeshForward) error {
+	ep, ok := e.meshHopEndpointWithProto(next, requestedProto)
 	if !ok {
 		return errors.New("next-hop direct endpoint unavailable")
 	}
@@ -506,7 +548,7 @@ func (e *Engine) sendMeshHop(next types.PublicKey, frame protocol.MeshForward) e
 		}
 		// Bound connection changed or closed; fall back to an authenticated frame on the new path.
 		e.selector.RecordSendFailure(next, ep)
-		ep, ok = e.meshHopEndpoint(next)
+		ep, ok = e.meshHopEndpointWithProto(next, requestedProto)
 		if !ok {
 			return err
 		}
@@ -523,12 +565,20 @@ func (e *Engine) sendMeshHop(next types.PublicKey, frame protocol.MeshForward) e
 }
 
 func (e *Engine) sendViaPeerMesh(dstPeer types.PublicKey, innerPkt []byte) error {
-	rt, ok := e.outboundMeshRelay(dstPeer)
+	nextHop, _, remRoute, _, _, ok := e.resolveOutboundMeshPlan(dstPeer)
 	if !ok {
 		return errors.New("no multi-hop peer route available")
 	}
-	return e.sendMeshHop(rt.NextHop, protocol.MeshForward{
-		TTL: protocol.DefaultHopTTL, Source: e.cryptoMgr.LocalPublicKey(), Target: dstPeer, Inner: innerPkt,
+	var firstProto types.TransportProto
+	if cfg := e.configuredPeerRoute(dstPeer); len(cfg) > 0 {
+		firstProto = cfg[0].Proto
+	}
+	return e.sendMeshHopWithProto(nextHop, firstProto, protocol.MeshForward{
+		TTL:    protocol.DefaultHopTTL,
+		Source: e.cryptoMgr.LocalPublicKey(),
+		Target: dstPeer,
+		Route:  remRoute,
+		Inner:  innerPkt,
 	})
 }
 

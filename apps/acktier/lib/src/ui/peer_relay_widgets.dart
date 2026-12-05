@@ -208,17 +208,131 @@ class _ProtocolPill extends StatelessWidget {
   }
 }
 
+class _PerHopProtocolCard extends StatelessWidget {
+  const _PerHopProtocolCard({
+    super.key,
+    required this.hopIndex,
+    required this.fromLabel,
+    required this.toLabel,
+    required this.selectedProtocol,
+    required this.saving,
+    required this.isLocalFirstHop,
+    required this.listenerEnabled,
+    required this.onSelectProtocol,
+    this.onRemoveHop,
+  });
+
+  final int hopIndex;
+  final String fromLabel;
+  final String toLabel;
+  final String selectedProtocol;
+  final bool saving;
+  final bool isLocalFirstHop;
+  final bool Function(String proto) listenerEnabled;
+  final ValueChanged<String> onSelectProtocol;
+  final VoidCallback? onRemoveHop;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = CockpitPalette.of(context);
+    final text = Theme.of(context).textTheme;
+    final hopBadge = tr(context, 'Hop {0}').replaceFirst('{0}', '${hopIndex + 1}');
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: palette.cardSubtle,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: palette.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 8,
+        children: [
+          Row(
+            spacing: 8,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1),
+                decoration: BoxDecoration(
+                  color: palette.accentWash,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: palette.accentBorder),
+                ),
+                child: Text(
+                  hopBadge,
+                  style: text.labelSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: palette.teal,
+                  ),
+                ),
+              ),
+              Expanded(
+                child: Text(
+                  '$fromLabel → $toLabel',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: text.bodySmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: palette.ink,
+                  ),
+                ),
+              ),
+              if (onRemoveHop != null)
+                TextButton(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    foregroundColor: palette.muted,
+                  ),
+                  onPressed: saving ? null : onRemoveHop,
+                  child: Text(
+                    tr(context, 'Remove hop'),
+                    style: text.labelSmall?.copyWith(color: palette.muted),
+                  ),
+                ),
+            ],
+          ),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              _ProtocolPill(
+                label: tr(context, 'Automatic'),
+                selected: selectedProtocol == 'auto',
+                enabled: !saving,
+                onTap: () => onSelectProtocol('auto'),
+              ),
+              for (final entry in peerTransportNames.entries)
+                _ProtocolPill(
+                  label: entry.value,
+                  selected: selectedProtocol == entry.key,
+                  enabled: !saving && (!isLocalFirstHop || listenerEnabled(entry.key)),
+                  tooltip: !isLocalFirstHop || listenerEnabled(entry.key)
+                      ? null
+                      : tr(context, '{0} unavailable').replaceFirst('{0}', entry.value),
+                  onTap: () => onSelectProtocol(entry.key),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _PeerPathDiagram extends StatelessWidget {
   const _PeerPathDiagram({
     required this.path,
     required this.emptyLabel,
     required this.firstHopEditable,
+    this.controlledHopCount = 0,
     this.maxHeight = 260,
   });
 
   final List<Json> path;
   final String emptyLabel;
   final bool firstHopEditable;
+  final int controlledHopCount;
   final double maxHeight;
 
   @override
@@ -287,14 +401,18 @@ class _PeerPathDiagram extends StatelessWidget {
       ],
     );
 
-    Widget hopConnector(String protocol, {required bool first}) => Row(
+    Widget hopConnector(
+      String protocol, {
+      required bool controlled,
+      required String? hint,
+    }) => Row(
       spacing: 12,
       children: [
         SizedBox(
           width: 10,
           height: 28,
           child: Center(
-            child: first
+            child: controlled
                 ? Container(
                     width: 2,
                     height: 28,
@@ -316,23 +434,23 @@ class _PeerPathDiagram extends StatelessWidget {
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
           decoration: BoxDecoration(
-            color: first ? palette.accentWash : palette.cardSubtle,
+            color: controlled ? palette.accentWash : palette.cardSubtle,
             borderRadius: BorderRadius.circular(999),
             border: Border.all(
-              color: first ? palette.accentBorder : palette.border,
+              color: controlled ? palette.accentBorder : palette.border,
             ),
           ),
           child: Text(
             protocol,
             style: text.labelSmall?.copyWith(
               fontWeight: FontWeight.w600,
-              color: first ? palette.teal : palette.muted,
+              color: controlled ? palette.teal : palette.muted,
             ),
           ),
         ),
-        if (!first || firstHopEditable)
+        if (hint != null)
           Text(
-            tr(context, first ? 'Editable hop' : 'Auto hop'),
+            hint,
             style: text.labelSmall?.copyWith(color: palette.muted),
           ),
       ],
@@ -376,47 +494,75 @@ class _PeerPathDiagram extends StatelessWidget {
                       ),
                     ),
                     for (final (index, hop) in path.indexed)
-                      Container(
-                        margin: index == 0
-                            ? const EdgeInsets.symmetric(vertical: 4)
-                            : EdgeInsets.zero,
-                        padding: index == 0
-                            ? const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 5,
-                              )
-                            : const EdgeInsets.symmetric(horizontal: 8),
-                        decoration: index == 0
-                            ? BoxDecoration(
-                                color: palette.teal.withValues(alpha: .07),
-                                borderRadius: BorderRadius.circular(10),
-                              )
-                            : null,
-                        child: Column(
-                          children: [
-                            hopConnector(
-                              peerTransportNames[hop['protocol']] ??
-                                  '${hop['protocol'] ?? '—'}',
-                              first: index == 0,
+                      Builder(
+                        builder: (context) {
+                          final isPinnedChain = controlledHopCount > 0;
+                          final controlled = isPinnedChain
+                              ? index < controlledHopCount
+                              : index == 0;
+                          final hint = isPinnedChain
+                              ? tr(
+                                  context,
+                                  index < controlledHopCount
+                                      ? 'Source-routed'
+                                      : 'Auto hop',
+                                )
+                              : (index == 0
+                                    ? (firstHopEditable
+                                          ? tr(context, 'Editable hop')
+                                          : null)
+                                    : tr(context, 'Auto hop'));
+                          String? role;
+                          if (hop['to'] != 'Center relay') {
+                            if (index == 0 && path.length == 1) {
+                              role = tr(context, 'Direct');
+                            } else if (index == 0 && path.length > 1) {
+                              role = tr(context, 'First hop');
+                            } else if (index > 0 && index < path.length - 1) {
+                              role = tr(
+                                context,
+                                'Hop {0} relay',
+                              ).replaceFirst('{0}', '${index + 1}');
+                            }
+                          }
+                          final rawProto = '${hop['protocol'] ?? ''}'.trim();
+                          final protoText = rawProto.isEmpty || rawProto == 'auto'
+                              ? '—'
+                              : (peerTransportNames[rawProto] ?? rawProto);
+                          return Container(
+                            margin: controlled
+                                ? const EdgeInsets.symmetric(vertical: 3)
+                                : EdgeInsets.zero,
+                            padding: controlled
+                                ? const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 5,
+                                  )
+                                : const EdgeInsets.symmetric(horizontal: 8),
+                            decoration: controlled
+                                ? BoxDecoration(
+                                    color: palette.teal.withValues(alpha: .07),
+                                    borderRadius: BorderRadius.circular(10),
+                                  )
+                                : null,
+                            child: Column(
+                              children: [
+                                hopConnector(
+                                  protoText,
+                                  controlled: controlled,
+                                  hint: hint,
+                                ),
+                                node(
+                                  hop['to'],
+                                  solid: index == path.length - 1,
+                                  muted: !controlled && index < path.length - 1,
+                                  role: role,
+                                  accentRole: controlled && path.length > 1,
+                                ),
+                              ],
                             ),
-                            node(
-                              hop['to'],
-                              solid: index == path.length - 1,
-                              muted: index > 0 && index < path.length - 1,
-                              role:
-                                  index == 0 &&
-                                      path.length > 1 &&
-                                      hop['to'] != 'Center relay'
-                                  ? tr(context, 'First hop')
-                                  : (index == 0 &&
-                                            path.length == 1 &&
-                                            hop['to'] != 'Center relay'
-                                        ? tr(context, 'Direct')
-                                        : null),
-                              accentRole: index == 0 && path.length > 1,
-                            ),
-                          ],
-                        ),
+                          );
+                        },
                       ),
                   ],
                 ),

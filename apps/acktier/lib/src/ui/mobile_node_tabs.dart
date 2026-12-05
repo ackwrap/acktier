@@ -256,6 +256,14 @@ class _MobilePeersTabState extends State<MobilePeersTab> {
                                 });
                                 if (mounted) widget.onRefresh();
                               },
+                              onSelectRelayHops: (target, relay, hops) async {
+                                await widget.bridge.rpc('setPeerRelay', {
+                                  'target': target,
+                                  'peerRelay': relay,
+                                  'hops': hops,
+                                });
+                                if (mounted) widget.onRefresh();
+                              },
                             )
                           : null,
                       palette: p,

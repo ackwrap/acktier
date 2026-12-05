@@ -414,11 +414,19 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 			ep = srcEp.Addr
 		} else if srcMode == sourcePeerRelay {
 			via = "peer-relay"
-			if rt, ok := e.meshRouter.Lookup(sender); ok && len(rt.Hops) > 0 {
-				_, names := e.meshRouter.AllRoutes()
-				ep = formatHopNames(rt.Hops, names)
-			} else {
-				ep = "mesh"
+			if !e.pinnedPeerRelay(sender).IsZero() {
+				if rt, ok := e.outboundMeshRelay(sender); ok && len(rt.Hops) > 0 {
+					_, names := e.meshRouter.AllRoutes()
+					ep = formatHopNames(rt.Hops, names)
+				}
+			}
+			if ep == "relay" {
+				if rt, ok := e.meshRouter.Lookup(sender); ok && len(rt.Hops) > 0 {
+					_, names := e.meshRouter.AllRoutes()
+					ep = formatHopNames(rt.Hops, names)
+				} else {
+					ep = "mesh"
+				}
 			}
 		}
 		e.pingMu.Lock()

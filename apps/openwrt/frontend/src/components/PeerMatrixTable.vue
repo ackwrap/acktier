@@ -476,7 +476,7 @@ function rttToneClass(rtt) {
     :can-set-peer-transport="canSetPeerTransport"
     :transport-busy="transportBusy"
     :t="t"
-    @set-peer-relay="(peerKey, relayKey) => emit('set-peer-relay', peerKey, relayKey)"
+    @set-peer-relay="(peerKey, relayKey, hops) => emit('set-peer-relay', peerKey, relayKey, hops)"
     @set-peer-transport="(peerKey, protocol) => emit('set-peer-transport', peerKey, protocol)"
   />
 </template>

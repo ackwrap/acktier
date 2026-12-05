@@ -311,6 +311,15 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
                                       );
                                       if (mounted) widget.onRefresh();
                                     },
+                                    onSelectRelayHops:
+                                        (target, relay, hops) async {
+                                          await widget.client.setPeerRelay(
+                                            target,
+                                            relay,
+                                            hops: hops,
+                                          );
+                                          if (mounted) widget.onRefresh();
+                                        },
                                   )
                                 : null,
                             wide: wideTable,
