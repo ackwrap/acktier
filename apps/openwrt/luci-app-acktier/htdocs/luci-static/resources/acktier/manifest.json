@@ -94,7 +94,7 @@
     ]
   },
   "src/components/PeerMatrixTable.vue": {
-    "file": "chunks/PeerMatrixTable-giWDR9k0.js",
+    "file": "chunks/PeerMatrixTable-D-7yIWho.js",
     "name": "PeerMatrixTable",
     "src": "src/components/PeerMatrixTable.vue",
     "isDynamicEntry": true,
@@ -118,7 +118,7 @@
     ]
   },
   "src/main.js": {
-    "file": "app-C3tMpFx0.js",
+    "file": "app-D4b82HFR.js",
     "name": "main",
     "src": "src/main.js",
     "isEntry": true,
@@ -143,7 +143,7 @@
     ]
   },
   "style.css": {
-    "file": "app-CUKglNr7.css",
+    "file": "app-0Op0OtgH.css",
     "src": "style.css"
   }
 }

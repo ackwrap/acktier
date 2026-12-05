@@ -56,26 +56,134 @@ void main() {
     );
     await tester.tap(find.text('Path settings'));
     await tester.pumpAndSettle();
-    expect(find.text('Local → Relay'), findsOneWidget);
-    expect(find.text('Relay → Later hop'), findsOneWidget);
-    expect(find.text('Later hop → Target'), findsOneWidget);
-    expect(find.text('UDP'), findsOneWidget);
-    expect(find.text('Hysteria2'), findsOneWidget);
-    expect(find.text('AnyTLS'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('peer-transport')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('TCP').last);
+    final diagram = find.byKey(const ValueKey('peer-path-diagram'));
+    for (final node in ['Local', 'Relay', 'Later hop', 'Target']) {
+      expect(
+        find.descendant(of: diagram, matching: find.text(node)),
+        findsOneWidget,
+      );
+    }
+    expect(find.descendant(of: diagram, matching: find.text('UDP')), findsOneWidget);
+    expect(
+      find.descendant(of: diagram, matching: find.text('Hysteria2')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: diagram, matching: find.text('AnyTLS')),
+      findsOneWidget,
+    );
+
+    final protocolPicker = find.byKey(const ValueKey('peer-transport'));
+    await tester.tap(
+      find.descendant(of: protocolPicker, matching: find.text('TCP')),
+    );
     await tester.pumpAndSettle();
     expect(transportSelection, ('relay-key', 'tcp'));
 
-    await tester.tap(find.text('Path settings'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('peer-relay-target-key')));
-    await tester.pumpAndSettle();
+    // Dialog stays open for continuous editing of relay & protocol in one pass.
+    final relayPicker = find.byKey(const ValueKey('peer-relay-target-key'));
     expect(find.text('Offline relay'), findsNothing);
-    await tester.tap(find.text('Relay').last);
+    await tester.tap(
+      find.descendant(of: relayPicker, matching: find.text('Relay')),
+    );
     await tester.pumpAndSettle();
     expect(selection, ('target-key', 'relay-key'));
+    expect(find.text('Relay selection saved'), findsOneWidget);
+  });
+
+  testWidgets('relay dialog offers one-click unlock when direct link is locked', (
+    tester,
+  ) async {
+    (String, String)? transportSelection;
+    (String, String)? relaySelection;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: PeerRelayControl(
+            peer: const {
+              'nodePublicKey': 'target-key',
+              'name': 'Target',
+              'peerRelay': 'auto',
+              'peerTransport': 'udp',
+              'activePath': 'direct-udp',
+              'pathHops': [
+                {'from': 'Local', 'to': 'Target', 'toKey': 'target-key', 'protocol': 'udp'},
+              ],
+            },
+            peers: const [
+              {
+                'nodePublicKey': 'relay-key',
+                'name': 'SG Relay',
+                'online': true,
+                'canRelay': true,
+                'rttMillis': 18.4,
+                'activePath': 'direct-hy2',
+                'peerTransport': 'auto',
+              },
+            ],
+            onSelected: (target, relay) async => relaySelection = (target, relay),
+            onSetTransport: (peer, protocol) async =>
+                transportSelection = (peer, protocol),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Path settings'));
+    await tester.pumpAndSettle();
+    expect(find.text('Switch direct link to Auto'), findsOneWidget);
+
+    await tester.tap(find.text('Switch direct link to Auto'));
+    await tester.pumpAndSettle();
+    expect(transportSelection, ('target-key', 'auto'));
+    expect(find.text('18.4 ms'), findsOneWidget);
+
+    await tester.tap(find.text('SG Relay'));
+    await tester.pumpAndSettle();
+    expect(relaySelection, ('target-key', 'relay-key'));
+  });
+
+  testWidgets('long relay paths scroll independently on narrow screens', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 580));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: PeerRelayControl(
+            peer: {
+              'name': 'Destination',
+              'nodePublicKey': 'destination',
+              'peerRelay': 'auto',
+              'pathHops': [
+                for (var hop = 1; hop <= 8; hop++)
+                  {
+                    'from': hop == 1 ? 'Local' : 'Relay ${hop - 1}',
+                    'to': hop == 8 ? 'Destination' : 'Relay $hop',
+                  },
+              ],
+            },
+            peers: const [],
+            onSelected: (_, _) async {},
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Path settings'));
+    await tester.pumpAndSettle();
+    final diagram = find.byKey(const ValueKey('peer-path-diagram'));
+    final destination = find.descendant(
+      of: diagram,
+      matching: find.text('Destination'),
+    );
+    final selection = find.byKey(const ValueKey('peer-relay-destination'));
+    expect(destination.hitTestable(), findsNothing);
+    expect(selection.hitTestable(), findsOneWidget);
+    await tester.drag(diagram, const Offset(0, -315));
+    await tester.pumpAndSettle();
+    expect(destination.hitTestable(), findsOneWidget);
+    expect(selection.hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('shows the saved protocol and sends an enabled selection', (
