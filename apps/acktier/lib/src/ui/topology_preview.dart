@@ -721,9 +721,12 @@ class _DesktopTopologyCanvasState extends State<_DesktopTopologyCanvas> {
       clipBehavior: Clip.antiAlias,
       child: nodes.isEmpty && center == null
           ? SizedBox(
-              height: 200,
-              child: Center(
-                child: Text(tr(context, 'No devices in the current topology')),
+              height: 360,
+              child: Stack(
+                children: [
+                  _topologyDotBackdrop(colors.outline, palette != null),
+                  Center(child: Text(tr(context, 'No devices in the current topology'))),
+                ],
               ),
             )
           : LayoutBuilder(
@@ -793,7 +796,7 @@ class _DesktopTopologyCanvasState extends State<_DesktopTopologyCanvas> {
                   hiddenPeerCount: widget.hiddenCount,
                   compact: widget.showPathKinds,
                 );
-                final stageHeight = layout.height;
+                final stageHeight = math.max(360.0, layout.height);
                 final centerMembers = _centerControlTargets(
                   center,
                   nodes,
@@ -916,17 +919,14 @@ class _DesktopTopologyCanvasState extends State<_DesktopTopologyCanvas> {
                   height: stageHeight,
                   child: Stack(
                     children: [
+                      _topologyDotBackdrop(colors.outline, palette != null),
                       ClipRect(
                         child: InteractiveViewer(
                           transformationController: _zoomCtrl,
                           scaleEnabled: false,
                           minScale: 0.65, maxScale: 2.2,
                           boundaryMargin: const EdgeInsets.all(140),
-                          child: SizedBox(
-                            width: size.maxWidth,
-                            height: stageHeight,
-                            child: Center(child: canvasContent),
-                          ),
+                          child: SizedBox(width: size.maxWidth, height: stageHeight, child: Center(child: canvasContent)),
                         ),
                       ),
                       if (nodes.isNotEmpty)

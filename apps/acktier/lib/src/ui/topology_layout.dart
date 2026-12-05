@@ -234,6 +234,39 @@ Color _businessPathColor(Json link, CockpitPalette? palette, Color fallback) {
   };
 }
 
+Widget _topologyDotBackdrop(Color color, bool compact) => Positioned.fill(
+  child: CustomPaint(
+    painter: _TopologyDotGridPainter(
+      color: color,
+      spacing: compact ? 12.0 : 18.0,
+    ),
+  ),
+);
+
+class _TopologyDotGridPainter extends CustomPainter {
+  const _TopologyDotGridPainter({
+    required this.color,
+    required this.spacing,
+  });
+
+  final Color color;
+  final double spacing;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final dotPaint = Paint()..color = color.withValues(alpha: .16);
+    for (var y = 12.0; y < size.height; y += spacing) {
+      for (var x = 12.0; x < size.width; x += spacing) {
+        canvas.drawCircle(Offset(x, y), .8, dotPaint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_TopologyDotGridPainter old) =>
+      old.color != color || old.spacing != spacing;
+}
+
 class _DesktopTopologyLinks extends CustomPainter {
   const _DesktopTopologyLinks(
     this.links,
@@ -261,14 +294,6 @@ class _DesktopTopologyLinks extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final dotPaint = Paint()..color = offlineColor.withValues(alpha: .16);
-    final gridSpacing = palette == null ? 18.0 : 8.0;
-    for (var y = 14.0; y < size.height; y += gridSpacing) {
-      for (var x = 14.0; x < size.width; x += gridSpacing) {
-        canvas.drawCircle(Offset(x, y), .8, dotPaint);
-      }
-    }
-
     final stroke = Paint()
       ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round;
