@@ -102,7 +102,7 @@ const ruleTableLabels = computed(() => ({
   duplicate: t('Clone'),
   remove: t('Delete'),
   emptyNoMatch: t('No matching rules'),
-  emptyDefault: t('An empty ACL allows only ICMP between member IPv4 addresses.'),
+  emptyDefault: t('An empty ACL allows only ICMP between member overlay addresses.'),
   allowMeshBtn: t('Allow full mesh now'),
   internetShort: t('Internet'),
 }));

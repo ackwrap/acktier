@@ -301,11 +301,12 @@ bool _portMatches(String spec, int? portNum, String proto) {
       return (allowed: action == 'accept', ruleIndex: i + 1);
     }
     final dstMember = findMemberBySelector(members, dstTarget);
+    final icmpProto = fam == 'ipv6' ? 58 : 1;
     final allowed =
-        fam == 'ipv4' &&
-        (pLower == 'icmp' || pLower == '1') &&
+        fam != null &&
+        (_protoNumbers(pLower, family: fam)?.contains(icmpProto) ?? false) &&
         dstMember != null &&
-        _memberHasFamily(dstMember, 'ipv4');
+        _memberHasFamily(dstMember, fam);
     return (allowed: allowed, ruleIndex: 0);
   }
 

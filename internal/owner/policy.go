@@ -35,13 +35,13 @@ func (p Policy) Peers() []types.PeerNode {
 	return nodes
 }
 
-// Rules compiles the explicit ACL and the default IPv4 ICMP policy for members.
+// Rules compiles the explicit ACL and the default ICMP policy for members.
 func (p Policy) Rules() ([]types.FilterRule, error) {
 	rules, _, err := p.compileRules(false)
 	if err != nil {
 		return nil, err
 	}
-	return p.withMemberICMP(rules), nil
+	return withMemberICMP(rules, p.memberICMPRules())
 }
 
 func (p Policy) compileRules(withOrigins bool) (rules []types.FilterRule, origins []int, err error) {
@@ -62,28 +62,49 @@ func (p Policy) compileRules(withOrigins bool) (rules []types.FilterRule, origin
 	return rules, origins, nil
 }
 
-// withMemberICMP adds a fallback after explicit rules, before the implicit
-// deny. Only signed member addresses qualify, never advertised subnets.
-func (p Policy) withMemberICMP(rules []types.FilterRule) []types.FilterRule {
-	members := make([]netip.Prefix, 0, len(p.Members))
+// memberICMPRules uses signed member addresses, never advertised subnets.
+func (p Policy) memberICMPRules() []types.FilterRule {
+	ipv4 := make([]netip.Prefix, 0, len(p.Members))
+	var ipv6 []netip.Prefix
 	for _, member := range p.Members {
 		if member.IPv4.Is4() {
-			members = append(members, netip.PrefixFrom(member.IPv4, 32))
+			ipv4 = append(ipv4, netip.PrefixFrom(member.IPv4, 32))
+		}
+		if member.IPv6.Is6() {
+			ipv6 = append(ipv6, netip.PrefixFrom(member.IPv6, 128))
 		}
 	}
-	if len(members) == 0 {
-		return rules
+	var defaults []types.FilterRule
+	if len(ipv4) != 0 {
+		defaults = append(defaults, types.FilterRule{
+			Action: types.FilterAccept, IPProto: pktutil.ProtoICMPv4,
+			SrcPrefixes: ipv4, DstPrefixes: ipv4,
+		})
 	}
-	icmp := types.FilterRule{
-		Action: types.FilterAccept, IPProto: pktutil.ProtoICMPv4,
-		SrcPrefixes: members, DstPrefixes: members,
+	if len(ipv6) != 0 {
+		defaults = append(defaults, types.FilterRule{
+			Action: types.FilterAccept, IPProto: pktutil.ProtoICMPv6,
+			SrcPrefixes: ipv6, DstPrefixes: ipv6,
+		})
 	}
-	if len(rules) == acl.MaxRules {
+	return defaults
+}
+
+// withMemberICMP adds the fallback before the final implicit deny.
+func withMemberICMP(rules, defaults []types.FilterRule) ([]types.FilterRule, error) {
+	if len(defaults) == 0 {
+		return rules, nil
+	}
+	explicit := rules[:len(rules)-1]
+	switch count := len(explicit) + len(defaults); {
+	case count > acl.MaxRules:
+		return nil, acl.ErrTooComplex
+	case count == acl.MaxRules:
 		// With nonempty rules, unmatched packets are already denied.
-		rules[len(rules)-1] = icmp
-		return rules
+		return slices.Concat(explicit, defaults), nil
+	default:
+		return slices.Concat(explicit, defaults, rules[len(explicit):]), nil
 	}
-	return slices.Insert(rules, len(rules)-1, icmp)
 }
 
 // Snapshot builds the payload that the owner would sign. NetworkID is filled
@@ -103,7 +124,11 @@ func (p Policy) snapshot(version uint64, expiresAt time.Time, withOrigins bool) 
 	if err != nil {
 		return Snapshot{}, nil, err
 	}
-	s := p.snapshotWithRules(version, expiresAt, p.withMemberICMP(rules))
+	rules, err = withMemberICMP(rules, p.memberICMPRules())
+	if err != nil {
+		return Snapshot{}, nil, err
+	}
+	s := p.snapshotWithRules(version, expiresAt, rules)
 	return s, origins, s.validate()
 }
 
@@ -115,7 +140,7 @@ func (p Policy) snapshotWithRules(version uint64, expiresAt time.Time, rules []t
 }
 
 // MatchesSnapshot reports whether p is the source of a signed snapshot,
-// including snapshots published before the member ICMP default was added.
+// including older snapshots with no default or only the IPv4 default.
 func (p Policy) MatchesSnapshot(active Snapshot) bool {
 	rules, _, err := p.compileRules(false)
 	if err != nil {
@@ -134,8 +159,15 @@ func (p Policy) MatchesSnapshot(active Snapshot) bool {
 	if matches() {
 		return true
 	}
-	candidate.PacketFilter = p.withMemberICMP(rules)
-	return matches()
+	defaults := p.memberICMPRules()
+	if len(defaults) == 2 {
+		candidate.PacketFilter, err = withMemberICMP(rules, defaults[:1])
+		if err == nil && matches() {
+			return true
+		}
+	}
+	candidate.PacketFilter, err = withMemberICMP(rules, defaults)
+	return err == nil && matches()
 }
 
 // Check reports whether the owner's CLI would accept this policy for signing.

@@ -314,7 +314,7 @@ class _DecisionBadge extends StatelessWidget {
         : '$prefix: ${tr(context, allowed ? 'Allow' : 'Deny')}';
     final sub = ruleIndex > 0
         ? '#$ruleIndex'
-        : tr(context, allowed ? 'Default IPv4 ICMP allowance' : 'Default deny');
+        : tr(context, allowed ? 'Default member ICMP allowance' : 'Default deny');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [

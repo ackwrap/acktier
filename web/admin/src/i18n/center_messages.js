@@ -88,7 +88,7 @@ const exactMessages = new Map([
   ["子网/出口", "Subnet or exit route"],
   ["标签", "Tags"],
   ["ACL 超过编译上限，请减少规则、端口或展开的成员与路由。", "The ACL exceeds the compilation limit. Reduce the rules, ports, or expanded members and routes."],
-  ["ACL 为空：仅默认放行成员组网 IPv4 地址之间的 ICMP。", "The ACL is empty. Only ICMP between member IPv4 addresses is allowed by default."],
+  ["ACL 为空：仅默认放行成员组网 IPv4 和 IPv6 上的 ICMP。", "The ACL is empty. Only ICMP between member overlay addresses is allowed by default."],
   ["有规则允许任意来源访问任意目标和端口，相当于关闭 ACL。", "A rule allows every source to reach every destination and port, effectively allowing all traffic."],
   ["选择器引用的节点公钥不在成员表里。", "The selector refers to a public key outside the member list."],
   ["规则引用了 autogroup:internet，但没有成员被批准为出口（0.0.0.0/0 或 ::/0）。", "A rule references autogroup:internet, but no member is approved as an exit node (0.0.0.0/0 or ::/0)."],

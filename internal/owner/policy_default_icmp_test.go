@@ -10,7 +10,7 @@ import (
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
-func TestDefaultICMPUsesOnlySignedMemberIPv4(t *testing.T) {
+func TestDefaultICMPUsesOnlySignedMemberAddresses(t *testing.T) {
 	a, b := netip.MustParseAddr("10.77.77.1"), netip.MustParseAddr("10.77.77.2")
 	p := Policy{
 		Overlay: types.Overlay{
@@ -39,7 +39,9 @@ func TestDefaultICMPUsesOnlySignedMemberIPv4(t *testing.T) {
 		{b, a, pktutil.ProtoICMPv4, types.FilterDrop},
 		{a, netip.MustParseAddr("10.77.77.3"), pktutil.ProtoICMPv4, types.FilterDrop},
 		{a, netip.MustParseAddr("192.168.1.2"), pktutil.ProtoICMPv4, types.FilterDrop},
-		{p.Members[0].IPv6, p.Members[1].IPv6, pktutil.ProtoICMPv6, types.FilterDrop},
+		{p.Members[0].IPv6, p.Members[1].IPv6, pktutil.ProtoICMPv6, types.FilterAccept},
+		{p.Members[1].IPv6, p.Members[0].IPv6, pktutil.ProtoICMPv6, types.FilterDrop},
+		{p.Members[0].IPv6, netip.MustParseAddr("fd7a:115c:a1e0:77::3"), pktutil.ProtoICMPv6, types.FilterDrop},
 		{a, b, pktutil.ProtoTCP, types.FilterDrop},
 	} {
 		i := filter.FirstMatch(snap.PacketFilter, pktutil.ParsedPacket{SrcIP: tc.src, DstIP: tc.dst, Proto: tc.proto})
@@ -54,7 +56,13 @@ func TestDefaultICMPUsesOnlySignedMemberIPv4(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !p.MatchesSnapshot(p.snapshotWithRules(1, time.Now().Add(time.Hour), legacyRules)) || !p.MatchesSnapshot(snap) {
-		t.Fatal("policy must still match its published snapshots across the default change")
+	ipv4Rules, err := withMemberICMP(legacyRules, p.memberICMPRules()[:1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rules := range [][]types.FilterRule{legacyRules, ipv4Rules, snap.PacketFilter} {
+		if !p.MatchesSnapshot(p.snapshotWithRules(1, time.Now().Add(time.Hour), rules)) {
+			t.Fatal("policy must still match older published snapshots")
+		}
 	}
 }

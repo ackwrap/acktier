@@ -636,8 +636,9 @@ export function evaluateRuleDecision(policy, srcSelOrId, dstTarget, proto, port,
       return { allowed: (r.action || 'accept') === 'accept', ruleIndex: i + 1 };
     }
     const dstMember = findMemberBySelector(members, dstTarget);
-    const allowed = fam === 'ipv4' && (pLower === 'icmp' || pLower === '1')
-      && !!dstMember && memberHasFamily(dstMember, 'ipv4');
+    const icmp = pLower === 'icmp' || (fam === 'ipv4' && pLower === '1')
+      || (fam === 'ipv6' && (pLower === 'icmpv6' || pLower === '58'));
+    const allowed = !!fam && icmp && !!dstMember && memberHasFamily(dstMember, fam);
     return { allowed, ruleIndex: 0 };
   };
 
