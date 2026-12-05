@@ -14,6 +14,7 @@ import 'src/services/transport_listeners.dart';
 import 'src/ui/cockpit_controls.dart';
 import 'src/ui/connection.dart';
 import 'src/ui/desktop_tray.dart';
+import 'src/ui/desktop_window_frame.dart';
 import 'src/ui/mobile_node.dart';
 import 'src/ui/standalone_local_node_console.dart';
 import 'src/ui/theme.dart';
@@ -150,7 +151,11 @@ class _AckTierAppState extends State<AckTierApp> {
     builder: (_, child) => AppAppearance(
       setTheme: _setTheme,
       setLocale: _setLocale,
-      child: child!,
+      child:
+          widget.desktopInstance != null &&
+              (Platform.isWindows || Platform.isLinux)
+          ? Overlay.wrap(child: DesktopWindowFrame(child: child!))
+          : child!,
     ),
     home:
         widget.home ??
