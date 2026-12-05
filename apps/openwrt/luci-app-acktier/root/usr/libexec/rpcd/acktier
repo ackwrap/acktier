@@ -631,7 +631,7 @@ handle_trusted_status() {
 }
 
 handle_trusted_pair() {
-	local input="$1" code srv out dir
+	local input="$1" code srv out dir pending=0
 	json_load "$input"
 	json_get_var code code
 	json_get_var srv serverUrl
@@ -645,14 +645,24 @@ handle_trusted_pair() {
 	mkdir -p "$dir"
 	chmod 700 "$dir"
 	if out="$(printf '%s\n' "$code" | run_trusted_cli pair "$srv" 2>&1)"; then
-		commit_config_options "${UCI_PKG}.main.trusted_join_pending=1" ||
+		if commit_config_options "${UCI_PKG}.main.trusted_join_pending=1"; then
+			pending=1
+			# Keep the inherited configuration lock, but release all RPC pipes.
+			# Start the renewal watcher only after the local signing operation.
+			(
+				trap '' HUP
+				finish_trusted_pair
+			) </dev/null >/dev/null 2>&1 &
+		else
 			logger -t acktier "Could not save the pending local enrollment after pairing"
-		/etc/init.d/acktier enable >/dev/null 2>&1 &&
-			/etc/init.d/acktier reload >/dev/null 2>&1 ||
-			logger -t acktier "Could not start automatic renewal after pairing"
+			start_trusted_services
+		fi
 		json_init
 		json_add_boolean "ok" 1
-		json_add_string "message" "$out"
+		json_add_boolean "localJoinPending" "$pending"
+		if [ "$pending" = 0 ]; then
+			json_add_string "localJoinError" "could not save pending local enrollment"
+		fi
 		json_dump
 	else
 		json_init
@@ -660,6 +670,20 @@ handle_trusted_pair() {
 		json_add_string "error" "$out"
 		json_dump
 	fi
+}
+
+start_trusted_services() {
+	/etc/init.d/acktier enable >/dev/null 2>&1 &&
+		/etc/init.d/acktier reload >/dev/null 2>&1
+}
+
+finish_trusted_pair() {
+	local result error
+	result="$(handle_trusted_join_local)"
+	[ "$(printf '%s' "$result" | jsonfilter -e '@.ok')" = true ] && return
+	error="$(printf '%s' "$result" | jsonfilter -e '@.error')"
+	logger -t acktier "Automatic local enrollment failed: ${error:-no enrollment result}"
+	start_trusted_services || logger -t acktier "Could not start automatic renewal after pairing"
 }
 
 copy_trusted_local_pin() (
@@ -701,8 +725,7 @@ handle_trusted_join_local() {
 			rpc_error "local enrollment succeeded, but the daemon settings could not be saved"
 			return
 		fi
-		if ! /etc/init.d/acktier enable >/dev/null 2>&1 ||
-			! /etc/init.d/acktier reload >/dev/null 2>&1 || ! wait_for_daemon; then
+		if ! start_trusted_services || ! wait_for_daemon; then
 			rpc_error "local enrollment succeeded, but acktierd did not become ready"
 			return
 		fi

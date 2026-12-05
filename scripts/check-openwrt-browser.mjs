@@ -39,12 +39,8 @@ async function checkView(source) {
       if (method === 'trusted_pair') {
         calls.push(method);
         paired = true;
-        return { ok: true };
-      }
-      if (method === 'trusted_join_local') {
-        calls.push(method);
-        running = paired;
-        return { ok: running, daemonRunning: running };
+        setTimeout(() => { running = paired; }, 150);
+        return { ok: true, localJoinPending: true };
       }
       if (method === 'delete_enrollment') {
         calls.push(method);
@@ -156,7 +152,8 @@ async function checkView(source) {
     fill('input[id$="-pair-code"]', 'a'.repeat(32));
     pairDialog.querySelector('form').requestSubmit();
     await waitFor(() => root.querySelector('.nav-item.active')?.textContent.trim() === '策略与 ACL');
-    result.pairStartedDaemon = running;
+    result.pairStatus = root.textContent.includes('配对成功，路由器正在启动组网。');
+    await waitFor(() => running);
     (await button('概览')).click();
     const trafficChart = await waitFor(() => root.querySelector('.traffic-body .chart-svg'), 200);
     const [receive, send] = [...trafficChart.closest('.traffic-body').querySelectorAll('.stat-val')]
@@ -233,9 +230,9 @@ try {
   assert.equal(result.localLanguageControl, false);
   assert.equal(result.localThemeControl, false);
   assert.equal(result.followedSystem, true);
-  assert.equal(result.pairStartedDaemon, true);
+  assert.equal(result.pairStatus, true);
   assert.equal(result.deleteWarnsAboutSigner, true);
-  assert.deepEqual(result.setupCalls, ['trusted_pair', 'trusted_join_local', 'delete_enrollment']);
+  assert.deepEqual(result.setupCalls, ['trusted_pair', 'delete_enrollment']);
   assert.equal(result.emptyTraffic, true);
   assert.equal(result.emptyKpi, true);
   assert.equal(result.measuredTraffic, true);
