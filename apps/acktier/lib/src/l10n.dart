@@ -919,6 +919,8 @@ const _zh = {
   'Gateway forwarding mode': '网关转发模式',
   'Save settings': '保存配置',
   'Configuration saved': '配置已保存',
+  'Configuration saved and restarted.': '配置已保存，已重启生效。',
+  'Transport protocols saved and restarted.': '传输协议已保存，已重启生效。',
   'Configuration exported': '配置已导出',
   'Configuration imported': '配置已导入并应用',
   'Feature toggles': '功能开关',

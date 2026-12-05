@@ -49,6 +49,7 @@ class LocalNodeConfigTab extends StatefulWidget {
     required this.busy,
     required this.onApplyDaemonSettings,
     this.onSaveNodeConfig,
+    this.onTransportListenersSaved,
     this.onDeleteEnrollment,
     required this.onDetectTrustedDir,
     required this.onStartDaemon,
@@ -82,7 +83,8 @@ class LocalNodeConfigTab extends StatefulWidget {
   final bool canInstallService;
   final bool busy;
   final void Function(String apiUrl, String executable) onApplyDaemonSettings;
-  final ValueChanged<DesktopNodeConfig>? onSaveNodeConfig;
+  final Future<bool?> Function(DesktopNodeConfig)? onSaveNodeConfig;
+  final Future<bool?> Function()? onTransportListenersSaved;
   final Future<void> Function()? onDeleteEnrollment;
   final ValueChanged<String> onDetectTrustedDir;
   final VoidCallback? onStartDaemon;
@@ -227,11 +229,18 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
     );
   }
 
-  void _saveNodeConfig({bool notify = true}) {
+  Future<void> _saveNodeConfig({bool notify = true}) async {
     final cfg = _collectNodeConfig();
-    widget.onSaveNodeConfig?.call(cfg);
-    if (notify && mounted) {
-      showNotice(context, 'Configuration saved');
+    final restarted = widget.onSaveNodeConfig == null
+        ? false
+        : await widget.onSaveNodeConfig!(cfg);
+    if (notify && mounted && restarted != null) {
+      showNotice(
+        context,
+        restarted
+            ? 'Configuration saved and restarted.'
+            : 'Configuration saved',
+      );
     }
   }
 
@@ -268,8 +277,8 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
         _trustedDirCtrl.text = dir.trim();
       }
     });
-    widget.onSaveNodeConfig?.call(cfg);
-    showNotice(context, 'Configuration imported');
+    await widget.onSaveNodeConfig?.call(cfg);
+    if (mounted) showNotice(context, 'Configuration imported');
   }
 
   Future<void> _confirmDeleteEnrollment() async {
@@ -327,6 +336,7 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
           TransportListenersPanel(
             configuration: listeners,
             status: widget.status,
+            onSaved: widget.onTransportListenersSaved,
           ),
         // Row 1: Control plane & identity | TUN & routing
         CockpitResponsiveGrid(
@@ -486,7 +496,7 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
                                 (widget.onJoin == null
                                     ? null
                                     : () {
-                                        _saveNodeConfig(notify: false);
+                                        unawaited(_saveNodeConfig(notify: false));
                                         final routes = _routesCtrl.text
                                             .split(RegExp(r'[,;\n]+'))
                                             .map((s) => s.trim())
@@ -605,7 +615,9 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
                     CockpitActionButton(
                       label: tr(context, 'Save settings'),
                       icon: Icons.check_rounded,
-                      onPressed: widget.busy ? null : _saveNodeConfig,
+                      onPressed: widget.busy
+                          ? null
+                          : () => unawaited(_saveNodeConfig()),
                     ),
                   ],
                 ),

@@ -877,9 +877,20 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
             busy: _busy,
             onApplyDaemonSettings: _applyDaemonSettings,
             onSaveNodeConfig: runtime is DesktopConfigRuntime
-                ? (cfg) => setState(
-                    () => (runtime as DesktopConfigRuntime).saveNodeConfig(cfg),
-                  )
+                ? (cfg) async {
+                    setState(
+                      () =>
+                          (runtime as DesktopConfigRuntime).saveNodeConfig(cfg),
+                    );
+                    if (!canRestartDaemon) return false;
+                    return await _changeDaemon(DaemonAction.restart)
+                        ? true
+                        : null;
+                  }
+                : null,
+            onTransportListenersSaved: canRestartDaemon
+                ? () async =>
+                      await _changeDaemon(DaemonAction.restart) ? true : null
                 : null,
             onDeleteEnrollment: runtime is DesktopConfigRuntime
                 ? _deleteEnrollment

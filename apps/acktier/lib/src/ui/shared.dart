@@ -576,9 +576,18 @@ Future<void> showValue(
   },
 );
 
-void showNotice(BuildContext context, String text) =>
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(tr(context, text))));
+void showNotice(BuildContext context, String text) {
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  if (messenger == null) return;
+  messenger
+    ..hideCurrentSnackBar()
+    ..showSnackBar(
+      SnackBar(
+        duration: const Duration(seconds: 3),
+        content: Text(tr(context, text)),
+      ),
+    );
+}
 
 String? requiredText(BuildContext context, String? value) =>
     value == null || value.trim().isEmpty

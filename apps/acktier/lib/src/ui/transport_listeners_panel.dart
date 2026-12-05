@@ -12,10 +12,12 @@ class TransportListenersPanel extends StatefulWidget {
     super.key,
     required this.configuration,
     this.status,
+    this.onSaved,
   });
 
   final TransportListenerConfiguration configuration;
   final Json? status;
+  final Future<bool?> Function()? onSaved;
 
   @override
   State<TransportListenersPanel> createState() =>
@@ -31,7 +33,6 @@ class _TransportListenersPanelState extends State<TransportListenersPanel> {
   final _enabled = <TransportListenerProtocol, bool>{};
   bool _busy = false;
   bool _ready = false;
-  bool _saved = false;
   Object? _error;
   int _loadGeneration = 0;
 
@@ -52,7 +53,6 @@ class _TransportListenersPanelState extends State<TransportListenersPanel> {
     setState(() {
       _ready = false;
       _busy = true;
-      _saved = false;
       _error = null;
     });
     try {
@@ -99,14 +99,21 @@ class _TransportListenersPanelState extends State<TransportListenersPanel> {
             : '',
     });
     setState(() {
-      _saved = false;
       _busy = true;
       _error = null;
     });
     try {
       await save(settings);
-      if (mounted && generation == _loadGeneration) {
-        setState(() => _saved = true);
+      final restarted = widget.onSaved == null
+          ? false
+          : await widget.onSaved!();
+      if (mounted && generation == _loadGeneration && restarted != null) {
+        showNotice(
+          context,
+          restarted
+              ? 'Transport protocols saved and restarted.'
+              : 'Saved for the next node start.',
+        );
       }
     } on Object catch (error) {
       if (mounted && generation == _loadGeneration) {
@@ -141,7 +148,6 @@ class _TransportListenersPanelState extends State<TransportListenersPanel> {
       onChanged: canEdit
           ? (value) => setState(() {
               _enabled[protocol] = value;
-              _saved = false;
             })
           : null,
       bottomChild: enabled
@@ -153,9 +159,6 @@ class _TransportListenersPanelState extends State<TransportListenersPanel> {
               label:
                   '${protocol.label} · ${tr(context, 'Listen address and port')}',
               hint: TransportListeners.automaticAddress,
-              onChanged: (_) {
-                if (_saved) setState(() => _saved = false);
-              },
             )
           : Padding(
               padding: const EdgeInsets.only(top: 6),
@@ -219,11 +222,6 @@ class _TransportListenersPanelState extends State<TransportListenersPanel> {
                 onPressed: _load,
                 child: Text(tr(context, 'Retry')),
               ),
-            ),
-          if (_saved)
-            CockpitNoticeBanner(
-              message: tr(context, 'Saved for the next node start.'),
-              tone: PillTone.ok,
             ),
         ],
       ),
