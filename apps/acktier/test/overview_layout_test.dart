@@ -33,17 +33,22 @@ void main() {
     await tester.pumpAndSettle();
 
     final summary = find.text('Network overview');
-    final traffic = find.text('Local live traffic');
+    final quality = find.text('Link quality');
+    final events = find.text('Recent events');
     final topology = find.byKey(const ValueKey('mesh-topology-panel'));
+    expect(find.text('Local live traffic'), findsNothing);
     expect(
       tester.getTopLeft(summary).dy,
-      lessThan(tester.getTopLeft(traffic).dy),
+      lessThan(tester.getTopLeft(quality).dy),
     );
     expect(
-      tester.getTopLeft(traffic).dy,
+      tester.getTopLeft(quality).dy,
       lessThan(tester.getTopLeft(topology).dy),
     );
-    expect(find.text('Waiting for traffic samples'), findsOneWidget);
+    expect(
+      tester.getTopLeft(events).dy,
+      lessThan(tester.getTopLeft(topology).dy),
+    );
     expect(tester.takeException(), isNull);
   });
 }

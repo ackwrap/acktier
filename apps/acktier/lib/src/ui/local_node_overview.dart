@@ -424,8 +424,6 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
     Json? peer, {
     Widget Function(bool sideBySide)? exitPanelBuilder,
   }) => OverviewAnalyticsRow(
-    rxSeries: widget.rxSeries,
-    txSeries: widget.txSeries,
     selectedPeer: peer,
     events: widget.events,
     exitPanelBuilder: exitPanelBuilder,

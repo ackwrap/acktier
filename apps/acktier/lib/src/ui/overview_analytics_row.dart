@@ -2,23 +2,18 @@ import 'package:material_ui/material_ui.dart';
 
 import '../l10n.dart';
 import '../services/center.dart';
-import 'cockpit_charts.dart';
 import 'cockpit_widgets.dart';
 import 'theme.dart';
 
 class OverviewAnalyticsRow extends StatelessWidget {
   const OverviewAnalyticsRow({
     super.key,
-    required this.rxSeries,
-    required this.txSeries,
     required this.selectedPeer,
     required this.events,
     this.exitPanelBuilder,
     this.onOpenLogs,
   });
 
-  final List<double> rxSeries;
-  final List<double> txSeries;
   final Json? selectedPeer;
   final List<({String badge, String message, String time, PillTone tone})>
   events;
@@ -28,79 +23,12 @@ class OverviewAnalyticsRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = CockpitPalette.of(context);
-    final latestDl = rxSeries.lastOrNull;
-    final latestUl = txSeries.lastOrNull;
-
     final peer = selectedPeer;
     final peerOnline = peer?['online'] == true;
     final baseRtt = peerOnline ? (peer?['rttMillis'] as num?) : null;
     final peerName = '${peer?['name'] ?? peer?['hostname'] ?? '—'}';
     final lossRate = peerOnline ? (peer?['lossRate'] as num?) : null;
-
     final hasExitPanel = exitPanelBuilder != null;
-    final trafficCard = Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: 12,
-          children: [
-            Row(
-              spacing: 8,
-              children: [
-                _MiniIconBox(icon: Icons.bar_chart_rounded, color: p.ok),
-                Expanded(
-                  child: Text(
-                    tr(context, 'Local live traffic'),
-                    style: Theme.of(context).textTheme.titleSmall,
-                  ),
-                ),
-              ],
-            ),
-            Wrap(
-              spacing: 18,
-              runSpacing: 6,
-              children: [
-                _TrafficStat(
-                  label: '↓ ${tr(context, 'Download')}',
-                  value: latestDl == null
-                      ? '—'
-                      : '${latestDl.toStringAsFixed(2)} Mbps',
-                  color: p.ok,
-                ),
-                _TrafficStat(
-                  label: '↑ ${tr(context, 'Upload')}',
-                  value: latestUl == null
-                      ? '—'
-                      : '${(latestUl * 1000).round()} Kbps',
-                  color: p.indigo,
-                ),
-              ],
-            ),
-            if (rxSeries.length >= 2 && txSeries.length >= 2)
-              CockpitDualAreaChart(
-                primary: rxSeries,
-                secondary: txSeries,
-                primaryColor: p.ok,
-                secondaryColor: p.indigo,
-                height: hasExitPanel ? 164 : 118,
-              )
-            else
-              Padding(
-                padding: EdgeInsets.symmetric(vertical: hasExitPanel ? 42 : 12),
-                child: Center(
-                  child: Text(
-                    tr(context, 'Waiting for traffic samples'),
-                    style: Theme.of(
-                      context,
-                    ).textTheme.bodySmall?.copyWith(color: p.muted),
-                  ),
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
 
     final qualityCard = Card(
       child: Padding(
@@ -213,7 +141,7 @@ class OverviewAnalyticsRow extends StatelessWidget {
                 ),
               )
             else
-              for (final ev in events.take(hasExitPanel ? 5 : 4))
+              for (final ev in events.take(hasExitPanel ? 6 : 4))
                 _EventItem(
                   badge: ev.badge,
                   message: ev.message,
@@ -227,9 +155,9 @@ class OverviewAnalyticsRow extends StatelessWidget {
 
     return LayoutBuilder(
       builder: (context, bounds) {
-        final exitPanel = exitPanelBuilder?.call(bounds.maxWidth >= 1120);
-        if (bounds.maxWidth >= 980) {
-          final middle = exitPanel == null
+        final exitPanel = exitPanelBuilder?.call(bounds.maxWidth >= 880);
+        if (bounds.maxWidth >= 880) {
+          final left = exitPanel == null
               ? qualityCard
               : Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -244,9 +172,8 @@ class OverviewAnalyticsRow extends StatelessWidget {
               spacing: 12,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Expanded(flex: 32, child: trafficCard),
-                Expanded(flex: hasExitPanel ? 37 : 34, child: middle),
-                Expanded(flex: 31, child: eventsCard),
+                Expanded(flex: hasExitPanel ? 56 : 50, child: left),
+                Expanded(flex: hasExitPanel ? 44 : 50, child: eventsCard),
               ],
             ),
           );
@@ -255,7 +182,7 @@ class OverviewAnalyticsRow extends StatelessWidget {
           minItemWidth: 320,
           maxColumns: 2,
           spacing: 12,
-          children: [trafficCard, qualityCard, ?exitPanel, eventsCard],
+          children: [qualityCard, ?exitPanel, eventsCard],
         );
       },
     );
@@ -276,42 +203,6 @@ class _MiniIconBox extends StatelessWidget {
       borderRadius: BorderRadius.circular(7),
     ),
     child: Icon(icon, size: 15, color: color),
-  );
-}
-
-class _TrafficStat extends StatelessWidget {
-  const _TrafficStat({
-    required this.label,
-    required this.value,
-    required this.color,
-  });
-
-  final String label;
-  final String value;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) => Row(
-    mainAxisSize: MainAxisSize.min,
-    spacing: 5,
-    children: [
-      Text(
-        label,
-        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-          color: color,
-          fontSize: 12,
-          fontWeight: FontWeight.w700,
-        ),
-      ),
-      Text(
-        value,
-        style: Theme.of(context).textTheme.titleSmall?.copyWith(
-          color: color,
-          fontWeight: FontWeight.w800,
-          fontFeatures: const [FontFeature.tabularFigures()],
-        ),
-      ),
-    ],
   );
 }
 
