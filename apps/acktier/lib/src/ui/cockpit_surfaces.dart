@@ -200,6 +200,43 @@ class CockpitMetaRow extends StatelessWidget {
     final theme = Theme.of(context);
     final display = value.trim().isEmpty ? '—' : value;
     final canCopy = copyable && (copyValue ?? value).trim().isNotEmpty;
+    final accessory = trailing;
+    final valueRow = Row(
+      mainAxisAlignment: MainAxisAlignment.end,
+      mainAxisSize: MainAxisSize.min,
+      spacing: 6,
+      children: [
+        Flexible(
+          child: SelectableText(
+            display,
+            textAlign: TextAlign.end,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: p.ink,
+              fontWeight: FontWeight.w600,
+              fontFamily: monospace ? 'monospace' : null,
+              fontSize: monospace ? 12 : 12.5,
+            ),
+          ),
+        ),
+        if (canCopy)
+          IconButton(
+            tooltip: tr(context, 'Copy'),
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: copyValue ?? value));
+              if (!context.mounted) return;
+              ScaffoldMessenger.of(context)
+                  .showSnackBar(SnackBar(content: Text(tr(context, 'Copied'))));
+            },
+            style: IconButton.styleFrom(
+              fixedSize: const Size.square(26),
+              minimumSize: Size.zero,
+              padding: EdgeInsets.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            icon: Icon(Icons.copy_rounded, size: 14, color: p.muted),
+          ),
+      ],
+    );
     final row = Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       spacing: 10,
@@ -217,46 +254,15 @@ class CockpitMetaRow extends StatelessWidget {
         ),
         Expanded(
           flex: 4,
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.end,
-            mainAxisSize: MainAxisSize.min,
-            spacing: 6,
-            children: [
-              Flexible(
-                child: SelectableText(
-                  display,
-                  textAlign: TextAlign.end,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: p.ink,
-                    fontWeight: FontWeight.w600,
-                    fontFamily: monospace ? 'monospace' : null,
-                    fontSize: monospace ? 12 : 12.5,
-                  ),
+          child: accessory == null
+              ? valueRow
+              : Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 6,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [valueRow, accessory],
                 ),
-              ),
-              if (canCopy)
-                IconButton(
-                  tooltip: tr(context, 'Copy'),
-                  onPressed: () async {
-                    await Clipboard.setData(
-                      ClipboardData(text: copyValue ?? value),
-                    );
-                    if (!context.mounted) return;
-                    ScaffoldMessenger.of(
-                      context,
-                    ).showSnackBar(SnackBar(content: Text(tr(context, 'Copied'))));
-                  },
-                  style: IconButton.styleFrom(
-                    fixedSize: const Size.square(26),
-                    minimumSize: Size.zero,
-                    padding: EdgeInsets.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  icon: Icon(Icons.copy_rounded, size: 14, color: p.muted),
-                ),
-              ?trailing,
-            ],
-          ),
         ),
       ],
     );
@@ -302,10 +308,8 @@ class CockpitTabStrip extends StatelessWidget {
             dividerHeight: 0,
             labelColor: dark ? p.ink : p.teal,
             unselectedLabelColor: p.muted,
-            labelStyle: Theme.of(context).textTheme.labelMedium?.copyWith(
-              fontWeight: FontWeight.w700,
-              fontSize: 12.5,
-            ),
+            labelStyle: Theme.of(context).textTheme.labelMedium
+                ?.copyWith(fontWeight: FontWeight.w700, fontSize: 12.5),
             unselectedLabelStyle: Theme.of(context).textTheme.labelMedium
                 ?.copyWith(fontWeight: FontWeight.w500, fontSize: 12.5),
             indicatorSize: TabBarIndicatorSize.tab,

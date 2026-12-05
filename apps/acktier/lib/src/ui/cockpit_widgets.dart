@@ -17,6 +17,7 @@ class CockpitStatusPill extends StatelessWidget {
     this.dot = false,
     this.icon,
     this.compact = false,
+    this.maxLines = 1,
   });
 
   final String label;
@@ -24,6 +25,7 @@ class CockpitStatusPill extends StatelessWidget {
   final bool dot;
   final IconData? icon;
   final bool compact;
+  final int? maxLines;
 
   @override
   Widget build(BuildContext context) {
@@ -68,8 +70,10 @@ class CockpitStatusPill extends StatelessWidget {
             Flexible(
               child: Text(
                 label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+                maxLines: maxLines,
+                overflow: maxLines == null
+                    ? TextOverflow.clip
+                    : TextOverflow.ellipsis,
                 style: Theme.of(context).textTheme.labelMedium?.copyWith(
                   color: fg,
                   fontSize: compact ? 11.5 : 12,

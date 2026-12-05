@@ -1,4 +1,5 @@
 import 'package:acktier_app/acktier.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -6,6 +7,7 @@ void main() {
   testWidgets('CockpitField aligns side-by-side with CockpitSelectField', (
     tester,
   ) async {
+    final semantics = tester.ensureSemantics();
     await tester.binding.setSurfaceSize(const Size(800, 400));
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
@@ -51,6 +53,107 @@ void main() {
     );
     expect(leftInput.top, closeTo(rightSelect.top, 1.0));
     expect(leftInput.height, closeTo(rightSelect.height, 1.0));
+
+    try {
+      expect(
+        tester.getSemantics(find.byType(EditableText)),
+        isSemantics(label: 'Hostname\nnode-01', isTextField: true),
+      );
+      expect(
+        tester.getSemantics(find.byType(DropdownButton<String>)),
+        isSemantics(label: 'Relay mode\nAuto', hasTapAction: true),
+      );
+    } finally {
+      semantics.dispose();
+    }
+  });
+
+  testWidgets('switch exposes its name and state in one keyboard stop', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    var enabled = false;
+    var nextActivated = false;
+    try {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ackTierTheme(
+            Brightness.light,
+            platform: TargetPlatform.windows,
+          ),
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) => Column(
+                children: [
+                  CockpitSwitchTile(
+                    title: 'UDP',
+                    value: enabled,
+                    onChanged: (value) => setState(() => enabled = value),
+                  ),
+                  TextButton(
+                    onPressed: () => nextActivated = true,
+                    child: const Text('Next'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      final toggle = find.bySemanticsLabel('UDP');
+      expect(
+        tester.getSemantics(toggle),
+        isSemantics(
+          hasToggledState: true,
+          isToggled: false,
+          hasTapAction: true,
+        ),
+      );
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pumpAndSettle();
+      expect(tester.getSemantics(toggle), isSemantics(isToggled: true));
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      expect(nextActivated, isTrue);
+      expect(enabled, isTrue);
+    } finally {
+      semantics.dispose();
+    }
+  });
+
+  testWidgets('metadata wraps a wide service badge below a readable value', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: const Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 286,
+              child: CockpitMetaRow(
+                label: 'Local daemon',
+                value: 'Running',
+                trailing: CockpitStatusPill(
+                  label: 'AckTierService · Service stopped',
+                  compact: true,
+                  maxLines: null,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final value = tester.getRect(find.byType(SelectableText));
+    final badge = tester.getRect(find.byType(CockpitStatusPill));
+    final row = tester.getRect(find.byType(CockpitMetaRow));
+    expect(value.width, greaterThan(0));
+    expect(badge.top, greaterThanOrEqualTo(value.bottom));
+    expect(badge.right, lessThanOrEqualTo(row.right));
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('CockpitSectionCard renders inset, meta rows, switch & tabs', (
@@ -62,7 +165,10 @@ void main() {
     await tester.pumpWidget(
       StatefulBuilder(
         builder: (context, setState) => MaterialApp(
-          theme: ackTierTheme(Brightness.light, platform: TargetPlatform.windows),
+          theme: ackTierTheme(
+            Brightness.light,
+            platform: TargetPlatform.windows,
+          ),
           darkTheme: ackTierTheme(
             Brightness.dark,
             platform: TargetPlatform.windows,

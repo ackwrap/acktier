@@ -70,12 +70,13 @@ class CockpitField extends StatelessWidget {
     final theme = Theme.of(context);
     final desktop = isDesktopConsole(context);
     final singleLine = maxLines == 1 && (minLines ?? 1) == 1;
-    final textStyle = (desktop ? theme.textTheme.bodyMedium : theme.textTheme.bodyLarge)
-        ?.copyWith(
-          color: enabled ? p.ink : p.muted,
-          fontFamily: monospace ? 'monospace' : null,
-          fontSize: monospace ? 12.5 : (desktop ? 13 : 14),
-        );
+    final textStyle =
+        (desktop ? theme.textTheme.bodyMedium : theme.textTheme.bodyLarge)
+            ?.copyWith(
+              color: enabled ? p.ink : p.muted,
+              fontFamily: monospace ? 'monospace' : null,
+              fontSize: monospace ? 12.5 : (desktop ? 13 : 14),
+            );
     final decoration = InputDecoration(
       isDense: singleLine ? true : null,
       constraints: singleLine
@@ -144,7 +145,8 @@ class CockpitField extends StatelessWidget {
             decoration: decoration,
           );
 
-    if (label == null && labelTrailing == null) return field;
+    final fieldLabel = label;
+    if (fieldLabel == null && labelTrailing == null) return field;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -153,15 +155,17 @@ class CockpitField extends StatelessWidget {
         Row(
           spacing: 8,
           children: [
-            if (label != null)
+            if (fieldLabel != null)
               Expanded(
-                child: Text(
-                  label!,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.labelMedium?.copyWith(
-                    color: p.muted,
-                    fontWeight: FontWeight.w600,
+                child: ExcludeSemantics(
+                  child: Text(
+                    fieldLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: p.muted,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
               )
@@ -170,7 +174,7 @@ class CockpitField extends StatelessWidget {
             ?labelTrailing,
           ],
         ),
-        field,
+        Semantics(label: fieldLabel, child: field),
       ],
     );
   }
@@ -219,28 +223,31 @@ class CockpitSelectField<T> extends StatelessWidget {
       items: items,
       onChanged: onChanged,
     );
-    if (label == null) return control;
+    final fieldLabel = label;
+    if (fieldLabel == null) return control;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       spacing: 5,
       children: [
-        Text(
-          label!,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: theme.textTheme.labelMedium?.copyWith(
-            color: p.muted,
-            fontWeight: FontWeight.w600,
+        ExcludeSemantics(
+          child: Text(
+            fieldLabel,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.labelMedium?.copyWith(
+              color: p.muted,
+              fontWeight: FontWeight.w600,
+            ),
           ),
         ),
-        control,
+        Semantics(label: fieldLabel, child: control),
       ],
     );
   }
 }
 
-/// Compact desktop-scaled switch row wrapping [ListTile] cleanly.
+/// Compact switch row with a single focus stop and optional details below.
 class CockpitSwitchTile extends StatelessWidget {
   const CockpitSwitchTile({
     super.key,
@@ -268,52 +275,43 @@ class CockpitSwitchTile extends StatelessWidget {
     final p = CockpitPalette.of(context);
     final theme = Theme.of(context);
     final desktop = isDesktopConsole(context);
+    final tile = SwitchListTile(
+      value: value,
+      onChanged: onChanged,
+      dense: true,
+      visualDensity: const VisualDensity(horizontal: -2, vertical: -2),
+      contentPadding: EdgeInsets.zero,
+      minVerticalPadding: desktop ? 2 : 4,
+      horizontalTitleGap: 8,
+      title: Text(
+        title,
+        style: theme.textTheme.titleSmall?.copyWith(
+          fontSize: desktop ? 13 : 13.5,
+        ),
+      ),
+      subtitle: subtitle == null
+          ? null
+          : Text(
+              subtitle!,
+              style: theme.textTheme.bodySmall?.copyWith(color: p.muted),
+            ),
+    );
+
     final body = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        ListTileTheme(
-          data: ListTileThemeData(
-            minVerticalPadding: desktop ? 2 : 4,
-            horizontalTitleGap: 8,
-          ),
-          child: ListTile(
-            dense: true,
-            visualDensity: const VisualDensity(horizontal: -2, vertical: -2),
-            contentPadding: EdgeInsets.zero,
-            onTap: onChanged == null ? null : () => onChanged!(!value),
-            title: Row(
-              spacing: 8,
-              children: [
-                Flexible(
-                  child: Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      fontSize: desktop ? 13 : 13.5,
-                    ),
-                  ),
-                ),
-                ?trailing,
-              ],
-            ),
-            subtitle: subtitle == null
-                ? null
-                : Text(
-                    subtitle!,
-                    style: theme.textTheme.bodySmall?.copyWith(color: p.muted),
-                  ),
-            trailing: SizedBox(
-              width: desktop ? 40 : 46,
-              height: desktop ? 24 : 28,
-              child: FittedBox(
-                fit: BoxFit.contain,
-                child: Switch(value: value, onChanged: onChanged),
-              ),
-            ),
-          ),
-        ),
+        if (trailing case final accessory?)
+          // Keep an interactive accessory outside the switch's merged semantics.
+          Row(
+            spacing: 8,
+            children: [
+              Expanded(child: tile),
+              accessory,
+            ],
+          )
+        else
+          tile,
         if (bottomChild != null)
           Padding(
             padding: const EdgeInsets.only(top: 2, bottom: 10),

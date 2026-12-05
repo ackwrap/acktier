@@ -405,7 +405,7 @@ class _LocalNodeJoinDialogState extends State<LocalNodeJoinDialog> {
     executable: widget.executable,
     trustStore: widget.trustStore,
     authKeyController: _key,
-    serverController: _server,
+    serverController: widget.useSigningCenter ? null : _server,
     importTrust: !widget.useSigningCenter,
   );
 
@@ -511,8 +511,11 @@ class _LocalNodeJoinDialogState extends State<LocalNodeJoinDialog> {
                 ? null
                 : () {
                     if (!_form.currentState!.validate()) return;
+                    final serverUrl = widget.useSigningCenter
+                        ? widget.serverUrl
+                        : _server.text;
                     Navigator.pop(context, <String, dynamic>{
-                      'serverUrl': _server.text.trim(),
+                      'serverUrl': serverUrl.trim(),
                       if (_key.text.trim().isNotEmpty)
                         'authKey': _key.text.trim(),
                       if (_hostname.text.trim().isNotEmpty)

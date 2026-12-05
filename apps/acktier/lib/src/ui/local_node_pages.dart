@@ -396,6 +396,7 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
                                               : PillTone.neutral),
                                     dot: widget.serviceStatus!.running,
                                     compact: true,
+                                    maxLines: null,
                                   ),
                           ),
                           CockpitMetaRow(
