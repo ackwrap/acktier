@@ -333,173 +333,145 @@ class _LocalNodeDiagnosticsTabState extends State<LocalNodeDiagnosticsTab> {
 
             // Card 2: Interactive Peer Ping with Visual RTT Bar History
             if (widget.capabilities.contains(NodeCapability.ping))
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(18),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    spacing: 12,
+              CockpitSectionCard(
+                icon: Icons.network_ping_rounded,
+                title: 'Peer ping',
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    spacing: 8,
                     children: [
-                      const CockpitPanelHeader(
-                        icon: Icons.network_ping_rounded,
-                        title: 'Peer ping',
-                      ),
-                      Row(
-                        spacing: 8,
-                        children: [
-                          Expanded(
-                            child: TextField(
-                              controller: _pingTarget,
-                              decoration: InputDecoration(
-                                labelText: tr(
-                                  context,
-                                  'Target node name or IP',
-                                ),
-                                hintText: '10.77.0.2',
-                              ),
-                            ),
-                          ),
-                          CockpitActionButton(
-                            label: 'Ping',
-                            icon: Icons.send_rounded,
-                            onPressed: _busy || !authorized
-                                ? null
-                                : () => _run(() async {
-                                    final target = _pingTarget.text.trim();
-                                    if (target.isEmpty) return;
-                                    final client = widget.client;
-                                    final res = await client.ping(target);
-                                    if (!mounted ||
-                                        widget.client != client ||
-                                        !hasCenterAuthorization(
-                                          widget.status,
-                                        )) {
-                                      return;
-                                    }
-                                    final rtt = res['rttMillis'];
-                                    if (rtt is! num ||
-                                        !rtt.isFinite ||
-                                        rtt < 0) {
-                                      throw const AppFailure(
-                                        'invalid_response',
-                                      );
-                                    }
-                                    setState(() {
-                                      if (_pingHistory.length >= 8) {
-                                        _pingHistory.removeAt(0);
-                                      }
-                                      _pingHistory.add((
-                                        name: '${res['targetName'] ?? target}',
-                                        rtt: rtt.toDouble(),
-                                        via: '${res['via'] ?? '—'}',
-                                        time: _nowShort(),
-                                      ));
-                                    });
-                                  }),
-                          ),
-                        ],
-                      ),
-                      if (online.isNotEmpty)
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
-                          children: [
-                            for (final peer in online.take(5))
-                              ActionChip(
-                                label: Text('${peer['name'] ?? peer['ipv4']}'),
-                                onPressed: () => setState(
-                                  () => _pingTarget.text =
-                                      '${peer['name'] ?? peer['ipv4']}',
-                                ),
-                              ),
-                          ],
+                      Expanded(
+                        child: CockpitField(
+                          controller: _pingTarget,
+                          monospace: true,
+                          label: tr(context, 'Target node name or IP'),
+                          hint: '10.77.0.2',
                         ),
-                      if (_pingHistory.isEmpty)
-                        Text(
-                          tr(
-                            context,
-                            'Select a peer above and click Ping to record live RTT samples.',
-                          ),
-                          style: Theme.of(context).textTheme.bodySmall
-                              ?.copyWith(color: p.muted),
-                        )
-                      else
-                        _PingHistoryChart(history: _pingHistory),
+                      ),
+                      CockpitActionButton(
+                        label: 'Ping',
+                        icon: Icons.send_rounded,
+                        onPressed: _busy || !authorized
+                            ? null
+                            : () => _run(() async {
+                                final target = _pingTarget.text.trim();
+                                if (target.isEmpty) return;
+                                final client = widget.client;
+                                final res = await client.ping(target);
+                                if (!mounted ||
+                                    widget.client != client ||
+                                    !hasCenterAuthorization(widget.status)) {
+                                  return;
+                                }
+                                final rtt = res['rttMillis'];
+                                if (rtt is! num || !rtt.isFinite || rtt < 0) {
+                                  throw const AppFailure('invalid_response');
+                                }
+                                setState(() {
+                                  if (_pingHistory.length >= 8) {
+                                    _pingHistory.removeAt(0);
+                                  }
+                                  _pingHistory.add((
+                                    name: '${res['targetName'] ?? target}',
+                                    rtt: rtt.toDouble(),
+                                    via: '${res['via'] ?? '—'}',
+                                    time: _nowShort(),
+                                  ));
+                                });
+                              }),
+                      ),
                     ],
                   ),
-                ),
+                  if (online.isNotEmpty)
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final peer in online.take(5))
+                          ActionChip(
+                            label: Text('${peer['name'] ?? peer['ipv4']}'),
+                            onPressed: () => setState(
+                              () => _pingTarget.text =
+                                  '${peer['name'] ?? peer['ipv4']}',
+                            ),
+                          ),
+                      ],
+                    ),
+                  if (_pingHistory.isEmpty)
+                    Text(
+                      tr(
+                        context,
+                        'Select a peer above and click Ping to record live RTT samples.',
+                      ),
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: p.muted,
+                      ),
+                    )
+                  else
+                    _PingHistoryChart(history: _pingHistory),
+                ],
               ),
 
             // Card 3: MagicDNS Lookup
             if (widget.capabilities.contains(NodeCapability.dns))
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(18),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    spacing: 12,
+              CockpitSectionCard(
+                icon: Icons.dns_outlined,
+                title: 'MagicDNS lookup',
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    spacing: 8,
                     children: [
-                      const CockpitPanelHeader(
-                        icon: Icons.dns_outlined,
-                        title: 'MagicDNS lookup',
+                      Expanded(
+                        child: CockpitField(
+                          controller: _dnsQuery,
+                          monospace: true,
+                          label: tr(context, 'Hostname'),
+                          hint: 'edge-hk',
+                        ),
                       ),
-                      Row(
-                        spacing: 8,
-                        children: [
-                          Expanded(
-                            child: TextField(
-                              controller: _dnsQuery,
-                              decoration: InputDecoration(
-                                labelText: tr(context, 'Hostname'),
-                                hintText: 'edge-hk',
-                              ),
-                            ),
-                          ),
-                          FilledButton.icon(
-                            onPressed: _busy || !authorized
-                                ? null
-                                : () => _run(() async {
-                                    final q = _dnsQuery.text.trim();
-                                    if (q.isEmpty) return;
-                                    final client = widget.client;
-                                    final res = await client.lookupDns(q);
-                                    if (!mounted ||
-                                        widget.client != client ||
-                                        !hasCenterAuthorization(
-                                          widget.status,
-                                        )) {
-                                      return;
-                                    }
-                                    setState(() => _dnsResult = res);
-                                  }),
-                            icon: const Icon(Icons.search_rounded, size: 16),
-                            label: Text(tr(context, 'Lookup')),
-                          ),
-                        ],
+                      CockpitActionButton(
+                        onPressed: _busy || !authorized
+                            ? null
+                            : () => _run(() async {
+                                final q = _dnsQuery.text.trim();
+                                if (q.isEmpty) return;
+                                final client = widget.client;
+                                final res = await client.lookupDns(q);
+                                if (!mounted ||
+                                    widget.client != client ||
+                                    !hasCenterAuthorization(widget.status)) {
+                                  return;
+                                }
+                                setState(() => _dnsResult = res);
+                              }),
+                        icon: Icons.search_rounded,
+                        label: tr(context, 'Lookup'),
                       ),
-                      if (_dnsResult case final res?) ...[
-                        KeyValueRow(
-                          label: 'FQDN',
-                          value: '${res['fqdn'] ?? '—'}',
-                          compact: true,
-                          selectable: true,
-                        ),
-                        KeyValueRow(
-                          label: 'IPv4',
-                          value: '${res['ipv4'] ?? '—'}',
-                          compact: true,
-                          selectable: true,
-                        ),
-                        KeyValueRow(
-                          label: 'IPv6',
-                          value: '${res['ipv6'] ?? '—'}',
-                          compact: true,
-                          selectable: true,
-                        ),
-                      ],
                     ],
                   ),
-                ),
+                  if (_dnsResult case final res?) ...[
+                    KeyValueRow(
+                      label: 'FQDN',
+                      value: '${res['fqdn'] ?? '—'}',
+                      compact: true,
+                      selectable: true,
+                    ),
+                    KeyValueRow(
+                      label: 'IPv4',
+                      value: '${res['ipv4'] ?? '—'}',
+                      compact: true,
+                      selectable: true,
+                    ),
+                    KeyValueRow(
+                      label: 'IPv6',
+                      value: '${res['ipv6'] ?? '—'}',
+                      compact: true,
+                      selectable: true,
+                    ),
+                  ],
+                ],
               ),
 
             // Card 4: Discovered Endpoint Candidates

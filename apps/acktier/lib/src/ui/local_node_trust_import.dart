@@ -113,13 +113,10 @@ class _LocalNodeTrustFileOptionState extends State<LocalNodeTrustFileOption> {
       final imported = store.document != null;
       final keyFp = shortKeyFingerprint(store.publicKey);
       final minVer = store.minimumVersion;
-      final content = Container(
+      final content = CockpitInsetBox(
+        tone: _dragging ? PillTone.ok : PillTone.neutral,
+        borderColor: _dragging ? palette.teal : null,
         padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: _dragging ? palette.okSoft : palette.cardSubtle,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: _dragging ? palette.teal : palette.border),
-        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: 8,
@@ -167,23 +164,29 @@ class _LocalNodeTrustFileOptionState extends State<LocalNodeTrustFileOption> {
               children: [
                 OutlinedButton.icon(
                   onPressed: _busy ? null : _choose,
-                  icon: const Icon(Icons.file_open_outlined, size: 16),
+                  style: compactCockpitButtonStyle(context),
+                  icon: const Icon(Icons.file_open_outlined, size: 15),
                   label: Text(tr(context, 'Choose trust.json')),
                 ),
                 OutlinedButton.icon(
                   onPressed: _busy ? null : _pasteTrust,
-                  icon: const Icon(Icons.content_paste_rounded, size: 16),
+                  style: compactCockpitButtonStyle(context),
+                  icon: const Icon(Icons.content_paste_rounded, size: 15),
                   label: Text(tr(context, 'Paste trust.json')),
                 ),
                 if (imported)
                   TextButton(
                     onPressed: _busy ? null : store.forget,
+                    style: compactCockpitButtonStyle(context),
                     child: Text(tr(context, 'Remove saved file')),
                   ),
               ],
             ),
             if (_inputError case final error?)
-              Text(tr(context, error), style: TextStyle(color: palette.danger))
+              CockpitNoticeBanner(
+                message: tr(context, error),
+                tone: PillTone.danger,
+              )
             else if (store.error case final error?)
               FailureText(error),
           ],

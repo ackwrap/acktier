@@ -211,216 +211,187 @@ class _DesktopConnectionState extends State<DesktopConnection> {
         children: [
           if (_busy) const LinearProgressIndicator(),
           if (_error case final error?) FailureText(error),
-          Card(
-            child: Padding(
+          Form(
+            key: _form,
+            canPop: !_busy,
+            child: CockpitSectionCard(
               padding: const EdgeInsets.all(20),
-              child: Form(
-                key: _form,
-                canPop: !_busy,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  spacing: 14,
-                  children: [
-                    CockpitPanelHeader(
-                      icon: widget.trusted
-                          ? Icons.verified_user_outlined
-                          : Icons.terminal_rounded,
-                      title: widget.trusted ? 'Trusted node' : 'Local daemon',
-                      subtitle: widget.recoverTrustedConnection
-                          ? 'Reconnect using the existing signing key.'
-                          : widget.trusted
-                          ? 'Pair this device to manage device access and network policy.'
-                          : 'Use a full acktierd executable path if it is not on PATH.',
-                    ),
-                    if (widget.trusted) ...[
-                      TextFormField(
-                        controller: _center,
-                        readOnly: _busy,
-                        keyboardType: TextInputType.url,
-                        decoration: InputDecoration(
-                          labelText: tr(context, 'Node control URL'),
-                          hintText: 'https://mesh.example.com:8443',
-                          prefixIcon: const Icon(Icons.dns_outlined, size: 18),
-                        ),
-                        validator: (value) {
-                          final missing = requiredText(context, value);
-                          if (missing != null) return missing;
-                          try {
-                            centerOrigin(value!);
-                            return null;
-                          } catch (error) {
-                            return describeFailure(context, error);
-                          }
-                        },
-                      ),
-                      if (_showPairingCode)
-                        TextFormField(
-                          controller: _code,
-                          readOnly: _busy,
-                          obscureText: _obscureCode,
-                          autocorrect: false,
-                          enableSuggestions: false,
-                          onFieldSubmitted: (_) => _pair(),
-                          decoration: InputDecoration(
-                            labelText: tr(context, 'Pairing code'),
-                            helperText:
-                                '${tr(context, 'Use the pairing code from the center. The signing key is saved on this device.')} ($codeLen/32)',
-                            helperMaxLines: 2,
-                            prefixIcon: const Icon(
-                              Icons.key_outlined,
+              spacing: 14,
+              icon: widget.trusted
+                  ? Icons.verified_user_outlined
+                  : Icons.terminal_rounded,
+              title: widget.trusted ? 'Trusted node' : 'Local daemon',
+              subtitle: widget.recoverTrustedConnection
+                  ? 'Reconnect using the existing signing key.'
+                  : widget.trusted
+                  ? 'Pair this device to manage device access and network policy.'
+                  : 'Use a full acktierd executable path if it is not on PATH.',
+              children: [
+                if (widget.trusted) ...[
+                  CockpitField(
+                    controller: _center,
+                    readOnly: _busy,
+                    monospace: true,
+                    keyboardType: TextInputType.url,
+                    label: tr(context, 'Node control URL'),
+                    hint: 'https://mesh.example.com:8443',
+                    prefixIcon: const Icon(Icons.dns_outlined, size: 17),
+                    validator: (value) {
+                      final missing = requiredText(context, value);
+                      if (missing != null) return missing;
+                      try {
+                        centerOrigin(value!);
+                        return null;
+                      } catch (error) {
+                        return describeFailure(context, error);
+                      }
+                    },
+                  ),
+                  if (_showPairingCode)
+                    CockpitField(
+                      controller: _code,
+                      readOnly: _busy,
+                      obscureText: _obscureCode,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      monospace: true,
+                      onSubmitted: (_) => _pair(),
+                      label: tr(context, 'Pairing code'),
+                      helperText:
+                          '${tr(context, 'Use the pairing code from the center. The signing key is saved on this device.')} ($codeLen/32)',
+                      prefixIcon: const Icon(Icons.key_outlined, size: 17),
+                      suffixIcon: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            tooltip: tr(context, 'Paste'),
+                            onPressed: _busy ? null : _pasteCode,
+                            icon: const Icon(
+                              Icons.content_paste_rounded,
                               size: 18,
                             ),
-                            suffixIcon: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                IconButton(
-                                  tooltip: tr(context, 'Paste'),
-                                  onPressed: _busy ? null : _pasteCode,
-                                  icon: const Icon(
-                                    Icons.content_paste_rounded,
-                                    size: 18,
-                                  ),
-                                ),
-                                IconButton(
-                                  tooltip: tr(
-                                    context,
-                                    _obscureCode
-                                        ? 'Show password'
-                                        : 'Hide password',
-                                  ),
-                                  onPressed: () => setState(
-                                    () => _obscureCode = !_obscureCode,
-                                  ),
-                                  icon: Icon(
-                                    _obscureCode
-                                        ? Icons.visibility_outlined
-                                        : Icons.visibility_off_outlined,
-                                    size: 18,
-                                  ),
-                                ),
-                              ],
-                            ),
                           ),
-                        ),
-                      ButtonRow(
-                        children: [
-                          if (!_showPairingCode) ...[
-                            CockpitActionButton(
-                              label: tr(context, 'Connect signing center'),
-                              icon: Icons.link_rounded,
-                              onPressed: _busy ? null : _openPaired,
+                          IconButton(
+                            tooltip: tr(
+                              context,
+                              _obscureCode ? 'Show password' : 'Hide password',
                             ),
-                            TextButton(
-                              onPressed: _busy
-                                  ? null
-                                  : () =>
-                                        setState(() => _showPairingCode = true),
-                              child: Text(tr(context, 'Use a pairing code')),
+                            onPressed: () =>
+                                setState(() => _obscureCode = !_obscureCode),
+                            icon: Icon(
+                              _obscureCode
+                                  ? Icons.visibility_outlined
+                                  : Icons.visibility_off_outlined,
+                              size: 18,
                             ),
-                          ] else ...[
-                            CockpitActionButton(
-                              label: tr(context, 'Pair this node'),
-                              icon: Icons.link_rounded,
-                              onPressed: _busy ? null : _pair,
-                            ),
-                            OutlinedButton.icon(
-                              onPressed: _busy ? null : _openPaired,
-                              icon: const Icon(Icons.login_rounded, size: 16),
-                              label: Text(
-                                tr(context, 'Open an already paired node'),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                      if (!_isMobile)
-                        ExpansionTile(
-                          title: Text(tr(context, 'Advanced options')),
-                          tilePadding: EdgeInsets.zero,
-                          children: [
-                            TextField(
-                              controller: _directory,
-                              readOnly: _busy,
-                              decoration: InputDecoration(
-                                labelText: tr(
-                                  context,
-                                  'Trusted signing directory (absolute path)',
-                                ),
-                                hintText: _defaultDirectory,
-                                prefixIcon: const Icon(
-                                  Icons.folder_outlined,
-                                  size: 18,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: 12),
-                            TextField(
-                              controller: _executable,
-                              readOnly: _busy,
-                              decoration: InputDecoration(
-                                labelText: tr(context, 'acktierd executable'),
-                                hintText: _defaultExecutable,
-                                prefixIcon: const Icon(
-                                  Icons.terminal_rounded,
-                                  size: 18,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                    ] else ...[
-                      TextFormField(
-                        controller: _executable,
-                        readOnly: _busy,
-                        decoration: InputDecoration(
-                          labelText: tr(context, 'acktierd executable'),
-                          prefixIcon: const Icon(
-                            Icons.terminal_rounded,
-                            size: 18,
-                          ),
-                        ),
-                        validator: (value) => requiredText(context, value),
-                      ),
-                      ButtonRow(
-                        children: [
-                          CockpitActionButton(
-                            label: tr(context, 'Load daemon status'),
-                            icon: Icons.play_arrow_rounded,
-                            onPressed: _busy
-                                ? null
-                                : () => _run(() async {
-                                    final status = await DesktopDaemon(
-                                      _executablePath,
-                                    ).status();
-                                    if (mounted) {
-                                      setState(() => _status = status);
-                                    }
-                                  }),
                           ),
                         ],
+                      ),
+                    ),
+                  ButtonRow(
+                    children: [
+                      if (!_showPairingCode) ...[
+                        CockpitActionButton(
+                          label: tr(context, 'Connect signing center'),
+                          icon: Icons.link_rounded,
+                          onPressed: _busy ? null : _openPaired,
+                        ),
+                        TextButton(
+                          onPressed: _busy
+                              ? null
+                              : () => setState(() => _showPairingCode = true),
+                          child: Text(tr(context, 'Use a pairing code')),
+                        ),
+                      ] else ...[
+                        CockpitActionButton(
+                          label: tr(context, 'Pair this node'),
+                          icon: Icons.link_rounded,
+                          onPressed: _busy ? null : _pair,
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: _busy ? null : _openPaired,
+                          icon: const Icon(Icons.login_rounded, size: 16),
+                          label: Text(
+                            tr(context, 'Open an already paired node'),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  if (!_isMobile)
+                    Theme(
+                      data: Theme.of(
+                        context,
+                      ).copyWith(dividerColor: Colors.transparent),
+                      child: ExpansionTile(
+                        title: Text(tr(context, 'Advanced options')),
+                        tilePadding: EdgeInsets.zero,
+                        children: [
+                          CockpitField(
+                            controller: _directory,
+                            readOnly: _busy,
+                            monospace: true,
+                            label: tr(
+                              context,
+                              'Trusted signing directory (absolute path)',
+                            ),
+                            hint: _defaultDirectory,
+                            prefixIcon: const Icon(
+                              Icons.folder_outlined,
+                              size: 17,
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          CockpitField(
+                            controller: _executable,
+                            readOnly: _busy,
+                            monospace: true,
+                            label: tr(context, 'acktierd executable'),
+                            hint: _defaultExecutable,
+                            prefixIcon: const Icon(
+                              Icons.terminal_rounded,
+                              size: 17,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ] else ...[
+                  CockpitField(
+                    controller: _executable,
+                    readOnly: _busy,
+                    monospace: true,
+                    label: tr(context, 'acktierd executable'),
+                    prefixIcon: const Icon(Icons.terminal_rounded, size: 17),
+                    validator: (value) => requiredText(context, value),
+                  ),
+                  ButtonRow(
+                    children: [
+                      CockpitActionButton(
+                        label: tr(context, 'Load daemon status'),
+                        icon: Icons.play_arrow_rounded,
+                        onPressed: _busy
+                            ? null
+                            : () => _run(() async {
+                                final status = await DesktopDaemon(
+                                  _executablePath,
+                                ).status();
+                                if (mounted) {
+                                  setState(() => _status = status);
+                                }
+                              }),
                       ),
                     ],
-                  ],
-                ),
-              ),
+                  ),
+                ],
+              ],
             ),
           ),
           if (_status case final status?)
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(18),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  spacing: 12,
-                  children: [
-                    const CockpitPanelHeader(
-                      icon: Icons.monitor_heart_outlined,
-                      title: 'Daemon status',
-                    ),
-                    JsonView(status),
-                  ],
-                ),
-              ),
+            CockpitSectionCard(
+              icon: Icons.monitor_heart_outlined,
+              title: 'Daemon status',
+              children: [JsonView(status)],
             ),
         ],
       ),

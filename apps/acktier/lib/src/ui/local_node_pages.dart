@@ -7,13 +7,12 @@ import '../services/daemon_service.dart';
 import '../services/enrollment_trust.dart';
 import '../services/invite_bundle.dart';
 import '../services/local_node.dart';
-import 'cockpit_controls.dart';
+import '../services/transport_listeners.dart';
 import 'cockpit_widgets.dart';
 import 'local_node_enrollment.dart';
 import 'local_node_trust_import.dart';
 import 'shared.dart';
 import 'theme.dart';
-import '../services/transport_listeners.dart';
 import 'transport_listeners_panel.dart';
 
 export 'local_node_logs_view.dart';
@@ -138,31 +137,18 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
     super.dispose();
   }
 
-  Future<void> _smartPaste(String raw) async {
-    if (!mounted || widget.trustStore.busy) return;
-    final parsed = parseSmartJoinInput(raw);
-    if (parsed.isEmpty) {
-      showNotice(context, 'Invalid enrollment details');
-      return;
-    }
-    if (parsed.trustJson case final trust?) {
-      await widget.trustStore.importText(widget.executable, trust);
-      if (!mounted || widget.trustStore.error != null) return;
-    }
-    if (parsed.serverUrl != null) _serverCtrl.text = parsed.serverUrl!;
-    if (parsed.authKey != null) _authKeyCtrl.text = parsed.authKey!;
-    showNotice(
-      context,
-      parsed.trustJson != null
-          ? 'Invite applied (URL, code & trust)'
-          : 'Pasted enrollment details',
-    );
-  }
+  Future<void> _smartPaste(String raw) => applySmartJoinText(
+    context,
+    raw,
+    executable: widget.executable,
+    trustStore: widget.trustStore,
+    authKeyController: _authKeyCtrl,
+    serverController: _serverCtrl,
+  );
 
   @override
   Widget build(BuildContext context) {
-    final appearance = AppAppearance.maybeOf(context);
-    final isZh = Localizations.localeOf(context).languageCode == 'zh';
+    final p = CockpitPalette.of(context);
     final authorized = hasCenterAuthorization(widget.status);
     final signing = widget.trustedIdentity;
     final useSigningCenter = signing?.usesCenter(widget.joinUrl) == true;
@@ -185,522 +171,365 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
           minItemWidth: 360,
           maxColumns: 2,
           children: [
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(20),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  spacing: 13,
-                  children: [
-                    CockpitPanelHeader(
-                      icon: Icons.bolt_rounded,
-                      title: signing == null
-                          ? 'Join or update node'
-                          : 'Local network node',
-                      subtitle: signing == null
-                          ? 'Join a center before starting acktierd or viewing network data.'
-                          : 'This device connects using its own network identity.',
-                      trailing: Wrap(
-                        spacing: 8,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          if (!useSigningCenter)
-                            OutlinedButton.icon(
-                              onPressed: widget.busy
-                                  ? null
-                                  : () async {
-                                      final clip = await Clipboard.getData(
-                                        Clipboard.kTextPlain,
-                                      );
-                                      final text = clip?.text?.trim() ?? '';
-                                      if (text.isEmpty || !mounted) return;
-                                      await _smartPaste(text);
-                                    },
-                              style: compactCockpitButtonStyle(context),
-                              icon: const Icon(
-                                Icons.content_paste_go_rounded,
-                                size: 15,
-                              ),
-                              label: Text(tr(context, 'Paste invite')),
-                            ),
-                          CockpitStatusPill(
-                            label: tr(context, widget.membershipLabel),
-                            tone: authorized ? PillTone.ok : PillTone.neutral,
-                            dot: true,
-                            compact: true,
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (nodeKey != null && nodeKey.isNotEmpty)
-                      DevicePublicKeyBanner(
-                        nodeKey: nodeKey,
-                        highlight: widget.pendingApproval,
-                      ),
-                    if (useSigningCenter)
-                      Text(
-                        '${tr(context, 'Signing center')}: ${widget.joinUrl}',
-                      )
-                    else ...[
-                      Text(
-                        '${tr(context, 'Saved center URL')}: ${widget.centerUrl ?? '—'}',
-                      ),
-                      TextField(
-                        controller: _serverCtrl,
-                        decoration: InputDecoration(
-                          labelText: tr(context, 'Node control URL'),
-                          hintText: 'https://mesh.example.com:8443',
-                          prefixIcon: const Icon(Icons.dns_outlined, size: 18),
-                        ),
-                      ),
-                    ],
-                    if (!useSigningCenter) ...[
-                      LocalNodeEnrollmentCodeField(
-                        controller: _authKeyCtrl,
-                        onSmartPaste: _smartPaste,
-                      ),
-                      if (!embeddedTrust)
-                        LocalNodeTrustFileOption(
-                          executable: widget.executable,
-                          store: widget.trustStore,
-                        ),
-                    ],
-                    Row(
-                      spacing: 10,
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: _hostnameCtrl,
-                            decoration: InputDecoration(
-                              labelText: tr(context, 'Hostname (optional)'),
-                            ),
-                          ),
-                        ),
-                        Expanded(
-                          child: DropdownButtonFormField<String>(
-                            initialValue: _relayMode,
-                            decoration: InputDecoration(
-                              labelText: tr(context, 'Relay mode'),
-                            ),
-                            items: const [
-                              DropdownMenuItem(
-                                value: 'auto',
-                                child: Text('Auto'),
-                              ),
-                              DropdownMenuItem(value: 'on', child: Text('On')),
-                              DropdownMenuItem(
-                                value: 'off',
-                                child: Text('Off'),
-                              ),
-                            ],
-                            onChanged: (v) {
-                              if (v != null) setState(() => _relayMode = v);
+            CockpitSectionCard(
+              padding: const EdgeInsets.all(20),
+              spacing: 13,
+              icon: Icons.bolt_rounded,
+              title: signing == null
+                  ? 'Join or update node'
+                  : 'Local network node',
+              subtitle: signing == null
+                  ? 'Join a center before starting acktierd or viewing network data.'
+                  : 'This device connects using its own network identity.',
+              trailing: Wrap(
+                spacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (!useSigningCenter)
+                    OutlinedButton.icon(
+                      onPressed: widget.busy
+                          ? null
+                          : () async {
+                              final clip = await Clipboard.getData(
+                                Clipboard.kTextPlain,
+                              );
+                              final text = clip?.text?.trim() ?? '';
+                              if (text.isEmpty || !mounted) return;
+                              await _smartPaste(text);
                             },
-                          ),
-                        ),
-                      ],
+                      style: compactCockpitButtonStyle(context),
+                      icon: const Icon(
+                        Icons.content_paste_go_rounded,
+                        size: 15,
+                      ),
+                      label: Text(tr(context, 'Paste invite')),
                     ),
-                    TextField(
-                      controller: _routesCtrl,
-                      decoration: InputDecoration(
-                        labelText: tr(context, 'Advertised routes (CIDR)'),
-                        hintText: '192.168.1.0/24, 0.0.0.0/0',
+                  CockpitStatusPill(
+                    label: tr(context, widget.membershipLabel),
+                    tone: authorized ? PillTone.ok : PillTone.neutral,
+                    dot: true,
+                    compact: true,
+                  ),
+                ],
+              ),
+              children: [
+                if (nodeKey != null && nodeKey.isNotEmpty)
+                  DevicePublicKeyBanner(
+                    nodeKey: nodeKey,
+                    highlight: widget.pendingApproval,
+                  ),
+                if (useSigningCenter)
+                  CockpitInsetBox(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 9,
+                    ),
+                    child: CockpitMetaRow(
+                      label: 'Signing center',
+                      value: widget.joinUrl,
+                      monospace: true,
+                      copyable: true,
+                    ),
+                  )
+                else ...[
+                  if (widget.centerUrl != null && widget.centerUrl!.isNotEmpty)
+                    CockpitInsetBox(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 9,
+                      ),
+                      child: CockpitMetaRow(
+                        label: 'Saved center URL',
+                        value: widget.centerUrl!,
+                        monospace: true,
+                        copyable: true,
                       ),
                     ),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(tr(context, 'Relay-capable')),
-                      value: _canRelay,
-                      onChanged: (v) => setState(() => _canRelay = v),
+                  CockpitField(
+                    controller: _serverCtrl,
+                    monospace: true,
+                    label: tr(context, 'Node control URL'),
+                    hint: 'https://mesh.example.com:8443',
+                    prefixIcon: const Icon(Icons.dns_outlined, size: 17),
+                  ),
+                ],
+                if (!useSigningCenter) ...[
+                  LocalNodeEnrollmentCodeField(
+                    controller: _authKeyCtrl,
+                    onSmartPaste: _smartPaste,
+                  ),
+                  if (!embeddedTrust)
+                    LocalNodeTrustFileOption(
+                      executable: widget.executable,
+                      store: widget.trustStore,
                     ),
-                    ButtonRow(
-                      children: [
-                        CockpitActionButton(
-                          label: tr(
-                            context,
-                            widget.pendingApproval && blankCode
-                                ? 'Retry enrollment'
-                                : !useSigningCenter && blankCode
-                                ? 'Submit join request'
-                                : 'Join network',
-                          ),
-                          icon: Icons.bolt_rounded,
-                          onPressed: widget.busy
-                              ? null
-                              : widget.onFinishTrustedSetup ??
-                                    (widget.onJoin == null
-                                        ? null
-                                        : () {
-                                            final routes = _routesCtrl.text
-                                                .split(RegExp(r'[,;\n]+'))
-                                                .map((s) => s.trim())
-                                                .where((s) => s.isNotEmpty)
-                                                .toList();
-                                            widget.onJoin!({
-                                              'serverUrl': useSigningCenter
-                                                  ? widget.joinUrl
-                                                  : _serverCtrl.text.trim(),
-                                              if (!useSigningCenter &&
-                                                  _authKeyCtrl.text
-                                                      .trim()
-                                                      .isNotEmpty)
-                                                'authKey': _authKeyCtrl.text
-                                                    .trim(),
-                                              if (_hostnameCtrl.text
-                                                  .trim()
-                                                  .isNotEmpty)
-                                                'hostname': _hostnameCtrl.text
-                                                    .trim(),
-                                              if (routes.isNotEmpty)
-                                                'advertisedRoutes': routes,
-                                              'relayMode': _relayMode,
-                                              'canRelay': _canRelay,
-                                            });
-                                          }),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: widget.busy ? null : widget.onDisconnect,
-                          icon: const Icon(Icons.power_settings_new_rounded),
-                          label: Text(tr(context, 'Disconnect')),
-                        ),
-                      ],
+                ],
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 10,
+                  children: [
+                    Expanded(
+                      child: CockpitField(
+                        controller: _hostnameCtrl,
+                        label: tr(context, 'Hostname (optional)'),
+                        hint: 'node-01',
+                      ),
+                    ),
+                    Expanded(
+                      child: CockpitSelectField<String>(
+                        value: _relayMode,
+                        label: tr(context, 'Relay mode'),
+                        items: const [
+                          DropdownMenuItem(value: 'auto', child: Text('Auto')),
+                          DropdownMenuItem(value: 'on', child: Text('On')),
+                          DropdownMenuItem(value: 'off', child: Text('Off')),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) setState(() => _relayMode = v);
+                        },
+                      ),
                     ),
                   ],
                 ),
-              ),
+                CockpitField(
+                  controller: _routesCtrl,
+                  monospace: true,
+                  label: tr(context, 'Advertised routes (CIDR)'),
+                  hint: '192.168.1.0/24, 0.0.0.0/0',
+                ),
+                CockpitSwitchTile(
+                  title: tr(context, 'Relay-capable'),
+                  value: _canRelay,
+                  onChanged: (v) => setState(() => _canRelay = v),
+                ),
+                ButtonRow(
+                  children: [
+                    CockpitActionButton(
+                      label: tr(
+                        context,
+                        widget.pendingApproval && blankCode
+                            ? 'Retry enrollment'
+                            : !useSigningCenter && blankCode
+                            ? 'Submit join request'
+                            : 'Join network',
+                      ),
+                      icon: Icons.bolt_rounded,
+                      onPressed: widget.busy
+                          ? null
+                          : widget.onFinishTrustedSetup ??
+                                (widget.onJoin == null
+                                    ? null
+                                    : () {
+                                        final routes = _routesCtrl.text
+                                            .split(RegExp(r'[,;\n]+'))
+                                            .map((s) => s.trim())
+                                            .where((s) => s.isNotEmpty)
+                                            .toList();
+                                        widget.onJoin!({
+                                          'serverUrl': useSigningCenter
+                                              ? widget.joinUrl
+                                              : _serverCtrl.text.trim(),
+                                          if (!useSigningCenter &&
+                                              _authKeyCtrl.text
+                                                  .trim()
+                                                  .isNotEmpty)
+                                            'authKey': _authKeyCtrl.text.trim(),
+                                          if (_hostnameCtrl.text
+                                              .trim()
+                                              .isNotEmpty)
+                                            'hostname': _hostnameCtrl.text
+                                                .trim(),
+                                          if (routes.isNotEmpty)
+                                            'advertisedRoutes': routes,
+                                          'relayMode': _relayMode,
+                                          'canRelay': _canRelay,
+                                        });
+                                      }),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: widget.busy ? null : widget.onDisconnect,
+                      icon: const Icon(Icons.power_settings_new_rounded),
+                      label: Text(tr(context, 'Disconnect')),
+                    ),
+                  ],
+                ),
+              ],
             ),
             Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               spacing: 14,
               children: [
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(20),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      spacing: 12,
-                      children: [
-                        CockpitPanelHeader(
-                          icon: Icons.terminal_rounded,
-                          title: 'Local daemon & OS service',
-                          subtitle: 'Communicates over OS-kernel Named Pipe / Unix Domain Socket with real-time event streaming.',
-                          trailing: CockpitStatusPill(
-                            label: tr(
-                              context,
-                              widget.isKernelIpc
-                                  ? 'Kernel IPC'
-                                  : 'Loopback HTTP',
-                            ),
-                            tone: widget.isKernelIpc
-                                ? PillTone.ok
-                                : PillTone.info,
-                            dot: widget.streamingActive,
-                            compact: true,
-                          ),
-                        ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 10,
-                          ),
-                          decoration: BoxDecoration(
-                            color: CockpitPalette.of(context).cardSubtle,
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
-                              color: CockpitPalette.of(context).border,
-                            ),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            spacing: 6,
-                            children: [
-                              Text(
-                                '${tr(context, 'Local daemon')}: ${tr(context, widget.daemonState)}',
-                              ),
-                              Wrap(
-                                alignment: WrapAlignment.spaceBetween,
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                spacing: 8,
-                                runSpacing: 4,
-                                children: [
-                                  Text(
-                                    '${tr(context, 'Active channel')}: ${widget.activeEndpoint}',
-                                    style: Theme.of(context).textTheme.bodySmall
-                                        ?.copyWith(fontFamily: 'monospace'),
-                                  ),
-                                  if (widget.serviceStatus case final svc?)
-                                    CockpitStatusPill(
-                                      label:
-                                          '${svc.serviceName} · ${tr(context, svc.installed ? (svc.running ? 'Service running' : 'Service stopped') : 'Not installed')}',
-                                      tone: svc.running
-                                          ? PillTone.ok
-                                          : (svc.installed
-                                                ? PillTone.warn
-                                                : PillTone.neutral),
-                                      dot: svc.running,
-                                      compact: true,
-                                    ),
-                                ],
-                              ),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 8,
-                                children: [
-                                  OutlinedButton.icon(
-                                    onPressed: canChangeService
-                                        ? () => widget.onServiceAction(
-                                            serviceInstalled
-                                                ? 'uninstall'
-                                                : 'install',
-                                            serviceInstalled
-                                                ? 'System service uninstalled'
-                                                : 'System service installed',
-                                          )
-                                        : null,
-                                    icon: Icon(
-                                      serviceInstalled
-                                          ? Icons.delete_outline_rounded
-                                          : Icons.install_desktop_rounded,
-                                      size: 15,
-                                    ),
-                                    label: Text(
-                                      tr(
-                                        context,
-                                        serviceInstalled
-                                            ? 'Uninstall system service'
-                                            : 'Install system service',
-                                      ),
-                                    ),
-                                  ),
-                                  if (serviceInstalled &&
-                                      widget.serviceStatus?.running != true)
-                                    OutlinedButton.icon(
-                                      onPressed: widget.onStartDaemon,
-                                      icon: const Icon(
-                                        Icons.play_arrow_rounded,
-                                        size: 16,
-                                      ),
-                                      label: Text(tr(context, 'Start service')),
-                                    ),
-                                  if (widget.serviceStatus?.running == true)
-                                    OutlinedButton.icon(
-                                      onPressed: widget.busy
-                                          ? null
-                                          : () => widget.onServiceAction(
-                                              'stop',
-                                              'System service stopped',
-                                            ),
-                                      icon: const Icon(
-                                        Icons.stop_rounded,
-                                        size: 16,
-                                      ),
-                                      label: Text(tr(context, 'Stop service')),
-                                    ),
-                                  OutlinedButton.icon(
-                                    onPressed: widget.onRestartDaemon,
-                                    icon: const Icon(
-                                      Icons.restart_alt_rounded,
-                                      size: 16,
-                                    ),
-                                    label: Text(
-                                      tr(context, 'Restart acktierd'),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                        TextField(
-                          controller: _apiCtrl,
-                          decoration: InputDecoration(
-                            labelText: tr(
-                              context,
-                              'IPC endpoint override (blank = auto)',
-                            ),
-                            hintText: widget.activeEndpoint,
-                          ),
-                        ),
-                        TextField(
-                          controller: _exeCtrl,
-                          decoration: InputDecoration(
-                            labelText: tr(context, 'acktierd executable'),
-                          ),
-                        ),
-                        ButtonRow(
-                          children: [
-                            FilledButton.icon(
-                              onPressed: widget.busy
-                                  ? null
-                                  : () => widget.onApplyDaemonSettings(
-                                      _apiCtrl.text.trim(),
-                                      _exeCtrl.text.trim(),
-                                    ),
-                              icon: const Icon(Icons.check_rounded, size: 16),
-                              label: Text(tr(context, 'Apply')),
-                            ),
-                            OutlinedButton.icon(
-                              onPressed: widget.busy
-                                  ? null
-                                  : widget.onStartDaemon,
-                              icon: const Icon(
-                                Icons.play_arrow_rounded,
-                                size: 16,
-                              ),
-                              label: Text(tr(context, 'Start local daemon')),
-                            ),
-                          ],
-                        ),
-                      ],
+                CockpitSectionCard(
+                  padding: const EdgeInsets.all(20),
+                  spacing: 12,
+                  icon: Icons.terminal_rounded,
+                  title: 'Local daemon & OS service',
+                  subtitle:
+                      'Communicates over OS-kernel Named Pipe / Unix Domain Socket with real-time event streaming.',
+                  trailing: CockpitStatusPill(
+                    label: tr(
+                      context,
+                      widget.isKernelIpc ? 'Kernel IPC' : 'Loopback HTTP',
                     ),
+                    tone: widget.isKernelIpc ? PillTone.ok : PillTone.info,
+                    dot: widget.streamingActive,
+                    compact: true,
                   ),
-                ),
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(20),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      spacing: 12,
-                      children: [
-                        const CockpitPanelHeader(
-                          icon: Icons.tune_rounded,
-                          title: 'Interface preferences',
-                        ),
-                        Wrap(
-                          alignment: WrapAlignment.spaceBetween,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          spacing: 10,
-                          runSpacing: 8,
-                          children: [
-                            Text(tr(context, 'Appearance')),
-                            const CockpitThemeToggle(),
-                          ],
-                        ),
-                        if (appearance != null)
+                  children: [
+                    CockpitInsetBox(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        spacing: 8,
+                        children: [
+                          CockpitMetaRow(
+                            label: 'Local daemon',
+                            value: tr(context, widget.daemonState),
+                            trailing: widget.serviceStatus == null
+                                ? null
+                                : CockpitStatusPill(
+                                    label:
+                                        '${widget.serviceStatus!.serviceName} · ${tr(context, widget.serviceStatus!.installed ? (widget.serviceStatus!.running ? 'Service running' : 'Service stopped') : 'Not installed')}',
+                                    tone: widget.serviceStatus!.running
+                                        ? PillTone.ok
+                                        : (widget.serviceStatus!.installed
+                                              ? PillTone.warn
+                                              : PillTone.neutral),
+                                    dot: widget.serviceStatus!.running,
+                                    compact: true,
+                                  ),
+                          ),
+                          CockpitMetaRow(
+                            label: 'Active channel',
+                            value: widget.activeEndpoint,
+                            monospace: true,
+                            copyable: true,
+                            divider: true,
+                          ),
+                          Divider(height: 1, color: p.border),
                           Wrap(
-                            alignment: WrapAlignment.spaceBetween,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            spacing: 10,
+                            spacing: 8,
                             runSpacing: 8,
                             children: [
-                              Text(tr(context, 'Language')),
-                              CockpitSegmentedBar<bool>(
-                                compact: true,
-                                selected: isZh,
-                                options: const [
-                                  (value: true, label: '简体中文'),
-                                  (value: false, label: 'English'),
-                                ],
-                                onSelected: (wantZh) => appearance.setLocale(
-                                  Locale(wantZh ? 'zh' : 'en'),
+                              OutlinedButton.icon(
+                                onPressed: canChangeService
+                                    ? () => widget.onServiceAction(
+                                        serviceInstalled
+                                            ? 'uninstall'
+                                            : 'install',
+                                        serviceInstalled
+                                            ? 'System service uninstalled'
+                                            : 'System service installed',
+                                      )
+                                    : null,
+                                style: compactCockpitButtonStyle(context),
+                                icon: Icon(
+                                  serviceInstalled
+                                      ? Icons.delete_outline_rounded
+                                      : Icons.install_desktop_rounded,
+                                  size: 15,
                                 ),
+                                label: Text(
+                                  tr(
+                                    context,
+                                    serviceInstalled
+                                        ? 'Uninstall system service'
+                                        : 'Install system service',
+                                  ),
+                                ),
+                              ),
+                              if (serviceInstalled &&
+                                  widget.serviceStatus?.running != true)
+                                OutlinedButton.icon(
+                                  onPressed: widget.onStartDaemon,
+                                  style: compactCockpitButtonStyle(context),
+                                  icon: const Icon(
+                                    Icons.play_arrow_rounded,
+                                    size: 16,
+                                  ),
+                                  label: Text(tr(context, 'Start service')),
+                                ),
+                              if (widget.serviceStatus?.running == true)
+                                OutlinedButton.icon(
+                                  onPressed: widget.busy
+                                      ? null
+                                      : () => widget.onServiceAction(
+                                          'stop',
+                                          'System service stopped',
+                                        ),
+                                  style: compactCockpitButtonStyle(context),
+                                  icon: const Icon(Icons.stop_rounded, size: 16),
+                                  label: Text(tr(context, 'Stop service')),
+                                ),
+                              OutlinedButton.icon(
+                                onPressed: widget.onRestartDaemon,
+                                style: compactCockpitButtonStyle(context),
+                                icon: const Icon(
+                                  Icons.restart_alt_rounded,
+                                  size: 16,
+                                ),
+                                label: Text(tr(context, 'Restart acktierd')),
                               ),
                             ],
                           ),
-                        const Divider(height: 8),
-                        Wrap(
-                          alignment: WrapAlignment.spaceBetween,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          spacing: 8,
-                          runSpacing: 6,
-                          children: [
-                            Text(
-                              tr(context, 'Network ownership'),
-                              style: Theme.of(context).textTheme.titleSmall,
-                            ),
-                            CockpitStatusPill(
-                              label: tr(
-                                context,
-                                signing == null
-                                    ? 'Standard node'
-                                    : signing.centerUrl == null
-                                    ? 'Trusted signer found'
-                                    : 'Network owner',
-                              ),
-                              tone: signing?.centerUrl != null
-                                  ? PillTone.ok
-                                  : PillTone.neutral,
-                              dot: signing?.centerUrl != null,
-                              compact: true,
-                            ),
-                          ],
-                        ),
-                        if (signing?.centerUrl case final address?)
-                          Text('${tr(context, 'Signing center')}: $address')
-                        else
-                          Text(
-                            tr(
-                              context,
-                              signing == null
-                                  ? 'Pair this device only if it will sign policy for the network.'
-                                  : 'Reconnect using the existing signing key.',
-                            ),
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                        ButtonRow(
-                          children: [
-                            OutlinedButton.icon(
-                              onPressed: widget.busy
-                                  ? null
-                                  : signing?.centerUrl != null
-                                  ? widget.onOpenTrustedPolicy
-                                  : () => widget.onOpenTrustedNode(
-                                      _serverCtrl.text.trim(),
-                                    ),
-                              icon: const Icon(
-                                Icons.verified_user_outlined,
-                                size: 16,
-                              ),
-                              label: Text(
-                                tr(
-                                  context,
-                                  signing == null
-                                      ? 'Pair this node'
-                                      : signing.centerUrl == null
-                                      ? 'Connect signing center'
-                                      : 'Manage network',
+                        ],
+                      ),
+                    ),
+                    CockpitField(
+                      controller: _apiCtrl,
+                      monospace: true,
+                      label: tr(
+                        context,
+                        'IPC endpoint override (blank = auto)',
+                      ),
+                      hint: widget.activeEndpoint,
+                    ),
+                    CockpitField(
+                      controller: _exeCtrl,
+                      monospace: true,
+                      label: tr(context, 'acktierd executable'),
+                    ),
+                    ButtonRow(
+                      children: [
+                        CockpitActionButton(
+                          label: tr(context, 'Apply'),
+                          icon: Icons.check_rounded,
+                          onPressed: widget.busy
+                              ? null
+                              : () => widget.onApplyDaemonSettings(
+                                  _apiCtrl.text.trim(),
+                                  _exeCtrl.text.trim(),
                                 ),
-                              ),
-                            ),
-                            TextButton.icon(
-                              onPressed: widget.onOpenCenterAdmin,
-                              icon: const Icon(
-                                Icons.admin_panel_settings_outlined,
-                                size: 16,
-                              ),
-                              label: Text(tr(context, 'Center administration')),
-                            ),
-                          ],
                         ),
-                        ExpansionTile(
-                          tilePadding: EdgeInsets.zero,
-                          title: Text(tr(context, 'Advanced options')),
-                          children: [
-                            TextField(
-                              controller: _trustedDirCtrl,
-                              decoration: InputDecoration(
-                                labelText: tr(
-                                  context,
-                                  'Trusted signing directory (absolute path)',
-                                ),
-                                hintText: desktopTrustedSigningDirectory(),
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            OutlinedButton.icon(
-                              onPressed: widget.busy
-                                  ? null
-                                  : () => widget.onDetectTrustedDir(
-                                      _trustedDirCtrl.text.trim(),
-                                    ),
-                              icon: const Icon(Icons.search_rounded, size: 16),
-                              label: Text(tr(context, 'Detect trusted node')),
-                            ),
-                          ],
+                        OutlinedButton.icon(
+                          onPressed: widget.busy ? null : widget.onStartDaemon,
+                          icon: const Icon(Icons.play_arrow_rounded, size: 16),
+                          label: Text(tr(context, 'Start local daemon')),
                         ),
                       ],
                     ),
-                  ),
+                  ],
+                ),
+                CockpitSectionCard(
+                  padding: const EdgeInsets.all(20),
+                  spacing: 12,
+                  children: [
+                    const CockpitPreferencesSection(),
+                    const Divider(height: 8),
+                    CockpitOwnershipSection(
+                      signing: signing,
+                      busy: widget.busy,
+                      primaryPairAction: false,
+                      onPairOrManage: signing?.centerUrl != null
+                          ? widget.onOpenTrustedPolicy
+                          : () => widget.onOpenTrustedNode(
+                              _serverCtrl.text.trim(),
+                            ),
+                      onOpenCenterAdmin: widget.onOpenCenterAdmin,
+                      trustedDirController: _trustedDirCtrl,
+                      trustedDirHint: desktopTrustedSigningDirectory(),
+                      onDetectTrustedDir: widget.onDetectTrustedDir,
+                    ),
+                  ],
                 ),
               ],
             ),

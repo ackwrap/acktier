@@ -241,130 +241,98 @@ class StudioDnsStunTab extends StatelessWidget {
         minItemWidth: 340,
         maxColumns: 2,
         children: [
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(18),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                spacing: 12,
-                children: [
-                  const CockpitPanelHeader(
-                    icon: Icons.dns_rounded,
-                    title: 'DNS',
-                    subtitle: 'Configure MagicDNS and upstream nameservers.',
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('MagicDNS'),
-                    subtitle: Text(
-                      tr(
-                        context,
-                        'Resolve mesh member hostnames automatically.',
-                      ),
-                    ),
-                    value: magicDns,
-                    onChanged: (v) => mutatePolicy((policy) {
-                      ensureDnsMap(
-                        policy,
-                      )[signedSource ? 'enableMagicDNS' : 'magicDNS'] = v;
-                    }),
-                  ),
-                  TextField(
-                    controller: dnsDomain,
-                    decoration: InputDecoration(
-                      labelText: tr(context, 'Base domain suffix'),
-                      hintText: 'acktier.internal',
-                    ),
-                    onChanged: (v) => mutatePolicy((policy) {
-                      ensureDnsMap(policy)[signedSource
-                          ? 'magicDNSSuffix'
-                          : 'baseDomain'] = v
-                          .trim();
-                    }),
-                  ),
-                  TextField(
-                    controller: dnsServers,
-                    decoration: InputDecoration(
-                      labelText: tr(
-                        context,
-                        'Upstream nameservers (comma-separated)',
-                      ),
-                      hintText: '1.1.1.1, 8.8.8.8',
-                    ),
-                    onChanged: (v) => mutatePolicy((policy) {
-                      ensureDnsMap(policy)['nameservers'] = splitCsvTokens(v);
-                    }),
-                  ),
-                ],
+          CockpitSectionCard(
+            icon: Icons.dns_rounded,
+            title: 'DNS',
+            subtitle: 'Configure MagicDNS and upstream nameservers.',
+            children: [
+              CockpitSwitchTile(
+                title: 'MagicDNS',
+                subtitle: tr(
+                  context,
+                  'Resolve mesh member hostnames automatically.',
+                ),
+                value: magicDns,
+                onChanged: (v) => mutatePolicy((policy) {
+                  ensureDnsMap(
+                    policy,
+                  )[signedSource ? 'enableMagicDNS' : 'magicDNS'] = v;
+                }),
               ),
-            ),
+              CockpitField(
+                controller: dnsDomain,
+                monospace: true,
+                label: tr(context, 'Base domain suffix'),
+                hint: 'acktier.internal',
+                onChanged: (v) => mutatePolicy((policy) {
+                  ensureDnsMap(policy)[signedSource
+                      ? 'magicDNSSuffix'
+                      : 'baseDomain'] = v
+                      .trim();
+                }),
+              ),
+              CockpitField(
+                controller: dnsServers,
+                monospace: true,
+                label: tr(
+                  context,
+                  'Upstream nameservers (comma-separated)',
+                ),
+                hint: '1.1.1.1, 8.8.8.8',
+                onChanged: (v) => mutatePolicy((policy) {
+                  ensureDnsMap(policy)['nameservers'] = splitCsvTokens(v);
+                }),
+              ),
+            ],
           ),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(18),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                spacing: 12,
-                children: [
-                  const CockpitPanelHeader(
-                    icon: Icons.radar_rounded,
-                    title: 'STUN',
-                    subtitle:
-                        'Optional custom primary and secondary STUN endpoints.',
-                  ),
-                  TextField(
-                    controller: stunPrimary,
-                    decoration: InputDecoration(
-                      labelText: tr(context, 'Primary STUN'),
-                      hintText: signedSource
-                          ? '203.0.113.1:3478'
-                          : 'stun.example.com:3478',
-                    ),
-                    onChanged: (v) => mutatePolicy((policy) {
-                      _setStunAddress(policy, 'primary', 'stunAddr', v.trim());
-                    }),
-                  ),
-                  TextField(
-                    controller: stunSecondary,
-                    decoration: InputDecoration(
-                      labelText: tr(context, 'Secondary STUN'),
-                      hintText: signedSource
-                          ? '203.0.113.2:3478'
-                          : 'stun2.example.com:3479',
-                    ),
-                    onChanged: (v) => mutatePolicy((policy) {
-                      _setStunAddress(
-                        policy,
-                        'secondary',
-                        'stunAltAddr',
-                        v.trim(),
-                      );
-                    }),
-                  ),
-                  const Divider(),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(
-                      tr(context, 'Automatically assign IPv6 to new devices'),
-                    ),
-                    subtitle: Text(
-                      tr(
-                        context,
-                        'Only devices that report IPv6 support receive an address. Existing addresses stay the same.',
-                      ),
-                    ),
-                    value: autoIPv6,
-                    onChanged: (enabled) => mutatePolicy((policy) {
-                      if (enabled) {
-                        policy['autoIPv6'] = true;
-                      } else {
-                        policy.remove('autoIPv6');
-                      }
-                    }),
-                  ),
-                ],
+          CockpitSectionCard(
+            icon: Icons.radar_rounded,
+            title: 'STUN',
+            subtitle: 'Optional custom primary and secondary STUN endpoints.',
+            children: [
+              CockpitField(
+                controller: stunPrimary,
+                monospace: true,
+                label: tr(context, 'Primary STUN'),
+                hint: signedSource
+                    ? '203.0.113.1:3478'
+                    : 'stun.example.com:3478',
+                onChanged: (v) => mutatePolicy((policy) {
+                  _setStunAddress(policy, 'primary', 'stunAddr', v.trim());
+                }),
               ),
-            ),
+              CockpitField(
+                controller: stunSecondary,
+                monospace: true,
+                label: tr(context, 'Secondary STUN'),
+                hint: signedSource
+                    ? '203.0.113.2:3478'
+                    : 'stun2.example.com:3479',
+                onChanged: (v) => mutatePolicy((policy) {
+                  _setStunAddress(
+                    policy,
+                    'secondary',
+                    'stunAltAddr',
+                    v.trim(),
+                  );
+                }),
+              ),
+              CockpitSwitchTile(
+                title: tr(context, 'Automatically assign IPv6 to new devices'),
+                subtitle: tr(
+                  context,
+                  'Only devices that report IPv6 support receive an address. Existing addresses stay the same.',
+                ),
+                value: autoIPv6,
+                onChanged: (enabled) => mutatePolicy((policy) {
+                  if (enabled) {
+                    policy['autoIPv6'] = true;
+                  } else {
+                    policy.remove('autoIPv6');
+                  }
+                }),
+              ),
+            ],
           ),
         ],
       ),
@@ -432,25 +400,21 @@ class StudioPreviewTab extends StatelessWidget {
                   maxColumns: 4,
                   spacing: 10,
                   children: [
-                    TextField(
+                    CockpitField(
                       controller: src,
-                      decoration: InputDecoration(
-                        labelText: tr(context, 'Source node or IP'),
-                        hintText: 'node-a / 10.77.0.2',
-                      ),
+                      monospace: true,
+                      label: tr(context, 'Source node or IP'),
+                      hint: 'node-a / 10.77.0.2',
                     ),
-                    TextField(
+                    CockpitField(
                       controller: dst,
-                      decoration: InputDecoration(
-                        labelText: tr(context, 'Destination node or IP'),
-                        hintText: 'node-b / 10.77.0.5',
-                      ),
+                      monospace: true,
+                      label: tr(context, 'Destination node or IP'),
+                      hint: 'node-b / 10.77.0.5',
                     ),
-                    DropdownButtonFormField<String>(
-                      initialValue: proto,
-                      decoration: InputDecoration(
-                        labelText: tr(context, 'Protocol'),
-                      ),
+                    CockpitSelectField<String>(
+                      value: proto,
+                      label: tr(context, 'Protocol'),
                       items: const [
                         DropdownMenuItem(value: 'tcp', child: Text('TCP')),
                         DropdownMenuItem(value: 'udp', child: Text('UDP')),
@@ -464,14 +428,13 @@ class StudioPreviewTab extends StatelessWidget {
                         if (v != null) onProtoChanged(v);
                       },
                     ),
-                    TextField(
+                    CockpitField(
                       controller: port,
                       enabled: !icmp,
+                      monospace: true,
                       keyboardType: TextInputType.number,
-                      decoration: InputDecoration(
-                        labelText: tr(context, 'Port'),
-                        hintText: icmp ? '*' : '443',
-                      ),
+                      label: tr(context, 'Port'),
+                      hint: icmp ? '*' : '443',
                     ),
                   ],
                 ),

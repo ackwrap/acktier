@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../l10n.dart';
 import '../services/managed.dart';
+import 'cockpit_widgets.dart';
 
 class PolicySourceField extends StatelessWidget {
   const PolicySourceField({
@@ -22,18 +23,15 @@ class PolicySourceField extends StatelessWidget {
   final FormFieldSetter<String>? onSaved;
 
   @override
-  Widget build(BuildContext context) => TextFormField(
+  Widget build(BuildContext context) => CockpitField(
     controller: controller,
     readOnly: readOnly,
     autocorrect: false,
     enableSuggestions: false,
+    monospace: true,
     minLines: minLines,
     maxLines: maxLines,
-    style: const TextStyle(fontFamily: 'monospace'),
-    decoration: InputDecoration(
-      border: const OutlineInputBorder(),
-      labelText: tr(context, 'Policy source'),
-    ),
+    label: tr(context, 'Policy source'),
     validator: (value) => parsePolicy(value ?? '') == null
         ? tr(context, 'Provide a JSON policy with members, ACL, and DNS.')
         : null,

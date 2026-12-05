@@ -3,7 +3,6 @@ import 'package:material_ui/material_ui.dart';
 import '../l10n.dart';
 import '../services/center.dart';
 import '../services/managed.dart';
-import 'cockpit_controls.dart';
 import 'cockpit_widgets.dart';
 import 'shared.dart';
 import 'theme.dart';
@@ -81,8 +80,6 @@ class _CenterSettingsDialogState extends State<_CenterSettingsDialog> {
   @override
   Widget build(BuildContext context) {
     final p = CockpitPalette.of(context);
-    final appearance = AppAppearance.maybeOf(context);
-    final isZh = Localizations.localeOf(context).languageCode == 'zh';
 
     return AlertDialog(
       title: Row(
@@ -108,72 +105,14 @@ class _CenterSettingsDialogState extends State<_CenterSettingsDialog> {
           mainAxisSize: MainAxisSize.min,
           spacing: 16,
           children: [
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: p.cardSubtle,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: p.border),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                spacing: 12,
-                children: [
-                  Text(
-                    tr(context, 'Interface preferences'),
-                    style: Theme.of(context).textTheme.titleSmall,
-                  ),
-                  Wrap(
-                    alignment: WrapAlignment.spaceBetween,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    spacing: 10,
-                    runSpacing: 8,
-                    children: [
-                      Text(
-                        tr(context, 'Appearance'),
-                        style: Theme.of(context).textTheme.bodyMedium,
-                      ),
-                      const CockpitThemeToggle(),
-                    ],
-                  ),
-                  if (appearance != null)
-                    Wrap(
-                      alignment: WrapAlignment.spaceBetween,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 10,
-                      runSpacing: 8,
-                      children: [
-                        Text(
-                          tr(context, 'Language'),
-                          style: Theme.of(context).textTheme.bodyMedium,
-                        ),
-                        CockpitSegmentedBar<bool>(
-                          compact: true,
-                          selected: isZh,
-                          options: const [
-                            (value: true, label: '简体中文'),
-                            (value: false, label: 'English'),
-                          ],
-                          onSelected: (wantZh) {
-                            if (wantZh != isZh) {
-                              appearance.setLocale(
-                                Locale(wantZh ? 'zh' : 'en'),
-                              );
-                            }
-                          },
-                        ),
-                      ],
-                    ),
-                ],
-              ),
+            const CockpitInsetBox(
+              padding: EdgeInsets.all(14),
+              radius: 12,
+              child: CockpitPreferencesSection(compactToggle: false),
             ),
-            Container(
+            CockpitInsetBox(
               padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: p.cardSubtle,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: p.border),
-              ),
+              radius: 12,
               child: Form(
                 key: _form,
                 child: Column(
@@ -199,39 +138,22 @@ class _CenterSettingsDialogState extends State<_CenterSettingsDialog> {
                     ),
                     if (_error case final error?) FailureText(error),
                     if (_changed)
-                      Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: p.okSoft,
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(
-                            color: p.ok.withValues(alpha: .35),
-                          ),
-                        ),
-                        child: Text(
-                          tr(context, 'Administrator password updated.'),
-                          style: TextStyle(
-                            color: p.ok,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
+                      CockpitNoticeBanner(
+                        message: tr(context, 'Administrator password updated.'),
+                        tone: PillTone.ok,
                       ),
-                    TextFormField(
+                    CockpitField(
                       controller: _current,
                       obscureText: true,
                       readOnly: _busy,
-                      decoration: InputDecoration(
-                        labelText: tr(context, 'Current password'),
-                      ),
+                      label: tr(context, 'Current password'),
                       validator: (v) => requiredText(context, v),
                     ),
-                    TextFormField(
+                    CockpitField(
                       controller: _next,
                       obscureText: true,
                       readOnly: _busy,
-                      decoration: InputDecoration(
-                        labelText: tr(context, 'New password'),
-                      ),
+                      label: tr(context, 'New password'),
                       validator: (v) {
                         final missing = requiredText(context, v);
                         if (missing != null) return missing;
@@ -244,23 +166,21 @@ class _CenterSettingsDialogState extends State<_CenterSettingsDialog> {
                         return null;
                       },
                     ),
-                    TextFormField(
+                    CockpitField(
                       controller: _confirm,
                       obscureText: true,
                       readOnly: _busy,
-                      decoration: InputDecoration(
-                        labelText: tr(context, 'Confirm new password'),
-                      ),
+                      label: tr(context, 'Confirm new password'),
                       validator: (v) => v != _next.text
                           ? tr(context, 'Passwords do not match.')
                           : null,
                     ),
                     Align(
                       alignment: AlignmentDirectional.centerEnd,
-                      child: FilledButton.icon(
+                      child: CockpitActionButton(
                         onPressed: _busy ? null : _submitPassword,
-                        icon: const Icon(Icons.lock_reset_rounded, size: 17),
-                        label: Text(tr(context, 'Update password')),
+                        icon: Icons.lock_reset_rounded,
+                        label: tr(context, 'Update password'),
                       ),
                     ),
                   ],

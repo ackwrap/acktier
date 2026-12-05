@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../l10n.dart';
 import '../services/center.dart';
+import 'cockpit_widgets.dart';
 import 'theme.dart';
 
 String formatBytesCompact(int bytes) {
@@ -435,33 +436,11 @@ class FailureText extends StatelessWidget {
   final Object error;
 
   @override
-  Widget build(BuildContext context) {
-    final p = CockpitPalette.of(context);
-    return Semantics(
-      liveRegion: true,
-      child: Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: p.dangerSoft,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: p.danger.withValues(alpha: .35)),
-        ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          spacing: 8,
-          children: [
-            Icon(Icons.error_outline_rounded, size: 18, color: p.danger),
-            Expanded(
-              child: Text(
-                describeFailure(context, error),
-                style: TextStyle(color: p.danger, fontWeight: FontWeight.w500),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => CockpitNoticeBanner(
+    message: describeFailure(context, error),
+    tone: PillTone.danger,
+    liveRegion: true,
+  );
 }
 
 class JsonView extends StatelessWidget {

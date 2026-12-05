@@ -53,123 +53,127 @@ class LocalNodeStandby extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = CockpitPalette.of(context);
     final step = enrolled ? 2 : (pendingApproval ? 1 : 0);
     final hasNodeKey = nodeKey != null && nodeKey!.trim().isNotEmpty;
 
     return AppPage(
       children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 14,
+        CockpitSectionCard(
+          padding: const EdgeInsets.all(20),
+          spacing: 14,
+          icon: signing == null
+              ? Icons.hub_outlined
+              : Icons.verified_user_outlined,
+          title: signing == null
+              ? title
+              : signing!.centerUrl == null
+              ? 'Trusted signer found'
+              : 'Network owner paired',
+          subtitle: signing == null
+              ? message
+              : 'Manage device access and network policy from this device.',
+          trailing: pendingApproval && autoChecking
+              ? CockpitStatusPill(
+                  label: tr(context, 'Auto-checking approval'),
+                  tone: PillTone.info,
+                  dot: true,
+                  compact: true,
+                )
+              : null,
+          children: [
+            if (signing == null)
+              NodeOnboardingStepper(
+                activeStep: step,
+                step3Label: 'Start daemon',
+              ),
+            CockpitInsetBox(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 8,
+                children: [
+                  if (signing?.centerUrl case final address?)
+                    CockpitMetaRow(
+                      label: 'Signing center',
+                      value: address,
+                      monospace: true,
+                      copyable: true,
+                    ),
+                  if (signing != null)
+                    CockpitMetaRow(
+                      label: 'Local network node',
+                      value: tr(context, title),
+                      divider: signing?.centerUrl != null,
+                    ),
+                  CockpitMetaRow(
+                    label: 'Local daemon',
+                    value: tr(context, daemonState),
+                    divider: signing != null,
+                  ),
+                  if (signing == null || centerUrl != null)
+                    CockpitMetaRow(
+                      label: 'Saved center URL',
+                      value: centerUrl ?? '—',
+                      monospace: centerUrl != null,
+                      copyable: centerUrl != null,
+                      divider: true,
+                    ),
+                ],
+              ),
+            ),
+            if (signing != null && message.isNotEmpty)
+              CockpitNoticeBanner(message: tr(context, message)),
+            if (hasNodeKey)
+              DevicePublicKeyBanner(
+                nodeKey: nodeKey!,
+                highlight: pendingApproval,
+              ),
+            if (pendingApproval)
+              CockpitNoticeBanner(
+                tone: PillTone.warn,
+                message: tr(
+                  context,
+                  'Share the public key above with the network administrator. Once approved, this node unlocks automatically.',
+                ),
+              ),
+            ButtonRow(
               children: [
-                CockpitPanelHeader(
-                  icon: signing == null
-                      ? Icons.hub_outlined
-                      : Icons.verified_user_outlined,
-                  title: signing == null
-                      ? title
-                      : signing!.centerUrl == null
-                      ? 'Trusted signer found'
-                      : 'Network owner paired',
-                  subtitle: signing == null ? message : 'Manage device access and network policy from this device.',
-                  trailing: pendingApproval && autoChecking
-                      ? CockpitStatusPill(
-                          label: tr(context, 'Auto-checking approval'),
-                          tone: PillTone.info,
-                          dot: true,
-                          compact: true,
-                        )
-                      : null,
-                ),
-                if (signing == null)
-                  NodeOnboardingStepper(
-                    activeStep: step,
-                    step3Label: 'Start daemon',
+                if (onOpenPolicy != null)
+                  CockpitActionButton(
+                    label: tr(context, 'Manage network'),
+                    icon: Icons.policy_outlined,
+                    onPressed: onOpenPolicy,
                   ),
-                if (signing?.centerUrl case final address?)
-                  Text('${tr(context, 'Signing center')}: $address'),
-                if (signing != null)
-                  Text(
-                    '${tr(context, 'Local network node')}: ${tr(context, title)}',
+                if (onStart != null)
+                  CockpitActionButton(
+                    label: tr(context, startLabel),
+                    icon: Icons.play_arrow_rounded,
+                    onPressed: onStart,
                   ),
-                Text(
-                  '${tr(context, 'Local daemon')}: ${tr(context, daemonState)}',
-                ),
-                if (signing == null || centerUrl != null)
-                  Text(
-                    '${tr(context, 'Saved center URL')}: ${centerUrl ?? '—'}',
+                if (onCheckApproval != null)
+                  CockpitActionButton(
+                    label: tr(context, 'Check approval now'),
+                    icon: Icons.verified_outlined,
+                    onPressed: onCheckApproval,
                   ),
-                if (signing != null && message.isNotEmpty)
-                  Text(tr(context, message)),
-                if (hasNodeKey)
-                  DevicePublicKeyBanner(
-                    nodeKey: nodeKey!,
-                    highlight: pendingApproval,
+                if (onFinishTrustedSetup != null)
+                  OutlinedButton.icon(
+                    onPressed: onFinishTrustedSetup,
+                    icon: const Icon(Icons.link_rounded),
+                    label: Text(tr(context, 'Finish local setup')),
                   ),
-                if (pendingApproval)
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: p.warnSoft,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: p.warn.withValues(alpha: .32)),
-                    ),
-                    child: Text(
-                      tr(
-                        context,
-                        'Share the public key above with the network administrator. Once approved, this node unlocks automatically.',
-                      ),
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: p.warn,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
+                if (onJoin != null)
+                  OutlinedButton.icon(
+                    onPressed: onJoin,
+                    icon: const Icon(Icons.link_rounded),
+                    label: Text(tr(context, 'Join network')),
                   ),
-                ButtonRow(
-                  children: [
-                    if (onOpenPolicy != null)
-                      CockpitActionButton(
-                        label: tr(context, 'Manage network'),
-                        icon: Icons.policy_outlined,
-                        onPressed: onOpenPolicy,
-                      ),
-                    if (onStart != null)
-                      CockpitActionButton(
-                        label: tr(context, startLabel),
-                        icon: Icons.play_arrow_rounded,
-                        onPressed: onStart,
-                      ),
-                    if (onCheckApproval != null)
-                      CockpitActionButton(
-                        label: tr(context, 'Check approval now'),
-                        icon: Icons.verified_outlined,
-                        onPressed: onCheckApproval,
-                      ),
-                    if (onFinishTrustedSetup != null)
-                      OutlinedButton.icon(
-                        onPressed: onFinishTrustedSetup,
-                        icon: const Icon(Icons.link_rounded),
-                        label: Text(tr(context, 'Finish local setup')),
-                      ),
-                    if (onJoin != null)
-                      OutlinedButton.icon(
-                        onPressed: onJoin,
-                        icon: const Icon(Icons.link_rounded),
-                        label: Text(tr(context, 'Join network')),
-                      ),
-                    TextButton(
-                      onPressed: onRefresh,
-                      child: Text(tr(context, 'Refresh')),
-                    ),
-                  ],
+                TextButton(
+                  onPressed: onRefresh,
+                  child: Text(tr(context, 'Refresh')),
                 ),
               ],
             ),
-          ),
+          ],
         ),
       ],
     );
@@ -252,15 +256,10 @@ class DevicePublicKeyBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = CockpitPalette.of(context);
-    return Container(
+    return CockpitInsetBox(
+      tone: highlight ? PillTone.ok : PillTone.neutral,
+      borderColor: highlight ? p.teal.withValues(alpha: .4) : null,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: highlight ? p.okSoft : p.cardSubtle,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(
-          color: highlight ? p.teal.withValues(alpha: .4) : p.border,
-        ),
-      ),
       child: Row(
         children: [
           Icon(Icons.fingerprint_rounded, size: 18, color: p.teal),
@@ -298,6 +297,42 @@ class DevicePublicKeyBanner extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Shared helper to parse & apply pasted invite commands/bundles into enrollment fields.
+Future<bool> applySmartJoinText(
+  BuildContext context,
+  String raw, {
+  required String executable,
+  required EnrollmentTrustStore trustStore,
+  required TextEditingController authKeyController,
+  TextEditingController? serverController,
+  bool importTrust = true,
+}) async {
+  if (trustStore.busy) return false;
+  final parsed = parseSmartJoinInput(raw);
+  if (parsed.isEmpty) {
+    showNotice(context, 'Invalid enrollment details');
+    return false;
+  }
+  final trust = importTrust ? parsed.trustJson : null;
+  if (trust != null) {
+    await trustStore.importText(executable, trust);
+    if (!context.mounted || trustStore.error != null) return false;
+  }
+  if (parsed.serverUrl != null && serverController != null) {
+    serverController.text = parsed.serverUrl!;
+  }
+  if (parsed.authKey != null) {
+    authKeyController.text = parsed.authKey!;
+  }
+  showNotice(
+    context,
+    trust != null
+        ? 'Invite applied (URL, code & trust)'
+        : 'Pasted enrollment details',
+  );
+  return true;
 }
 
 String? suggestedDeviceHostname() {
@@ -364,31 +399,15 @@ class _LocalNodeJoinDialogState extends State<LocalNodeJoinDialog> {
     super.dispose();
   }
 
-  Future<void> _handleSmartPaste(String raw) async {
-    if (!mounted || widget.trustStore.busy) return;
-    final parsed = parseSmartJoinInput(raw);
-    if (parsed.isEmpty) {
-      showNotice(context, 'Invalid enrollment details');
-      return;
-    }
-    final trust = widget.useSigningCenter ? null : parsed.trustJson;
-    if (trust != null) {
-      await widget.trustStore.importText(widget.executable, trust);
-      if (!mounted || widget.trustStore.error != null) return;
-    }
-    if (parsed.serverUrl != null && !widget.useSigningCenter) {
-      _server.text = parsed.serverUrl!;
-    }
-    if (parsed.authKey != null) {
-      _key.text = parsed.authKey!;
-    }
-    showNotice(
-      context,
-      trust != null
-          ? 'Invite applied (URL, code & trust)'
-          : 'Pasted enrollment details',
-    );
-  }
+  Future<void> _handleSmartPaste(String raw) => applySmartJoinText(
+    context,
+    raw,
+    executable: widget.executable,
+    trustStore: widget.trustStore,
+    authKeyController: _key,
+    serverController: _server,
+    importTrust: !widget.useSigningCenter,
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -421,15 +440,25 @@ class _LocalNodeJoinDialogState extends State<LocalNodeJoinDialog> {
             spacing: 12,
             children: [
               if (widget.useSigningCenter)
-                Text('${tr(context, 'Signing center')}: ${widget.serverUrl}')
+                CockpitInsetBox(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 9,
+                  ),
+                  child: CockpitMetaRow(
+                    label: 'Signing center',
+                    value: widget.serverUrl,
+                    monospace: true,
+                  ),
+                )
               else
-                TextFormField(
+                CockpitField(
                   controller: _server,
                   autofocus: true,
-                  decoration: InputDecoration(
-                    labelText: tr(context, 'Node control URL'),
-                    hintText: 'https://mesh.example.com:8443',
-                  ),
+                  monospace: true,
+                  label: tr(context, 'Node control URL'),
+                  hint: 'https://mesh.example.com:8443',
+                  prefixIcon: const Icon(Icons.dns_outlined, size: 18),
                   validator: (value) => requiredText(context, value),
                 ),
               LocalNodeEnrollmentCodeField(
@@ -437,21 +466,19 @@ class _LocalNodeJoinDialogState extends State<LocalNodeJoinDialog> {
                 useSigningTrust: widget.useSigningCenter,
                 onSmartPaste: _handleSmartPaste,
               ),
-              TextFormField(
+              CockpitField(
                 controller: _hostname,
-                decoration: InputDecoration(
-                  labelText: tr(context, 'Hostname (optional)'),
-                  suffixIcon:
-                      _hostname.text.isEmpty &&
-                          _suggestedHost != null &&
-                          _suggestedHost.isNotEmpty
-                      ? TextButton(
-                          onPressed: () =>
-                              setState(() => _hostname.text = _suggestedHost),
-                          child: Text(_suggestedHost),
-                        )
-                      : null,
-                ),
+                label: tr(context, 'Hostname (optional)'),
+                suffixIcon:
+                    _hostname.text.isEmpty &&
+                        _suggestedHost != null &&
+                        _suggestedHost.isNotEmpty
+                    ? TextButton(
+                        onPressed: () =>
+                            setState(() => _hostname.text = _suggestedHost),
+                        child: Text(_suggestedHost),
+                      )
+                    : null,
               ),
               if (!widget.useSigningCenter && !embeddedTrust)
                 LocalNodeTrustFileOption(
@@ -459,14 +486,11 @@ class _LocalNodeJoinDialogState extends State<LocalNodeJoinDialog> {
                   store: widget.trustStore,
                 ),
               if (widget.offerAutoStart)
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  title: Text(
-                    tr(
-                      context,
-                      'Start local daemon automatically once approved',
-                    ),
+                CockpitSwitchTile(
+                  framed: false,
+                  title: tr(
+                    context,
+                    'Start local daemon automatically once approved',
                   ),
                   value: _autoStart,
                   onChanged: (v) => setState(() => _autoStart = v),
@@ -594,42 +618,40 @@ class _LocalNodeEnrollmentCodeFieldState
             'New center-managed codes include trust. Submit the code and wait for approval.',
           );
 
-    return TextField(
+    return CockpitField(
       controller: widget.controller,
       obscureText: _obscure,
       autocorrect: false,
       enableSuggestions: false,
-      decoration: InputDecoration(
-        labelText: tr(context, 'Enrollment code (optional)'),
-        hintText: 'ackkey-…',
-        helperText: helper,
-        helperMaxLines: 2,
-        helperStyle: bundled
-            ? TextStyle(color: p.ok, fontWeight: FontWeight.w600)
-            : null,
-        suffixIcon: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            IconButton(
-              tooltip: tr(context, 'Paste'),
-              onPressed: _paste,
-              icon: const Icon(Icons.content_paste_rounded, size: 18),
+      monospace: true,
+      label: tr(context, 'Enrollment code (optional)'),
+      hint: 'ackkey-…',
+      helperText: helper,
+      helperStyle: bundled
+          ? TextStyle(color: p.ok, fontWeight: FontWeight.w600)
+          : null,
+      suffixIcon: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton(
+            tooltip: tr(context, 'Paste'),
+            onPressed: _paste,
+            icon: const Icon(Icons.content_paste_rounded, size: 18),
+          ),
+          IconButton(
+            tooltip: tr(
+              context,
+              _obscure ? 'Show password' : 'Hide password',
             ),
-            IconButton(
-              tooltip: tr(
-                context,
-                _obscure ? 'Show password' : 'Hide password',
-              ),
-              onPressed: () => setState(() => _obscure = !_obscure),
-              icon: Icon(
-                _obscure
-                    ? Icons.visibility_outlined
-                    : Icons.visibility_off_outlined,
-                size: 18,
-              ),
+            onPressed: () => setState(() => _obscure = !_obscure),
+            icon: Icon(
+              _obscure
+                  ? Icons.visibility_outlined
+                  : Icons.visibility_off_outlined,
+              size: 18,
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

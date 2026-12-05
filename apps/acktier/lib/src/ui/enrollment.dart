@@ -93,131 +93,113 @@ class _EnrollmentPageState extends State<EnrollmentPage> {
             ),
           ],
         ),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(18),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 14,
-              children: [
-                Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 12,
-                  runSpacing: 10,
-                  children: [
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        CockpitActionButton(
-                          label: tr(context, 'Create enrollment code'),
-                          icon: Icons.add_rounded,
-                          onPressed: busy
-                              ? null
-                              : () => run(() async {
-                                  final fields =
-                                      await showDialog<
-                                        ({
-                                          String label,
-                                          int hours,
-                                          bool reusable,
-                                          bool direct,
-                                        })
-                                      >(
-                                        context: context,
-                                        builder: (_) => _EnrollmentForm(
-                                          allowDirect:
-                                              widget.createDirect != null,
-                                        ),
-                                      );
-                                  if (fields == null || !context.mounted) {
-                                    return;
-                                  }
-                                  final result = fields.direct
-                                      ? await widget.createDirect!(
-                                          fields.label,
-                                          fields.hours,
-                                        )
-                                      : await widget.create(
-                                          fields.label,
-                                          fields.hours,
-                                          fields.reusable,
-                                        );
-                                  if (!context.mounted) return;
-                                  final keyValue = result['key'] as String;
-                                  final serverArg =
-                                      widget.joinServerHint ??
-                                      '<CENTER_NODE_URL>';
-                                  final invite = widget.joinServerHint == null
-                                      ? null
-                                      : formatClientInvite(
-                                          serverUrl: widget.joinServerHint!,
-                                          authKey: keyValue,
-                                          trustJson: widget.trustJson,
-                                        );
-                                  await showCreatedEnrollmentDialog(
-                                    context,
-                                    code: keyValue,
-                                    commandHint: hasTrust
-                                        ? 'acktierd up --server "$serverArg" --auth-key "$keyValue" --owner-trust trust.json'
-                                        : 'acktierd up --server "$serverArg" --auth-key "$keyValue"',
-                                    clientInvite: invite,
+        CockpitSectionCard(
+          children: [
+            CockpitToolbar(
+              leading: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  CockpitActionButton(
+                    label: tr(context, 'Create enrollment code'),
+                    icon: Icons.add_rounded,
+                    onPressed: busy
+                        ? null
+                        : () => run(() async {
+                            final fields =
+                                await showDialog<
+                                  ({
+                                    String label,
+                                    int hours,
+                                    bool reusable,
+                                    bool direct,
+                                  })
+                                >(
+                                  context: context,
+                                  builder: (_) => _EnrollmentForm(
+                                    allowDirect: widget.createDirect != null,
+                                  ),
+                                );
+                            if (fields == null || !context.mounted) {
+                              return;
+                            }
+                            final result = fields.direct
+                                ? await widget.createDirect!(
+                                    fields.label,
+                                    fields.hours,
+                                  )
+                                : await widget.create(
+                                    fields.label,
+                                    fields.hours,
+                                    fields.reusable,
                                   );
-                                }),
-                        ),
-                        if (hasTrust)
-                          OutlinedButton.icon(
-                            onPressed: () async {
-                              await Clipboard.setData(
-                                ClipboardData(text: widget.trustJson!),
-                              );
-                              if (context.mounted) {
-                                showNotice(context, 'Copied trust.json');
-                              }
-                            },
-                            style: compactCockpitButtonStyle(context),
-                            icon: const Icon(Icons.copy_rounded, size: 15),
-                            label: Text(tr(context, 'Copy trust.json')),
-                          ),
-                        if (hasTrust && widget.onExportTrust != null)
-                          OutlinedButton.icon(
-                            onPressed: widget.onExportTrust,
-                            style: compactCockpitButtonStyle(context),
-                            icon: const Icon(Icons.download_rounded, size: 15),
-                            label: Text(tr(context, 'Save trust.json')),
-                          ),
-                      ],
+                            if (!context.mounted) return;
+                            final keyValue = result['key'] as String;
+                            final serverArg =
+                                widget.joinServerHint ?? '<CENTER_NODE_URL>';
+                            final invite = widget.joinServerHint == null
+                                ? null
+                                : formatClientInvite(
+                                    serverUrl: widget.joinServerHint!,
+                                    authKey: keyValue,
+                                    trustJson: widget.trustJson,
+                                  );
+                            await showCreatedEnrollmentDialog(
+                              context,
+                              code: keyValue,
+                              commandHint: hasTrust
+                                  ? 'acktierd up --server "$serverArg" --auth-key "$keyValue" --owner-trust trust.json'
+                                  : 'acktierd up --server "$serverArg" --auth-key "$keyValue"',
+                              clientInvite: invite,
+                            );
+                          }),
+                  ),
+                  if (hasTrust)
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        await Clipboard.setData(
+                          ClipboardData(text: widget.trustJson!),
+                        );
+                        if (context.mounted) {
+                          showNotice(context, 'Copied trust.json');
+                        }
+                      },
+                      style: compactCockpitButtonStyle(context),
+                      icon: const Icon(Icons.copy_rounded, size: 15),
+                      label: Text(tr(context, 'Copy trust.json')),
                     ),
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 8,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        CockpitSegmentedBar<String>(
-                          compact: true,
-                          selected: _filter,
-                          options: [
-                            (value: 'all', label: tr(context, 'All')),
-                            (value: 'active', label: tr(context, 'Active')),
-                            (value: 'inactive', label: tr(context, 'Inactive')),
-                          ],
-                          onSelected: (next) => setState(() => _filter = next),
-                        ),
-                        CockpitSearchField(
-                          value: _query,
-                          hint: 'Search by label or ID',
-                          width: 220,
-                          onChanged: (v) => setState(() => _query = v),
-                        ),
-                      ],
+                  if (hasTrust && widget.onExportTrust != null)
+                    OutlinedButton.icon(
+                      onPressed: widget.onExportTrust,
+                      style: compactCockpitButtonStyle(context),
+                      icon: const Icon(Icons.download_rounded, size: 15),
+                      label: Text(tr(context, 'Save trust.json')),
                     ),
+                ],
+              ),
+              trailing: [
+                CockpitSegmentedBar<String>(
+                  compact: true,
+                  selected: _filter,
+                  options: [
+                    (value: 'all', label: tr(context, 'All')),
+                    (value: 'active', label: tr(context, 'Active')),
+                    (value: 'inactive', label: tr(context, 'Inactive')),
                   ],
+                  onSelected: (next) => setState(() => _filter = next),
                 ),
-                if (filtered.isEmpty)
-                  const EmptyState(icon: Icons.key_outlined)
-                else
+                CockpitSearchField(
+                  value: _query,
+                  hint: 'Search by label or ID',
+                  width: 220,
+                  onChanged: (v) => setState(() => _query = v),
+                ),
+              ],
+            ),
+            if (filtered.isEmpty)
+              const EmptyState(icon: Icons.key_outlined)
+            else
                   Column(
                     children: [
                       for (final key in filtered) ...[
@@ -242,9 +224,7 @@ class _EnrollmentPageState extends State<EnrollmentPage> {
                       ],
                     ],
                   ),
-              ],
-            ),
-          ),
+          ],
         ),
       ];
     },
@@ -505,12 +485,9 @@ class _EnrollmentFormState extends State<_EnrollmentForm> {
           spacing: 12,
           children: [
             if (widget.allowDirect) ...[
-              DropdownButtonFormField<bool>(
-                initialValue: false,
-                isExpanded: true,
-                decoration: InputDecoration(
-                  labelText: tr(context, 'Enrollment type'),
-                ),
+              CockpitSelectField<bool>(
+                value: _direct,
+                label: tr(context, 'Enrollment type'),
                 items: [
                   DropdownMenuItem(
                     value: false,
@@ -540,29 +517,24 @@ class _EnrollmentFormState extends State<_EnrollmentForm> {
                 }),
               ),
               if (_direct)
-                Text(
-                  tr(
+                CockpitNoticeBanner(
+                  message: tr(
                     context,
                     'The first device to use this invitation joins as a regular member under the current policy.',
                   ),
                 ),
             ],
-            TextFormField(
+            CockpitField(
               autofocus: true,
               maxLength: 64,
-              decoration: InputDecoration(labelText: tr(context, 'Label')),
+              label: tr(context, 'Label'),
               validator: (value) => requiredText(context, value),
               onSaved: (value) => _label = value!.trim(),
             ),
-            TextFormField(
+            CockpitField(
               controller: _hoursCtrl,
               keyboardType: TextInputType.number,
-              decoration: InputDecoration(
-                labelText: tr(
-                  context,
-                  _direct ? 'Hours (1–24)' : 'Hours (1–720)',
-                ),
-              ),
+              label: tr(context, _direct ? 'Hours (1–24)' : 'Hours (1–720)'),
               validator: (value) {
                 final hours = int.tryParse(value?.trim() ?? '');
                 return hours == null ||
@@ -593,14 +565,11 @@ class _EnrollmentFormState extends State<_EnrollmentForm> {
               ],
             ),
             if (!_direct)
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(tr(context, 'Reusable')),
-                subtitle: Text(
-                  tr(
-                    context,
-                    'Allow multiple devices to enroll with this key.',
-                  ),
+              CockpitSwitchTile(
+                title: tr(context, 'Reusable'),
+                subtitle: tr(
+                  context,
+                  'Allow multiple devices to enroll with this key.',
                 ),
                 value: _reusable,
                 onChanged: (value) => setState(() => _reusable = value),

@@ -55,41 +55,41 @@ class CockpitPalette extends ThemeExtension<CockpitPalette> {
   final Color shadow;
 
   static const light = CockpitPalette(
-    canvas: Color(0xFFEEF3F8),
+    canvas: Color(0xFFF2F5F9),
     card: Color(0xFFFFFFFF),
-    cardSubtle: Color(0xFFF5F8FC),
-    border: Color(0xFFDCE5EE),
-    borderStrong: Color(0xFFC2D1E0),
-    ink: Color(0xFF0F1D28),
-    muted: Color(0xFF5D7080),
+    cardSubtle: Color(0xFFF8FAFC),
+    border: Color(0xFFE2E8F0),
+    borderStrong: Color(0xFFCBD5E1),
+    ink: Color(0xFF0F172A),
+    muted: Color(0xFF64748B),
     teal: Color(0xFF0F766E),
-    indigo: Color(0xFF375AB2),
-    ok: Color(0xFF0F9F76),
-    okSoft: Color(0xFFE6F7F1),
+    indigo: Color(0xFF3B5BDB),
+    ok: Color(0xFF0D9488),
+    okSoft: Color(0xFFE6F7F3),
     warn: Color(0xFFD97706),
-    warnSoft: Color(0xFFFEF3E2),
+    warnSoft: Color(0xFFFEF3C7),
     danger: Color(0xFFDC2626),
-    dangerSoft: Color(0xFFFEECEC),
-    shadow: Color(0x120F2438),
+    dangerSoft: Color(0xFFFEE2E2),
+    shadow: Color(0x0C0F172A),
   );
 
   static const dark = CockpitPalette(
-    canvas: Color(0xFF0B1218),
-    card: Color(0xFF121C24),
-    cardSubtle: Color(0xFF17242E),
-    border: Color(0xFF223240),
-    borderStrong: Color(0xFF304556),
-    ink: Color(0xFFE7EFF6),
-    muted: Color(0xFF93A7B8),
+    canvas: Color(0xFF0B1118),
+    card: Color(0xFF111A24),
+    cardSubtle: Color(0xFF16222F),
+    border: Color(0xFF213142),
+    borderStrong: Color(0xFF31475E),
+    ink: Color(0xFFE6EEF6),
+    muted: Color(0xFF94A3B8),
     teal: Color(0xFF14B8A6),
     indigo: Color(0xFF60A5FA),
     ok: Color(0xFF34D399),
-    okSoft: Color(0xFF112D27),
+    okSoft: Color(0xFF112E28),
     warn: Color(0xFFFBBF24),
-    warnSoft: Color(0xFF302412),
+    warnSoft: Color(0xFF312411),
     danger: Color(0xFFF87171),
     dangerSoft: Color(0xFF33181C),
-    shadow: Color(0x40000000),
+    shadow: Color(0x38000000),
   );
 
   static CockpitPalette of(BuildContext context) {
@@ -187,7 +187,7 @@ ThemeData ackTierTheme(Brightness brightness, {TargetPlatform? platform}) {
       resolvedPlatform == TargetPlatform.linux;
   final p = dark ? CockpitPalette.dark : CockpitPalette.light;
   const radius = 14.0;
-  const fieldRadius = 10.0;
+  const fieldRadius = 9.0;
 
   final colors = ColorScheme(
     brightness: brightness,
@@ -305,9 +305,9 @@ ThemeData ackTierTheme(Brightness brightness, {TargetPlatform? platform}) {
     borderSide: BorderSide(color: p.borderStrong),
   );
   final buttonMetrics = ButtonStyle(
-    minimumSize: WidgetStatePropertyAll(Size(0, desktop ? 36 : 42)),
+    minimumSize: WidgetStatePropertyAll(Size(0, desktop ? 34 : 40)),
     padding: WidgetStatePropertyAll(
-      EdgeInsets.symmetric(horizontal: desktop ? 15 : 16, vertical: 6),
+      EdgeInsets.symmetric(horizontal: desktop ? 14 : 16, vertical: 6),
     ),
     textStyle: WidgetStatePropertyAll(text.labelLarge),
     iconSize: const WidgetStatePropertyAll(16),
@@ -333,7 +333,7 @@ ThemeData ackTierTheme(Brightness brightness, {TargetPlatform? platform}) {
     ),
     cardTheme: CardThemeData(
       color: p.card,
-      elevation: dark ? 0 : 1.5,
+      elevation: 0,
       shadowColor: p.shadow,
       surfaceTintColor: Colors.transparent,
       margin: EdgeInsets.zero,
@@ -351,24 +351,46 @@ ThemeData ackTierTheme(Brightness brightness, {TargetPlatform? platform}) {
       ),
     ),
     dividerTheme: DividerThemeData(color: p.border, thickness: 1, space: 1),
+    switchTheme: SwitchThemeData(
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      splashRadius: 14,
+      trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
+      trackOutlineWidth: const WidgetStatePropertyAll(0),
+      thumbIcon: const WidgetStatePropertyAll(null),
+      thumbColor: WidgetStateProperty.resolveWith(
+        (states) => states.contains(WidgetState.disabled)
+            ? Colors.white70
+            : Colors.white,
+      ),
+      trackColor: WidgetStateProperty.resolveWith((states) {
+        final disabled = states.contains(WidgetState.disabled);
+        if (states.contains(WidgetState.selected)) {
+          return p.teal.withValues(alpha: disabled ? .42 : 1.0);
+        }
+        final baseTrack = dark
+            ? const Color(0xFF263749)
+            : const Color(0xFFCBD5E1);
+        return baseTrack.withValues(alpha: disabled ? .45 : 1.0);
+      }),
+    ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
-      fillColor: p.cardSubtle,
+      fillColor: dark ? p.cardSubtle : p.card,
       isDense: desktop,
       contentPadding: EdgeInsets.symmetric(
-        horizontal: 13,
-        vertical: desktop ? 11 : 13,
+        horizontal: 12,
+        vertical: desktop ? 10 : 12,
       ),
       border: inputBorder,
       enabledBorder: inputBorder,
       focusedBorder: inputBorder.copyWith(
-        borderSide: BorderSide(color: p.teal, width: 1.8),
+        borderSide: BorderSide(color: p.teal, width: 1.6),
       ),
       errorBorder: inputBorder.copyWith(
         borderSide: BorderSide(color: p.danger, width: 1.4),
       ),
       focusedErrorBorder: inputBorder.copyWith(
-        borderSide: BorderSide(color: p.danger, width: 1.8),
+        borderSide: BorderSide(color: p.danger, width: 1.6),
       ),
       floatingLabelBehavior: FloatingLabelBehavior.auto,
     ),
@@ -505,7 +527,7 @@ class CockpitActionButton extends StatelessWidget {
                 gradient: LinearGradient(
                   colors: [
                     p.teal.withValues(alpha: alpha),
-                    p.indigo.withValues(alpha: alpha),
+                    Color.lerp(p.teal, p.indigo, .55)!.withValues(alpha: alpha),
                   ],
                   begin: Alignment.topLeft,
                   end: Alignment.bottomRight,

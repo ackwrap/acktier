@@ -275,16 +275,15 @@ class PolicySourceField extends StatelessWidget {
   final ValueChanged<String>? onChanged;
 
   @override
-  Widget build(BuildContext context) => TextField(
+  Widget build(BuildContext context) => CockpitField(
     controller: controller,
     readOnly: readOnly,
+    autocorrect: false,
+    enableSuggestions: false,
+    monospace: true,
     minLines: 14,
     maxLines: 26,
-    style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
-    decoration: InputDecoration(
-      labelText: tr(context, label),
-      alignLabelWithHint: true,
-    ),
+    label: tr(context, label),
     onChanged: onChanged,
   );
 }
@@ -298,10 +297,10 @@ Future<String?> _askText(BuildContext context, String label) async {
       title: Text(tr(context, label)),
       content: Form(
         key: form,
-        child: TextFormField(
+        child: CockpitField(
           autofocus: true,
           maxLength: 64,
-          decoration: InputDecoration(labelText: tr(context, label)),
+          label: tr(context, label),
           validator: (text) => requiredText(context, text),
           onSaved: (text) => value = text!.trim(),
         ),
@@ -341,23 +340,20 @@ Future<({String name, Json policy})?> _askImport(BuildContext context) async {
             mainAxisSize: MainAxisSize.min,
             spacing: 12,
             children: [
-              TextFormField(
+              CockpitField(
                 autofocus: true,
                 maxLength: 64,
-                decoration: InputDecoration(
-                  labelText: tr(context, 'Draft name'),
-                ),
+                label: tr(context, 'Draft name'),
                 validator: (value) => requiredText(context, value),
                 onSaved: (value) => name = value!.trim(),
               ),
-              TextFormField(
+              CockpitField(
                 minLines: 8,
                 maxLines: 14,
-                style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
-                decoration: InputDecoration(
-                  labelText: tr(context, 'Policy source'),
-                  alignLabelWithHint: true,
-                ),
+                autocorrect: false,
+                enableSuggestions: false,
+                monospace: true,
+                label: tr(context, 'Policy source'),
                 validator: (value) => parsePolicy(value ?? '') == null
                     ? tr(context, 'Enter a JSON object.')
                     : null,

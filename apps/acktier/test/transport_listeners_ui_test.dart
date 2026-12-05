@@ -43,8 +43,7 @@ void main() {
     expect(find.text('AnyTLS Listen failed'), findsOneWidget);
     expect(find.textContaining('address in use'), findsOneWidget);
 
-    Finder tile(String protocol) =>
-        find.widgetWithText(SwitchListTile, protocol);
+    Finder tile(String protocol) => find.widgetWithText(ListTile, protocol);
     double row(String protocol) => tester.getTopLeft(tile(protocol)).dy;
     expect(row('UDP'), row('TCP'));
 
@@ -57,9 +56,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(row('HY2'), greaterThan(row('UDP')));
 
-    await tester.tap(find.widgetWithText(SwitchListTile, 'UDP'));
+    await tester.tap(find.widgetWithText(ListTile, 'UDP'));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(SwitchListTile, 'HY2'));
+    await tester.tap(find.widgetWithText(ListTile, 'HY2'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Save transport protocols'));
     await tester.pumpAndSettle();

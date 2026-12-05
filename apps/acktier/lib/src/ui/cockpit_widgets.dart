@@ -3,6 +3,10 @@ import 'package:material_ui/material_ui.dart';
 import '../l10n.dart';
 import 'theme.dart';
 
+export 'cockpit_forms.dart';
+export 'cockpit_settings_blocks.dart';
+export 'cockpit_surfaces.dart';
+
 enum PillTone { neutral, ok, warn, danger, info }
 
 class CockpitStatusPill extends StatelessWidget {

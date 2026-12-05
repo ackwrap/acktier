@@ -236,19 +236,21 @@ class _PolicyDraftStudioState extends State<PolicyDraftStudio>
         Card(
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-            child: TabBar(
+            child: CockpitTabStrip(
               controller: _tabs,
-              isScrollable: true,
-              tabAlignment: TabAlignment.start,
               tabs: [
-                Tab(text: '${tr(context, 'ACL rules')} (${rules.length})'),
                 Tab(
+                  height: 32,
+                  text: '${tr(context, 'ACL rules')} (${rules.length})',
+                ),
+                Tab(
+                  height: 32,
                   text:
                       '${tr(context, 'Members & routes')} (${members.length})',
                 ),
-                Tab(text: tr(context, 'DNS & STUN')),
-                Tab(text: tr(context, 'Access preview')),
-                Tab(text: tr(context, 'Raw JSON & diff')),
+                Tab(height: 32, text: tr(context, 'DNS & STUN')),
+                Tab(height: 32, text: tr(context, 'Access preview')),
+                Tab(height: 32, text: tr(context, 'Raw JSON & diff')),
               ],
             ),
           ),

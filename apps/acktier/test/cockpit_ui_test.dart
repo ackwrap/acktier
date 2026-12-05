@@ -1,17 +1,16 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:acktier_app/acktier.dart';
 import 'package:acktier_app/main.dart';
 import 'package:acktier_app/src/services/center.dart';
 import 'package:acktier_app/src/services/desktop_settings.dart';
 import 'package:acktier_app/src/services/local_node.dart';
 import 'package:acktier_app/src/services/managed.dart';
 import 'package:acktier_app/src/ui/center_pages.dart';
-import 'package:acktier_app/src/ui/cockpit_controls.dart';
 import 'package:acktier_app/src/ui/standalone_local_node_console.dart';
 import 'package:acktier_app/src/ui/policy_acl_helpers.dart';
 import 'package:acktier_app/src/ui/policy_studio.dart';
-import 'package:acktier_app/src/ui/theme.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -645,8 +644,14 @@ void main() {
       expect(find.text('Publish network policy'), findsWidgets);
       await tester.tap(find.widgetWithText(Tab, 'DNS & STUN'));
       await tester.pumpAndSettle();
-      final dns = find.widgetWithText(TextField, 'Base domain suffix');
-      final stun = find.widgetWithText(TextField, 'Primary STUN');
+      final dns = find.descendant(
+        of: find.widgetWithText(CockpitField, 'Base domain suffix'),
+        matching: find.byType(TextField),
+      );
+      final stun = find.descendant(
+        of: find.widgetWithText(CockpitField, 'Primary STUN'),
+        matching: find.byType(TextField),
+      );
       expect(
         tester.widget<TextField>(dns).controller?.text,
         'acktier.internal',
@@ -729,8 +734,12 @@ void main() {
       _expectAlignedButtons(tester, 'Submit join request', 'Disconnect');
 
       const nodeUrl = 'https://mesh.example.com:15662';
+      Finder fieldByLabel(String label) => find.descendant(
+        of: find.widgetWithText(CockpitField, label),
+        matching: find.byType(TextField),
+      );
       await tester.enterText(
-        find.widgetWithText(TextField, 'Node control URL'),
+        fieldByLabel('Node control URL'),
         nodeUrl,
       );
       await tester.pumpAndSettle();
@@ -751,9 +760,7 @@ void main() {
       expect(find.text('Connect to center'), findsNothing);
       expect(
         tester
-            .widget<TextField>(
-              find.widgetWithText(TextField, 'Node control URL'),
-            )
+            .widget<TextField>(fieldByLabel('Node control URL'))
             .controller
             ?.text,
         nodeUrl,
@@ -767,9 +774,7 @@ void main() {
       expect(find.text('Pairing code'), findsOneWidget);
       expect(
         tester
-            .widget<TextField>(
-              find.widgetWithText(TextField, 'Node control URL'),
-            )
+            .widget<TextField>(fieldByLabel('Node control URL'))
             .controller
             ?.text,
         nodeUrl,
@@ -783,10 +788,7 @@ void main() {
       expect(
         tester
             .widget<TextField>(
-              find.widgetWithText(
-                TextField,
-                'Trusted signing directory (absolute path)',
-              ),
+              fieldByLabel('Trusted signing directory (absolute path)'),
             )
             .controller
             ?.text,
@@ -794,9 +796,7 @@ void main() {
       );
       expect(
         tester
-            .widget<TextField>(
-              find.widgetWithText(TextField, 'acktierd executable'),
-            )
+            .widget<TextField>(fieldByLabel('acktierd executable'))
             .controller
             ?.text,
         defaultDaemonExecutable(),
@@ -828,7 +828,8 @@ void main() {
         expect(find.text(tab), findsOneWidget);
       }
       expect(find.text('Network owner paired'), findsOneWidget);
-      expect(find.text('Signing center: $nodeUrl'), findsOneWidget);
+      expect(find.text('Signing center'), findsOneWidget);
+      expect(find.text(nodeUrl), findsOneWidget);
       expect(completed.single.centerUrl, nodeUrl);
       expect(find.text('Start local daemon'), findsNothing);
       expect(find.text('Mesh live traffic'), findsNothing);

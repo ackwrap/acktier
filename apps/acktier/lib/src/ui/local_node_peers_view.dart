@@ -67,14 +67,6 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
     }
   }
 
-  String _pathKind(Json peer) {
-    if (peer['online'] != true) return 'offline';
-    final path = '${peer['activePath'] ?? ''}';
-    if (path.startsWith('direct')) return 'direct';
-    if (path == 'peer-relay') return 'mesh';
-    return path == 'relay' ? 'relay' : 'idle';
-  }
-
   Widget? _transportControl(Json peer, Json? status) {
     if (!hasCenterAuthorization(status) ||
         isRelayedPeerPath(peer['activePath'])) {
@@ -113,8 +105,10 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
         .whereType<Json>()
         .toList(growable: false);
     final online = peers.where((x) => x['online'] == true).toList();
-    final directCount = online.where((x) => _pathKind(x) == 'direct').length;
-    final meshCount = online.where((x) => _pathKind(x) == 'mesh').length;
+    final directCount = online
+        .where((x) => peerPathKind(x) == 'direct')
+        .length;
+    final meshCount = online.where((x) => peerPathKind(x) == 'mesh').length;
     final directPct = online.isEmpty
         ? 0
         : ((directCount / online.length) * 100).round();
@@ -137,16 +131,12 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
                 widget.status?['peerRelayedBytes'] as num?)
             ?.toInt();
 
-    final q = _query.trim().toLowerCase();
     final filtered = peers
-        .where((peer) {
-          if (_filter != 'all' && _pathKind(peer) != _filter) return false;
-          if (q.isEmpty) return true;
-          final hay =
-              '${peer['name'] ?? ''} ${peer['hostname'] ?? ''} ${peer['ipv4'] ?? ''} ${peer['ipv6'] ?? ''} ${peer['activePath'] ?? ''} ${peer['directAddr'] ?? ''} ${peer['meshHops'] ?? ''}'
-                  .toLowerCase();
-          return hay.contains(q);
-        })
+        .where(
+          (peer) =>
+              (_filter == 'all' || peerPathKind(peer) == _filter) &&
+              matchesPeerSearch(peer, _query),
+        )
         .toList(growable: false);
 
     final routes = rows(widget.mesh?['routes']);
@@ -210,75 +200,42 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
             ),
           ],
         ),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(18),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 10,
-              children: [
-                Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 12,
-                  runSpacing: 10,
-                  children: [
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      spacing: 8,
-                      children: [
-                        Container(
-                          width: 28,
-                          height: 28,
-                          decoration: BoxDecoration(
-                            color: p.teal.withValues(alpha: .12),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Icon(
-                            Icons.hub_outlined,
-                            size: 16,
-                            color: p.teal,
-                          ),
-                        ),
-                        Text(
-                          tr(context, 'Nodes and path status'),
-                          style: Theme.of(context).textTheme.titleLarge,
-                        ),
-                      ],
-                    ),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        CockpitSegmentedBar<String>(
-                          compact: true,
-                          selected: _filter,
-                          options: [
-                            (value: 'all', label: tr(context, 'All')),
-                            (value: 'direct', label: tr(context, 'Direct')),
-                            (value: 'mesh', label: tr(context, 'Multi-hop')),
-                            (value: 'relay', label: tr(context, 'Relay')),
-                            (value: 'offline', label: tr(context, 'Offline')),
-                          ],
-                          onSelected: (v) => setState(() {
-                            _filter = v;
-                            _visibleLimit = 30;
-                          }),
-                        ),
-                        CockpitSearchField(
-                          value: _query,
-                          hint: 'Search node name, IP or path',
-                          width: 210,
-                          onChanged: (v) => setState(() {
-                            _query = v;
-                            _visibleLimit = 30;
-                          }),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
+        CockpitSectionCard(
+          icon: Icons.hub_outlined,
+          title: 'Nodes and path status',
+          spacing: 10,
+          trailing: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              CockpitSegmentedBar<String>(
+                compact: true,
+                selected: _filter,
+                options: [
+                  (value: 'all', label: tr(context, 'All')),
+                  (value: 'direct', label: tr(context, 'Direct')),
+                  (value: 'mesh', label: tr(context, 'Multi-hop')),
+                  (value: 'relay', label: tr(context, 'Relay')),
+                  (value: 'offline', label: tr(context, 'Offline')),
+                ],
+                onSelected: (v) => setState(() {
+                  _filter = v;
+                  _visibleLimit = 30;
+                }),
+              ),
+              CockpitSearchField(
+                value: _query,
+                hint: 'Search node name, IP or path',
+                width: 210,
+                onChanged: (v) => setState(() {
+                  _query = v;
+                  _visibleLimit = 30;
+                }),
+              ),
+            ],
+          ),
+          children: [
                 if (filtered.isEmpty)
                   EmptyState(
                     icon: Icons.devices_outlined,
@@ -350,81 +307,62 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
                       ),
                     ],
                   ),
-              ],
-            ),
-          ),
+          ],
         ),
         if (selfOnline)
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(18),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                spacing: 12,
-                children: [
-                  CockpitPanelHeader(
-                    icon: Icons.alt_route_rounded,
-                    title: 'Smart mesh routing table',
-                    trailing: Wrap(
-                      spacing: 10,
-                      runSpacing: 4,
-                      children: [
-                        CockpitStatusPill(
-                          label:
-                              '${tr(context, 'Relayed frames')}: ${widget.mesh?['peerRelayedFrames'] ?? status?['peerRelayedFrames'] ?? '—'}',
-                          tone: PillTone.ok,
-                          dot: true,
-                          compact: true,
-                        ),
-                        CockpitStatusPill(
-                          label:
-                              '${tr(context, 'Relay volume')}: ${relayedBytes == null ? '—' : formatBytesCompact(relayedBytes)}',
-                          tone: PillTone.info,
-                          dot: true,
-                          compact: true,
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (routes.isEmpty) Text(tr(context, 'No reported routes')),
-                  for (final route in routes) _SmartRouteRow(route),
-                ],
-              ),
+          CockpitSectionCard(
+            icon: Icons.alt_route_rounded,
+            title: 'Smart mesh routing table',
+            trailing: Wrap(
+              spacing: 10,
+              runSpacing: 4,
+              children: [
+                CockpitStatusPill(
+                  label:
+                      '${tr(context, 'Relayed frames')}: ${widget.mesh?['peerRelayedFrames'] ?? status?['peerRelayedFrames'] ?? '—'}',
+                  tone: PillTone.ok,
+                  dot: true,
+                  compact: true,
+                ),
+                CockpitStatusPill(
+                  label:
+                      '${tr(context, 'Relay volume')}: ${relayedBytes == null ? '—' : formatBytesCompact(relayedBytes)}',
+                  tone: PillTone.info,
+                  dot: true,
+                  compact: true,
+                ),
+              ],
             ),
+            children: [
+              if (routes.isEmpty) Text(tr(context, 'No reported routes')),
+              for (final route in routes) _SmartRouteRow(route),
+            ],
           ),
         if (selfOnline)
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  CockpitPanelHeader(
-                    icon: Icons.devices_outlined,
-                    title: 'Network status',
-                    trailing: widget.onManageNetwork == null
-                        ? null
-                        : ManageNetworkButton(
-                            onPressed: widget.onManageNetwork,
-                          ),
-                  ),
-                  KeyValueRow(
-                    label: widget.onManageNetwork == null
-                        ? 'This device'
-                        : 'Local network owner',
-                    value: localDevice.isEmpty ? '—' : localDevice,
-                    compact: true,
-                  ),
-                  if (center != null)
-                    KeyValueRow(
-                      label: 'Center connection',
-                      value:
-                          '${center.origin.authority} · ${tr(context, centerRelayStatusLabel(center))}',
-                      compact: true,
-                    ),
-                ],
+          CockpitSectionCard(
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+            spacing: 4,
+            icon: Icons.devices_outlined,
+            title: 'Network status',
+            trailing: widget.onManageNetwork == null
+                ? null
+                : ManageNetworkButton(onPressed: widget.onManageNetwork),
+            children: [
+              KeyValueRow(
+                label: widget.onManageNetwork == null
+                    ? 'This device'
+                    : 'Local network owner',
+                value: localDevice.isEmpty ? '—' : localDevice,
+                compact: true,
               ),
-            ),
+              if (center != null)
+                KeyValueRow(
+                  label: 'Center connection',
+                  value:
+                      '${center.origin.authority} · ${tr(context, centerRelayStatusLabel(center))}',
+                  compact: true,
+                ),
+            ],
           ),
       ],
     );

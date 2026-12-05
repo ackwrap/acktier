@@ -544,12 +544,10 @@ class _TopologyPickerState extends State<_TopologyPicker> {
         child: Column(
           spacing: 12,
           children: [
-            TextField(
+            CockpitField(
               autofocus: true,
-              decoration: InputDecoration(
-                prefixIcon: const Icon(Icons.search),
-                labelText: tr(context, 'Search by name or address'),
-              ),
+              prefixIcon: const Icon(Icons.search_rounded, size: 18),
+              hint: tr(context, 'Search by name or address'),
               onChanged: (value) =>
                   setState(() => _query = value.trim().toLowerCase()),
             ),

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../l10n.dart';
 import '../services/center.dart';
+import 'cockpit_widgets.dart';
 import 'policy_acl_helpers.dart';
 import 'policy_acl_rule_widgets.dart';
 import 'theme.dart';
@@ -780,21 +781,18 @@ class _AclRuleDialogState extends State<_AclRuleDialog> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             spacing: 8,
             children: [
-              TextField(
+              CockpitField(
                 controller: _dstPorts,
                 enabled: !_portDisabled,
                 onChanged: _applyPortValue,
-                decoration: InputDecoration(
-                  isDense: true,
-                  labelText: tr(context, 'Destination ports'),
-                  hintText: '*, 443, 80,443, 8000-8999',
-                  errorText: !_portDisabled && _portInputError.isNotEmpty
-                      ? _portInputError
-                      : null,
-                  helperText: _portDisabled
-                      ? tr(context, 'ICMP rules always match wildcard port (*).')
-                      : null,
-                ),
+                label: tr(context, 'Destination ports'),
+                hint: '*, 443, 80,443, 8000-8999',
+                errorText: !_portDisabled && _portInputError.isNotEmpty
+                    ? _portInputError
+                    : null,
+                helperText: _portDisabled
+                    ? tr(context, 'ICMP rules always match wildcard port (*).')
+                    : null,
               ),
               if (!_portDisabled)
                 Wrap(

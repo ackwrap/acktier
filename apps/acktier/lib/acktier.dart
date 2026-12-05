@@ -24,7 +24,37 @@ export 'src/services/trusted_backend.dart'
         TrustedNodeValidityDriver,
         TrustedSignerSnapshot;
 export 'src/services/transport_listeners.dart';
-export 'src/ui/cockpit_widgets.dart' show PillTone;
+export 'src/ui/cockpit_controls.dart'
+    show
+        AppAppearance,
+        CockpitChoice,
+        CockpitLanguageButton,
+        CockpitSegmentedBar,
+        CockpitThemeToggle;
+export 'src/ui/cockpit_forms.dart'
+    show CockpitField, CockpitSelectField, CockpitSwitchTile;
+export 'src/ui/cockpit_settings_blocks.dart'
+    show
+        CockpitOwnershipSection,
+        CockpitPreferencesSection,
+        matchesPeerSearch,
+        peerPathKind;
+export 'src/ui/cockpit_surfaces.dart'
+    show
+        CockpitInsetBox,
+        CockpitMetaRow,
+        CockpitNoticeBanner,
+        CockpitSectionCard,
+        CockpitTabStrip,
+        CockpitToolbar;
+export 'src/ui/cockpit_widgets.dart'
+    show
+        CockpitKpiCard,
+        CockpitPanelHeader,
+        CockpitResponsiveGrid,
+        CockpitSearchField,
+        CockpitStatusPill,
+        PillTone;
 export 'src/ui/local_node_console.dart'
     show DesktopNodeControls, LocalNodeConsole, NodeTabBuilder;
 export 'src/ui/local_node_lab_view.dart' show LocalNodeDiagnosticsTab;
@@ -40,7 +70,7 @@ export 'src/ui/mobile_node_tabs.dart'
     show MobileConfigTab, MobileDiagnosticsTab, MobilePeersTab;
 export 'src/ui/policy_studio_acl.dart' show StudioAclTab;
 export 'src/ui/policy_studio_tabs.dart' show PolicyMutator;
-export 'src/ui/theme.dart' show CockpitPalette, ackTierTheme;
+export 'src/ui/theme.dart' show CockpitActionButton, CockpitPalette, ackTierTheme;
 export 'src/ui/topology_preview.dart' show TopologyCenter, TopologyPreview;
 export 'src/ui/transport_listeners_panel.dart'
     show TransportListenersPanel, TransportListenerStatus;

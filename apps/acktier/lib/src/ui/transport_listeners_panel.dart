@@ -135,61 +135,35 @@ class _TransportListenersPanelState extends State<TransportListenersPanel> {
     final p = CockpitPalette.of(context);
     final theme = Theme.of(context);
     final enabled = _enabled[protocol] == true;
-    return Material(
-      color: p.cardSubtle,
-      clipBehavior: Clip.antiAlias,
-      shape: RoundedRectangleBorder(
-        side: BorderSide(color: p.border),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 0, 10, 0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SwitchListTile(
-              dense: true,
-              contentPadding: EdgeInsets.zero,
-              title: Text(protocol.label, style: theme.textTheme.titleSmall),
-              value: enabled,
-              onChanged: canEdit
-                  ? (value) => setState(() {
-                      _enabled[protocol] = value;
-                      _saved = false;
-                    })
-                  : null,
-            ),
-            if (enabled)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: TextFormField(
-                  controller: _addresses[protocol],
-                  enabled: canEdit,
-                  validator: _validate,
-                  onChanged: (_) {
-                    if (_saved) setState(() => _saved = false);
-                  },
-                  decoration: InputDecoration(
-                    isDense: true,
-                    labelText:
-                        '${protocol.label} · ${tr(context, 'Listen address and port')}',
-                    hintText: TransportListeners.automaticAddress,
-                  ),
-                ),
-              ),
-            if (error case final String message)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: Text(
-                  '${tr(context, 'Listen failed')}: $message',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.error,
-                  ),
-                ),
-              ),
-          ],
-        ),
-      ),
+    return CockpitSwitchTile(
+      title: protocol.label,
+      value: enabled,
+      onChanged: canEdit
+          ? (value) => setState(() {
+              _enabled[protocol] = value;
+              _saved = false;
+            })
+          : null,
+      bottomChild: enabled
+          ? CockpitField(
+              controller: _addresses[protocol],
+              enabled: canEdit,
+              monospace: true,
+              validator: _validate,
+              label:
+                  '${protocol.label} · ${tr(context, 'Listen address and port')}',
+              hint: TransportListeners.automaticAddress,
+              onChanged: (_) {
+                if (_saved) setState(() => _saved = false);
+              },
+            )
+          : null,
+      errorChild: error is String
+          ? Text(
+              '${tr(context, 'Listen failed')}: $error',
+              style: theme.textTheme.bodySmall?.copyWith(color: p.danger),
+            )
+          : null,
     );
   }
 
@@ -197,55 +171,54 @@ class _TransportListenersPanelState extends State<TransportListenersPanel> {
   Widget build(BuildContext context) {
     final canEdit = !_busy && widget.configuration.save != null;
     final errors = widget.status?['transportListenErrors'] as Map?;
-    return Card(
-      child: Padding(
+    return Form(
+      key: _form,
+      child: CockpitSectionCard(
+        icon: Icons.settings_ethernet_rounded,
+        title: 'Transport protocols',
+        subtitle: 'Applies on next start. Port 0 selects an automatic port.',
+        trailing: _ready && widget.configuration.save != null
+            ? CockpitActionButton(
+                compact: true,
+                label: tr(context, 'Save transport protocols'),
+                onPressed: canEdit ? _save : null,
+              )
+            : null,
         padding: const EdgeInsets.all(16),
-        child: Form(
-          key: _form,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: 10,
-            children: [
-              CockpitPanelHeader(
-                icon: Icons.settings_ethernet_rounded,
-                title: 'Transport protocols',
-                subtitle:
-                    'Applies on next start. Port 0 selects an automatic port.',
-                trailing: _ready && widget.configuration.save != null
-                    ? CockpitActionButton(
-                        compact: true,
-                        label: tr(context, 'Save transport protocols'),
-                        onPressed: canEdit ? _save : null,
-                      )
-                    : null,
+        spacing: 10,
+        children: [
+          if (_error case final error?) FailureText(error),
+          if (_busy) const LinearProgressIndicator(),
+          if (_ready)
+            LayoutBuilder(
+              builder: (context, bounds) => CockpitResponsiveGrid(
+                minItemWidth: 208,
+                maxColumns: bounds.maxWidth >= 862 ? 4 : 2,
+                spacing: 10,
+                children: [
+                  for (final protocol in TransportListenerProtocol.values)
+                    _protocolTile(
+                      protocol,
+                      canEdit: canEdit,
+                      error: errors?[protocol.name],
+                    ),
+                ],
               ),
-              if (_error case final error?) FailureText(error),
-              if (_busy) const LinearProgressIndicator(),
-              if (_ready)
-                LayoutBuilder(
-                  builder: (context, bounds) => CockpitResponsiveGrid(
-                    minItemWidth: 208,
-                    maxColumns: bounds.maxWidth >= 862 ? 4 : 2,
-                    spacing: 10,
-                    children: [
-                      for (final protocol in TransportListenerProtocol.values)
-                        _protocolTile(
-                          protocol,
-                          canEdit: canEdit,
-                          error: errors?[protocol.name],
-                        ),
-                    ],
-                  ),
-                ),
-              if (!_ready && !_busy)
-                OutlinedButton(
-                  onPressed: _load,
-                  child: Text(tr(context, 'Retry')),
-                ),
-              if (_saved) Text(tr(context, 'Saved for the next node start.')),
-            ],
-          ),
-        ),
+            ),
+          if (!_ready && !_busy)
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: OutlinedButton(
+                onPressed: _load,
+                child: Text(tr(context, 'Retry')),
+              ),
+            ),
+          if (_saved)
+            CockpitNoticeBanner(
+              message: tr(context, 'Saved for the next node start.'),
+              tone: PillTone.ok,
+            ),
+        ],
       ),
     );
   }

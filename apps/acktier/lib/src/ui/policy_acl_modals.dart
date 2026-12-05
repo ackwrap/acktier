@@ -186,30 +186,30 @@ class _QuickRuleWizardDialogState extends State<_QuickRuleWizardDialog> {
               onTap: () => setState(() => _scenario = 'mesh'),
             ),
             if (_scenario == 'oneway' && targets.isNotEmpty)
-              DropdownButtonFormField<String>(
-                initialValue: effectiveTarget,
-                isExpanded: true,
-                decoration: InputDecoration(
-                  labelText: tr(context, 'Isolated node / exit'),
-                ),
+              CockpitSelectField<String>(
+                value: effectiveTarget,
+                label: tr(context, 'Isolated node / exit'),
                 items: [
                   for (final t in targets)
-                    DropdownMenuItem(value: t.value, child: Text(t.label)),
+                    DropdownMenuItem(
+                      value: t.value,
+                      child: Text(t.label, overflow: TextOverflow.ellipsis),
+                    ),
                 ],
                 onChanged: (v) {
                   if (v != null) setState(() => _target = v);
                 },
               ),
             if (_scenario != 'mesh')
-              DropdownButtonFormField<String>(
-                initialValue: effectiveSource,
-                isExpanded: true,
-                decoration: InputDecoration(
-                  labelText: tr(context, 'Allowed callers'),
-                ),
+              CockpitSelectField<String>(
+                value: effectiveSource,
+                label: tr(context, 'Allowed callers'),
                 items: [
                   for (final s in sources)
-                    DropdownMenuItem(value: s.value, child: Text(s.label)),
+                    DropdownMenuItem(
+                      value: s.value,
+                      child: Text(s.label, overflow: TextOverflow.ellipsis),
+                    ),
                 ],
                 onChanged: (v) {
                   if (v != null) setState(() => _source = v);
@@ -439,12 +439,10 @@ class _GroupDialogState extends State<_GroupDialog> {
             mainAxisSize: MainAxisSize.min,
             spacing: 12,
             children: [
-              TextFormField(
+              CockpitField(
                 controller: _nameCtrl,
-                decoration: InputDecoration(
-                  labelText: tr(context, 'Group name'),
-                  hintText: 'group:ops',
-                ),
+                label: tr(context, 'Group name'),
+                hint: 'group:ops',
                 validator: (v) {
                   final missing = requiredText(context, v);
                   if (missing != null) return missing;
@@ -484,13 +482,11 @@ class _GroupDialogState extends State<_GroupDialog> {
                     ),
                   ),
                 ),
-              TextFormField(
+              CockpitField(
                 controller: _extraCtrl,
                 maxLines: 2,
-                decoration: InputDecoration(
-                  labelText: tr(context, 'Tags / CIDR (comma-separated)'),
-                  hintText: 'tag:admin, 10.77.0.5',
-                ),
+                label: tr(context, 'Tags / CIDR (comma-separated)'),
+                hint: 'tag:admin, 10.77.0.5',
               ),
             ],
           ),
@@ -543,20 +539,16 @@ Future<({String alias, String address})?> showHostDialog(
             mainAxisSize: MainAxisSize.min,
             spacing: 12,
             children: [
-              TextFormField(
+              CockpitField(
                 controller: aliasCtrl,
-                decoration: InputDecoration(
-                  labelText: tr(context, 'Alias name'),
-                  hintText: 'home-lan',
-                ),
+                label: tr(context, 'Alias name'),
+                hint: 'home-lan',
                 validator: (v) => requiredText(context, v),
               ),
-              TextFormField(
+              CockpitField(
                 controller: addrCtrl,
-                decoration: InputDecoration(
-                  labelText: tr(context, 'IP or CIDR'),
-                  hintText: '192.168.1.0/24',
-                ),
+                label: tr(context, 'IP or CIDR'),
+                hint: '192.168.1.0/24',
                 validator: (v) => requiredText(context, v),
               ),
             ],
@@ -613,25 +605,21 @@ Future<Json?> showMemberEditDialog(
             mainAxisSize: MainAxisSize.min,
             spacing: 12,
             children: [
-              TextFormField(
+              CockpitField(
                 controller: nameCtrl,
-                decoration: InputDecoration(labelText: tr(context, 'Name')),
+                label: tr(context, 'Name'),
                 validator: (v) => requiredText(context, v),
               ),
-              TextFormField(
+              CockpitField(
                 controller: tagsCtrl,
-                decoration: InputDecoration(
-                  labelText: tr(context, 'Tags (comma-separated)'),
-                  hintText: 'tag:gateway, tag:exit',
-                ),
+                label: tr(context, 'Tags (comma-separated)'),
+                hint: 'tag:gateway, tag:exit',
               ),
-              TextFormField(
+              CockpitField(
                 controller: routesCtrl,
                 maxLines: 2,
-                decoration: InputDecoration(
-                  labelText: tr(context, 'Advertised routes (CIDR)'),
-                  hintText: '192.168.1.0/24, 0.0.0.0/0',
-                ),
+                label: tr(context, 'Advertised routes (CIDR)'),
+                hint: '192.168.1.0/24, 0.0.0.0/0',
               ),
               Wrap(
                 spacing: 6,

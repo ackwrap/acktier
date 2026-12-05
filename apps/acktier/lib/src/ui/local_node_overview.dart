@@ -564,46 +564,36 @@ class _ExitOrStartCard {
   final VoidCallback? onStartDaemon;
   final VoidCallback onRetry;
 
-  Widget _bypassField(BuildContext context) => TextField(
+  Widget _bypassField(BuildContext context) => CockpitField(
     controller: exitBypass,
     enabled: !busy,
-    decoration: InputDecoration(
-      isDense: true,
-      labelText: tr(context, 'Direct destinations (IP/CIDR)'),
-      hintText: '192.168.100.0/24, 192.168.8.0/24',
-      contentPadding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
-    ),
+    label: tr(context, 'Direct destinations (IP/CIDR)'),
+    hint: '192.168.100.0/24, 192.168.8.0/24',
   );
 
-  Widget _selector(BuildContext context) => DropdownButtonFormField<String>(
-    key: ValueKey(selectedExit),
-    initialValue: candidates.any((item) => item.value == selectedExit)
-        ? selectedExit
-        : '',
-    isExpanded: true,
-    isDense: true,
-    decoration: const InputDecoration(
-      isDense: true,
-      contentPadding: EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-    ),
-    style: Theme.of(context).textTheme.bodySmall,
-    items: [
-      for (final item in candidates)
-        DropdownMenuItem(
-          value: item.value,
-          child: Text(tr(context, item.label), overflow: TextOverflow.ellipsis),
-        ),
-    ],
-    onChanged: busy ? null : (value) => onExitChanged(value ?? ''),
-  );
+  Widget _selector(BuildContext context, {String? label}) =>
+      CockpitSelectField<String>(
+        fieldKey: ValueKey(selectedExit),
+        label: label,
+        value: candidates.any((item) => item.value == selectedExit)
+            ? selectedExit
+            : '',
+        items: [
+          for (final item in candidates)
+            DropdownMenuItem(
+              value: item.value,
+              child: Text(
+                tr(context, item.label),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+        ],
+        onChanged: busy ? null : (value) => onExitChanged(value ?? ''),
+      );
 
   Widget commandBar(BuildContext context, {required bool wide}) {
     wide = wide && MediaQuery.textScalerOf(context).scale(12) <= 14.4;
     final style = Theme.of(context).textTheme.bodySmall;
-    final label = Text(
-      tr(context, 'Global exit node'),
-      style: style?.copyWith(fontWeight: FontWeight.w700),
-    );
     final lan = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -631,24 +621,43 @@ class _ExitOrStartCard {
           ? listeners
           : wide
           ? Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
               spacing: 10,
               children: [
-                label,
-                Expanded(child: _selector(context)),
-                lan,
-                apply,
+                Expanded(
+                  child: _selector(
+                    context,
+                    label: tr(context, 'Global exit node'),
+                  ),
+                ),
+                SizedBox(height: 36, child: lan),
+                SizedBox(height: 36, child: Center(child: apply)),
                 Expanded(child: _bypassField(context)),
-                Flexible(child: listeners),
+                Flexible(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 36),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: listeners,
+                    ),
+                  ),
+                ),
               ],
             )
           : Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 5,
+              spacing: 8,
               children: [
                 Wrap(
                   alignment: WrapAlignment.spaceBetween,
                   crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [label, lan],
+                  children: [
+                    Text(
+                      tr(context, 'Global exit node'),
+                      style: style?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    lan,
+                  ],
                 ),
                 Row(
                   spacing: 7,

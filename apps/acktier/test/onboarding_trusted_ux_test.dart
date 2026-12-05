@@ -1,14 +1,10 @@
 import 'dart:io';
 
+import 'package:acktier_app/acktier.dart';
 import 'package:acktier_app/main.dart';
-import 'package:acktier_app/src/services/center.dart';
 import 'package:acktier_app/src/services/desktop_settings.dart';
 import 'package:acktier_app/src/services/invite_bundle.dart';
-import 'package:acktier_app/src/services/local_node.dart';
-import 'package:acktier_app/src/services/trusted_backend.dart';
 import 'package:acktier_app/src/ui/standalone_local_node_console.dart';
-import 'package:acktier_app/src/ui/theme.dart';
-import 'package:acktier_app/src/ui/trusted_acl_studio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -358,7 +354,10 @@ void main() {
       await tester.tap(dnsTab);
       await tester.pumpAndSettle();
       await tester.enterText(
-        find.widgetWithText(TextField, 'Base domain suffix'),
+        find.descendant(
+          of: find.widgetWithText(CockpitField, 'Base domain suffix'),
+          matching: find.byType(TextField),
+        ),
         'local-draft.test',
       );
       await tester.pumpAndSettle();

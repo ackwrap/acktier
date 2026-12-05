@@ -677,24 +677,20 @@ class _MobileNodePageState extends State<MobileNodePage>
               crossAxisAlignment: CrossAxisAlignment.stretch,
               spacing: 12,
               children: [
-                TextFormField(
+                CockpitField(
                   controller: _server,
                   keyboardType: TextInputType.url,
-                  decoration: InputDecoration(
-                    labelText: tr(context, 'Node control URL'),
-                    hintText: 'https://mesh.example.com:8443',
-                  ),
+                  label: tr(context, 'Node control URL'),
+                  hint: 'https://mesh.example.com:8443',
                   validator: (value) => requiredText(context, value),
                 ),
                 LocalNodeEnrollmentCodeField(
                   controller: _code,
                   onSmartPaste: _handleSmartPaste,
                 ),
-                TextField(
+                CockpitField(
                   controller: _hostname,
-                  decoration: InputDecoration(
-                    labelText: tr(context, 'Hostname (optional)'),
-                  ),
+                  label: tr(context, 'Hostname (optional)'),
                 ),
                 if (_has(NodeCapability.trustImport) && !embeddedTrust) ...[
                   Wrap(

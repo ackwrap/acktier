@@ -1,3 +1,4 @@
+import 'package:acktier_app/src/ui/cockpit_widgets.dart';
 import 'package:acktier_app/src/ui/local_node_overview.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -50,9 +51,12 @@ void main() {
         }
 
         await pump();
-        final field = find.widgetWithText(
-          TextField,
-          'Direct destinations (IP/CIDR)',
+        final field = find.descendant(
+          of: find.widgetWithText(
+            CockpitField,
+            'Direct destinations (IP/CIDR)',
+          ),
+          matching: find.byType(TextField),
         );
         final apply = find.text('Apply');
         expect(tester.widget<Checkbox>(find.byType(Checkbox)).value, isTrue);

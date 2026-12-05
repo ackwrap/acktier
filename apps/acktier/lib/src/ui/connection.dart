@@ -205,16 +205,15 @@ class _SignInPageState extends State<_SignInPage> {
               ],
             ),
             if (error != null) FailureText(error),
-            TextFormField(
+            CockpitField(
               controller: widget.address,
               readOnly: _busy,
+              monospace: true,
               keyboardType: TextInputType.url,
               textInputAction: TextInputAction.next,
               autofillHints: const [AutofillHints.url],
-              decoration: InputDecoration(
-                labelText: tr(context, 'Center admin URL'),
-                prefixIcon: const Icon(Icons.dns_outlined, size: 18),
-              ),
+              label: tr(context, 'Center admin URL'),
+              prefixIcon: const Icon(Icons.dns_outlined, size: 17),
               validator: (value) {
                 final missing = requiredText(context, value);
                 if (missing != null) return missing;
@@ -226,28 +225,26 @@ class _SignInPageState extends State<_SignInPage> {
                 }
               },
             ),
-            TextFormField(
+            CockpitField(
               controller: widget.password,
               readOnly: _busy,
               obscureText: _obscure,
               textInputAction: TextInputAction.done,
               autofillHints: const [AutofillHints.password],
-              onFieldSubmitted: (_) => _submit(),
-              decoration: InputDecoration(
-                labelText: tr(context, 'Administrator password'),
-                prefixIcon: const Icon(Icons.lock_outline_rounded, size: 18),
-                suffixIcon: IconButton(
-                  tooltip: tr(
-                    context,
-                    _obscure ? 'Show password' : 'Hide password',
-                  ),
-                  onPressed: () => setState(() => _obscure = !_obscure),
-                  icon: Icon(
-                    _obscure
-                        ? Icons.visibility_outlined
-                        : Icons.visibility_off_outlined,
-                    size: 18,
-                  ),
+              onSubmitted: (_) => _submit(),
+              label: tr(context, 'Administrator password'),
+              prefixIcon: const Icon(Icons.lock_outline_rounded, size: 17),
+              suffixIcon: IconButton(
+                tooltip: tr(
+                  context,
+                  _obscure ? 'Show password' : 'Hide password',
+                ),
+                onPressed: () => setState(() => _obscure = !_obscure),
+                icon: Icon(
+                  _obscure
+                      ? Icons.visibility_outlined
+                      : Icons.visibility_off_outlined,
+                  size: 18,
                 ),
               ),
               validator: (value) => requiredText(context, value),
@@ -509,36 +506,19 @@ class _SetupPageState extends State<_SetupPage> {
                           : null,
                     ),
                     if (_waiting)
-                      Semantics(
+                      CockpitNoticeBanner(
+                        tone: PillTone.warn,
                         liveRegion: true,
-                        child: Container(
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            color: p.warnSoft,
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
-                              color: p.warn.withValues(alpha: .35),
-                            ),
-                          ),
-                          child: Text(
-                            tr(
-                              context,
-                              'Waiting for the trusted node. Devices cannot join yet.',
-                            ),
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              color: p.warn,
-                            ),
-                          ),
+                        message: tr(
+                          context,
+                          'Waiting for the trusted node. Devices cannot join yet.',
                         ),
                       ),
                     if (_pairing case final pairing?)
-                      Container(
+                      CockpitInsetBox(
                         padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(
-                          color: p.cardSubtle,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: p.borderStrong),
-                        ),
+                        radius: 12,
+                        borderColor: p.borderStrong,
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           spacing: 6,
@@ -623,20 +603,18 @@ class _SetupPageState extends State<_SetupPage> {
                       title: 'Center-managed signing',
                       subtitle: 'The center stores the signing key and signs network policy.',
                     ),
-                    TextField(
+                    CockpitField(
                       controller: _pool,
                       readOnly: _busy,
-                      decoration: InputDecoration(
-                        labelText: tr(context, 'IPv4 pool (optional)'),
-                        hintText: '10.77.0.0/16',
-                      ),
+                      monospace: true,
+                      label: tr(context, 'IPv4 pool (optional)'),
+                      hint: '10.77.0.0/16',
                     ),
-                    TextField(
+                    CockpitField(
                       controller: _last,
                       readOnly: _busy,
-                      decoration: InputDecoration(
-                        labelText: tr(context, 'Last IPv4 subnet (optional)'),
-                      ),
+                      monospace: true,
+                      label: tr(context, 'Last IPv4 subnet (optional)'),
                     ),
                     ButtonRow(
                       children: [

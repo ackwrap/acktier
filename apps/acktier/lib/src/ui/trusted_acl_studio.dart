@@ -474,7 +474,6 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
     final membersTabLabel = _pendingRequests > 0
         ? '${tr(context, 'Members & routes')} (${members.length} · $_pendingRequests ${tr(context, 'Pending')})'
         : '${tr(context, 'Members & routes')} (${members.length})';
-    const tabRadius = BorderRadius.all(Radius.circular(999));
 
     final centerStage = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -497,57 +496,18 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                   horizontal: 14,
                   vertical: 6,
                 ),
-                child: Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: Material(
-                    shape: StadiumBorder(side: BorderSide(color: p.border)),
-                    color: p.cardSubtle,
-                    clipBehavior: Clip.antiAlias,
-                    child: Padding(
-                      padding: const EdgeInsets.all(2),
-                      child: TabBar(
-                        controller: _tabs,
-                        isScrollable: true,
-                        tabAlignment: TabAlignment.start,
-                        dividerColor: Colors.transparent,
-                        dividerHeight: 0,
-                        labelColor: p.ink,
-                        unselectedLabelColor: Color.lerp(p.ink, p.muted, .72),
-                        indicatorSize: TabBarIndicatorSize.tab,
-                        indicator: BoxDecoration(
-                          color: p.teal.withValues(alpha: .17),
-                          borderRadius: tabRadius,
-                        ),
-                        splashBorderRadius: tabRadius,
-                        overlayColor: WidgetStateProperty.resolveWith((states) {
-                          if (states.contains(WidgetState.focused)) {
-                            return p.teal.withValues(alpha: .28);
-                          }
-                          if (states.contains(WidgetState.pressed)) {
-                            return p.teal.withValues(alpha: .12);
-                          }
-                          if (states.contains(WidgetState.hovered)) {
-                            return p.ink.withValues(alpha: .06);
-                          }
-                          return Colors.transparent;
-                        }),
-                        labelPadding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                        ),
-                        tabs: [
-                          Tab(
-                            height: 32,
-                            text:
-                                '${tr(context, 'ACL rules')} (${rules.length})',
-                          ),
-                          Tab(height: 32, text: membersTabLabel),
-                          Tab(height: 32, text: tr(context, 'Enrollment')),
-                          Tab(height: 32, text: tr(context, 'DNS & STUN')),
-                          Tab(height: 32, text: tr(context, 'Policy source')),
-                        ],
-                      ),
+                child: CockpitTabStrip(
+                  controller: _tabs,
+                  tabs: [
+                    Tab(
+                      height: 32,
+                      text: '${tr(context, 'ACL rules')} (${rules.length})',
                     ),
-                  ),
+                    Tab(height: 32, text: membersTabLabel),
+                    Tab(height: 32, text: tr(context, 'Enrollment')),
+                    Tab(height: 32, text: tr(context, 'DNS & STUN')),
+                    Tab(height: 32, text: tr(context, 'Policy source')),
+                  ],
                 ),
               ),
               const Divider(height: 1),
@@ -611,36 +571,29 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                           if (node is TrustedNodeValidityDriver &&
                               (widget.onPublishOverride == null ||
                                   widget.onRenewOverride == null))
-                            SizedBox(
-                              width: 128,
-                              child: DropdownButtonFormField<int>(
-                                initialValue: _validForHours,
-                                isDense: true,
-                                isExpanded: true,
-                                decoration: InputDecoration(
-                                  isDense: true,
-                                  labelText: tr(context, 'Signature validity'),
-                                  contentPadding: const EdgeInsets.symmetric(
-                                    horizontal: 9,
-                                    vertical: 5,
-                                  ),
-                                ),
-                                items: [
-                                  for (final (hours, label) in [
-                                    (24, '24h'),
-                                    (168, '7d'),
-                                    (720, '30d'),
-                                  ])
-                                    DropdownMenuItem(
-                                      value: hours,
-                                      child: Text(label),
-                                    ),
-                                ],
-                                onChanged: _busy
-                                    ? null
-                                    : (value) => setState(
-                                        () => _validForHours = value ?? 168,
+                            Tooltip(
+                              message: tr(context, 'Signature validity'),
+                              child: SizedBox(
+                                width: 96,
+                                child: CockpitSelectField<int>(
+                                  value: _validForHours,
+                                  items: [
+                                    for (final (hours, label) in [
+                                      (24, '24h'),
+                                      (168, '7d'),
+                                      (720, '30d'),
+                                    ])
+                                      DropdownMenuItem(
+                                        value: hours,
+                                        child: Text(label),
                                       ),
+                                  ],
+                                  onChanged: _busy
+                                      ? null
+                                      : (value) => setState(
+                                          () => _validForHours = value ?? 168,
+                                        ),
+                                ),
                               ),
                             ),
                           if (hasTrust)

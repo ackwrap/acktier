@@ -47,14 +47,6 @@ class _MobilePeersTabState extends State<MobilePeersTab> {
   String? _pingingKey;
   final Map<String, String> _pingNotes = {};
 
-  String _pathKind(Json peer) {
-    if (peer['online'] != true) return 'offline';
-    final path = '${peer['activePath'] ?? ''}';
-    if (path.startsWith('direct')) return 'direct';
-    if (path == 'peer-relay') return 'mesh';
-    return path == 'relay' ? 'relay' : 'idle';
-  }
-
   Future<void> _ping(Json peer) async {
     final target = '${peer['ipv4'] ?? peer['name'] ?? ''}'.trim();
     final key = '${peer['nodeKey'] ?? target}';
@@ -118,18 +110,14 @@ class _MobilePeersTabState extends State<MobilePeersTab> {
         .whereType<Json>()
         .toList(growable: false);
     final online = peers.where((e) => e['online'] == true).toList();
-    final direct = online.where((e) => _pathKind(e) == 'direct').length;
-    final multiHop = online.where((e) => _pathKind(e) == 'mesh').length;
-    final q = _query.trim().toLowerCase();
+    final direct = online.where((e) => peerPathKind(e) == 'direct').length;
+    final multiHop = online.where((e) => peerPathKind(e) == 'mesh').length;
     final filtered = peers
-        .where((peer) {
-          if (_filter != 'all' && _pathKind(peer) != _filter) return false;
-          if (q.isEmpty) return true;
-          final hay =
-              '${peer['name'] ?? ''} ${peer['hostname'] ?? ''} ${peer['ipv4'] ?? ''} ${peer['ipv6'] ?? ''}'
-                  .toLowerCase();
-          return hay.contains(q);
-        })
+        .where(
+          (peer) =>
+              (_filter == 'all' || peerPathKind(peer) == _filter) &&
+              matchesPeerSearch(peer, _query),
+        )
         .toList(growable: false);
 
     return AppPage(
@@ -592,15 +580,14 @@ class _MobileDiagnosticsTabState extends State<MobileDiagnosticsTab> {
                     title: 'Peer ping',
                   ),
                   Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
                     spacing: 8,
                     children: [
                       Expanded(
-                        child: TextField(
+                        child: CockpitField(
                           controller: _pingTarget,
-                          decoration: InputDecoration(
-                            labelText: tr(context, 'Target node name or IP'),
-                            hintText: '10.77.0.2',
-                          ),
+                          label: tr(context, 'Target node name or IP'),
+                          hint: '10.77.0.2',
                         ),
                       ),
                       CockpitActionButton(
@@ -716,15 +703,14 @@ class _MobileDiagnosticsTabState extends State<MobileDiagnosticsTab> {
                     title: 'MagicDNS lookup',
                   ),
                   Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
                     spacing: 8,
                     children: [
                       Expanded(
-                        child: TextField(
+                        child: CockpitField(
                           controller: _dnsQuery,
-                          decoration: InputDecoration(
-                            labelText: tr(context, 'Hostname'),
-                            hintText: 'edge-hk',
-                          ),
+                          label: tr(context, 'Hostname'),
+                          hint: 'edge-hk',
                         ),
                       ),
                       FilledButton.icon(
@@ -816,180 +802,62 @@ class MobileConfigTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final appearance = showAppPreferences
-        ? AppAppearance.maybeOf(context)
-        : null;
-    final isZh = Localizations.localeOf(context).languageCode == 'zh';
     final signing = trusted;
     final hasKey = nodeKey != null && nodeKey!.trim().isNotEmpty;
 
     return AppPage(
       children: [
         if (showAppPreferences)
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(18),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                spacing: 12,
-                children: [
-                  const CockpitPanelHeader(
-                    icon: Icons.tune_rounded,
-                    title: 'Interface preferences',
-                  ),
-                  Wrap(
-                    alignment: WrapAlignment.spaceBetween,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    spacing: 10,
-                    runSpacing: 8,
-                    children: [
-                      Text(tr(context, 'Appearance')),
-                      const CockpitThemeToggle(),
-                    ],
-                  ),
-                  if (appearance != null)
-                    Wrap(
-                      alignment: WrapAlignment.spaceBetween,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 10,
-                      runSpacing: 8,
-                      children: [
-                        Text(tr(context, 'Language')),
-                        CockpitSegmentedBar<bool>(
-                          compact: true,
-                          selected: isZh,
-                          options: const [
-                            (value: true, label: '简体中文'),
-                            (value: false, label: 'English'),
-                          ],
-                          onSelected: (wantZh) {
-                            final code = wantZh ? 'zh' : 'en';
-                            appearance.setLocale(Locale(code));
-                            onLanguageChanged(code);
-                          },
-                        ),
-                      ],
-                    ),
-                ],
+          CockpitSectionCard(
+            children: [
+              CockpitPreferencesSection(
+                compactToggle: false,
+                onLanguageChanged: onLanguageChanged,
               ),
-            ),
+            ],
           ),
         if (signing != null ||
             onPairOrConnectTrusted != null ||
             onOpenCenterAdmin != null)
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(18),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                spacing: 12,
-                children: [
-                  CockpitPanelHeader(
-                    icon: Icons.verified_user_outlined,
-                    title: 'Network ownership',
-                    subtitle: signing == null
-                        ? 'Pair this device only if it will sign policy for the network.'
-                        : 'Manage device access and network policy from this device.',
-                    trailing: CockpitStatusPill(
-                      label: tr(
-                        context,
-                        signing == null
-                            ? 'Standard node'
-                            : (signing.centerUrl == null
-                                  ? 'Trusted signer found'
-                                  : 'Network owner'),
-                      ),
-                      tone: signing?.centerUrl != null
-                          ? PillTone.ok
-                          : PillTone.neutral,
-                      dot: signing?.centerUrl != null,
-                      compact: true,
-                    ),
-                  ),
-                  if (signing?.centerUrl case final address?)
-                    Text('${tr(context, 'Signing center')}: $address'),
-                  if (failure case final error?) FailureText(error),
-                  ButtonRow(
-                    children: [
-                      if (onPairOrConnectTrusted != null ||
-                          onOpenPolicy != null)
-                        CockpitActionButton(
-                          label: tr(
-                            context,
-                            signing == null
-                                ? 'Pair this node'
-                                : (signing.centerUrl == null
-                                      ? 'Connect signing center'
-                                      : 'Manage network'),
-                          ),
-                          icon: Icons.verified_user_outlined,
-                          onPressed: busy
-                              ? null
-                              : (signing?.centerUrl != null
-                                    ? onOpenPolicy
-                                    : onPairOrConnectTrusted),
-                        ),
-                      if (onFinishTrustedLocalSetup != null &&
-                          !ready &&
-                          !running)
-                        OutlinedButton.icon(
-                          onPressed: busy ? null : onFinishTrustedLocalSetup,
-                          icon: const Icon(Icons.link_rounded, size: 16),
-                          label: Text(tr(context, 'Finish local setup')),
-                        ),
-                      if (trustJson != null && trustJson!.trim().isNotEmpty)
-                        OutlinedButton.icon(
-                          onPressed: () async {
-                            await Clipboard.setData(
-                              ClipboardData(text: trustJson!),
-                            );
-                            if (context.mounted) {
-                              showNotice(context, 'Copied trust.json');
-                            }
-                          },
-                          icon: const Icon(Icons.copy_rounded, size: 16),
-                          label: Text(tr(context, 'Copy trust.json')),
-                        ),
-                      if (onOpenCenterAdmin != null)
-                        TextButton.icon(
-                          onPressed: onOpenCenterAdmin,
-                          icon: const Icon(
-                            Icons.admin_panel_settings_outlined,
-                            size: 16,
-                          ),
-                          label: Text(tr(context, 'Center administration')),
-                        ),
-                    ],
-                  ),
-                ],
+          CockpitSectionCard(
+            children: [
+              CockpitOwnershipSection(
+                signing: signing,
+                busy: busy,
+                failure: failure,
+                trustJson: trustJson,
+                showHeaderSubtitle: true,
+                primaryPairAction: true,
+                onPairOrManage:
+                    onPairOrConnectTrusted != null || onOpenPolicy != null
+                    ? (signing?.centerUrl != null
+                          ? onOpenPolicy
+                          : onPairOrConnectTrusted)
+                    : null,
+                onFinishLocalSetup:
+                    onFinishTrustedLocalSetup != null && !ready && !running
+                    ? onFinishTrustedLocalSetup
+                    : null,
+                onOpenCenterAdmin: onOpenCenterAdmin,
               ),
-            ),
+            ],
           ),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(18),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 12,
-              children: [
-                const CockpitPanelHeader(
-                  icon: Icons.fingerprint_rounded,
-                  title: 'Node details',
+        CockpitSectionCard(
+          icon: Icons.fingerprint_rounded,
+          title: 'Node details',
+          children: [
+            if (hasKey)
+              DevicePublicKeyBanner(nodeKey: nodeKey!)
+            else if (onShowNodeKey != null)
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: OutlinedButton.icon(
+                  onPressed: busy ? null : onShowNodeKey,
+                  icon: const Icon(Icons.key_rounded, size: 16),
+                  label: Text(tr(context, 'Show device public key')),
                 ),
-                if (hasKey)
-                  DevicePublicKeyBanner(nodeKey: nodeKey!)
-                else if (onShowNodeKey != null)
-                  Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: OutlinedButton.icon(
-                      onPressed: busy ? null : onShowNodeKey,
-                      icon: const Icon(Icons.key_rounded, size: 16),
-                      label: Text(tr(context, 'Show device public key')),
-                    ),
-                  ),
-              ],
-            ),
-          ),
+              ),
+          ],
         ),
         if (transportListeners case final listeners?)
           TransportListenersPanel(configuration: listeners, status: nodeStatus),

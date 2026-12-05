@@ -107,74 +107,61 @@ class _LocalNodeLogsTabState extends State<LocalNodeLogsTab> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: 12,
           children: [
-            Wrap(
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: 12,
-              runSpacing: 8,
-              children: [
-                CockpitSegmentedBar<String>(
-                  compact: true,
-                  selected: _level,
-                  options: [
-                    (value: 'all', label: tr(context, 'All')),
-                    (value: 'info', label: 'INFO'),
-                    (value: 'warn', label: 'WARN'),
-                    (value: 'err', label: 'ERR'),
-                  ],
-                  onSelected: (v) => setState(() => _level = v),
+            CockpitToolbar(
+              leading: CockpitSegmentedBar<String>(
+                compact: true,
+                selected: _level,
+                options: [
+                  (value: 'all', label: tr(context, 'All')),
+                  (value: 'info', label: 'INFO'),
+                  (value: 'warn', label: 'WARN'),
+                  (value: 'err', label: 'ERR'),
+                ],
+                onSelected: (v) => setState(() => _level = v),
+              ),
+              trailing: [
+                CockpitSearchField(
+                  value: _query,
+                  hint: 'Filter logs',
+                  width: 210,
+                  onChanged: (v) => setState(() => _query = v),
                 ),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    CockpitSearchField(
-                      value: _query,
-                      hint: 'Filter logs',
-                      width: 210,
-                      onChanged: (v) => setState(() => _query = v),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: widget.onTogglePause,
-                      style: compactCockpitButtonStyle(context),
-                      icon: Icon(
-                        widget.paused
-                            ? Icons.play_arrow_rounded
-                            : Icons.pause_rounded,
-                        size: 15,
-                      ),
-                      label: Text(
-                        tr(context, widget.paused ? 'Resume' : 'Pause'),
-                      ),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: filtered.isEmpty
-                          ? null
-                          : () async {
-                              final text = filtered
-                                  .map(
-                                    (e) =>
-                                        '${e.time} [${e.level}] ${e.tag}: ${e.message}',
-                                  )
-                                  .join('\n');
-                              await Clipboard.setData(
-                                ClipboardData(text: text),
-                              );
-                              if (context.mounted) {
-                                showNotice(context, 'Copied');
-                              }
-                            },
-                      style: compactCockpitButtonStyle(context),
-                      icon: const Icon(Icons.copy_rounded, size: 15),
-                      label: Text(tr(context, 'Copy')),
-                    ),
-                    TextButton(
-                      onPressed: widget.onClear,
-                      style: compactCockpitButtonStyle(context),
-                      child: Text(tr(context, 'Clear')),
-                    ),
-                  ],
+                OutlinedButton.icon(
+                  onPressed: widget.onTogglePause,
+                  style: compactCockpitButtonStyle(context),
+                  icon: Icon(
+                    widget.paused
+                        ? Icons.play_arrow_rounded
+                        : Icons.pause_rounded,
+                    size: 15,
+                  ),
+                  label: Text(
+                    tr(context, widget.paused ? 'Resume' : 'Pause'),
+                  ),
+                ),
+                OutlinedButton.icon(
+                  onPressed: filtered.isEmpty
+                      ? null
+                      : () async {
+                          final text = filtered
+                              .map(
+                                (e) =>
+                                    '${e.time} [${e.level}] ${e.tag}: ${e.message}',
+                              )
+                              .join('\n');
+                          await Clipboard.setData(ClipboardData(text: text));
+                          if (context.mounted) {
+                            showNotice(context, 'Copied');
+                          }
+                        },
+                  style: compactCockpitButtonStyle(context),
+                  icon: const Icon(Icons.copy_rounded, size: 15),
+                  label: Text(tr(context, 'Copy')),
+                ),
+                TextButton(
+                  onPressed: widget.onClear,
+                  style: compactCockpitButtonStyle(context),
+                  child: Text(tr(context, 'Clear')),
                 ),
               ],
             ),

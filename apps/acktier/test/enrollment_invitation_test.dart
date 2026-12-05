@@ -1,3 +1,4 @@
+import 'package:acktier_app/src/ui/cockpit_widgets.dart';
 import 'package:acktier_app/src/ui/enrollment.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -53,7 +54,7 @@ void main() {
     await transition();
     await tester.tap(find.text(inviteType).last);
     await transition();
-    expect(find.byType(SwitchListTile), findsNothing);
+    expect(find.byType(CockpitSwitchTile), findsNothing);
     expect(find.text('Hours (1–24)'), findsOneWidget);
     final fields = find.descendant(
       of: find.byType(AlertDialog),

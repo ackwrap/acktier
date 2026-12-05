@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:acktier_app/acktier.dart';
 import 'package:acktier_app/main.dart';
 import 'package:acktier_app/src/services/invite_bundle.dart';
 import 'package:flutter/foundation.dart';
@@ -63,11 +64,17 @@ void main() {
     await tester.tap(find.text('Pair this node'));
     await tester.pumpAndSettle();
     await tester.enterText(
-      find.widgetWithText(TextFormField, 'Node control URL'),
+      find.descendant(
+        of: find.widgetWithText(CockpitField, 'Node control URL'),
+        matching: find.byType(TextFormField),
+      ),
       center,
     );
     await tester.enterText(
-      find.widgetWithText(TextFormField, 'Pairing code'),
+      find.descendant(
+        of: find.widgetWithText(CockpitField, 'Pairing code'),
+        matching: find.byType(TextField),
+      ),
       'a' * 32,
     );
     await tester.tap(find.text('Pair this node'));
@@ -142,6 +149,7 @@ void main() {
         keyless ? 'Submit join request' : 'Join network',
       );
       await tester.ensureVisible(joinButton);
+      await tester.pumpAndSettle();
       await tester.tap(joinButton);
       await tester.pumpAndSettle();
       expect(joins.single['authKey'], keyless ? '' : 'ackkey-test');
@@ -151,6 +159,7 @@ void main() {
       expect(connectCalls, 0);
 
       await tester.ensureVisible(find.text('Retry enrollment'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Retry enrollment'));
       await tester.pumpAndSettle();
       expect(joins.last['authKey'], isEmpty);
@@ -393,7 +402,10 @@ void main() {
         }
 
         await openDns();
-        final dns = find.widgetWithText(TextField, 'Base domain suffix');
+        final dns = find.descendant(
+          of: find.widgetWithText(CockpitField, 'Base domain suffix'),
+          matching: find.byType(TextField),
+        );
         await tester.ensureVisible(dns);
         await tester.enterText(dns, 'draft.test');
         await tester.pumpAndSettle();

@@ -94,19 +94,16 @@ class _AccessMatrixDialogState extends State<_AccessMatrixDialog> {
             Wrap(
               spacing: 10,
               runSpacing: 10,
+              crossAxisAlignment: WrapCrossAlignment.start,
               children: [
                 if (members.isNotEmpty)
                   SizedBox(
                     width: 240,
-                    child: DropdownButtonFormField<String>(
-                      initialValue: _srcSelector.isNotEmpty
+                    child: CockpitSelectField<String>(
+                      value: _srcSelector.isNotEmpty
                           ? _srcSelector
                           : memberSelector(members.first),
-                      isExpanded: true,
-                      decoration: InputDecoration(
-                        isDense: true,
-                        labelText: tr(context, 'Source (Src)'),
-                      ),
+                      label: tr(context, 'Source (Src)'),
                       items: [
                         for (final m in members)
                           if (memberSelector(m).isNotEmpty)
@@ -114,6 +111,7 @@ class _AccessMatrixDialogState extends State<_AccessMatrixDialog> {
                               value: memberSelector(m),
                               child: Text(
                                 '${m['name']} (${m['ipv4'] ?? memberSelector(m)})',
+                                overflow: TextOverflow.ellipsis,
                               ),
                             ),
                       ],
@@ -124,13 +122,9 @@ class _AccessMatrixDialogState extends State<_AccessMatrixDialog> {
                   ),
                 SizedBox(
                   width: 240,
-                  child: DropdownButtonFormField<String>(
-                    initialValue: _dstTarget,
-                    isExpanded: true,
-                    decoration: InputDecoration(
-                      isDense: true,
-                      labelText: tr(context, 'Destination target'),
-                    ),
+                  child: CockpitSelectField<String>(
+                    value: _dstTarget,
+                    label: tr(context, 'Destination target'),
                     items: [
                       DropdownMenuItem(
                         value: '',
@@ -146,12 +140,16 @@ class _AccessMatrixDialogState extends State<_AccessMatrixDialog> {
                             value: memberSelector(m),
                             child: Text(
                               '${m['name']} (${m['ipv4'] ?? memberSelector(m)})',
+                              overflow: TextOverflow.ellipsis,
                             ),
                           ),
                       for (final e in hosts.entries)
                         DropdownMenuItem(
                           value: 'host:${e.key}',
-                          child: Text('${e.key} (${e.value})'),
+                          child: Text(
+                            '${e.key} (${e.value})',
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                     ],
                     onChanged: (v) {
@@ -161,13 +159,9 @@ class _AccessMatrixDialogState extends State<_AccessMatrixDialog> {
                 ),
                 SizedBox(
                   width: 112,
-                  child: DropdownButtonFormField<String>(
-                    initialValue: _proto,
-                    isExpanded: true,
-                    decoration: InputDecoration(
-                      isDense: true,
-                      labelText: tr(context, 'Protocol'),
-                    ),
+                  child: CockpitSelectField<String>(
+                    value: _proto,
+                    label: tr(context, 'Protocol'),
                     items: const [
                       DropdownMenuItem(value: 'tcp', child: Text('TCP')),
                       DropdownMenuItem(value: 'udp', child: Text('UDP')),
@@ -180,15 +174,12 @@ class _AccessMatrixDialogState extends State<_AccessMatrixDialog> {
                 ),
                 SizedBox(
                   width: 90,
-                  child: TextField(
+                  child: CockpitField(
                     controller: _port,
                     enabled: !portDisabled,
                     onChanged: (_) => setState(() {}),
-                    decoration: InputDecoration(
-                      isDense: true,
-                      labelText: tr(context, 'Port'),
-                      hintText: portDisabled ? '*' : '443',
-                    ),
+                    label: tr(context, 'Port'),
+                    hint: portDisabled ? '*' : '443',
                   ),
                 ),
               ],

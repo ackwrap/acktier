@@ -342,18 +342,17 @@ class _ApproveTrustedDeviceDialogState
                   ),
                 ),
               ),
-              TextFormField(
+              CockpitField(
                 controller: _keyInput,
-                decoration: InputDecoration(
-                  labelText: tr(
-                    context,
-                    'Public key from the device (optional if verified above)',
-                  ),
-                  suffixIcon: IconButton(
-                    tooltip: tr(context, 'Paste'),
-                    onPressed: _pasteDeviceKey,
-                    icon: const Icon(Icons.content_paste_rounded, size: 18),
-                  ),
+                monospace: true,
+                label: tr(
+                  context,
+                  'Public key from the device (optional if verified above)',
+                ),
+                suffixIcon: IconButton(
+                  tooltip: tr(context, 'Paste'),
+                  onPressed: _pasteDeviceKey,
+                  icon: const Icon(Icons.content_paste_rounded, size: 18),
                 ),
                 validator: (value) {
                   final trimmed = value?.trim() ?? '';
@@ -370,12 +369,10 @@ class _ApproveTrustedDeviceDialogState
                         );
                 },
               ),
-              TextFormField(
+              CockpitField(
                 controller: _nameInput,
-                decoration: InputDecoration(
-                  labelText: tr(context, 'Name'),
-                  hintText: 'device',
-                ),
+                label: tr(context, 'Name'),
+                hint: 'device',
                 validator: (raw) {
                   final name = (raw ?? '').trim().toLowerCase();
                   return (name.isEmpty ||
