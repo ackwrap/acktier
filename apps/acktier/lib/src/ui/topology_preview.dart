@@ -919,8 +919,8 @@ class _DesktopTopologyCanvasState extends State<_DesktopTopologyCanvas> {
                       ClipRect(
                         child: InteractiveViewer(
                           transformationController: _zoomCtrl,
-                          minScale: 0.65,
-                          maxScale: 2.2,
+                          scaleEnabled: false,
+                          minScale: 0.65, maxScale: 2.2,
                           boundaryMargin: const EdgeInsets.all(140),
                           child: SizedBox(
                             width: size.maxWidth,
