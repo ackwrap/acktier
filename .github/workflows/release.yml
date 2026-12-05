@@ -30,7 +30,6 @@ on:
       - ".github/actions/**"
       - ".github/release-notes/**"
       - "scripts/package_*.py"
-      - "scripts/build-openwrt-local.py"
       - "docs/INSTALL.md"
   push:
     tags: ["v*"]
@@ -336,7 +335,7 @@ jobs:
         run: |
           set -euo pipefail
           for arch in amd64 arm64; do
-            python3 scripts/build-openwrt-local.py \
+            python3 scripts/package_openwrt.py \
               --arch "$arch" \
               --version "$VERSION" \
               --assets-dir "$RUNNER_TEMP/openwrt-assets" \
