@@ -24,6 +24,7 @@ class PolicyTopKpisBar extends StatelessWidget {
     required this.memberCount,
     required this.totalHits,
     required this.dropHits,
+    this.dense = false,
   });
 
   final String statusLabel;
@@ -37,6 +38,7 @@ class PolicyTopKpisBar extends StatelessWidget {
   final int memberCount;
   final int? totalHits;
   final int? dropHits;
+  final bool dense;
 
   @override
   Widget build(BuildContext context) {
@@ -44,16 +46,18 @@ class PolicyTopKpisBar extends StatelessWidget {
     final total = totalHits;
     final drops = dropHits;
     final hasCounters = total != null && drops != null;
-    final allowHits = hasCounters ? math.max(0, total - drops) : null;
+    final allowHits = hasCounters && !dense ? math.max(0, total - drops) : null;
     final blockRate = hasCounters && total > 0 ? (drops / total) * 100 : 0.0;
     final allowRatio = ruleCount > 0 ? allowCount / ruleCount : 0.0;
 
     return CockpitResponsiveGrid(
-      minItemWidth: 205,
+      minItemWidth: dense ? 188 : 205,
       maxColumns: 5,
-      spacing: 12,
+      spacing: dense ? 10 : 12,
+      equalHeight: dense,
       children: [
         CockpitKpiCard(
+          dense: dense,
           icon: Icons.verified_user_outlined,
           label: tr(context, 'Policy status'),
           value: statusLabel,
@@ -61,20 +65,24 @@ class PolicyTopKpisBar extends StatelessWidget {
           subtitle: statusSubtitle,
         ),
         CockpitKpiCard(
+          dense: dense,
           icon: Icons.inventory_2_outlined,
           label: tr(context, 'ACL rules'),
           value: '$ruleCount',
           tone: PillTone.ok,
           subtitle:
               '${tr(context, 'Allow')} $allowCount · ${tr(context, 'Deny')} $denyCount',
-          trailingVisual: CockpitRingGauge(
-            progress: allowRatio,
-            label: '$ruleCount',
-            color: p.teal,
-            size: 42,
-          ),
+          trailingVisual: dense
+              ? null
+              : CockpitRingGauge(
+                  progress: allowRatio,
+                  label: '$ruleCount',
+                  color: p.teal,
+                  size: 42,
+                ),
         ),
         CockpitKpiCard(
+          dense: dense,
           icon: Icons.groups_outlined,
           label: tr(context, 'Groups & hosts'),
           value: '$groupCount / $hostCount',
@@ -83,19 +91,28 @@ class PolicyTopKpisBar extends StatelessWidget {
               '${tr(context, 'Members')} $memberCount · ${tr(context, 'hosts')} $hostCount',
         ),
         CockpitKpiCard(
+          dense: dense,
           icon: Icons.swap_horiz_rounded,
           label: tr(context, 'Gateway & ACL'),
           value: total == null ? '—' : _fmtNum(total),
           tone: PillTone.ok,
-          subtitle: allowHits == null || drops == null
-              ? null
-              : '${tr(context, 'Allow')} ${_fmtNum(allowHits)} · ${tr(context, 'Drop')} ${_fmtNum(drops)}',
+          subtitle: switch ((allowHits, drops)) {
+            (final allow?, final drop?) =>
+              '${tr(context, 'Allow')} ${_fmtNum(allow)} · ${tr(context, 'Drop')} ${_fmtNum(drop)}',
+            (null, final drop?) => '${tr(context, 'Drop')} ${_fmtNum(drop)}',
+            _ => null,
+          },
         ),
         CockpitKpiCard(
+          dense: dense,
           icon: Icons.shield_outlined,
           label: tr(context, 'Block rate'),
-          value: hasCounters ? '${blockRate.toStringAsFixed(2)}%' : '—',
-          tone: blockRate > 5 ? PillTone.warn : PillTone.ok,
+          value: hasCounters && !dense
+              ? '${blockRate.toStringAsFixed(2)}%'
+              : '—',
+          tone: dense
+              ? PillTone.neutral
+              : (blockRate > 5 ? PillTone.warn : PillTone.ok),
           subtitle: '${tr(context, 'Deny')} $denyCount ${tr(context, 'rules')}',
         ),
       ],

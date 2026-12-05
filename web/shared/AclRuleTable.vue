@@ -198,7 +198,7 @@ const tableStyle = computed(() => {
           <td class="muted-cell">
             <span class="reach-pill">{{ ruleReach(rule) }}</span>
           </td>
-          <td v-if="showHits" class="hits-cell">{{ (ruleHits[idx] || 0).toLocaleString() }}</td>
+           <td v-if="showHits" class="hits-cell">{{ ruleHits[idx]?.toLocaleString() ?? '—' }}</td>
           <td v-if="showHits"><span class="state-pill">{{ labels.statusEnabled }}</span></td>
           <td class="ta-r">
             <div class="row-ops">

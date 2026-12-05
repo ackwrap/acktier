@@ -724,6 +724,11 @@ const _zh = {
   'Saved': '已保存',
   'Published': '已签发',
   'Discard unsaved changes?': '放弃未保存的修改？',
+  'Discard draft': '放弃草稿',
+  'Signing public key': '签发公钥',
+  'Signature validity': '签名有效期',
+  'Rule hits': '命中数',
+  'Duplicate rule': '复制规则',
   'Fix the draft errors before publishing.': '请修复草稿错误后再签发。',
   'This draft is stale. Start from the current policy and review changes again.':
       '草稿已过期。请从当前策略重新创建草稿并检查变更。',

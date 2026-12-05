@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/ackwrap/acktier/internal/daemon/trustednode"
 )
@@ -21,6 +22,7 @@ type TrustedRequest struct {
 	Policy          string `json:"policy"`
 	MemberInput     string `json:"memberInput"`
 	ExpectedVersion uint64 `json:"expectedVersion"`
+	ValidForHours   int    `json:"validForHours,omitempty"`
 }
 
 func (c *Controller) resolveTrustedServer(explicit string) (string, error) {
@@ -168,6 +170,14 @@ func (c *Controller) TrustedPrepareMember(ctx context.Context, req TrustedReques
 }
 
 func (c *Controller) TrustedPublish(ctx context.Context, req TrustedRequest, renew bool) (string, error) {
+	ttl := trustednode.DefaultSignedTTL
+	switch req.ValidForHours {
+	case 0:
+	case 24, 168, 720:
+		ttl = time.Duration(req.ValidForHours) * time.Hour
+	default:
+		return "", errors.New("authorization validity must be 24h, 7d, or 30d")
+	}
 	server, err := c.resolveTrustedServer(req.ServerURL)
 	if err != nil {
 		return "", err
@@ -188,7 +198,7 @@ func (c *Controller) TrustedPublish(ctx context.Context, req TrustedRequest, ren
 		c.trustedDir,
 		path,
 		inline,
-		trustednode.DefaultSignedTTL,
+		ttl,
 		renew,
 		req.ExpectedVersion,
 	)

@@ -10,6 +10,7 @@ const props = defineProps({
   basePolicy: { type: Object, default: null },
   dirty: { type: Boolean, default: false },
   disabled: Boolean,
+  simulateHits: Boolean,
   t: { type: Object, required: true },
   totalHits: { type: Number, default: 0 },
   dropHits: { type: Number, default: 0 },
@@ -89,6 +90,7 @@ const ruleDialogLabels = computed(() => ({
 }));
 
 const ruleHitsMap = computed(() => {
+  if (!props.simulateHits) return [];
   const rules = props.policy.acl?.acls || [];
   const allowIdx = [];
   const dropIdx = [];

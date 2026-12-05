@@ -169,8 +169,11 @@ const groupEntries = computed(() => Object.entries(policy.acl.groups || {}));
 const hostEntries = computed(() => Object.entries(policy.acl.hosts || {}));
 const allowCount = computed(() => (policy.acl.acls || []).filter((r) => (r.action || 'accept') === 'accept').length);
 const dropCount = computed(() => (policy.acl.acls || []).filter((r) => r.action === 'drop').length);
-const totalPolicyHits = computed(() => Number(props.status?.gatewayProxiedPkts || 0));
-const dropPolicyHits = computed(() => Number(props.status?.aclDroppedIn || 0) + Number(props.status?.aclDroppedOut || 0));
+const totalPolicyHits = computed(() => props.status?.gatewayProxiedPkts ?? null);
+const dropPolicyHits = computed(() => {
+  const { aclDroppedIn: inbound, aclDroppedOut: outbound } = props.status || {};
+  return Number.isFinite(inbound) && Number.isFinite(outbound) ? inbound + outbound : null;
+});
 
 const nameserversText = computed({
   get: () => (policy.dns.nameservers || []).join('\n'),
@@ -604,6 +607,7 @@ onMounted(loadTrustedState);
       <!-- Top 5 Floating Policy KPI Cards -->
       <PolicyTopKpis
         :t="t"
+        :simulate-hits="bridge.mode === 'sim'"
         :signed="hasSignedVersion"
         :expired="expired"
         :rule-count="policy.acl.acls.length"
@@ -669,6 +673,7 @@ onMounted(loadTrustedState);
             <template v-if="subTab === 'acl'">
               <AclSmartEditor
                 :policy="policy"
+                :simulate-hits="bridge.mode === 'sim'"
                 :base-policy="publishedBaseline"
                 :dirty="dirty"
                 :disabled="immediateDisabled"

@@ -56,7 +56,7 @@ class DesktopDaemon {
   }
 }
 
-class TrustedNode implements TrustedNodeDriver {
+class TrustedNode implements TrustedNodeValidityDriver {
   const TrustedNode(this.daemon, this.center, this.directory);
 
   final DesktopDaemon daemon;
@@ -116,18 +116,26 @@ class TrustedNode implements TrustedNodeDriver {
       ) as Json;
 
   @override
-  Future<String> apply(String source, {int? expectedVersion}) => command(
+  Future<String> apply(
+    String source, {
+    int? expectedVersion,
+    int? validForHours,
+  }) => command(
     'apply',
     flags: [
       '--policy=-',
       if (expectedVersion != null && expectedVersion > 0)
         '--if-version=$expectedVersion',
+      if (validForHours != null) '--valid-for=${validForHours}h',
     ],
     input: source,
   );
 
   @override
-  Future<String> renew() => command('renew');
+  Future<String> renew({int? validForHours}) => command(
+    'renew',
+    flags: [if (validForHours != null) '--valid-for=${validForHours}h'],
+  );
 
   @override
   Future<TrustedSignerSnapshot?> inspect() async =>

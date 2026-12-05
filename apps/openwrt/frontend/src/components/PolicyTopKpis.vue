@@ -3,6 +3,7 @@ import { computed, useId } from 'vue';
 
 const props = defineProps({
   t: { type: Object, required: true },
+  simulateHits: Boolean,
   signed: Boolean,
   expired: Boolean,
   ruleCount: { type: Number, default: 0 },
@@ -11,7 +12,7 @@ const props = defineProps({
   groupCount: { type: Number, default: 0 },
   hostCount: { type: Number, default: 0 },
   memberCount: { type: Number, default: 0 },
-  totalHits: { type: Number, default: 0 },
+  totalHits: { type: Number, default: null },
   dropHits: { type: Number, default: 0 },
 });
 
@@ -19,6 +20,7 @@ const uid = useId();
 
 const allowHits = computed(() => Math.max(0, props.totalHits - props.dropHits));
 const blockRate = computed(() => {
+  if (!props.simulateHits) return '—';
   if (!props.totalHits) return '0.00%';
   return `${((props.dropHits / props.totalHits) * 100).toFixed(2)}%`;
 });
@@ -89,12 +91,15 @@ const hitBars = [36, 48, 42, 66, 78, 52, 86, 60, 74, 92, 68, 82, 56, 70, 88, 64]
               <path d="M4 8h15m0 0-3-3m3 3-3 3M20 16H5m0 0 3-3m-3 3 3 3" />
             </svg>
           </span>
-          <span class="pol5-lbl">{{ t.polHits24h }}</span>
+          <span class="pol5-lbl">{{ simulateHits ? t.polHits24h : t.kpiGateway }}</span>
         </div>
-        <strong class="pol5-val">{{ totalHits.toLocaleString() }}</strong>
-        <span class="pol5-sub">{{ t.tnActAccept }} {{ allowHits.toLocaleString() }} · {{ t.tnActDrop }} {{ dropHits.toLocaleString() }}</span>
+        <strong class="pol5-val">{{ totalHits?.toLocaleString() ?? '—' }}</strong>
+        <span class="pol5-sub">
+          <template v-if="simulateHits">{{ t.tnActAccept }} {{ allowHits.toLocaleString() }} · </template>
+          {{ t.tnActDrop }} {{ dropHits?.toLocaleString() ?? '—' }}
+        </span>
       </div>
-      <div class="pol5-bars" aria-hidden="true">
+      <div v-if="simulateHits" class="pol5-bars" aria-hidden="true">
         <span v-for="(h, i) in hitBars" :key="i" :style="{ height: `${h}%` }"></span>
       </div>
     </article>
@@ -112,9 +117,9 @@ const hitBars = [36, 48, 42, 66, 78, 52, 86, 60, 74, 92, 68, 82, 56, 70, 88, 64]
           <span class="pol5-lbl">{{ t.polBlockRate }}</span>
         </div>
         <strong class="pol5-val">{{ blockRate }}</strong>
-        <span class="pol5-sub">Drop {{ dropHits.toLocaleString() }}</span>
+        <span class="pol5-sub">{{ t.tnActDrop }} {{ dropHits?.toLocaleString() ?? '—' }}</span>
       </div>
-      <svg class="pol5-spark" viewBox="0 0 84 32" preserveAspectRatio="none" aria-hidden="true">
+      <svg v-if="simulateHits" class="pol5-spark" viewBox="0 0 84 32" preserveAspectRatio="none" aria-hidden="true">
         <defs>
           <linearGradient :id="`ps2-${uid}`" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stop-color="var(--status-ok)" stop-opacity="0.3" />

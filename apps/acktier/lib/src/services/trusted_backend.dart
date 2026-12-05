@@ -52,6 +52,19 @@ abstract interface class TrustedNodeDriver {
   Future<TrustedSignerSnapshot?> inspect();
 }
 
+abstract interface class TrustedNodeValidityDriver
+    implements TrustedNodeDriver {
+  @override
+  Future<String> apply(
+    String source, {
+    int? expectedVersion,
+    int? validForHours,
+  });
+
+  @override
+  Future<String> renew({int? validForHours});
+}
+
 /// Bridge over `com.ackwrap.acktier/vpn` supporting both ordinary mobile VPN
 /// operations and full mobile Trusted Node signing operations.
 class MobileVpnBridge implements MobileNodeBackend, MobileVpnControl {
@@ -97,7 +110,7 @@ class MobileVpnBridge implements MobileNodeBackend, MobileVpnControl {
   }
 }
 
-class MobileTrustedNode implements TrustedNodeDriver {
+class MobileTrustedNode implements TrustedNodeValidityDriver {
   const MobileTrustedNode({
     required this.bridge,
     required this.center,
@@ -172,13 +185,18 @@ class MobileTrustedNode implements TrustedNodeDriver {
   }
 
   @override
-  Future<String> apply(String source, {int? expectedVersion}) async {
+  Future<String> apply(
+    String source, {
+    int? expectedVersion,
+    int? validForHours,
+  }) async {
     final res = await bridge.rpc(
       'trustedApply',
       _base({
         'policy': source,
         if (expectedVersion != null && expectedVersion > 0)
           'expectedVersion': expectedVersion,
+        'validForHours': ?validForHours,
       }),
     );
     final data = res.data;
@@ -186,8 +204,11 @@ class MobileTrustedNode implements TrustedNodeDriver {
   }
 
   @override
-  Future<String> renew() async {
-    final res = await bridge.rpc('trustedRenew', _base());
+  Future<String> renew({int? validForHours}) async {
+    final res = await bridge.rpc(
+      'trustedRenew',
+      _base({'validForHours': ?validForHours}),
+    );
     final data = res.data;
     return data is Json ? '${data['message'] ?? ''}' : '';
   }

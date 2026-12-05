@@ -639,8 +639,8 @@ void main() {
       expect(find.text('v5'), findsNothing);
       expect(find.text('ACL rules (1)'), findsOneWidget);
       expect(find.text('tag:exit:443'), findsOneWidget);
-      expect(find.text('Rule protocol breakdown'), findsOneWidget);
-      expect(find.text('Policy summary'), findsOneWidget);
+      expect(find.byTooltip('Duplicate rule'), findsOneWidget);
+      expect(find.text('Rule protocol breakdown'), findsNothing);
       expect(find.text('Publish network policy'), findsWidgets);
       await tester.tap(find.widgetWithText(Tab, 'DNS & STUN'));
       await tester.pumpAndSettle();

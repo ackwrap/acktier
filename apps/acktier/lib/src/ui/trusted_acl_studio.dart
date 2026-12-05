@@ -61,6 +61,7 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
       if (mounted) setState(() {});
     });
   late Json _working;
+  Json? _publishedPolicy;
   late int _draftVersion;
   int? _activeVersion;
   int _metadataRequest = 0;
@@ -76,6 +77,7 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
   Timer? _pendingPoll;
 
   String _aclQuery = '';
+  int _validForHours = 168;
   bool _busy = false;
   bool _dirty = false;
   Object? _error;
@@ -85,6 +87,7 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
     super.initState();
     _draftVersion = widget.identity.version;
     _working = deepCloneJson(_initialPolicy());
+    if (_draftVersion > 0) _publishedPolicy = deepCloneJson(_working);
     _rawJson = TextEditingController(text: prettyJson(_working));
     _syncControllers();
     if (widget.visible) unawaited(_refreshSignerMetadata());
@@ -246,14 +249,18 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
 
   void _replaceDraft(Json policy, int version) {
     _working = deepCloneJson(policy);
+    _publishedPolicy = version > 0 ? deepCloneJson(policy) : null;
     _rawJson.text = prettyJson(_working);
     _syncControllers();
     _draftVersion = version;
     _dirty = false;
   }
 
-  Future<void> _reloadFromSource() =>
-      _refreshSignerMetadata(discardDraft: true);
+  Future<void> _reloadFromSource() async {
+    if (_dirty && !await confirm(context, 'Discard unsaved changes?')) return;
+    if (!mounted || _busy) return;
+    await _refreshSignerMetadata(discardDraft: true);
+  }
 
   void _mutatePolicy(void Function(Json policy) fn) {
     setState(() {
@@ -319,7 +326,15 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
       if (publish != null) {
         await publish(source);
       } else {
-        await node!.apply(source, expectedVersion: version);
+        if (node case final TrustedNodeValidityDriver signer) {
+          await signer.apply(
+            source,
+            expectedVersion: version,
+            validForHours: _validForHours,
+          );
+        } else {
+          await node!.apply(source, expectedVersion: version);
+        }
       }
       if (!mounted) return;
       setState(() {
@@ -396,6 +411,8 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
     try {
       if (widget.onRenewOverride != null) {
         await widget.onRenewOverride!();
+      } else if (node case final TrustedNodeValidityDriver signer) {
+        await signer.renew(validForHours: _validForHours);
       } else {
         await node!.renew();
       }
@@ -453,6 +470,7 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
     final showKpis = screen.width >= 720 && screen.height >= 620;
 
     final hasTrust = _trustJson != null && _trustJson!.trim().isNotEmpty;
+    final publicKey = widget.identity.publicKey;
     final membersTabLabel = _pendingRequests > 0
         ? '${tr(context, 'Members & routes')} (${members.length} · $_pendingRequests ${tr(context, 'Pending')})'
         : '${tr(context, 'Members & routes')} (${members.length})';
@@ -461,116 +479,190 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Card(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 8,
-              children: [
-                TabBar(
+          clipBehavior: Clip.antiAlias,
+          shape: _tabs.index == 0
+              ? RoundedRectangleBorder(
+                  borderRadius: const BorderRadius.vertical(
+                    top: Radius.circular(14),
+                  ),
+                  side: BorderSide(color: p.border),
+                )
+              : null,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
+                child: TabBar(
                   controller: _tabs,
                   isScrollable: true,
                   tabAlignment: TabAlignment.start,
+                  dividerColor: Colors.transparent,
+                  dividerHeight: 0,
+                  indicatorSize: TabBarIndicatorSize.tab,
+                  indicator: BoxDecoration(
+                    color: p.teal.withValues(alpha: .17),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  labelPadding: const EdgeInsets.symmetric(horizontal: 12),
                   tabs: [
-                    Tab(text: '${tr(context, 'ACL rules')} (${rules.length})'),
-                    Tab(text: membersTabLabel),
-                    Tab(text: tr(context, 'DNS & STUN')),
-                    Tab(text: tr(context, 'Enrollment')),
-                    Tab(text: tr(context, 'Policy source')),
+                    Tab(
+                      height: 32,
+                      text: '${tr(context, 'ACL rules')} (${rules.length})',
+                    ),
+                    Tab(height: 32, text: membersTabLabel),
+                    Tab(height: 32, text: tr(context, 'Enrollment')),
+                    Tab(height: 32, text: tr(context, 'DNS & STUN')),
+                    Tab(height: 32, text: tr(context, 'Policy source')),
                   ],
                 ),
-                Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 10,
-                  runSpacing: 6,
-                  children: [
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        if (!showKpis)
-                          CockpitStatusPill(
-                            label: statusLabel,
-                            tone: statusTone,
-                            dot: true,
-                            compact: true,
+              ),
+              const Divider(height: 1),
+              ColoredBox(
+                color: p.cardSubtle,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 7,
+                  ),
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 10,
+                    runSpacing: 6,
+                    children: [
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          if (!showKpis)
+                            CockpitStatusPill(
+                              label: statusLabel,
+                              tone: statusTone,
+                              dot: true,
+                              compact: true,
+                            ),
+                          Tooltip(
+                            message: publicKey ?? tr(context, 'Network owner'),
+                            child: Text(
+                              publicKey == null || publicKey.isEmpty
+                                  ? tr(context, 'Network owner')
+                                  : '${tr(context, 'Signing public key')}: '
+                                        '${publicKey.length > 18 ? '${publicKey.substring(0, 18)}…' : publicKey}',
+                              style: Theme.of(context).textTheme.bodySmall
+                                  ?.copyWith(color: p.muted),
+                            ),
                           ),
-                        Text(
-                          tr(context, 'Network owner'),
-                          style: Theme.of(context).textTheme.bodySmall
-                              ?.copyWith(color: p.muted),
-                        ),
-                        if (expiresAt != null && !leaseExpired)
-                          CockpitStatusPill(
-                            label:
-                                '${tr(context, 'Expires')}: ${localTimestamp(context, expiresAt.toIso8601String()) ?? ''}',
-                            tone: leaseExpiringSoon
-                                ? PillTone.warn
-                                : PillTone.info,
-                            compact: true,
-                          ),
-                        if (_dirty)
-                          CockpitStatusPill(
-                            label: tr(context, 'Unsaved changes'),
-                            tone: PillTone.warn,
-                            compact: true,
-                          ),
-                      ],
-                    ),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: [
-                        if (hasTrust)
-                          OutlinedButton.icon(
-                            onPressed: () async {
-                              await Clipboard.setData(
-                                ClipboardData(text: _trustJson!),
-                              );
-                              if (context.mounted) {
-                                showNotice(context, 'Copied trust.json');
-                              }
-                            },
+                          if (expiresAt != null && !leaseExpired)
+                            CockpitStatusPill(
+                              label:
+                                  '${tr(context, 'Expires')}: ${localTimestamp(context, expiresAt.toIso8601String()) ?? ''}',
+                              tone: leaseExpiringSoon
+                                  ? PillTone.warn
+                                  : PillTone.info,
+                              compact: true,
+                            ),
+                          if (_dirty)
+                            CockpitStatusPill(
+                              label: tr(context, 'Unsaved changes'),
+                              tone: PillTone.warn,
+                              compact: true,
+                            ),
+                        ],
+                      ),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          if (node is TrustedNodeValidityDriver &&
+                              (widget.onPublishOverride == null ||
+                                  widget.onRenewOverride == null))
+                            SizedBox(
+                              width: 128,
+                              child: DropdownButtonFormField<int>(
+                                initialValue: _validForHours,
+                                isDense: true,
+                                isExpanded: true,
+                                decoration: InputDecoration(
+                                  isDense: true,
+                                  labelText: tr(context, 'Signature validity'),
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 9,
+                                    vertical: 5,
+                                  ),
+                                ),
+                                items: [
+                                  for (final (hours, label) in [
+                                    (24, '24h'),
+                                    (168, '7d'),
+                                    (720, '30d'),
+                                  ])
+                                    DropdownMenuItem(
+                                      value: hours,
+                                      child: Text(label),
+                                    ),
+                                ],
+                                onChanged: _busy
+                                    ? null
+                                    : (value) => setState(
+                                        () => _validForHours = value ?? 168,
+                                      ),
+                              ),
+                            ),
+                          if (hasTrust)
+                            TextButton(
+                              onPressed: () async {
+                                await Clipboard.setData(
+                                  ClipboardData(text: _trustJson!),
+                                );
+                                if (context.mounted) {
+                                  showNotice(context, 'Copied trust.json');
+                                }
+                              },
+                              style: compactCockpitButtonStyle(context),
+                              child: Text(tr(context, 'Copy trust.json')),
+                            ),
+                          if (hasTrust && supportsLocalDaemon)
+                            TextButton(
+                              onPressed: _exportTrustFile,
+                              style: compactCockpitButtonStyle(context),
+                              child: Text(tr(context, 'Save trust.json')),
+                            ),
+                          TextButton(
+                            onPressed: canRenew && (!_dirty || leaseExpired)
+                                ? _renew
+                                : null,
                             style: compactCockpitButtonStyle(context),
-                            icon: const Icon(Icons.copy_rounded, size: 15),
-                            label: Text(tr(context, 'Copy trust.json')),
+                            child: Text(tr(context, 'Renew authorization')),
                           ),
-                        if (hasTrust && supportsLocalDaemon)
-                          OutlinedButton.icon(
-                            onPressed: _exportTrustFile,
-                            style: compactCockpitButtonStyle(context),
-                            icon: const Icon(Icons.download_rounded, size: 15),
-                            label: Text(tr(context, 'Save trust.json')),
+                          TextButton(
+                            onPressed: _busy ? null : _reloadFromSource,
+                            style: compactCockpitButtonStyle(context).copyWith(
+                              foregroundColor: _dirty
+                                  ? WidgetStatePropertyAll(p.danger)
+                                  : null,
+                            ),
+                            child: Text(
+                              tr(context, _dirty ? 'Discard draft' : 'Reload'),
+                            ),
                           ),
-                        OutlinedButton.icon(
-                          onPressed: _busy ? null : _reloadFromSource,
-                          style: compactCockpitButtonStyle(context),
-                          icon: const Icon(Icons.refresh_rounded, size: 15),
-                          label: Text(tr(context, 'Reload')),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: canRenew ? _renew : null,
-                          style: compactCockpitButtonStyle(context),
-                          icon: const Icon(Icons.autorenew_rounded, size: 15),
-                          label: Text(tr(context, 'Renew authorization')),
-                        ),
-                        CockpitActionButton(
-                          label: tr(context, 'Publish network policy'),
-                          icon: Icons.verified_user_outlined,
-                          compact: true,
-                          onPressed: canPublish ? _publish : null,
-                        ),
-                      ],
-                    ),
-                  ],
+                          CockpitActionButton(
+                            label: tr(context, 'Publish network policy'),
+                            icon: Icons.verified_user_outlined,
+                            compact: true,
+                            onPressed: canPublish ? _publish : null,
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
-        const SizedBox(height: 12),
+        if (_tabs.index != 0) const SizedBox(height: 12),
         Expanded(
           child: TabBarView(
             controller: _tabs,
@@ -581,6 +673,8 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                 hosts: hosts,
                 members: members,
                 policy: _working,
+                basePolicy: _publishedPolicy,
+                compactWorkbench: true,
                 query: _aclQuery,
                 onQueryChanged: (v) => setState(() => _aclQuery = v),
                 mutatePolicy: _mutatePolicy,
@@ -613,16 +707,6 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                             : (request) => _approveDevice(node, request),
                       ),
               ),
-              StudioDnsStunTab(
-                magicDns: dns['enableMagicDNS'] == true,
-                autoIPv6: _working['autoIPv6'] == true,
-                dnsDomain: _dnsDomain,
-                dnsServers: _dnsServers,
-                stunPrimary: _stunPrimary,
-                stunSecondary: _stunSecondary,
-                mutatePolicy: _mutatePolicy,
-                signedSource: true,
-              ),
               if (node == null)
                 const AppPage(
                   children: [EmptyState(icon: Icons.vpn_key_outlined)],
@@ -641,6 +725,16 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                   trustJson: _trustJson,
                   onExportTrust: supportsLocalDaemon ? _exportTrustFile : null,
                 ),
+              StudioDnsStunTab(
+                magicDns: dns['enableMagicDNS'] == true,
+                autoIPv6: _working['autoIPv6'] == true,
+                dnsDomain: _dnsDomain,
+                dnsServers: _dnsServers,
+                stunPrimary: _stunPrimary,
+                stunSecondary: _stunSecondary,
+                mutatePolicy: _mutatePolicy,
+                signedSource: true,
+              ),
               AppPage(
                 children: [
                   Card(
@@ -686,91 +780,95 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
       ],
     );
 
-    return Column(
-      children: [
-        if (_busy) const LinearProgressIndicator(),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(18, 14, 18, 6),
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: desktopContentWidth),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                spacing: 10,
-                children: [
-                  if (_error case final error?) FailureText(error),
-                  if (_dirty && version > _draftVersion)
-                    StudioBannerNote(
-                      tone: PillTone.warn,
-                      text: tr(
-                        context,
-                        'The active policy has changed. Reload it before publishing this draft.',
-                      ),
-                    ),
-                  if (leaseExpired || leaseExpiringSoon)
-                    StudioBannerNote(
-                      tone: leaseExpired ? PillTone.danger : PillTone.warn,
-                      text: tr(
-                        context,
-                        leaseExpired
-                            ? 'Signed network authorization has expired. Renew authorization to restore mesh connectivity.'
-                            : 'Signed network authorization expires within 48 hours. Renew authorization to keep peers connected.',
-                      ),
-                    ),
-                  if (_pendingRequests > 0 && _tabs.index != 1)
-                    InkWell(
-                      borderRadius: BorderRadius.circular(10),
-                      onTap: () => _tabs.animateTo(1),
-                      child: StudioBannerNote(
-                        tone: PillTone.info,
-                        text:
-                            '$_pendingRequests · ${tr(context, 'Pending device enrollment requests')} — ${tr(context, 'Approve device')}',
-                      ),
-                    ),
-                  if (node == null && widget.onConnectCenter != null)
-                    ButtonRow(
-                      children: [
-                        Text(
-                          tr(
+    return LayoutBuilder(
+      builder: (context, box) => Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: box.maxWidth >= 800 ? nodeWorkbenchGutter : 14,
+        ),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: nodeWorkbenchWidth),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (_busy) const LinearProgressIndicator(),
+                Padding(
+                  padding: const EdgeInsets.only(top: 16, bottom: 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: 10,
+                    children: [
+                      if (_error case final error?) FailureText(error),
+                      if (_dirty && version > _draftVersion)
+                        StudioBannerNote(
+                          tone: PillTone.warn,
+                          text: tr(
                             context,
-                            'Connect the signing center to manage devices and publish policy.',
+                            'The active policy has changed. Reload it before publishing this draft.',
                           ),
                         ),
-                        OutlinedButton.icon(
-                          onPressed: widget.onConnectCenter,
-                          icon: const Icon(Icons.link_rounded, size: 16),
-                          label: Text(tr(context, 'Connect signing center')),
+                      if (leaseExpired || leaseExpiringSoon)
+                        StudioBannerNote(
+                          tone: leaseExpired ? PillTone.danger : PillTone.warn,
+                          text: tr(
+                            context,
+                            leaseExpired
+                                ? 'Signed network authorization has expired. Renew authorization to restore mesh connectivity.'
+                                : 'Signed network authorization expires within 48 hours. Renew authorization to keep peers connected.',
+                          ),
                         ),
-                      ],
-                    ),
-                  if (showKpis)
-                    PolicyTopKpisBar(
-                      statusLabel: statusLabel,
-                      statusSubtitle: tr(context, 'Network owner'),
-                      statusTone: statusTone,
-                      ruleCount: rules.length,
-                      allowCount: allowCount,
-                      denyCount: denyCount,
-                      groupCount: groups.length,
-                      hostCount: hosts.length,
-                      memberCount: members.length,
-                      totalHits: totalHits,
-                      dropHits: dropHits,
-                    ),
-                ],
-              ),
+                      if (_pendingRequests > 0 && _tabs.index != 1)
+                        InkWell(
+                          borderRadius: BorderRadius.circular(10),
+                          onTap: () => _tabs.animateTo(1),
+                          child: StudioBannerNote(
+                            tone: PillTone.info,
+                            text:
+                                '$_pendingRequests · ${tr(context, 'Pending device enrollment requests')} — ${tr(context, 'Approve device')}',
+                          ),
+                        ),
+                      if (node == null && widget.onConnectCenter != null)
+                        ButtonRow(
+                          children: [
+                            Text(
+                              tr(
+                                context,
+                                'Connect the signing center to manage devices and publish policy.',
+                              ),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: widget.onConnectCenter,
+                              icon: const Icon(Icons.link_rounded, size: 16),
+                              label: Text(
+                                tr(context, 'Connect signing center'),
+                              ),
+                            ),
+                          ],
+                        ),
+                      if (showKpis)
+                        PolicyTopKpisBar(
+                          dense: true,
+                          statusLabel: statusLabel,
+                          statusSubtitle: tr(context, 'Network owner'),
+                          statusTone: statusTone,
+                          ruleCount: rules.length,
+                          allowCount: allowCount,
+                          denyCount: denyCount,
+                          groupCount: groups.length,
+                          hostCount: hosts.length,
+                          memberCount: members.length,
+                          totalHits: totalHits,
+                          dropHits: dropHits,
+                        ),
+                    ],
+                  ),
+                ),
+                Expanded(child: centerStage),
+              ],
             ),
           ),
         ),
-        Expanded(
-          child: PolicyStudioFrame(
-            centerStage: centerStage,
-            rules: rules,
-            totalHits: totalHits,
-            dropHits: dropHits,
-          ),
-        ),
-      ],
+      ),
     );
   }
 }
