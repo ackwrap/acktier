@@ -2,33 +2,42 @@ name: AckTier packages
 
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional version override (for example, v0.2.0); defaults to snapshot-<sha>"
+        required: false
+        default: ""
+        type: string
+      publish:
+        description: "Publish all packages to GitHub Releases (main only, requires v* version and release notes)"
+        required: false
+        default: false
+        type: boolean
+      build_desktop:
+        description: "Build Linux, Windows, and macOS Flutter desktop bundles"
+        required: false
+        default: true
+        type: boolean
+      build_openwrt:
+        description: "Build OpenWrt LuCI IPK packages (x86_64 & aarch64_generic)"
+        required: false
+        default: true
+        type: boolean
   pull_request:
-    branches: ['main']
+    branches: ["main"]
     paths:
-      - '.github/workflows/release.yml'
-      - '.github/release-notes/**'
-      - 'scripts/package_release.py'
-      - 'docs/INSTALL.md'
-      - 'internal/server/control/web/**'
-      - 'web/admin/**'
-      - 'web/shared/**'
-      - '**/*.go'
-      - 'go.mod'
-      - 'go.sum'
+      - ".github/workflows/release.yml"
+      - ".github/actions/**"
+      - ".github/release-notes/**"
+      - "scripts/package_*.py"
+      - "scripts/build-openwrt-local.py"
+      - "docs/INSTALL.md"
   push:
-    branches: ['**']
-    tags: ['v*']
-    paths:
-      - '.github/workflows/release.yml'
-      - '.github/release-notes/**'
-      - 'scripts/package_release.py'
-      - 'docs/INSTALL.md'
-      - 'internal/server/control/web/**'
-      - 'web/admin/**'
-      - 'web/shared/**'
-      - '**/*.go'
-      - 'go.mod'
-      - 'go.sum'
+    tags: ["v*"]
+
+concurrency:
+  group: acktier-packages-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 permissions:
   contents: read
@@ -44,9 +53,12 @@ jobs:
   validate:
     name: Validate source
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     outputs:
       version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
+      build_desktop: ${{ steps.version.outputs.build_desktop }}
+      build_openwrt: ${{ steps.version.outputs.build_openwrt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,36 +67,57 @@ jobs:
 
       - name: Resolve package version
         id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+          INPUT_BUILD_DESKTOP: ${{ inputs.build_desktop }}
+          INPUT_BUILD_OPENWRT: ${{ inputs.build_openwrt }}
         run: |
           set -euo pipefail
+          publish="false"
+          build_desktop="true"
+          build_openwrt="true"
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
             version="$GITHUB_REF_NAME"
+            publish="true"
+          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            version="${INPUT_VERSION:-snapshot-${GITHUB_SHA:0:12}}"
+            publish="${INPUT_PUBLISH:-false}"
+            build_desktop="${INPUT_BUILD_DESKTOP:-true}"
+            build_openwrt="${INPUT_BUILD_OPENWRT:-true}"
+          else
+            version="snapshot-${GITHUB_SHA:0:12}"
+          fi
+
+          if [[ "$publish" == "true" ]]; then
             if [[ ! "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9]+([.-][A-Za-z0-9]+)*)?$ ]]; then
               echo '::error::Use a version tag such as v1.2.3 or v1.2.3-rc.1.'
               exit 1
             fi
             if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
-              echo '::error::The release tag must point to a commit on main.'
+              echo '::error::The release must point to a commit on main.'
               exit 1
             fi
             if [[ ! -s ".github/release-notes/$version.md" ]]; then
               echo "::error::Add English release notes at .github/release-notes/$version.md."
               exit 1
             fi
-          else
-            version="snapshot-${GITHUB_SHA:0:12}"
+            build_desktop="true"
+            build_openwrt="true"
           fi
-          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          printf 'publish=%s\n' "$publish" >> "$GITHUB_OUTPUT"
+          printf 'build_desktop=%s\n' "$build_desktop" >> "$GITHUB_OUTPUT"
+          printf 'build_openwrt=%s\n' "$build_openwrt" >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/setup-node-env
         with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: web/admin/package-lock.json
+          install-admin: "true"
 
       - name: Verify embedded console assets
         run: |
-          npm ci --prefix web/admin --no-audit --no-fund
+          set -euo pipefail
           npm run build --prefix web/admin
           assets=internal/server/control/web/assets/vue
           changes="$(git status --porcelain --untracked-files=all -- "$assets")"
@@ -94,35 +127,55 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: go.sum
+      - uses: ./.github/actions/setup-go-env
 
-      - name: Test and vet
+      - name: Test and vet Go packages
         run: |
+          set -euo pipefail
           go test -count=1 ./...
           go vet ./...
 
-  package:
-    name: Package ${{ matrix.os }}/${{ matrix.arch }}
+      - uses: ./.github/actions/setup-flutter-env
+
+      - name: Analyze and test Flutter app
+        working-directory: apps/acktier
+        run: |
+          set -euo pipefail
+          flutter analyze
+          flutter test --no-pub
+
+  package-core:
+    name: Core ${{ matrix.os }}/${{ matrix.arch }}
     needs: validate
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [linux, windows]
-        arch: [amd64, arm64, '386']
+        include:
+          - { os: linux, arch: amd64 }
+          - { os: linux, arch: arm64 }
+          - { os: linux, arch: "386" }
+          - { os: windows, arch: amd64 }
+          - { os: windows, arch: arm64 }
+          - { os: windows, arch: "386" }
+          - { os: darwin, arch: amd64 }
+          - { os: darwin, arch: arm64 }
+    env:
+      WINTUN_CACHE_DIR: ~/.cache/acktier-wintun
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: ./.github/actions/setup-go-env
+
+      - name: Cache verified Wintun archive
+        if: matrix.os == 'windows'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          go-version-file: go.mod
-          cache-dependency-path: go.sum
+          path: ~/.cache/acktier-wintun
+          key: acktier-wintun-0.14.1
 
       - name: Build center and client archives
         env:
@@ -146,7 +199,7 @@ jobs:
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: acktier-${{ matrix.os }}-${{ matrix.arch }}
+          name: acktier-core-${{ matrix.os }}-${{ matrix.arch }}
           path: |
             dist/*.tar.gz
             dist/*.zip
@@ -154,16 +207,199 @@ jobs:
           compression-level: 0
           overwrite: true
 
+  package-desktop:
+    name: Desktop ${{ matrix.target }}/${{ matrix.arch }}
+    if: needs.validate.outputs.build_desktop == 'true'
+    needs: validate
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: windows, arch: amd64, runner: windows-2025 }
+          - { target: linux, arch: amd64, runner: ubuntu-24.04 }
+          - { target: macos, arch: arm64, runner: macos-15 }
+          - { target: macos, arch: amd64, runner: macos-15-intel }
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
+      TARGET: ${{ matrix.target }}
+      ARCH: ${{ matrix.arch }}
+      WINTUN_CACHE_DIR: ~/.cache/acktier-wintun
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-go-env
+
+      - uses: ./.github/actions/setup-flutter-env
+        with:
+          cache-hooks: "true"
+
+      - name: Cache verified Wintun archive
+        if: matrix.target == 'windows'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/acktier-wintun
+          key: acktier-wintun-0.14.1
+
+      - name: Cache Linux apt packages
+        if: matrix.target == 'linux'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/acktier-apt
+          key: acktier-linux-apt-ubuntu2404-v1
+
+      - name: Install Linux desktop build dependencies
+        if: matrix.target == 'linux'
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.cache/acktier-apt/partial"
+          sudo apt-get update
+          sudo apt-get \
+            -o Dir::Cache::archives="$HOME/.cache/acktier-apt" \
+            -o APT::Keep-Downloaded-Packages="true" \
+            install --yes --no-install-recommends \
+            clang cmake ninja-build pkg-config \
+            libgtk-3-dev libx11-dev libxi-dev libayatana-appindicator3-dev
+          sudo rm -rf "$HOME/.cache/acktier-apt/lock" "$HOME/.cache/acktier-apt/partial"
+          sudo chown -R "$(id -u):$(id -g)" "$HOME/.cache/acktier-apt"
+
+      - name: Build and package desktop bundle
+        run: |
+          set -euo pipefail
+          python_bin=python3
+          if ! command -v "$python_bin" >/dev/null 2>&1; then
+            python_bin=python
+          fi
+          "$python_bin" scripts/package_desktop.py "$VERSION" "$TARGET" "$ARCH" --no-pub
+
+      - name: Smoke-test packaged desktop daemon
+        run: |
+          set -euo pipefail
+          python_bin=python3
+          if ! command -v "$python_bin" >/dev/null 2>&1; then
+            python_bin=python
+          fi
+          stage="$RUNNER_TEMP/desktop-smoke"
+          rm -rf "$stage"
+          mkdir -p "$stage"
+          if [[ "$TARGET" == "linux" ]]; then
+            tar -xzf "dist/acktier-desktop-$VERSION-linux-$ARCH.tar.gz" -C "$stage"
+            "$stage/acktier-desktop-$VERSION-linux-$ARCH/acktierd" -h
+          elif [[ "$TARGET" == "macos" ]]; then
+            ditto -x -k "dist/acktier-desktop-$VERSION-macos-$ARCH.zip" "$stage"
+            app="$(find "$stage/acktier-desktop-$VERSION-macos-$ARCH" -maxdepth 1 -name '*.app' | head -n 1)"
+            test -n "$app"
+            "$app/Contents/MacOS/acktierd" -h
+          else
+            "$python_bin" -m zipfile -e "dist/acktier-desktop-$VERSION-windows-$ARCH.zip" "$stage"
+            "$stage/acktier-desktop-$VERSION-windows-$ARCH/acktierd.exe" -h
+          fi
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: acktier-desktop-${{ matrix.target }}-${{ matrix.arch }}
+          path: |
+            dist/acktier-desktop-*.tar.gz
+            dist/acktier-desktop-*.zip
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  package-openwrt:
+    name: OpenWrt IPK (x86_64 & aarch64)
+    if: needs.validate.outputs.build_openwrt == 'true'
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-go-env
+
+      - uses: ./.github/actions/setup-node-env
+        with:
+          install-openwrt: "true"
+
+      - name: Build OpenWrt LuCI frontend once
+        run: |
+          set -euo pipefail
+          npm run build --prefix apps/openwrt/frontend -- --outDir "$RUNNER_TEMP/openwrt-assets"
+
+      - name: Package OpenWrt IPKs
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            python3 scripts/build-openwrt-local.py \
+              --arch "$arch" \
+              --version "$VERSION" \
+              --assets-dir "$RUNNER_TEMP/openwrt-assets" \
+              --output dist
+          done
+
+      - name: Verify OpenWrt IPK structure
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          openwrt_version="${VERSION#v}"
+          for pkg_arch in x86_64 aarch64_generic; do
+            ipk="dist/luci-app-acktier_${openwrt_version}_${pkg_arch}.ipk"
+            test -s "$ipk"
+            work="$RUNNER_TEMP/verify-ipk-$pkg_arch"
+            rm -rf "$work"
+            mkdir -p "$work"
+            tar -xzf "$ipk" -C "$work"
+            test -f "$work/debian-binary"
+            tar -tzf "$work/data.tar.gz" | grep -Fx "./usr/bin/acktierd"
+            tar -tzf "$work/data.tar.gz" | grep -Fx "./www/luci-static/resources/acktier/manifest.json"
+          done
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: acktier-openwrt
+          path: dist/luci-app-acktier_*.ipk
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  package-toolkit:
+    name: Flutter embeddable toolkit
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Package Flutter toolkit ZIP
+        run: python3 scripts/package_flutter_toolkit.py --output dist
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: acktier-flutter-toolkit
+          path: dist/acktier_app-*.zip
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
   release:
     name: Publish GitHub Release
-    if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [validate, package]
+    if: needs.validate.outputs.publish == 'true'
+    needs: [validate, package-core, package-desktop, package-openwrt, package-toolkit]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
     concurrency:
-      group: acktier-release-${{ github.ref }}
+      group: acktier-release-${{ needs.validate.outputs.version }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -201,6 +437,45 @@ jobs:
               done
             done
           done
+          for arch in amd64 arm64; do
+            for bundle in center client; do
+              asset="acktier-$bundle-$VERSION-darwin-$arch.tar.gz"
+              if [[ ! -s "$asset" ]]; then
+                echo "::error::Missing release asset $asset"
+                exit 1
+              fi
+              assets+=("$asset")
+            done
+          done
+          for desktop in \
+            "acktier-desktop-$VERSION-windows-amd64.zip" \
+            "acktier-desktop-$VERSION-linux-amd64.tar.gz" \
+            "acktier-desktop-$VERSION-macos-arm64.zip" \
+            "acktier-desktop-$VERSION-macos-amd64.zip"; do
+            if [[ ! -s "$desktop" ]]; then
+              echo "::error::Missing release asset $desktop"
+              exit 1
+            fi
+            assets+=("$desktop")
+          done
+          openwrt_version="${VERSION#v}"
+          for pkg_arch in x86_64 aarch64_generic; do
+            ipk="luci-app-acktier_${openwrt_version}_${pkg_arch}.ipk"
+            if [[ ! -s "$ipk" ]]; then
+              echo "::error::Missing release asset $ipk"
+              exit 1
+            fi
+            assets+=("$ipk")
+          done
+          shopt -s nullglob
+          toolkits=(acktier_app-*.zip)
+          shopt -u nullglob
+          if [[ "${#toolkits[@]}" -ne 1 || ! -s "${toolkits[0]}" ]]; then
+            echo "::error::Expected one Flutter toolkit archive in dist/"
+            exit 1
+          fi
+          assets+=("${toolkits[0]}")
+
           sha256sum -- "${assets[@]}" > SHA256SUMS.txt
 
           if gh release view "$VERSION" >/dev/null 2>&1; then
@@ -212,10 +487,10 @@ jobs:
           cat > "$notes" <<EOF
           ## AckTier $VERSION
 
-          Download the center bundle for the coordination server and owner CLI, or the
-          client bundle for the node daemon and CLI. Bundles are available for Windows
-          and Linux on x86-64, ARM64 and 32-bit x86. Windows client bundles include
-          the signed Wintun DLL and its license.
+          Download the center bundle for the coordination server and owner CLI, the
+          client bundle for the headless node daemon and CLI, the desktop bundle for
+          the GUI app with bundled \`acktierd\`, or the OpenWrt LuCI \`.ipk\` package.
+          Windows bundles include the signed Wintun DLL and its license.
 
           Check your download against SHA256SUMS.txt and follow the
           [installation and upgrade guide](https://github.com/$GH_REPO/blob/$VERSION/docs/INSTALL.md).
@@ -223,9 +498,14 @@ jobs:
           printf '\n' >> "$notes"
           cat "$GITHUB_WORKSPACE/.github/release-notes/$VERSION.md" >> "$notes"
           flags=()
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
+            flags+=(--verify-tag)
+          else
+            flags+=(--target "$GITHUB_SHA")
+          fi
           if [[ "$VERSION" == *-* ]]; then
             flags+=(--prerelease)
           fi
           gh release create "$VERSION" "${assets[@]}" SHA256SUMS.txt \
-            --verify-tag --title "AckTier $VERSION" --notes-file "$notes" \
+            --title "AckTier $VERSION" --notes-file "$notes" \
             --generate-notes "${flags[@]}"

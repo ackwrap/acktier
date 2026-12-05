@@ -1,0 +1,55 @@
+name: Set up Flutter environment
+description: Install Flutter stable with SDK, pub cache, and native build-hook caches.
+inputs:
+  flutter-version:
+    description: Flutter SDK version
+    required: false
+    default: "3.50.1"
+  cache-hooks:
+    description: Cache Dart native build hooks (.dart_tool/hooks_runner) for desktop builds
+    required: false
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Configure shared PUB_CACHE path
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p "$HOME/.pub-cache"
+        if [[ "${{ runner.os }}" == "Windows" ]]; then
+          pub_cache="$(cygpath -w "$HOME/.pub-cache")"
+        else
+          pub_cache="$HOME/.pub-cache"
+        fi
+        printf 'PUB_CACHE=%s\n' "$pub_cache" >> "$GITHUB_ENV"
+
+    - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+      with:
+        flutter-version: ${{ inputs.flutter-version }}
+        channel: stable
+        cache: true
+        cache-key: "flutter-:os:-:channel:-:version:-:arch:-:hash:"
+
+    - name: Cache Flutter pub packages
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.pub-cache
+        key: pub-${{ runner.os }}-${{ runner.arch }}-${{ inputs.flutter-version }}-${{ hashFiles('apps/acktier/pubspec.lock') }}
+        restore-keys: |
+          pub-${{ runner.os }}-${{ runner.arch }}-${{ inputs.flutter-version }}-
+          pub-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Cache Dart native build hooks
+      if: inputs.cache-hooks == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: apps/acktier/.dart_tool/hooks_runner
+        key: flutter-hooks-${{ runner.os }}-${{ runner.arch }}-${{ inputs.flutter-version }}-${{ hashFiles('apps/acktier/pubspec.lock') }}
+        restore-keys: |
+          flutter-hooks-${{ runner.os }}-${{ runner.arch }}-${{ inputs.flutter-version }}-
+
+    - name: Resolve Flutter packages
+      shell: bash
+      working-directory: apps/acktier
+      run: flutter pub get

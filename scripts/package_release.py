@@ -23,19 +23,34 @@ PROGRAMS = {
 
 
 def prepare_wintun(arch, work):
-    download = work / "wintun.zip"
-    subprocess.run(
-        [
-            "curl", "--fail", "--silent", "--show-error", "--location",
-            "--proto", "=https", "--proto-redir", "=https", "--max-time", "40",
-            "--retry", "3", "--retry-all-errors", "--retry-max-time", "90",
-            "--max-filesize", "4194304",
-            "--output", str(download), WINTUN_URL,
-        ],
-        check=True,
-    )
-    if hashlib.sha256(download.read_bytes()).hexdigest() != WINTUN_SHA256:
-        raise ValueError("Wintun archive SHA-256 does not match the official release")
+    cache_dir = os.environ.get("WINTUN_CACHE_DIR", "").strip()
+    cached = Path(cache_dir).expanduser() / "wintun-0.14.1.zip" if cache_dir else None
+    download = cached if cached is not None else work / "wintun.zip"
+    need_download = True
+    if download.is_file():
+        if hashlib.sha256(download.read_bytes()).hexdigest() == WINTUN_SHA256:
+            need_download = False
+        else:
+            download.unlink(missing_ok=True)
+    if need_download:
+        download.parent.mkdir(parents=True, exist_ok=True)
+        staged = work / "wintun-download.zip"
+        subprocess.run(
+            [
+                "curl", "--fail", "--silent", "--show-error", "--location",
+                "--proto", "=https", "--proto-redir", "=https", "--max-time", "40",
+                "--retry", "3", "--retry-all-errors", "--retry-max-time", "90",
+                "--max-filesize", "4194304",
+                "--output", str(staged), WINTUN_URL,
+            ],
+            check=True,
+        )
+        if hashlib.sha256(staged.read_bytes()).hexdigest() != WINTUN_SHA256:
+            raise ValueError("Wintun archive SHA-256 does not match the official release")
+        if cached is not None:
+            staged.replace(download)
+        else:
+            download = staged
     files = {
         "wintun.dll": f"wintun/bin/{WINTUN_ARCHES[arch]}/wintun.dll",
         "WINTUN-LICENSE.txt": "wintun/LICENSE.txt",
@@ -65,10 +80,12 @@ def write_archive(path, name, files, executables, windows):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("version")
-    parser.add_argument("os", choices=("linux", "windows"))
+    parser.add_argument("os", choices=("linux", "windows", "darwin"))
     parser.add_argument("arch", choices=WINTUN_ARCHES)
     parser.add_argument("--output", type=Path, default=ROOT / "dist")
     args = parser.parse_args()
+    if args.os == "darwin" and args.arch == "386":
+        parser.error("darwin does not support 386")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,127}", args.version):
         parser.error("version must be a safe archive name component")
 

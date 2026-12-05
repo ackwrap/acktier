@@ -1,0 +1,47 @@
+name: Set up Node.js environment
+description: Install Node.js with npm and node_modules caches for admin and OpenWrt frontends.
+inputs:
+  install-admin:
+    description: Restore or install web/admin/node_modules
+    required: false
+    default: "false"
+  install-openwrt:
+    description: Restore or install apps/openwrt/frontend/node_modules
+    required: false
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      with:
+        node-version: "24"
+        cache: npm
+        cache-dependency-path: |
+          web/admin/package-lock.json
+          apps/openwrt/frontend/package-lock.json
+
+    - name: Cache web/admin node_modules
+      id: cache-admin-modules
+      if: inputs.install-admin == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: web/admin/node_modules
+        key: npm-admin-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('web/admin/package-lock.json') }}
+
+    - name: Install web/admin dependencies
+      if: inputs.install-admin == 'true' && steps.cache-admin-modules.outputs.cache-hit != 'true'
+      shell: bash
+      run: npm ci --prefix web/admin --no-audit --no-fund
+
+    - name: Cache apps/openwrt/frontend node_modules
+      id: cache-openwrt-modules
+      if: inputs.install-openwrt == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: apps/openwrt/frontend/node_modules
+        key: npm-openwrt-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('apps/openwrt/frontend/package-lock.json') }}
+
+    - name: Install apps/openwrt/frontend dependencies
+      if: inputs.install-openwrt == 'true' && steps.cache-openwrt-modules.outputs.cache-hit != 'true'
+      shell: bash
+      run: npm ci --prefix apps/openwrt/frontend --no-audit --no-fund
