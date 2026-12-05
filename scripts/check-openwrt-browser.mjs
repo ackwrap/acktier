@@ -40,10 +40,34 @@ async function checkView(source) {
     };
     const resource = { resource: (path) => `/luci-static/resources/${path}` };
     const view = new Function('view', 'rpc', 'E', 'L', '_', source)(luCIView, rpc, element, resource, (text) => text);
+    const systemScheme = new EventTarget();
+    systemScheme.matches = false;
+    const matchMedia = window.matchMedia.bind(window);
+    window.matchMedia = (query) => query === '(prefers-color-scheme: dark)' ? systemScheme : matchMedia(query);
+    document.documentElement.lang = 'en-GB';
+    const surface = document.createElement('main');
+    surface.style.backgroundColor = '#1e1e1e';
+    document.body.append(surface);
     const host = view.render();
-    document.body.append(host);
+    surface.append(host);
 
     const root = host.shadowRoot;
+    const cockpit = () => root.querySelector('.cockpit-root');
+    await waitFor(() => root.textContent.includes('Diagnostics'));
+    result.initialTheme = cockpit().dataset.theme;
+    const workspace = root.querySelector('.workspace');
+    const header = root.querySelector('.topbar-inner');
+    result.wideLayout = cockpit().clientWidth > 1360
+      && workspace.clientWidth === cockpit().clientWidth
+      && header.clientWidth === workspace.clientWidth;
+    surface.style.width = '390px';
+    result.narrowLayout = workspace.clientWidth === 390
+      && workspace.scrollWidth <= workspace.clientWidth
+      && header.scrollWidth <= header.clientWidth;
+    surface.style.removeProperty('width');
+    document.documentElement.lang = 'zh-cn';
+    surface.style.backgroundColor = 'color(srgb 0.97 0.98 1)';
+    await waitFor(() => cockpit()?.dataset.theme === 'light' && root.textContent.includes('诊断'));
     const tabs = [['诊断', '.dk-spark'], ['配置', '.cfg-studio'], ['日志', '.logs-page']];
     for (const [name, selector] of tabs) {
       const button = await waitFor(() => [...root.querySelectorAll('button')]
@@ -51,8 +75,21 @@ async function checkView(source) {
       button.click();
       const panel = await waitFor(() => root.querySelector(selector));
       result.tabs[name] = panel.getBoundingClientRect().width;
+      if (name === '配置') result.localLanguageControl = panel.querySelector('.lang-seg').getClientRects().length > 0;
     }
+    result.localThemeControl = !!root.querySelector('.theme-toggle-btn');
     result.offline = root.textContent.includes('服务未运行');
+
+    document.documentElement.lang = 'fr-FR';
+    document.documentElement.style.colorScheme = 'dark';
+    surface.style.backgroundColor = 'transparent';
+    await waitFor(() => cockpit()?.dataset.theme === 'dark' && root.textContent.includes('Diagnostics'));
+    document.documentElement.style.colorScheme = 'normal';
+    await waitFor(() => cockpit()?.dataset.theme === 'light');
+    systemScheme.matches = true;
+    systemScheme.dispatchEvent(new Event('change'));
+    await waitFor(() => cockpit()?.dataset.theme === 'dark');
+    result.followedSystem = true;
   } catch (error) {
     result.errors.push(String(error));
   }
@@ -108,13 +145,19 @@ try {
   assert.ok(result, 'Chrome did not produce a LuCI test result');
   assert.deepEqual(result.errors, []);
   assert.equal(result.manifestCache, 'no-store');
+  assert.equal(result.initialTheme, 'dark');
+  assert.equal(result.wideLayout, true);
+  assert.equal(result.narrowLayout, true);
+  assert.equal(result.localLanguageControl, false);
+  assert.equal(result.localThemeControl, false);
+  assert.equal(result.followedSystem, true);
   assert.equal(result.tabs['诊断'], 72);
   assert.ok(result.tabs['配置'] > 0);
   assert.ok(result.tabs['日志'] > 0);
   assert.equal(result.offline, true);
   assert.deepEqual(requests.filter((url) => url.includes(`/${entry}`)), [`${prefix}acktier/${entry}`]);
   assert.ok(requests.includes(`${prefix}acktier/${stylesheet}`));
-  console.log('LuCI: diagnostics, configuration, and logs render offline with one content-addressed entry.');
+  console.log('LuCI: follows page language and colors; offline tabs render with one content-addressed entry.');
 } finally {
   await new Promise((done) => server.close(done));
   await rm(profile, { recursive: true, force: true, maxRetries: 3, retryDelay: 150 });

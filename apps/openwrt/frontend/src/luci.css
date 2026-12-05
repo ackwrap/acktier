@@ -1,0 +1,7 @@
+.luci-cockpit {
+  --workspace-width: 100%;
+}
+
+.luci-cockpit .lang-seg {
+  display: none;
+}

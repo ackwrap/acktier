@@ -39,18 +39,66 @@ const rpcCall = {
 	trustedKeyRevoke: rpc.declare({ object: 'acktier', method: 'trusted_key_revoke', params: ['id', 'serverUrl'] })
 };
 
-function detectLuciDarkTheme() {
-	try {
-		const bg = getComputedStyle(document.body).backgroundColor || '';
-		const m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
-		if (m) {
-			const lum = (0.299 * +m[1] + 0.587 * +m[2] + 0.114 * +m[3]) / 255;
-			return lum < 0.45;
+function luciAppearance(host) {
+	const preference = window.matchMedia('(prefers-color-scheme: dark)');
+	const swatch = document.createElement('canvas');
+	swatch.width = swatch.height = 1;
+	const pixel = swatch.getContext('2d', { willReadFrequently: true });
+
+	function read() {
+		const surface = host.parentElement || document.body;
+		const schemes = getComputedStyle(surface).getPropertyValue('color-scheme').match(/\b(?:light|dark)\b/g);
+		let dark = schemes?.length === 1 ? schemes[0] === 'dark' : preference.matches;
+		if (pixel) {
+			const backgrounds = [];
+			for (let element = surface; element; element = element.parentElement) {
+				backgrounds.unshift(getComputedStyle(element).backgroundColor);
+			}
+			// Composite transparent containers over the page's default canvas color.
+			pixel.fillStyle = dark ? '#121212' : '#fff';
+			pixel.fillRect(0, 0, 1, 1);
+			for (const background of backgrounds) {
+				pixel.fillStyle = background;
+				pixel.fillRect(0, 0, 1, 1);
+			}
+			const [r, g, b] = pixel.getImageData(0, 0, 1, 1).data;
+			dark = 0.2126 * r + 0.7152 * g + 0.0722 * b < 128;
 		}
-	} catch (_) {
-		// Fall back to prefers-color-scheme
+		return {
+			locale: /^zh(?:[-_]|$)/i.test(document.documentElement.lang) ? 'zh' : 'en',
+			theme: dark ? 'dark' : 'light',
+		};
 	}
-	return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+
+	return {
+		read,
+		subscribe(listener) {
+			const update = () => listener(read());
+			const finishTransition = (event) => {
+				if (event.propertyName === 'background-color' && event.target.contains(host)) update();
+			};
+			const observer = new MutationObserver(update);
+			for (let element = host.parentElement; element; element = element.parentElement) {
+				observer.observe(element, { attributes: true });
+			}
+			observer.observe(document.head, {
+				childList: true,
+				subtree: true,
+				attributes: true,
+				attributeFilter: ['href', 'media', 'disabled'],
+			});
+			document.head.addEventListener('load', update, true);
+			document.addEventListener('transitionend', finishTransition);
+			preference.addEventListener('change', update);
+			update();
+			return () => {
+				observer.disconnect();
+				document.head.removeEventListener('load', update, true);
+				document.removeEventListener('transitionend', finishTransition);
+				preference.removeEventListener('change', update);
+			};
+		},
+	};
 }
 
 async function mountApp(shadow, mountEl, bridge) {
@@ -91,9 +139,7 @@ return view.extend({
 		shadow.appendChild(mountEl);
 
 		const bridge = {
-			mode: 'luci',
-			initialTheme: detectLuciDarkTheme() ? 'dark' : 'light',
-			locale: 'zh',
+			appearance: luciAppearance(host),
 			overview: () => rpcCall.overview(),
 			netcheck: () => rpcCall.netcheck(),
 			ping: (target, timeoutMs) => rpcCall.ping(target, timeoutMs || 3000),

@@ -51,6 +51,8 @@ GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ack
    ```
 4. 刷新 LuCI 页面，即可在 **服务（Services） → AckTier Mesh** 进入管理界面。
 
+插件自动跟随 LuCI 当前的语言和明暗外观。中文显示为简体中文，其余未翻译的语言显示为英文。
+
 ## 本地交互式模拟预览
 
 无需真实路由器硬件，即可在本地启动全功能交互预览（包含模拟实时对端、多跳雷达与诊断工具）：

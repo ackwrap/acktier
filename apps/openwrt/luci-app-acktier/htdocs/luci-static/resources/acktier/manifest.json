@@ -1,6 +1,6 @@
 {
-  "__plugin-vue_export-helper-8sqz-PfZ.js": {
-    "file": "chunks/_plugin-vue_export-helper-8sqz-PfZ.js",
+  "__plugin-vue_export-helper-swYbAzEI.js": {
+    "file": "chunks/_plugin-vue_export-helper-swYbAzEI.js",
     "name": "_plugin-vue_export-helper"
   },
   "_download-BDlBC_1n.js": {
@@ -23,22 +23,22 @@
     "file": "chunks/peers-D7jmI7-W.js",
     "name": "peers"
   },
-  "_runtime-dom.esm-bundler-BHyDW52I.js": {
-    "file": "chunks/runtime-dom.esm-bundler-BHyDW52I.js",
+  "_runtime-dom.esm-bundler-DGB2ezoM.js": {
+    "file": "chunks/runtime-dom.esm-bundler-DGB2ezoM.js",
     "name": "runtime-dom.esm-bundler",
     "imports": [
-      "__plugin-vue_export-helper-8sqz-PfZ.js"
+      "__plugin-vue_export-helper-swYbAzEI.js"
     ]
   },
   "_transport_listeners-BzG0NEUg.js": {
     "file": "chunks/transport_listeners-BzG0NEUg.js",
     "name": "transport_listeners"
   },
-  "_useDialog-KG6ickXS.js": {
-    "file": "chunks/useDialog-KG6ickXS.js",
+  "_useDialog-BYIZ3RIY.js": {
+    "file": "chunks/useDialog-BYIZ3RIY.js",
     "name": "useDialog",
     "imports": [
-      "__plugin-vue_export-helper-8sqz-PfZ.js"
+      "__plugin-vue_export-helper-swYbAzEI.js"
     ]
   },
   "src/api/simulator.js": {
@@ -48,85 +48,85 @@
     "isDynamicEntry": true
   },
   "src/components/ConfigStudio.vue": {
-    "file": "chunks/ConfigStudio-4StwwBef.js",
+    "file": "chunks/ConfigStudio-BnRaZewA.js",
     "name": "ConfigStudio",
     "src": "src/components/ConfigStudio.vue",
     "isDynamicEntry": true,
     "imports": [
-      "__plugin-vue_export-helper-8sqz-PfZ.js",
-      "_runtime-dom.esm-bundler-BHyDW52I.js",
+      "__plugin-vue_export-helper-swYbAzEI.js",
+      "_runtime-dom.esm-bundler-DGB2ezoM.js",
       "_download-BDlBC_1n.js",
-      "_useDialog-KG6ickXS.js",
+      "_useDialog-BYIZ3RIY.js",
       "_transport_listeners-BzG0NEUg.js"
     ]
   },
   "src/components/ExitLinkSettings.vue": {
-    "file": "chunks/ExitLinkSettings-Dr8FE8SN.js",
+    "file": "chunks/ExitLinkSettings-yoRY6v-w.js",
     "name": "ExitLinkSettings",
     "src": "src/components/ExitLinkSettings.vue",
     "isDynamicEntry": true,
     "imports": [
-      "__plugin-vue_export-helper-8sqz-PfZ.js"
+      "__plugin-vue_export-helper-swYbAzEI.js"
     ]
   },
   "src/components/LogConsole.vue": {
-    "file": "chunks/LogConsole-D4jFhowC.js",
+    "file": "chunks/LogConsole-BK0ZUJCv.js",
     "name": "LogConsole",
     "src": "src/components/LogConsole.vue",
     "isDynamicEntry": true,
     "imports": [
-      "__plugin-vue_export-helper-8sqz-PfZ.js",
-      "_runtime-dom.esm-bundler-BHyDW52I.js",
+      "__plugin-vue_export-helper-swYbAzEI.js",
+      "_runtime-dom.esm-bundler-DGB2ezoM.js",
       "_download-BDlBC_1n.js",
       "_logs-IGsjSVbI.js"
     ]
   },
   "src/components/NetCheckLab.vue": {
-    "file": "chunks/NetCheckLab-DkHrjKBu.js",
+    "file": "chunks/NetCheckLab-X9jAMbMm.js",
     "name": "NetCheckLab",
     "src": "src/components/NetCheckLab.vue",
     "isDynamicEntry": true,
     "imports": [
-      "__plugin-vue_export-helper-8sqz-PfZ.js",
-      "_runtime-dom.esm-bundler-BHyDW52I.js",
+      "__plugin-vue_export-helper-swYbAzEI.js",
+      "_runtime-dom.esm-bundler-DGB2ezoM.js",
       "_nat-Cg3F5awj.js",
       "_peers-D7jmI7-W.js"
     ]
   },
   "src/components/PeerMatrixTable.vue": {
-    "file": "chunks/PeerMatrixTable-CNMsdNeJ.js",
+    "file": "chunks/PeerMatrixTable-DMM9NjyU.js",
     "name": "PeerMatrixTable",
     "src": "src/components/PeerMatrixTable.vue",
     "isDynamicEntry": true,
     "imports": [
-      "__plugin-vue_export-helper-8sqz-PfZ.js",
-      "_runtime-dom.esm-bundler-BHyDW52I.js",
+      "__plugin-vue_export-helper-swYbAzEI.js",
+      "_runtime-dom.esm-bundler-DGB2ezoM.js",
       "_formatBytes-C4lbVlnZ.js",
       "_peers-D7jmI7-W.js"
     ]
   },
   "src/components/TrustedPolicyStudio.vue": {
-    "file": "chunks/TrustedPolicyStudio-BHalnQQm.js",
+    "file": "chunks/TrustedPolicyStudio-Dn5J8cMg.js",
     "name": "TrustedPolicyStudio",
     "src": "src/components/TrustedPolicyStudio.vue",
     "isDynamicEntry": true,
     "imports": [
-      "__plugin-vue_export-helper-8sqz-PfZ.js",
-      "_runtime-dom.esm-bundler-BHyDW52I.js",
-      "_useDialog-KG6ickXS.js",
+      "__plugin-vue_export-helper-swYbAzEI.js",
+      "_runtime-dom.esm-bundler-DGB2ezoM.js",
+      "_useDialog-BYIZ3RIY.js",
       "_download-BDlBC_1n.js"
     ]
   },
   "src/main.js": {
-    "file": "app-tqR3W8Cd.js",
+    "file": "app-wYWBDf_q.js",
     "name": "main",
     "src": "src/main.js",
     "isEntry": true,
     "imports": [
-      "_runtime-dom.esm-bundler-BHyDW52I.js",
-      "__plugin-vue_export-helper-8sqz-PfZ.js",
+      "_runtime-dom.esm-bundler-DGB2ezoM.js",
+      "__plugin-vue_export-helper-swYbAzEI.js",
       "_peers-D7jmI7-W.js",
-      "_useDialog-KG6ickXS.js",
+      "_useDialog-BYIZ3RIY.js",
       "_nat-Cg3F5awj.js",
       "_formatBytes-C4lbVlnZ.js",
       "_logs-IGsjSVbI.js",
@@ -143,7 +143,7 @@
     ]
   },
   "style.css": {
-    "file": "app-C0Om6Ydk.css",
+    "file": "app-BE7Qi8Ba.css",
     "src": "style.css"
   }
 }
