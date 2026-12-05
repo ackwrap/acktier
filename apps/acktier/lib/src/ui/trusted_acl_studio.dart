@@ -511,6 +511,8 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                         tabAlignment: TabAlignment.start,
                         dividerColor: Colors.transparent,
                         dividerHeight: 0,
+                        labelColor: p.ink,
+                        unselectedLabelColor: Color.lerp(p.ink, p.muted, .72),
                         indicatorSize: TabBarIndicatorSize.tab,
                         indicator: BoxDecoration(
                           color: p.teal.withValues(alpha: .17),

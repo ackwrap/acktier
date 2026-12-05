@@ -145,7 +145,7 @@ async function cancelPairing() {
             <button type="button" class="seg-option" :class="{ active: languageRef === 'en' }" @click="setLanguage('en')">English</button>
           </div>
           <button type="button" class="theme-toggle-btn" @click="emit('toggle-theme')">
-            <span>{{ theme === 'dark' ? t('Light') : t('Dark') }}</span>
+            <span>{{ theme === 'dark' ? t('Light theme') : t('Dark theme') }}</span>
           </button>
           <button type="button" class="btn btn-sm" @click="emit('logout')">{{ t('Sign out') }}</button>
         </div>

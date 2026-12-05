@@ -217,7 +217,7 @@ class _TopBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final width = availableWidth;
     final p = CockpitPalette.of(context);
-    final showStatus = connectedHost != null && width >= 1120;
+    final reserveStatus = width >= 1120;
     final showQuick = onQuickOpen != null && width >= 980;
     final showTheme = showAppearance && width >= 660;
     final nodeDesktop = nodeWorkbench && desktop;
@@ -266,26 +266,31 @@ class _TopBar extends StatelessWidget {
                     const SizedBox(width: 12),
                     Expanded(
                       child: LayoutBuilder(
-                        // The equal gaps center the tabs independently of the address.
-                        builder: (context, size) => Row(
-                          children: [
-                            Expanded(
-                              child: showStatus
-                                  ? _ConnectionPill(
-                                      host: connectedHost!,
-                                      label: connectionLabel,
-                                    )
-                                  : const SizedBox.shrink(),
-                            ),
-                            ConstrainedBox(
-                              constraints: BoxConstraints(
-                                maxWidth: size.maxWidth,
+                        builder: (context, size) {
+                          // Keep both gaps stable when the node connects or changes address.
+                          final sideWidth = reserveStatus
+                              ? (size.maxWidth * .2).clamp(0.0, 168.0)
+                              : 0.0;
+                          return Row(
+                            children: [
+                              Expanded(
+                                child: reserveStatus && connectedHost != null
+                                    ? _ConnectionPill(
+                                        host: connectedHost!,
+                                        label: connectionLabel,
+                                      )
+                                    : const SizedBox.shrink(),
                               ),
-                              child: tabs,
-                            ),
-                            const Spacer(),
-                          ],
-                        ),
+                              ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxWidth: size.maxWidth - 2 * sideWidth,
+                                ),
+                                child: tabs,
+                              ),
+                              const Spacer(),
+                            ],
+                          );
+                        },
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -358,20 +363,15 @@ class _ConnectionPill extends StatelessWidget {
         ),
       ),
     );
-    return LayoutBuilder(
-      builder: (context, size) {
-        if (size.maxWidth < 48) return const SizedBox.shrink();
-        return Padding(
-          padding: const EdgeInsetsDirectional.only(end: 12),
-          child: Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 223),
-              child: badge,
-            ),
-          ),
-        );
-      },
+    return Padding(
+      padding: const EdgeInsetsDirectional.only(end: 12),
+      child: Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 223),
+          child: badge,
+        ),
+      ),
     );
   }
 }

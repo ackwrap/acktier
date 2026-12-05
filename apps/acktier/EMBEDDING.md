@@ -25,7 +25,9 @@ window and tray integration, and the Android and iOS VPN runners.
 
 Import only the public entry point. Mount widgets within the host's Material
 app; they use its theme and locale. Use `ackTierTheme` if you want the
-standalone client's styling.
+standalone client's styling in both `theme` and `darkTheme`. To enable the
+Chinese copy, include `Locale('zh')` with `Locale('en')` in your app's
+`supportedLocales` and configure the Material localization delegates.
 
 ```dart
 import 'package:acktier_app/acktier.dart';

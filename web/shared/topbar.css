@@ -17,6 +17,7 @@
 }
 
 .topbar-status > * { min-inline-size: 0; }
+.topbar-status > .status-inline { flex-shrink: 0; max-inline-size: 100%; }
 
 .topbar-status-label {
   overflow: hidden;

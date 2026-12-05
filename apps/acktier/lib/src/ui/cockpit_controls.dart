@@ -180,8 +180,7 @@ class _SegmentedOption extends StatelessWidget {
   );
 }
 
-/// Single target-state theme button:
-/// Shows "🌙 Dark / 深色" when currently light, and "☀️ Light / 浅色" when currently dark.
+/// The label describes the theme the button switches to.
 class CockpitThemeToggle extends StatelessWidget {
   const CockpitThemeToggle({super.key, this.compact = false});
 
@@ -193,7 +192,7 @@ class CockpitThemeToggle extends StatelessWidget {
     if (appearance == null) return const SizedBox.shrink();
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final p = CockpitPalette.of(context);
-    final targetLabel = tr(context, isDark ? 'Light' : 'Dark');
+    final targetLabel = tr(context, isDark ? 'Light theme' : 'Dark theme');
     final targetIcon = isDark
         ? Icons.wb_sunny_outlined
         : Icons.dark_mode_outlined;

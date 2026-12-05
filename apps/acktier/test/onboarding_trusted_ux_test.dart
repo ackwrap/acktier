@@ -7,6 +7,7 @@ import 'package:acktier_app/src/services/invite_bundle.dart';
 import 'package:acktier_app/src/services/local_node.dart';
 import 'package:acktier_app/src/services/trusted_backend.dart';
 import 'package:acktier_app/src/ui/standalone_local_node_console.dart';
+import 'package:acktier_app/src/ui/theme.dart';
 import 'package:acktier_app/src/ui/trusted_acl_studio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -173,6 +174,59 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  for (final (locale, aclLabel, sourceLabel) in const [
+    (Locale('zh'), 'ACL 访问规则 (0)', '策略源文件'),
+    (Locale('en'), 'ACL rules (0)', 'Policy source'),
+  ]) {
+    for (final brightness in Brightness.values) {
+      testWidgets('policy tabs fit ${locale.languageCode} ${brightness.name}', (
+        tester,
+      ) async {
+        final driver = _FakeTrustedDriver(
+          expiresAt: DateTime.now().add(const Duration(days: 7)),
+        );
+        final tabBar = find.byType(TabBar);
+        final first = find.widgetWithText(Tab, aclLabel);
+        final last = find.widgetWithText(Tab, sourceLabel);
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        await tester.binding.setSurfaceSize(const Size(1280, 800));
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ackTierTheme(brightness),
+            locale: locale,
+            localizationsDelegates: GlobalMaterialLocalizations.delegates,
+            supportedLocales: const [Locale('zh'), Locale('en')],
+            home: Scaffold(
+              body: TrustedAclStudio(
+                identity: const TrustedNodeIdentity(
+                  directory: '/fake/trusted',
+                  version: 2,
+                  centerUrl: 'https://mesh.example.com:8443',
+                ),
+                driver: driver,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(Theme.of(tester.element(tabBar)).brightness, brightness);
+        expect(first.hitTestable(), findsOneWidget);
+        expect(last.hitTestable(), findsOneWidget);
+
+        await tester.binding.setSurfaceSize(const Size(390, 844));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(last);
+        await tester.pumpAndSettle();
+        expect(last.hitTestable(), findsOneWidget);
+        await tester.tap(last);
+        await tester.pumpAndSettle();
+        expect(tester.widget<TabBar>(tabBar).controller!.index, 4);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    }
+  }
+
   test(
     'parseSmartJoinInput parses invite bundle, CLI command, and .trust1.',
     () {
@@ -242,14 +296,14 @@ void main() {
 
     await pumpInstance();
     expect(find.text('1. Submit join'), findsOneWidget);
-    expect(find.text('Dark'), findsOneWidget);
-    await tester.tap(find.text('Dark'));
+    expect(find.text('Dark theme'), findsOneWidget);
+    await tester.tap(find.text('Dark theme'));
     await tester.pumpAndSettle();
     expect(DesktopSettings(file: settingsFile).themeMode, 'dark');
 
     await tester.pumpWidget(const SizedBox.shrink());
     await pumpInstance();
-    expect(find.text('Light'), findsOneWidget);
+    expect(find.text('Light theme'), findsOneWidget);
   });
 
   testWidgets(

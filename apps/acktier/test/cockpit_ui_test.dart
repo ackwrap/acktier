@@ -131,15 +131,13 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Light mode displays target state "Dark"
-      expect(find.text('Dark'), findsOneWidget);
-      expect(find.text('Light'), findsNothing);
-      await tester.tap(find.text('Dark'));
+      expect(find.text('Dark theme'), findsOneWidget);
+      expect(find.text('Light theme'), findsNothing);
+      await tester.tap(find.text('Dark theme'));
       await tester.pumpAndSettle();
 
-      // Dark mode displays target state "Light"
-      expect(find.text('Light'), findsOneWidget);
-      expect(find.text('Dark'), findsNothing);
+      expect(find.text('Light theme'), findsOneWidget);
+      expect(find.text('Dark theme'), findsNothing);
 
       // Open Settings & security dialog and switch to Simplified Chinese
       await tester.tap(find.byIcon(Icons.tune_rounded));
@@ -152,7 +150,10 @@ void main() {
       await tester.tap(find.text('关闭'));
       await tester.pumpAndSettle();
       expect(find.text('概览'), findsOneWidget);
-      expect(find.text('浅色'), findsOneWidget);
+      expect(find.text('亮色主题'), findsOneWidget);
+      await tester.tap(find.text('亮色主题'));
+      await tester.pumpAndSettle();
+      expect(find.text('暗色主题'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
