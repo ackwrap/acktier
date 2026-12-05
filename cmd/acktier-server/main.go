@@ -177,6 +177,7 @@ func main() {
 		stunAltPublicHost  = flag.String("stun-alt-public-host", "", "Public IPv4 of the secondary STUN listener when it differs from -public-host")
 		publicHost         = flag.String("public-host", "127.0.0.1", "Public host/IP advertised to clients for Relay & STUN")
 		disableRelayData   = flag.Bool("disable-relay-data", false, "Disable center data relay while preserving peer signaling")
+		allowKeylessJoin   = flag.Bool("allow-keyless-join", false, "Allow devices to request approval without an enrollment code")
 		dataPath           = flag.String("data", defaultCenterDB, "Path to persistent SQLite center state (empty for in-memory testing)")
 		passwordFile       = flag.String("admin-password-file", "", "Owner-only file containing the Web admin password (overrides ACKTIER_ADMIN_PASSWORD)")
 		resetPassword      = flag.Bool("reset-admin-password", false, "Reset the Web admin password on startup and invalidate prior sessions")
@@ -302,6 +303,7 @@ func main() {
 		STUNAltAddr:       advSTUNAltAddr,
 		UseTLS:            useTLS,
 		RequireOwner:      true,
+		AllowKeylessJoin:  *allowKeylessJoin,
 		DisableRelayData:  *disableRelayData,
 		ManagedSignerPath: targetManagedSigner,
 	}, st)

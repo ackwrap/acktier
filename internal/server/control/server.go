@@ -33,13 +33,14 @@ const (
 
 // Config configures the AckTier Control & Relay Server.
 type Config struct {
-	AdminToken   string
-	PublicHost   string // Hostname or IP advertised in RelayNode
-	RelayAddr    string // host:port advertised for TCP/HTTPS relay
-	STUNAddr     string // Primary UDP STUN address host:port
-	STUNAltAddr  string // Secondary UDP STUN address host:port for Cone/Symmetric classification
-	UseTLS       bool   // Advertise TLS requirement for Relay connections
-	RequireOwner bool   // Serve the Web console and disallow legacy admission. Production must set this.
+	AdminToken       string
+	PublicHost       string // Hostname or IP advertised in RelayNode
+	RelayAddr        string // host:port advertised for TCP/HTTPS relay
+	STUNAddr         string // Primary UDP STUN address host:port
+	STUNAltAddr      string // Secondary UDP STUN address host:port for Cone/Symmetric classification
+	UseTLS           bool   // Advertise TLS requirement for Relay connections
+	RequireOwner     bool   // Serve the Web console and disallow legacy admission. Production must set this.
+	AllowKeylessJoin bool   // Allow proof-verified join requests without enrollment codes in signed-owner mode.
 
 	DisableRelayData bool // Keep peer signaling on the center relay, but disable data forwarding.
 
@@ -87,6 +88,7 @@ type Server struct {
 	ipam       *ipam.Allocator
 	relay      *relay.Server
 	controller *controllerAuth
+	keyless    *keylessJoinAuth
 	revision   atomic.Uint64
 
 	managedMu sync.Mutex
@@ -137,6 +139,9 @@ func NewServer(cfg Config, st *store.FileStore) *Server {
 		broadcastCoalesce: 50 * time.Millisecond,
 	}
 	s.revision.Store(1)
+	if cfg.AllowKeylessJoin {
+		s.keyless = &keylessJoinAuth{challenges: newControllerAuth()}
+	}
 	s.relay = relay.NewServer(func(key types.PublicKey, token string) bool {
 		return !s.ownerSetupPending() && s.authenticateNodeToken(key, token) && s.store.OwnerAllowsRelay(key, time.Now())
 	}, cfg.DisableRelayData)
@@ -183,6 +188,7 @@ func (s *Server) Handler() http.Handler {
 
 	// Node Control Plane endpoints
 	mux.HandleFunc("POST /api/v1/node/register", s.afterOwnerSetup(s.handleNodeRegister))
+	s.mountKeylessJoin(mux)
 	mux.HandleFunc("POST /api/v1/node/heartbeat", s.afterOwnerSetup(s.handleNodeHeartbeat))
 	mux.HandleFunc("GET /api/v1/node/map/stream", s.afterOwnerSetup(s.handleNodeMapStream))
 	s.mountTrustedNodeAPI(mux)
@@ -321,6 +327,11 @@ func (s *Server) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 	if !s.checkOwnerNetwork(w, req.OwnerNetworkID) {
 		return
 	}
+	token := extractBearer(r)
+	keyless := req.KeylessProof != nil
+	if keyless && !s.checkKeylessJoin(w, r, req, token) {
+		return
+	}
 	if len(req.AdvertisedRoutes) > maxRoutesPerNode {
 		req.AdvertisedRoutes = req.AdvertisedRoutes[:maxRoutesPerNode]
 	}
@@ -331,7 +342,14 @@ func (s *Server) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 	if !s.checkRegistrationKey(w, &req) {
 		return
 	}
-	sn, oldKey, err := s.store.RegisterNode(req, extractBearer(r), s.ipam.Allocate, s.ipam.Release)
+	var sn store.StoredNode
+	var oldKey types.PublicKey
+	var err error
+	if keyless {
+		sn, oldKey, err = s.store.RegisterKeylessNode(req)
+	} else {
+		sn, oldKey, err = s.store.RegisterNode(req, token, s.ipam.Allocate, s.ipam.Release)
+	}
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrNodeAuth), errors.Is(err, store.ErrKeyRequired):
@@ -340,6 +358,8 @@ func (s *Server) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, err.Error())
 		case errors.Is(err, store.ErrInvalidAuthKey):
 			writeError(w, http.StatusUnauthorized, "valid pre-auth key required for new node")
+		case errors.Is(err, store.ErrKeylessQueueFull):
+			writeError(w, http.StatusTooManyRequests, err.Error())
 		case errors.Is(err, ipam.ErrPoolExhausted):
 			writeError(w, http.StatusServiceUnavailable, err.Error())
 		default:

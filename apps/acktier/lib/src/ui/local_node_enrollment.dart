@@ -496,7 +496,14 @@ class _LocalNodeJoinDialogState extends State<LocalNodeJoinDialog> {
                       'autoStart': _autoStart,
                     });
                   },
-            child: Text(tr(context, 'Join network')),
+            child: Text(
+              tr(
+                context,
+                !widget.useSigningCenter && _key.text.trim().isEmpty
+                    ? 'Submit join request'
+                    : 'Join network',
+              ),
+            ),
           ),
         ),
       ],
@@ -572,6 +579,11 @@ class _LocalNodeEnrollmentCodeFieldState
     final bundled = hasEmbeddedTrustSuffix(widget.controller.text);
     final helper = widget.useSigningTrust
         ? tr(context, 'This device uses its existing public trust file.')
+        : widget.controller.text.trim().isEmpty
+        ? tr(
+            context,
+            'If the center allows it, leave blank and use imported network trust.',
+          )
         : bundled
         ? tr(
             context,
@@ -588,7 +600,7 @@ class _LocalNodeEnrollmentCodeFieldState
       autocorrect: false,
       enableSuggestions: false,
       decoration: InputDecoration(
-        labelText: tr(context, 'Enrollment code'),
+        labelText: tr(context, 'Enrollment code (optional)'),
         hintText: 'ackkey-…',
         helperText: helper,
         helperMaxLines: 2,

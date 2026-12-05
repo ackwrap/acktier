@@ -267,7 +267,7 @@ async function runDaemonAction(action, successMessage) {
   try {
     const res = await action();
     if (res?.error) notify(res.error, true);
-    else notify(successMessage);
+    else notify(res?.pendingApproval ? t.value.toastJoinPending : successMessage);
     await refreshOverviewAfterAction();
   } catch (err) {
     notify(String(err?.message || err), true);
@@ -425,12 +425,18 @@ function openJoinModal() {
 async function submitJoinModal() {
   if (!supports('join', 'up')) return;
   await closeJoinModal();
-  await runDaemonAction(() => bridge.up({
-    serverUrl: joinForm.serverUrl,
-    authKey: joinForm.authKey,
-    hostname: joinForm.hostname,
-    allowLanAccess: allowLan.value,
-  }), t.value.toastConnected);
+  await runDaemonAction(async () => {
+    const res = await bridge.up({
+      serverUrl: joinForm.serverUrl,
+      authKey: joinForm.authKey,
+      hostname: joinForm.hostname,
+      allowLanAccess: allowLan.value,
+    });
+    if (typeof res?.error === 'string' && res.error.includes('waiting for owner approval')) {
+      return { pendingApproval: true };
+    }
+    return res;
+  }, t.value.toastConnected);
 }
 
 function openTrustModal() {
@@ -816,8 +822,9 @@ onBeforeUnmount(() => {
           <input :id="`${uid}-join-srv`" v-model="joinForm.serverUrl" type="url" class="field-input" autofocus required placeholder="https://ctrl.example.com" />
         </div>
         <div class="field-group">
-          <label class="field-label" :for="`${uid}-join-key`">{{ t.lblAuthKey }}</label>
-          <input :id="`${uid}-join-key`" v-model="joinForm.authKey" type="password" class="field-input" autocomplete="off" placeholder="ak_live_..." />
+          <label class="field-label" :for="`${uid}-join-key`">{{ t.joinCodeOptional }}</label>
+          <input :id="`${uid}-join-key`" v-model.trim="joinForm.authKey" type="password" class="field-input" autocomplete="off" placeholder="ak_live_..." />
+          <p v-if="!joinForm.authKey" class="sec-desc">{{ t.joinNoCodeHint }}</p>
         </div>
         <div class="field-group">
           <label class="field-label" :for="`${uid}-join-host`">{{ t.lblHostname }}</label>
@@ -825,7 +832,7 @@ onBeforeUnmount(() => {
         </div>
         <div class="dialog-footer">
           <button type="button" class="btn-link" @click="closeJoinModal">{{ t.dlgCancel }}</button>
-          <button type="submit" class="btn btn-primary">{{ t.dlgConfirm }}</button>
+          <button type="submit" class="btn btn-primary">{{ joinForm.authKey ? t.dlgConfirm : t.joinRequest }}</button>
         </div>
       </form>
     </dialog>

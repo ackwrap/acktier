@@ -135,10 +135,16 @@ void main() {
 
       final inputs = find.byType(EditableText);
       await tester.enterText(inputs.at(0), center);
-      await tester.enterText(inputs.at(1), 'ackkey-test');
-      await tester.ensureVisible(find.text('Join network'));
-      await tester.tap(find.text('Join network'));
+      final keyless = platform == TargetPlatform.android;
+      if (!keyless) await tester.enterText(inputs.at(1), 'ackkey-test');
+      await tester.pump();
+      final joinButton = find.text(
+        keyless ? 'Submit join request' : 'Join network',
+      );
+      await tester.ensureVisible(joinButton);
+      await tester.tap(joinButton);
       await tester.pumpAndSettle();
+      expect(joins.single['authKey'], keyless ? '' : 'ackkey-test');
       expect(find.textContaining('Waiting for approval'), findsOneWidget);
       expect(find.text('This device public key'), findsOneWidget);
       expect(find.text('Connect VPN'), findsNothing);

@@ -100,10 +100,7 @@ class _LocalNodeTrustFileOptionState extends State<LocalNodeTrustFileOption> {
       return;
     }
     final parsed = parseSmartJoinInput(raw);
-    await widget.store.importText(
-      widget.executable,
-      parsed.trustJson ?? raw,
-    );
+    await widget.store.importText(widget.executable, parsed.trustJson ?? raw);
   }
 
   @override
@@ -136,10 +133,13 @@ class _LocalNodeTrustFileOptionState extends State<LocalNodeTrustFileOption> {
                 Tooltip(
                   message: tr(
                     context,
-                    'Get trust.json from the trusted signing node, or download it from the managed center’s Security page for an older code.',
+                    'Get trust.json from the trusted signing node, or download it from the managed center’s Security page.',
                   ),
                   child: Text(
-                    tr(context, 'Trust file (trusted node or older code)'),
+                    tr(
+                      context,
+                      'Trust file for requests without bundled trust',
+                    ),
                     style: theme.textTheme.titleSmall,
                   ),
                 ),

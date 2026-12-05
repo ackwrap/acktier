@@ -41,6 +41,7 @@ type StoredNode struct {
 	TokenHash     string         `json:"nodeTokenHash"`
 	InviteID      string         `json:"inviteId,omitempty"`
 	InvitePending bool           `json:"invitePending,omitempty"`
+	Keyless       bool           `json:"keyless,omitempty"`
 }
 
 type storedAuthKey struct {
@@ -170,6 +171,12 @@ func (s *FileStore) RegisterNode(req types.RegisterRequest, token string,
 ) (sn StoredNode, oldKey types.PublicKey, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.registerNodeLocked(req, token, allocate, release, false)
+}
+
+func (s *FileStore) registerNodeLocked(req types.RegisterRequest, token string,
+	allocate func() (netip.Addr, netip.Addr, error), release func(netip.Addr), keyless bool,
+) (sn StoredNode, oldKey types.PublicKey, err error) {
 	existing, exists := s.findByMachineKeyLocked(req.MachineKey)
 	if exists && !matchesCredential(existing.TokenHash, token) {
 		if token == "" {
@@ -181,7 +188,10 @@ func (s *FileStore) RegisterNode(req types.RegisterRequest, token string,
 			return sn, oldKey, ErrNodeAuth
 		}
 	}
-	if exists && existing.InvitePending && existing.Node.NodeKey != req.NodeKey {
+	if exists && s.keylessRequestExpiredLocked(existing, time.Now()) {
+		return sn, oldKey, ErrInvalidAuthKey
+	}
+	if exists && (existing.InvitePending || existing.Keyless) && existing.Node.NodeKey != req.NodeKey {
 		return sn, oldKey, ErrNodeAuth
 	}
 	if exists && existing.Node.KeyRevoked && existing.Node.NodeKey == req.NodeKey {
@@ -194,31 +204,40 @@ func (s *FileStore) RegisterNode(req types.RegisterRequest, token string,
 	var change stateChange
 	var audit []AuditEntry
 	if !exists {
-		pak, keyErr := s.findPreAuthKeyLocked(req.AuthKey)
-		if keyErr != nil {
-			return StoredNode{}, oldKey, keyErr
-		}
-		if pak.Direct && s.owner.verified != nil && s.owner.verified.Contains(req.NodeKey) {
-			return StoredNode{}, oldKey, ErrInvalidAuthKey
-		}
-		v4, v6, allocErr := allocate()
-		if allocErr != nil {
-			return StoredNode{}, oldKey, allocErr
+		var pak storedAuthKey
+		var v4, v6 netip.Addr
+		if !keyless {
+			pak, err = s.findPreAuthKeyLocked(req.AuthKey)
+			if err != nil {
+				return StoredNode{}, oldKey, err
+			}
+			if pak.Direct && s.owner.verified != nil && s.owner.verified.Contains(req.NodeKey) {
+				return StoredNode{}, oldKey, ErrInvalidAuthKey
+			}
+			v4, v6, err = allocate()
+			if err != nil {
+				return StoredNode{}, oldKey, err
+			}
 		}
 		id := s.data.NextNodeID
 		if id == 0 || id == ^types.NodeID(0) {
-			release(v4)
+			if !keyless {
+				release(v4)
+			}
 			return StoredNode{}, oldKey, errors.New("store: node ID space exhausted")
 		}
 		s.data.NextNodeID++
-		token = GenerateNodeToken()
-		if pak.Direct {
-			if candidate := inviteToken(req); candidate != "" {
-				token = candidate
+		if !keyless {
+			token = GenerateNodeToken()
+			if pak.Direct {
+				if candidate := inviteToken(req); candidate != "" {
+					token = candidate
+				}
 			}
 		}
 		sn = StoredNode{
 			TokenHash: hashCredential(token),
+			Keyless:   keyless,
 			Node: types.PeerNode{
 				ID: id, Name: s.allocateUniqueNameLocked(req.Hostname, id),
 				MachineKey: req.MachineKey, IPv4: v4, IPv6: v6, Tags: pak.Tags,
@@ -228,18 +247,24 @@ func (s *FileStore) RegisterNode(req types.RegisterRequest, token string,
 		if pak.Direct {
 			sn.InviteID, sn.InvitePending = pak.ID, true
 		}
-		used := pak
-		used.UsedCount++
-		s.data.PreAuthKeys[pak.ID] = used
-		change.nextID, change.key = true, pak.ID
+		change.nextID = true
+		detail := "keyless"
+		if !keyless {
+			used := pak
+			used.UsedCount++
+			s.data.PreAuthKeys[pak.ID] = used
+			change.key, detail = pak.ID, pak.ID
+		}
 		if s.data.Owner != nil {
-			audit = []AuditEntry{{Actor: "node", Action: "node.register", Target: req.NodeKey.String(), Result: "success", Detail: pak.ID}}
+			audit = []AuditEntry{{Actor: "node", Action: "node.register", Target: req.NodeKey.String(), Result: "success", Detail: detail}}
 		}
 		defer func() {
 			if err != nil {
 				s.data.NextNodeID = id
-				s.data.PreAuthKeys[pak.ID] = pak
-				release(v4)
+				if !keyless {
+					s.data.PreAuthKeys[pak.ID] = pak
+					release(v4)
+				}
 			}
 		}()
 	}
@@ -294,7 +319,8 @@ func (s *FileStore) AuthenticateNode(key types.PublicKey, token string) (StoredN
 
 func (s *FileStore) authenticateNodeLocked(key types.PublicKey, token string) (StoredNode, bool) {
 	sn, ok := s.findByNodeKeyLocked(key)
-	return sn, ok && !key.IsZero() && !sn.Node.KeyRevoked && matchesCredential(sn.TokenHash, token)
+	return sn, ok && !key.IsZero() && !sn.Node.KeyRevoked && matchesCredential(sn.TokenHash, token) &&
+		!s.keylessRequestExpiredLocked(sn, time.Now())
 }
 
 // UpdateAuthenticatedNode authorizes against the current record under the same
@@ -447,8 +473,11 @@ func (s *FileStore) TopologySnapshot() ([]StoredNode, types.DNSConfig, []types.F
 
 func (s *FileStore) listNodesLocked() []StoredNode {
 	out := make([]StoredNode, 0, len(s.data.Nodes))
+	now := time.Now()
 	for _, sn := range s.data.Nodes {
-		out = append(out, sn)
+		if !s.keylessRequestExpiredLocked(sn, now) {
+			out = append(out, sn)
+		}
 	}
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].Node.ID < out[j].Node.ID

@@ -707,7 +707,7 @@ class _MobileNodePageState extends State<MobileNodePage>
                           context,
                           imported
                               ? 'Trust file saved.'
-                              : 'Trust file (trusted node or older code)',
+                              : 'Trust file for requests without bundled trust',
                         ),
                       ),
                       if (imported && trustKeyFp != '—')
@@ -743,7 +743,14 @@ class _MobileNodePageState extends State<MobileNodePage>
                 ],
                 FilledButton(
                   onPressed: _busy ? null : _join,
-                  child: Text(tr(context, 'Join network')),
+                  child: Text(
+                    tr(
+                      context,
+                      !ready && _code.text.trim().isEmpty
+                          ? 'Submit join request'
+                          : 'Join network',
+                    ),
+                  ),
                 ),
               ],
             ),

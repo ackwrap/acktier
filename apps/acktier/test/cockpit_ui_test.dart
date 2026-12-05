@@ -705,10 +705,11 @@ void main() {
       );
       await tester.tap(find.text('Join network'));
       await tester.pumpAndSettle();
-      expect(find.text('Enrollment code'), findsOneWidget);
+      expect(find.text('Enrollment code (optional)'), findsOneWidget);
+      expect(find.text('Submit join request'), findsOneWidget);
       expect(find.text('Owner trust document (trust.json)'), findsNothing);
       expect(
-        find.text('Trust file (trusted node or older code)'),
+        find.text('Trust file for requests without bundled trust'),
         findsOneWidget,
       );
       expect(find.text('Choose trust.json'), findsOneWidget);
@@ -725,7 +726,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Choose trust.json'), findsOneWidget);
       expect(tester.widget<OutlinedButton>(_restartButton()).onPressed, isNull);
-      _expectAlignedButtons(tester, 'Join network', 'Disconnect');
+      _expectAlignedButtons(tester, 'Submit join request', 'Disconnect');
 
       const nodeUrl = 'https://mesh.example.com:15662';
       await tester.enterText(
@@ -842,7 +843,7 @@ void main() {
       expect(completed.length, 2);
       expect(find.text('Node control URL'), findsNothing);
       expect(find.text('Choose trust.json'), findsNothing);
-      expect(find.text('Enrollment code'), findsNothing);
+      expect(find.text('Enrollment code (optional)'), findsNothing);
 
       settings.saveLanguage('zh');
       expect(settings.detectTrustedNode()?.centerUrl, nodeUrl);

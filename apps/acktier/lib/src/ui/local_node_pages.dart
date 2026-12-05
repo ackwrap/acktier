@@ -167,6 +167,7 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
     final signing = widget.trustedIdentity;
     final useSigningCenter = signing?.usesCenter(widget.joinUrl) == true;
     final embeddedTrust = hasEmbeddedTrustSuffix(_authKeyCtrl.text);
+    final blankCode = _authKeyCtrl.text.trim().isEmpty;
     final nodeKey = widget.nodeKey;
     final serviceInstalled = widget.serviceStatus?.installed == true;
     final canChangeService = serviceInstalled
@@ -317,9 +318,10 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
                         CockpitActionButton(
                           label: tr(
                             context,
-                            widget.pendingApproval &&
-                                    _authKeyCtrl.text.trim().isEmpty
+                            widget.pendingApproval && blankCode
                                 ? 'Retry enrollment'
+                                : !useSigningCenter && blankCode
+                                ? 'Submit join request'
                                 : 'Join network',
                           ),
                           icon: Icons.bolt_rounded,

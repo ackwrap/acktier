@@ -1,14 +1,11 @@
 package engine
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"net/http"
@@ -514,33 +511,9 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 		regReq.InviteRecovery = inviteRecovery(cur.MachineKey, authKey)
 	}
 
-	bodyBytes, _ := json.Marshal(regReq)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, serverURL+"/api/v1/node/register", bytes.NewReader(bodyBytes))
+	regResp, err := e.registerNode(ctx, serverURL, regReq, originToken, cur)
 	if err != nil {
 		return nil, err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	if originToken != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+originToken)
-	}
-
-	resp, err := e.httpClient.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("register with %s: %w", serverURL, err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
-		return nil, fmt.Errorf("register failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
-	}
-
-	var regResp types.RegisterResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, types.MaxControlMessageBytes)).Decode(&regResp); err != nil {
-		return nil, fmt.Errorf("decode register response: %w", err)
-	}
-	if regResp.NodeToken == "" {
-		return nil, errors.New("control server did not authorize this node")
 	}
 
 	e.sessionMu.Lock()

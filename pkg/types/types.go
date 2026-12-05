@@ -283,19 +283,36 @@ type PreAuthKey struct {
 
 // RegisterRequest is sent by acktierd to register or authenticate a node.
 type RegisterRequest struct {
-	MachineKey       PublicKey      `json:"machineKey"`
-	NodeKey          PublicKey      `json:"nodeKey"`
-	AuthKey          string         `json:"authKey,omitempty"`
-	InviteRecovery   string         `json:"inviteRecovery,omitempty"` // Device-derived secret for retrying a lost registration reply.
-	Hostname         string         `json:"hostname"`
-	OS               string         `json:"os"`
-	IPv6Support      IPv6Support    `json:"ipv6Support,omitempty"`
-	TransportPorts   TransportPorts `json:"transportPorts,omitempty"`
-	Endpoints        []Endpoint     `json:"endpoints,omitempty"`
-	AdvertisedRoutes []netip.Prefix `json:"advertisedRoutes,omitempty"`
-	CanRelay         bool           `json:"canRelay,omitempty"`
-	PreferredRelayID string         `json:"preferredRelayId,omitempty"`
-	OwnerNetworkID   string         `json:"ownerNetworkId,omitempty"`
+	MachineKey       PublicKey         `json:"machineKey"`
+	NodeKey          PublicKey         `json:"nodeKey"`
+	AuthKey          string            `json:"authKey,omitempty"`
+	InviteRecovery   string            `json:"inviteRecovery,omitempty"` // Device-derived secret for retrying a lost registration reply.
+	Hostname         string            `json:"hostname"`
+	OS               string            `json:"os"`
+	IPv6Support      IPv6Support       `json:"ipv6Support,omitempty"`
+	TransportPorts   TransportPorts    `json:"transportPorts,omitempty"`
+	Endpoints        []Endpoint        `json:"endpoints,omitempty"`
+	AdvertisedRoutes []netip.Prefix    `json:"advertisedRoutes,omitempty"`
+	CanRelay         bool              `json:"canRelay,omitempty"`
+	PreferredRelayID string            `json:"preferredRelayId,omitempty"`
+	OwnerNetworkID   string            `json:"ownerNetworkId,omitempty"`
+	KeylessProof     *KeylessJoinProof `json:"keylessProof,omitempty"`
+}
+
+// KeylessJoinChallenge binds a short-lived registration challenge to the
+// center's configured owner network.
+type KeylessJoinChallenge struct {
+	Challenge      string    `json:"challenge"`
+	ServerKey      PublicKey `json:"serverKey"`
+	OwnerNetworkID string    `json:"ownerNetworkId"`
+}
+
+// KeylessJoinProof authenticates both device keys without an enrollment code.
+// Recovery lets the same device retry if it loses its first response.
+type KeylessJoinProof struct {
+	Challenge string `json:"challenge"`
+	Recovery  string `json:"recovery"`
+	MAC       []byte `json:"mac,omitempty"`
 }
 
 // RegisterResponse returns the node token and initial NetMap upon registration.
