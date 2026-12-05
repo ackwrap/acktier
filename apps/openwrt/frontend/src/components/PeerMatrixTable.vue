@@ -323,12 +323,6 @@ function rttToneClass(rtt) {
                     class="sub-line path-meta"
                     :title="p.meshHops.replace(/->/g, ' → ')"
                    >{{ p.meshHops.replace(/->/g, ' → ') }}</span>
-                   <button
-                     v-if="canSetPeerRelay && status?.networkAuthorized && p.nodePublicKey && p.peerRelay"
-                     type="button"
-                     class="act-pill"
-                     @click="openRelayDialog(p)"
-                   >{{ t.peerPathSettings }}</button>
                 </div>
               </td>
               <td v-if="showTransportLockCol" class="lock-cell">
@@ -374,6 +368,12 @@ function rttToneClass(rtt) {
                     </svg>
                     <span>{{ pingBusy === p.name ? '...' : 'Ping' }}</span>
                   </button>
+                  <button
+                    v-if="canSetPeerRelay && status?.networkAuthorized && p.nodePublicKey && p.peerRelay"
+                    type="button"
+                    class="act-pill"
+                    @click="openRelayDialog(p)"
+                  >{{ t.peerPathSettings }}</button>
                   <button
                     v-if="canSetExit && status?.exitNode !== p.name"
                     type="button"
@@ -665,7 +665,7 @@ function rttToneClass(rtt) {
 .path-pill.tone-off { background: var(--bg-subtle); color: var(--text-muted); }
 .sub-line { font-size: 0.72rem; color: var(--text-muted); margin-top: 2px; }
 .ping-ok { font-size: 0.72rem; color: var(--status-ok); margin-top: 2px; font-weight: 600; }
-.row-actions { display: inline-flex; align-items: center; gap: 7px; }
+.row-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 7px; }
 .act-pill {
   display: inline-flex;
   align-items: center;

@@ -382,12 +382,6 @@ class _MobilePeerTile extends StatelessWidget {
                 '↓ ${rx == null ? '—' : formatBytesCompact(rx)} · ↑ ${tx == null ? '—' : formatBytesCompact(tx)}',
                 style: TextStyle(fontSize: 12, color: palette.muted),
               ),
-              if (onPing != null)
-                OutlinedButton(
-                  onPressed: pinging || !online ? null : onPing,
-                  style: compactCockpitButtonStyle(context),
-                  child: Text(pinging ? '…' : 'Ping'),
-                ),
             ],
           ),
           if (transportControl case final control?)
@@ -402,8 +396,6 @@ class _MobilePeerTile extends StatelessWidget {
               ].join('\n'),
               style: Theme.of(context).textTheme.bodySmall,
             ),
-          if (relayControl case final control?)
-            Align(alignment: AlignmentDirectional.centerStart, child: control),
           if (peer['lossRate'] case final num loss
               when online && path.startsWith('direct-'))
             Text(
@@ -418,6 +410,22 @@ class _MobilePeerTile extends StatelessWidget {
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
           if (pingNote case final note?) LastPeerPing(result: note),
+          if (onPing != null || relayControl != null)
+            Wrap(
+              alignment: WrapAlignment.end,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                if (onPing != null)
+                  OutlinedButton(
+                    onPressed: pinging || !online ? null : onPing,
+                    style: compactCockpitButtonStyle(context),
+                    child: Text(pinging ? '…' : 'Ping'),
+                  ),
+                ?relayControl,
+              ],
+            ),
         ],
       ),
     );

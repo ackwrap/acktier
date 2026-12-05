@@ -823,6 +823,7 @@ class _PeerMatrixRow extends StatelessWidget {
             style: compactCockpitButtonStyle(context),
             child: Text(pinging ? '…' : 'Ping'),
           ),
+        ?relayControl,
         if (onSetExit case final setExit?)
           OutlinedButton(
             onPressed: isCurrentExit
@@ -867,7 +868,6 @@ class _PeerMatrixRow extends StatelessWidget {
                           ?.copyWith(color: p.muted),
                     ),
                   ),
-                ?relayControl,
               ],
             ),
             transport: showTransport ? transport : null,
@@ -897,14 +897,15 @@ class _PeerMatrixRow extends StatelessWidget {
               child: transport,
             ),
           if (pathMeta.isNotEmpty) Text(pathMeta),
-          ?relayControl,
           Wrap(
             alignment: WrapAlignment.spaceBetween,
             crossAxisAlignment: WrapCrossAlignment.center,
             spacing: 12,
             runSpacing: 6,
-            children: [ipCell, rttCell, trafficCell, actions],
+            children: [ipCell, rttCell, trafficCell],
           ),
+          if (onPing != null || relayControl != null || onSetExit != null)
+            actions,
         ],
       ),
     );
