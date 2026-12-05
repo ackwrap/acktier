@@ -19,12 +19,14 @@ class StudioMembersTab extends StatelessWidget {
     required this.mutatePolicy,
     this.deviceRecords,
     this.confirmRevocation = false,
+    this.compactWorkbench = false,
   });
 
   final Json Function() readDraft;
   final PolicyMutator mutatePolicy;
   final Widget? deviceRecords;
   final bool confirmRevocation;
+  final bool compactWorkbench;
 
   Future<void> _setUpExit(BuildContext context, Json member) async {
     final draft = readDraft();
@@ -55,28 +57,43 @@ class StudioMembersTab extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = CockpitPalette.of(context);
     final members = readPolicyMembers(readDraft());
-    return AppPage(
-      children: [
-        ?deviceRecords,
-        Card(
+    final memberPanel = LayoutBuilder(
+      builder: (context, bounds) {
+        final showColumns = bounds.maxWidth >= 640;
+        return Card(
           child: Padding(
-            padding: const EdgeInsets.all(18),
+            padding: const EdgeInsets.all(12),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 10,
               children: [
                 const CockpitPanelHeader(
                   icon: Icons.devices_outlined,
                   title: 'Members & routes',
                   subtitle: 'Edit member tags and advertised subnet or exit routes in this draft.',
                 ),
+                const SizedBox(height: 10),
                 if (members.isEmpty)
-                  const EmptyState(icon: Icons.devices_outlined)
-                else
+                  Text(
+                    tr(context, 'No entries'),
+                    style: Theme.of(context).textTheme.bodySmall,
+                  )
+                else if (showColumns)
+                  _MemberColumns(
+                    name: _memberHeading(context, 'Member'),
+                    address: _memberHeading(context, 'Overlay address'),
+                    tags: _memberHeading(context, 'Tags'),
+                    routes: _memberHeading(context, 'Routes'),
+                    actions: Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: _memberHeading(context, 'Actions'),
+                    ),
+                  ),
+                if (members.isNotEmpty)
                   for (var i = 0; i < members.length; i++) ...[
                     const Divider(height: 1),
                     _MemberRow(
                       member: members[i],
+                      showColumns: showColumns,
                       dangerColor: p.danger,
                       onSetUpExit:
                           members.length > 1 &&
@@ -133,10 +150,51 @@ class StudioMembersTab extends StatelessWidget {
               ],
             ),
           ),
+        );
+      },
+    );
+    if (!compactWorkbench) {
+      return AppPage(children: [?deviceRecords, memberPanel]);
+    }
+    final records = deviceRecords;
+    return ListView(
+      padding: const EdgeInsets.only(bottom: 12),
+      children: [
+        LayoutBuilder(
+          builder: (context, bounds) {
+            if (records == null) return memberPanel;
+            const gap = 12.0;
+            final split = bounds.maxWidth >= 1000;
+            final sideWidth = split ? bounds.maxWidth * .31 : bounds.maxWidth;
+            final memberWidth = split
+                ? bounds.maxWidth - sideWidth - gap
+                : bounds.maxWidth;
+            final main = SizedBox(
+              key: const ValueKey('policy-members-panel'),
+              width: memberWidth,
+              child: memberPanel,
+            );
+            final side = SizedBox(
+              key: const ValueKey('policy-devices-panel'),
+              width: sideWidth,
+              child: records,
+            );
+            return Wrap(
+              spacing: gap,
+              runSpacing: gap,
+              children: split ? [main, side] : [side, main],
+            );
+          },
         ),
       ],
     );
   }
+
+  Widget _memberHeading(BuildContext context, String label) => Text(
+    tr(context, label),
+    style: Theme.of(context).textTheme.labelMedium
+        ?.copyWith(color: CockpitPalette.of(context).muted),
+  );
 }
 
 class StudioDnsStunTab extends StatelessWidget {
@@ -580,6 +638,7 @@ class StudioBannerNote extends StatelessWidget {
 class _MemberRow extends StatelessWidget {
   const _MemberRow({
     required this.member,
+    required this.showColumns,
     required this.onSetUpExit,
     required this.onEdit,
     required this.onRemove,
@@ -588,6 +647,7 @@ class _MemberRow extends StatelessWidget {
   });
 
   final Json member;
+  final bool showColumns;
   final VoidCallback? onSetUpExit;
   final VoidCallback onEdit;
   final VoidCallback onRemove;
@@ -605,74 +665,116 @@ class _MemberRow extends StatelessWidget {
     final isExit = routes.contains('0.0.0.0/0') || routes.contains('::/0');
     final editLabel = tr(context, 'Edit member');
     final removeLabel = tr(context, this.removeLabel);
+    final theme = Theme.of(context);
+    final name = '${member['name'] ?? member['nodeKey'] ?? '—'}';
+    final addresses = [
+      for (final key in ['ipv4', 'ipv6'])
+        if (member[key] case final String ip when ip.isNotEmpty) ip,
+    ];
+    final exitAction = onSetUpExit == null
+        ? null
+        : TextButton(
+            onPressed: onSetUpExit,
+            style: compactCockpitButtonStyle(context),
+            child: Text(tr(context, 'Set up IPv4 exit')),
+          );
+    final tagPills = [
+      for (final tag in tags)
+        CockpitStatusPill(label: tag, tone: PillTone.neutral, compact: true),
+    ];
+    final actions = [
+      IconButton(
+        tooltip: editLabel,
+        icon: const Icon(Icons.edit_outlined, size: 18),
+        onPressed: onEdit,
+      ),
+      IconButton(
+        tooltip: removeLabel,
+        icon: Icon(Icons.delete_outline, size: 18, color: dangerColor),
+        onPressed: onRemove,
+      ),
+    ];
+    if (showColumns) {
+      return _MemberColumns(
+        name: Text(name, style: theme.textTheme.titleSmall),
+        address: _memberValues(context, addresses),
+        tags: tags.isEmpty
+            ? _memberValues(context, tags)
+            : Wrap(spacing: 4, runSpacing: 4, children: tagPills),
+        routes: _memberValues(context, routes),
+        actions: Wrap(
+          alignment: WrapAlignment.end,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [?exitAction, ...actions],
+        ),
+      );
+    }
     return ListTile(
-      contentPadding: const EdgeInsets.symmetric(vertical: 4),
-      leading: const RecordIcon(Icons.devices_outlined),
+      contentPadding: const EdgeInsets.symmetric(vertical: 2),
       title: Wrap(
         spacing: 6,
         runSpacing: 4,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          Text(
-            '${member['name'] ?? member['nodeKey']}',
-            style: Theme.of(context).textTheme.titleSmall,
-          ),
+          Text(name, style: theme.textTheme.titleSmall),
           if (isExit)
             CockpitStatusPill(
               label: tr(context, 'Exit node'),
               tone: PillTone.info,
               compact: true,
             ),
-          for (final tag in tags)
-            CockpitStatusPill(
-              label: tag,
-              tone: PillTone.neutral,
-              compact: true,
-            ),
-          if (onSetUpExit != null)
-            TextButton(
-              onPressed: onSetUpExit,
-              style: compactCockpitButtonStyle(context),
-              child: Text(tr(context, 'Set up IPv4 exit')),
-            ),
+          ...tagPills,
+          ?exitAction,
         ],
       ),
       subtitle: Text(
-        [
-          if (member['ipv4'] != null) '${member['ipv4']}',
-          if (routes.isNotEmpty) routes.join(', '),
-        ].join(' · '),
+        [...addresses, if (routes.isNotEmpty) routes.join(', ')].join(' · '),
         style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
       ),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Semantics(
-            container: true,
-            button: true,
-            label: editLabel,
-            onTap: onEdit,
-            excludeSemantics: true,
-            child: IconButton(
-              tooltip: editLabel,
-              icon: const Icon(Icons.edit_outlined, size: 18),
-              onPressed: onEdit,
-            ),
-          ),
-          Semantics(
-            container: true,
-            button: true,
-            label: removeLabel,
-            onTap: onRemove,
-            excludeSemantics: true,
-            child: IconButton(
-              tooltip: removeLabel,
-              icon: Icon(Icons.delete_outline, size: 18, color: dangerColor),
-              onPressed: onRemove,
-            ),
-          ),
-        ],
-      ),
+      trailing: Row(mainAxisSize: MainAxisSize.min, children: actions),
     );
   }
+
+  Widget _memberValues(BuildContext context, List<String> values) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      for (final value in values.isEmpty ? const ['—'] : values)
+        Text(
+          value,
+          style: Theme.of(context).textTheme.bodySmall
+              ?.copyWith(fontFamily: 'monospace'),
+        ),
+    ],
+  );
+}
+
+class _MemberColumns extends StatelessWidget {
+  const _MemberColumns({
+    required this.name,
+    required this.address,
+    required this.tags,
+    required this.routes,
+    required this.actions,
+  });
+
+  final Widget name;
+  final Widget address;
+  final Widget tags;
+  final Widget routes;
+  final Widget actions;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 4),
+    child: Row(
+      spacing: 10,
+      children: [
+        Expanded(flex: 5, child: name),
+        Expanded(flex: 4, child: address),
+        Expanded(flex: 3, child: tags),
+        Expanded(flex: 4, child: routes),
+        SizedBox(width: 194, child: actions),
+      ],
+    ),
+  );
 }

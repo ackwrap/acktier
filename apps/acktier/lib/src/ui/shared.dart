@@ -232,6 +232,7 @@ class RecordTile extends StatelessWidget {
     this.action,
     this.trailingBadge,
     this.icon = Icons.description_outlined,
+    this.compact = false,
   });
 
   final String title;
@@ -240,6 +241,7 @@ class RecordTile extends StatelessWidget {
   final Widget? action;
   final Widget? trailingBadge;
   final IconData icon;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) => DecoratedBox(
@@ -249,20 +251,29 @@ class RecordTile extends StatelessWidget {
       ),
     ),
     child: ExpansionTile(
-      leading: RecordIcon(icon),
+      dense: compact ? true : null,
+      minTileHeight: compact ? 48 : null,
+      leading: compact ? null : RecordIcon(icon),
       title: Wrap(
         crossAxisAlignment: WrapCrossAlignment.center,
         spacing: 8,
         runSpacing: 4,
         children: [
           Text(title, style: Theme.of(context).textTheme.titleSmall),
+          if (compact && subtitle != null)
+            Text(
+              subtitle!,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodySmall
+                  ?.copyWith(fontFamily: 'monospace'),
+            ),
           ?trailingBadge,
         ],
       ),
-      subtitle: subtitle == null
+      subtitle: compact || subtitle == null
           ? null
           : Text(subtitle!, overflow: TextOverflow.ellipsis),
-      tilePadding: const EdgeInsets.symmetric(vertical: 4),
+      tilePadding: EdgeInsets.symmetric(vertical: compact ? 0 : 4),
       shape: const Border(),
       collapsedShape: const Border(),
       childrenPadding: const EdgeInsets.only(bottom: 14),

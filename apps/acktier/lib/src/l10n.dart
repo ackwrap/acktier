@@ -705,7 +705,12 @@ const _zh = {
       '请使用中心生成的配对码，签名私钥保存在此设备。',
   'Revoke enrollment code': '吊销入网码',
   'Pending requests': '待审批申请',
+  'No pending join requests': '暂无待审批申请',
   'Registered devices': '已登记设备',
+  'No registered devices': '暂无登记设备',
+  'Member': '成员',
+  'Overlay address': '组网地址',
+  'Routes': '路由',
   'Add to new draft': '加入新草稿',
   'Remove in new draft': '从新草稿中移除',
   'Review and publish the draft for the device change to take effect.':

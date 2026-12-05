@@ -683,6 +683,7 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                 readDraft: () => _working,
                 mutatePolicy: _mutatePolicy,
                 confirmRevocation: true,
+                compactWorkbench: true,
                 deviceRecords: node == null
                     ? null
                     : TrustedDeviceRecords(

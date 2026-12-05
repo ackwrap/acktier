@@ -100,14 +100,17 @@ class _TrustedDeviceRecordsState extends State<TrustedDeviceRecords> {
     final data = _records;
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(18),
+        padding: const EdgeInsets.all(12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: 10,
+          spacing: 6,
           children: [
             CockpitPanelHeader(
               icon: Icons.how_to_reg_outlined,
               title: 'Pending requests',
+              subtitle: data?.requests.isEmpty == true && _error == null
+                  ? 'No pending join requests'
+                  : null,
               trailing: OutlinedButton.icon(
                 onPressed: _loading ? null : _refresh,
                 style: compactCockpitButtonStyle(context),
@@ -118,50 +121,48 @@ class _TrustedDeviceRecordsState extends State<TrustedDeviceRecords> {
             if (_loading && data == null) const LinearProgressIndicator(),
             if (_error case final error?) FailureText(error),
             if (data != null) ...[
-              if (data.requests.isEmpty)
-                const EmptyState(icon: Icons.how_to_reg_outlined)
-              else
-                for (final request in data.requests)
-                  RecordTile(
-                    title: '${request['hostname'] ?? request['nodeKey']}',
-                    subtitle: shortKeyFingerprint(
-                      request['nodeKey'] as String?,
-                    ),
-                    icon: Icons.devices_outlined,
-                    trailingBadge:
-                        widget.stagedKeys.contains(request['nodeKey'])
-                        ? CockpitStatusPill(
-                            label: tr(context, 'Added to draft'),
-                            tone: PillTone.info,
-                            compact: true,
-                          )
-                        : FilledButton.tonalIcon(
-                            onPressed:
-                                _error != null || widget.onApprove == null
-                                ? null
-                                : () => widget.onApprove!(request),
-                            style: compactCockpitButtonStyle(context),
-                            icon: const Icon(
-                              Icons.how_to_reg_outlined,
-                              size: 16,
-                            ),
-                            label: Text(tr(context, 'Approve device')),
-                          ),
-                    record: request,
-                  ),
-              const Divider(),
+              for (final request in data.requests)
+                RecordTile(
+                  key: ValueKey(request['nodeKey']),
+                  compact: true,
+                  title: '${request['hostname'] ?? request['nodeKey']}',
+                  subtitle: shortKeyFingerprint(request['nodeKey'] as String?),
+                  icon: Icons.devices_outlined,
+                  trailingBadge: widget.stagedKeys.contains(request['nodeKey'])
+                      ? CockpitStatusPill(
+                          label: tr(context, 'Added to draft'),
+                          tone: PillTone.info,
+                          compact: true,
+                        )
+                      : FilledButton.tonalIcon(
+                          onPressed: _error != null || widget.onApprove == null
+                              ? null
+                              : () => widget.onApprove!(request),
+                          style: compactCockpitButtonStyle(context),
+                          icon: const Icon(Icons.how_to_reg_outlined, size: 16),
+                          label: Text(tr(context, 'Approve device')),
+                        ),
+                  record: request,
+                ),
+              const Divider(height: 8),
               const CockpitPanelHeader(
                 icon: Icons.devices_outlined,
                 title: 'Registered devices',
               ),
               if (data.devices.isEmpty)
-                const EmptyState(icon: Icons.devices_outlined)
+                Text(
+                  tr(context, 'No registered devices'),
+                  style: Theme.of(context).textTheme.bodySmall,
+                )
               else
                 for (final device in data.devices)
                   RecordTile(
+                    key: ValueKey(device['nodeKey']),
+                    compact: true,
                     title:
                         '${device['name'] ?? device['hostname'] ?? device['nodeKey']}',
-                    subtitle: '${device['ipv4'] ?? device['nodeKey']}',
+                    subtitle:
+                        '${device['ipv4'] ?? device['ipv6'] ?? shortKeyFingerprint(device['nodeKey'] as String?)}',
                     icon: Icons.devices_outlined,
                     trailingBadge: CockpitStatusPill(
                       label: tr(context, switch (device['online']) {

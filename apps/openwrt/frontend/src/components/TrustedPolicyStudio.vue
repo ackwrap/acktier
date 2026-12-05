@@ -686,55 +686,33 @@ onMounted(loadTrustedState);
             </template>
 
       <!-- SUB-TAB 2: MEMBERS & JOIN REQUESTS -->
-      <template v-else-if="subTab === 'members'">
-        <section class="pane-block" :style="!requests.length ? 'padding-block: 11px;' : ''">
+      <div v-else-if="subTab === 'members'" class="members-workspace">
+        <section class="pane-block member-requests">
           <div class="section-bar">
-            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px;">
-              <h3 class="sub-heading">{{ t.tnPendingTitle }} ({{ requests.length }})</h3>
-              <p v-if="requests.length" class="sec-desc" style="width: 100%;">{{ t.tnPendingHint }}</p>
-              <span v-else class="sec-desc">· {{ t.tnPendingEmpty }}</span>
-            </div>
+            <h3 class="sub-heading">{{ t.tnPendingTitle }} ({{ requests.length }})</h3>
             <button type="button" class="btn btn-sm" :disabled="loadingReq" @click="loadRequests">{{ t.tnRefreshReq }}</button>
           </div>
-
-          <div v-if="requests.length" class="table-wrapper" style="margin-top: 12px;" tabindex="0" role="region" :aria-label="t.tnPendingTitle">
-            <table class="mesh-table num">
-              <thead>
-                <tr>
-                  <th scope="col">{{ t.colNode }}</th>
-                  <th scope="col">{{ t.tnPubKey }}</th>
-                  <th scope="col">{{ t.tnRoutes }}</th>
-                  <th scope="col" style="text-align: right;">{{ t.colActions }}</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="req in requests" :key="req.nodeKey">
-                  <th scope="row">
-                    <div>{{ req.hostname || req.id }}</div>
-                    <div class="sec-desc">{{ req.os || 'linux' }}</div>
-                  </th>
-                  <td>
-                    <code class="mono sec-desc">{{ String(req.nodeKey || '').slice(0, 24) }}…</code>
-                  </td>
-                  <td>
-                    <div v-if="req.advertisedRoutes?.length" class="chip-row">
-                      <code v-for="rt in req.advertisedRoutes" :key="rt" class="mini-chip">{{ rt }}</code>
-                    </div>
-                    <span v-else class="sec-desc">—</span>
-                  </td>
-                  <td style="text-align: right; white-space: nowrap;">
-                    <div style="display: inline-flex; gap: 6px; align-items: center;">
-                      <button type="button" class="btn btn-primary btn-sm" :disabled="immediateDisabled || preparingApproval" @click="openApproveModal(req, true)">{{ t.memQuickApprove || t.memReviewBtn }}</button>
-                      <button type="button" class="btn btn-sm" :disabled="immediateDisabled || preparingApproval" @click="openApproveModal(req)">{{ t.memCustomizeBtn || t.tnEdit }}</button>
-                    </div>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
+          <p class="sec-desc requests-note">{{ requests.length ? t.tnPendingHint : t.tnPendingEmpty }}</p>
+          <ul v-if="requests.length" class="requests-list">
+            <li v-for="req in requests" :key="req.nodeKey" class="request-item">
+              <div class="request-meta">
+                <strong>{{ req.hostname || req.id }}</strong>
+                <code class="mono sec-desc" :title="t.tnPubKey">{{ String(req.nodeKey || '').slice(0, 24) }}…</code>
+                <span v-if="req.os" class="sec-desc">{{ req.os }}</span>
+              </div>
+              <div v-if="req.advertisedRoutes?.length" class="chip-row" :aria-label="t.tnRoutes">
+                <code v-for="route in req.advertisedRoutes" :key="route" class="mini-chip">{{ route }}</code>
+              </div>
+              <div class="request-actions">
+                <button type="button" class="btn btn-primary btn-sm" :disabled="immediateDisabled || preparingApproval" @click="openApproveModal(req, true)">{{ t.memQuickApprove || t.memReviewBtn }}</button>
+                <button type="button" class="btn btn-sm" :disabled="immediateDisabled || preparingApproval" @click="openApproveModal(req)">{{ t.memCustomizeBtn || t.tnEdit }}</button>
+              </div>
+            </li>
+          </ul>
         </section>
 
         <PolicyMembersTable
+          class="members-table"
           :members="policy.members"
           :online-by-key="onlineByKey"
           :labels="memberTableLabels"
@@ -742,7 +720,7 @@ onMounted(loadTrustedState);
           @remove="(member) => memberModalsRef?.openRemoveMember(member)"
           @setup-exit="openExitSetup"
         />
-      </template>
+      </div>
 
       <!-- SUB-TAB 3: SHARED ENROLLMENT KEYS PANEL -->
       <EnrollmentKeysPanel
@@ -950,6 +928,20 @@ onMounted(loadTrustedState);
 }
 .heading-ico { display: inline-flex; align-items: center; gap: 7px; color: var(--text-main); }
 .heading-ico svg { color: var(--text-muted); flex-shrink: 0; }
+.members-workspace { display: grid; grid-template-columns: minmax(0, 1fr); }
+.members-workspace > .pane-block { min-width: 0; border-block-end: 0; }
+.members-workspace > .members-table { border-block-start: 1px solid var(--border-hairline); }
+@container (min-width: 1020px) {
+  .members-workspace { grid-template-columns: minmax(0, 1fr) minmax(285px, 30%); }
+  .members-workspace > .members-table { grid-area: 1 / 1; border-block-start: 0; }
+  .member-requests { grid-area: 1 / 2; border-inline-start: 1px solid var(--border-hairline); }
+}
+.requests-note { margin: 6px 0 0; }
+.requests-list { list-style: none; margin: 10px 0 0; padding: 0; }
+.request-item { display: grid; gap: 6px; padding: 8px 0; border-block-start: 1px solid var(--border-hairline); }
+.request-item:last-child { padding-block-end: 0; }
+.request-meta, .request-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.request-meta > * { min-width: 0; overflow-wrap: anywhere; }
 .alias-split { display: grid; grid-template-columns: minmax(0, 1fr); }
 .alias-col { border-block-end: 0; }
 .alias-col + .alias-col { border-block-start: 1px solid var(--border-hairline); }

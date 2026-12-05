@@ -25,6 +25,8 @@ class _FakeTrustedDriver implements TrustedNodeDriver {
   final List<Json> pending = [
     {'nodeKey': 'nodekey:${'d' * 64}', 'hostname': 'office-laptop'},
   ];
+  final members = <Json>[];
+  final devices = <Json>[];
   final List<String> published = [];
   final List<int?> submittedVersions = [];
   int externalUpdates = 0;
@@ -39,7 +41,7 @@ class _FakeTrustedDriver implements TrustedNodeDriver {
   @override
   Future<List<Json>> list(String name) async => switch (name) {
     'requests' => List<Json>.of(pending),
-    'nodes' => const [],
+    'nodes' => List<Json>.of(devices),
     'key-list' => const [],
     _ => const [],
   };
@@ -87,7 +89,7 @@ class _FakeTrustedDriver implements TrustedNodeDriver {
     expiresAt: expiresAt,
     trustJson: '{"publicKey":"${'c' * 64}","minimumVersion":2}',
     policy: {
-      'members': <Json>[],
+      'members': members,
       'acl': {'acls': <Json>[]},
       'dns': {'enableMagicDNS': true, 'magicDNSSuffix': 'ack.internal'},
     },
@@ -102,6 +104,63 @@ class _OfflineClient extends LocalNodeClient {
 }
 
 void main() {
+  testWidgets('member workbench uses the width and stacks on narrow screens', (
+    tester,
+  ) async {
+    final driver = _FakeTrustedDriver(
+      expiresAt: DateTime.now().add(const Duration(days: 7)),
+    );
+    final member = <String, dynamic>{
+      'nodeKey': 'nodekey:${'a' * 64}',
+      'name': 'office-router',
+      'ipv4': '10.77.0.2',
+      'ipv6': 'fd77::2',
+      'tags': ['tag:gateway'],
+      'routes': ['192.168.1.0/24'],
+    };
+    driver.pending.clear();
+    driver.members.add(member);
+    driver.devices.add({...member, 'online': true});
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(1280, 900));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: TrustedAclStudio(
+            identity: const TrustedNodeIdentity(
+              directory: '/fake/trusted',
+              version: 2,
+              centerUrl: 'https://mesh.example.com:8443',
+            ),
+            centerUrl: 'https://mesh.example.com:8443',
+            driver: driver,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Members & routes (1)'));
+    await tester.pumpAndSettle();
+
+    final main = find.byKey(const ValueKey('policy-members-panel'));
+    final side = find.byKey(const ValueKey('policy-devices-panel'));
+    expect(tester.getTopRight(main).dx, lessThan(tester.getTopLeft(side).dx));
+    expect(tester.getTopLeft(main).dy, tester.getTopLeft(side).dy);
+    expect(find.text('No pending join requests'), findsOneWidget);
+    expect(find.text('Overlay address'), findsOneWidget);
+    expect(find.text('fd77::2'), findsOneWidget);
+    expect(find.text('192.168.1.0/24'), findsOneWidget);
+    expect(find.byTooltip('Edit member'), findsOneWidget);
+
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    await tester.pumpAndSettle();
+    expect(tester.getBottomLeft(side).dy, lessThan(tester.getTopLeft(main).dy));
+    expect(find.text('Overlay address'), findsNothing);
+    expect(find.textContaining('192.168.1.0/24'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   test(
     'parseSmartJoinInput parses invite bundle, CLI command, and .trust1.',
     () {
