@@ -70,6 +70,7 @@
 | `acktierd status [--json]` | 查看本机虚拟 IP、NAT 类型、签名版本、对端路径、延迟与流量 |
 | `acktierd ping <节点名或IP> [-c <次数>]` | 端到端数据面延迟探测并显示所走路径（直连/跳板/中继） |
 | `acktierd mesh [--json]` | 查看多跳 Peer Mesh 路由与链路成本 |
+| `acktierd peer-relay <目标节点> <中继节点\|auto>` | 为本机到目标指定第一跳中继，后续跳自动选路；指定线路不可用时不回退 |
 | `acktierd netcheck [--json]` | 实时检测 STUN 公网映射地址与 NAT 类型 |
 | `acktierd dns <主机名>` | 测试 MagicDNS 解析结果 |
 | `acktierd exit-node [--allow-lan-access] <节点名\|none>` | 切换或取消全局出口节点 |

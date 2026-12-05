@@ -150,6 +150,7 @@ json_list_methods() {
 	"delete_enrollment": { "confirm": false },
 	"set_exit_node": { "exitNode": "str", "allowLanAccess": true, "exitBypass": [] },
 	"set_peer_transport": { "peer": "str", "peerTransport": "str" },
+	"set_peer_relay": { "peer": "str", "peerRelay": "str" },
 	"network_change": {},
 	"service": { "action": "str" },
 	"get_config": {},
@@ -909,6 +910,7 @@ case "$1" in
 			delete_enrollment) handle_delete_enrollment "$input" ;;
 			set_exit_node) localapi_call POST /local/v1/exit-node "$input" ;;
 			set_peer_transport) localapi_call POST /local/v1/transport "$input" ;;
+			set_peer_relay) localapi_call POST /local/v1/peer-relay "$input" ;;
 			network_change) localapi_call POST /local/v1/network-change "{}" ;;
 			service) handle_service "$input" ;;
 			get_config) handle_get_config ;;

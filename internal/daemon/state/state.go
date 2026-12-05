@@ -65,6 +65,7 @@ type ConfigState struct {
 	ExitBypass         []netip.Prefix                  `json:"exitBypass,omitempty"`
 	PeerTransport      types.TransportProto            `json:"peerTransport,omitempty"`
 	PeerTransports     map[string]types.TransportProto `json:"peerTransports,omitempty"`
+	PeerRelays         map[string]types.PublicKey      `json:"peerRelays,omitempty"`
 	RelayMode          types.RelayMode                 `json:"relayMode,omitempty"` // "auto" (default) | "on" | "off"
 	MaxRelayMbps       float64                         `json:"maxRelayMbps,omitempty"`
 	CanRelay           bool                            `json:"canRelay,omitempty"`
@@ -163,6 +164,7 @@ func (m *Manager) Get() ConfigState {
 	cp.AdvertisedRoutes = append([]netip.Prefix(nil), m.state.AdvertisedRoutes...)
 	cp.ExitBypass = append([]netip.Prefix(nil), m.state.ExitBypass...)
 	cp.PeerTransports = maps.Clone(m.state.PeerTransports)
+	cp.PeerRelays = maps.Clone(m.state.PeerRelays)
 	if len(m.state.NodeTokens) > 0 {
 		cp.NodeTokens = make(map[string]string, len(m.state.NodeTokens))
 		for k, v := range m.state.NodeTokens {
@@ -202,6 +204,18 @@ func (m *Manager) SetPeerTransports(links map[string]types.TransportProto) error
 	m.state.PeerTransport = ""
 	if err := m.saveLocked(); err != nil {
 		m.state.PeerTransports, m.state.PeerTransport = previousLinks, legacy
+		return err
+	}
+	return nil
+}
+
+func (m *Manager) SetPeerRelays(relays map[string]types.PublicKey) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	previous := m.state.PeerRelays
+	m.state.PeerRelays = maps.Clone(relays)
+	if err := m.saveLocked(); err != nil {
+		m.state.PeerRelays = previous
 		return err
 	}
 	return nil

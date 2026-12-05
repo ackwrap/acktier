@@ -7,6 +7,7 @@ export function createSimulatorBridge() {
   let state = 'Running';
   let exitNode = 'tokyo-cn2-exit';
   const peerTransports = new Map();
+  const peerRelays = new Map();
   let allowLanAccess = true;
   let exitBypass = [];
   let revision = 48;
@@ -424,11 +425,30 @@ export function createSimulatorBridge() {
       activeProtocols: activeListeners,
       magicDNSSuffix: 'acktier.internal',
       revision,
-      peers: peers.map((p) => ({
-        ...p,
-        nodePublicKey: p.nodeKey,
-        peerTransport: peerTransports.get(p.nodeKey) || 'first',
-      })),
+      peers: peers.map((p) => {
+        const peerRelay = peerRelays.get(p.nodeKey) || 'auto';
+        const relay = peers.find((candidate) => candidate.nodeKey === peerRelay);
+        const activePath = relay ? 'peer-relay' : p.activePath;
+        const chain = relay ? [relay.name, p.name]
+          : p.meshHops ? p.meshHops.split(' -> ').slice(1)
+          : activePath.startsWith('direct-') ? [p.name] : [];
+        const pathHops = chain.map((name, index) => {
+          const hop = peers.find((candidate) => candidate.name === name);
+          return {
+            from: index === 0 ? config.hostname : chain[index - 1],
+            to: name,
+            toKey: hop?.nodeKey,
+            protocol: index === 0 && hop?.activePath.startsWith('direct-')
+              ? hop.activePath.slice('direct-'.length) : undefined,
+          };
+        });
+        return {
+          ...p, activePath, pathHops, peerRelay,
+          ...(relay ? { directAddr: '', meshHops: [config.hostname, ...chain].join(' -> ') } : {}),
+          nodePublicKey: p.nodeKey,
+          peerTransport: peerTransports.get(p.nodeKey) || 'first',
+        };
+      }),
     };
   }
 
@@ -548,6 +568,7 @@ export function createSimulatorBridge() {
       exitBypass = [];
       allowLanAccess = true;
       peerTransports.clear();
+      peerRelays.clear();
       Object.assign(config, {
         enabled: false,
         server_url: '',
@@ -579,6 +600,17 @@ export function createSimulatorBridge() {
       if (!['udp', 'tcp', 'hy2', 'anytls'].includes(protocol)) return { error: 'Invalid peer transport' };
       peerTransports.set(peer, protocol);
       return { peer, peerTransport: protocol };
+    },
+    async setPeerRelay(peer, relay) {
+      if (relay === 'auto') {
+        peerRelays.delete(peer);
+      } else {
+        if (relay === peer || !peers.some((candidate) => candidate.nodeKey === relay && candidate.online && candidate.canRelay)) {
+          return { error: 'Selected relay unavailable' };
+        }
+        peerRelays.set(peer, relay);
+      }
+      return { ok: true };
     },
     async networkChange() {
       revision += 1;

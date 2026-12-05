@@ -59,7 +59,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
     guard let payload = (try? JSONSerialization.jsonObject(with: messageData)) as? [String: Any],
           let action = payload["action"] as? String,
-          ["ping", "netcheck", "dns", "roam", "setPeerTransport"].contains(action)
+          ["ping", "netcheck", "dns", "roam", "setPeerTransport", "setPeerRelay"].contains(action)
     else {
       completion(nil)
       return

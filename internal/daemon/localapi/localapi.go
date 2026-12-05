@@ -172,6 +172,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /local/v1/watch", s.requireLocalAuth(s.handleWatch))
 	mux.HandleFunc("POST /local/v1/exit-node", s.requireLocalAuth(s.handleSetExitNode))
 	mux.HandleFunc("POST /local/v1/transport", s.requireLocalAuth(s.handleSetPeerTransport))
+	mux.HandleFunc("POST /local/v1/peer-relay", s.requireLocalAuth(s.handleSetPeerRelay))
 	mux.HandleFunc("POST /local/v1/hostname", s.requireLocalAuth(s.handleSetHostname))
 	mux.HandleFunc("GET /local/v1/transport-listeners", s.requireLocalAuth(s.handleTransportListeners))
 	mux.HandleFunc("PUT /local/v1/transport-listeners", s.requireLocalAuth(s.handleTransportListeners))

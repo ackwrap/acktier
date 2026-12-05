@@ -189,7 +189,7 @@ func (e *Engine) sendViaPeerMeshBatch(dstPeer types.PublicKey, innerPkts [][]byt
 	if !e.isRunning() {
 		return 0, errors.New("data plane is not authorized")
 	}
-	rt, ok := e.meshRouter.LookupRelay(dstPeer)
+	rt, ok := e.outboundMeshRelay(dstPeer)
 	if !ok {
 		return 0, errors.New("no multi-hop peer route available")
 	}

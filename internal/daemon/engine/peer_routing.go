@@ -100,12 +100,18 @@ func (e *Engine) lookupPeerByDstIP(dst netip.Addr) (target *peerRuntime, viaExit
 }
 
 func (e *Engine) recomputeMeshRoutes() {
+	e.meshRouteMu.Lock()
+	defer e.meshRouteMu.Unlock()
 	links := e.collectDirectLinks()
 	e.mu.RLock()
 	peers := make([]types.PeerNode, len(e.netMap.Peers))
 	copy(peers, e.netMap.Peers)
 	e.mu.RUnlock()
-	e.meshRouter.Recompute(links, peers)
+	if pins := e.peerRelays.Load(); pins != nil && len(*pins) != 0 {
+		e.meshRouter.RecomputeWithPins(links, peers, *pins)
+	} else {
+		e.meshRouter.Recompute(links, peers)
+	}
 }
 
 func (e *Engine) collectDirectLinks() []types.PeerLink {
@@ -170,6 +176,12 @@ func (e *Engine) estimateCenterRelayCostMs(pr *peerRuntime) (rttMs float64, cost
 }
 
 func (e *Engine) selectPathDecision(pr *peerRuntime, peerKey types.PublicKey) (pathDecisionKind, types.Endpoint, mesh.Route, float64) {
+	if relay := e.pinnedPeerRelay(peerKey); !relay.IsZero() {
+		if route, ok := e.meshRouter.LookupVia(peerKey, relay); ok {
+			return pathDecisionPeerMesh, types.Endpoint{}, route, route.TotalCostMs
+		}
+		return pathDecisionNone, types.Endpoint{}, mesh.Route{}, 0
+	}
 	bestQ, hasDirect := e.directPathQuality(pr, peerKey)
 	if e.fixedPeerTransport(pr) != "" {
 		if hasDirect {
@@ -247,7 +259,7 @@ func (e *Engine) sendWireBatch(pr *peerRuntime, wirePkts [][]byte, flows []uint6
 func (e *Engine) sendWireBatchOnPath(ctx context.Context, pr *peerRuntime, wirePkts [][]byte, decision pathDecisionKind, bestEp types.Endpoint, sameProtocol bool) {
 	peerKey := pr.nodeKey
 	_, hasDeadline := ctx.Deadline()
-	for attempts := 0; decision == pathDecisionDirect && ctx.Err() == nil && attempts < transport.MaxCandidatesPerPeer; attempts++ {
+	for attempts := 0; decision == pathDecisionDirect && e.pinnedPeerRelay(peerKey).IsZero() && ctx.Err() == nil && attempts < transport.MaxCandidatesPerPeer; attempts++ {
 		p := e.manualPeerTransport(peerKey)
 		if !sameProtocol {
 			p = e.fixedPeerTransport(pr)
@@ -307,7 +319,15 @@ func (e *Engine) sendWireBatchOnPath(ctx context.Context, pr *peerRuntime, wireP
 		}
 		break
 	}
-	if sameProtocol || !e.isRunning() {
+	if !e.isRunning() {
+		return
+	}
+	if !e.pinnedPeerRelay(peerKey).IsZero() {
+		meshPkts, _ := e.partitionWireBatchForMTU(pr, wirePkts, pathDecisionPeerMesh, types.Endpoint{})
+		_, _ = e.sendViaPeerMeshBatch(peerKey, meshPkts)
+		return
+	}
+	if sameProtocol {
 		return
 	}
 	if e.fixedPeerTransport(pr) != "" {
@@ -385,7 +405,7 @@ func (e *Engine) sendMeshHop(next types.PublicKey, frame protocol.MeshForward) e
 }
 
 func (e *Engine) sendViaPeerMesh(dstPeer types.PublicKey, innerPkt []byte) error {
-	rt, ok := e.meshRouter.LookupRelay(dstPeer)
+	rt, ok := e.outboundMeshRelay(dstPeer)
 	if !ok {
 		return errors.New("no multi-hop peer route available")
 	}
@@ -395,6 +415,10 @@ func (e *Engine) sendViaPeerMesh(dstPeer types.PublicKey, innerPkt []byte) error
 }
 
 func (e *Engine) sendReplyOverMeshOrRelay(dstPeer types.PublicKey, innerPkt []byte, preferred incomingSource) {
+	if !e.pinnedPeerRelay(dstPeer).IsZero() {
+		_ = e.sendViaPeerMesh(dstPeer, innerPkt)
+		return
+	}
 	if preferred == sourcePeerRelay {
 		if e.sendViaPeerMesh(dstPeer, innerPkt) == nil {
 			return

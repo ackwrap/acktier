@@ -118,7 +118,7 @@ func (e *Engine) returnEndpoint(pr *peerRuntime, observed types.Endpoint) types.
 }
 
 func (e *Engine) sendDataBatch(pr *peerRuntime, wire [][]byte, flows []uint64, reply types.Endpoint) {
-	if reply.Proto == "" {
+	if reply.Proto == "" || !e.pinnedPeerRelay(pr.nodeKey).IsZero() {
 		e.sendWireBatch(pr, wire, flows)
 	} else if ep := e.returnEndpoint(pr, reply); ep.Proto != "" {
 		e.sendWireBatchOnPath(context.Background(), pr, wire, pathDecisionDirect, ep, true)

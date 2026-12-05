@@ -40,7 +40,11 @@ type routeSnapshot struct {
 	routes      map[types.PublicKey]Route
 	relayRoutes map[types.PublicKey]Route // Best stepping-stone route with len(Hops) >= 2
 	names       map[types.PublicKey]string
+	pinned      map[types.PublicKey]Route
+	protocols   map[linkDirection]types.TransportProto
 }
+
+type linkDirection struct{ from, to types.PublicKey }
 
 func NewRouter(selfKey types.PublicKey) *Router {
 	return &Router{selfKey: selfKey}
@@ -49,9 +53,16 @@ func NewRouter(selfKey types.PublicKey) *Router {
 // Recompute rebuilds the link-state graph from self's live direct links and peers' advertised PeerLinks,
 // then runs bounded-hop Dijkstra to find the minimum-latency path to every peer.
 func (r *Router) Recompute(selfDirect []types.PeerLink, peers []types.PeerNode) {
+	r.RecomputeWithPins(selfDirect, peers, nil)
+}
+
+// RecomputeWithPins also calculates routes whose first hop must be the
+// configured relay for that destination.
+func (r *Router) RecomputeWithPins(selfDirect []types.PeerLink, peers []types.PeerNode, pins map[types.PublicKey]types.PublicKey) {
 	adj := make(map[types.PublicKey][]edge, len(peers)+1)
 	canTransit := make(map[types.PublicKey]bool, len(peers))
 	names := make(map[types.PublicKey]string, len(peers))
+	protocols := make(map[linkDirection]types.TransportProto)
 
 	peerOnline := make(map[types.PublicKey]bool, len(peers))
 	for _, p := range peers {
@@ -121,6 +132,9 @@ func (r *Router) Recompute(selfDirect []types.PeerLink, peers []types.PeerNode) 
 			}
 			cost := lk.EffectiveCostMs()
 			addDirectedEdge(p.NodeKey, lk.Target, cost)
+			if lk.Proto.Valid() {
+				protocols[linkDirection{p.NodeKey, lk.Target}] = lk.Proto
+			}
 			// Never let a remote peer's report forge or override Self's own outbound direct link measurement!
 			if lk.Target != r.selfKey {
 				addDirectedEdge(lk.Target, p.NodeKey, cost)
@@ -128,18 +142,47 @@ func (r *Router) Recompute(selfDirect []types.PeerLink, peers []types.PeerNode) 
 		}
 	}
 
-	// 3. Bounded-hop Dijkstra from r.selfKey
+	computed, computedRelay := shortestRoutes(r.selfKey, dijkstraItem{node: r.selfKey}, adj, canTransit)
+	pinned := make(map[types.PublicKey]Route, len(pins))
+	byRelay := make(map[types.PublicKey]map[types.PublicKey]Route)
+	for destination, relay := range pins {
+		if !canTransit[relay] || destination == relay {
+			continue
+		}
+		routes, found := byRelay[relay]
+		if !found {
+			for _, link := range adj[r.selfKey] {
+				if link.to == relay {
+					_, routes = shortestRoutes(r.selfKey, dijkstraItem{
+						node: relay, cost: link.costMs, path: []types.PublicKey{relay},
+					}, adj, canTransit)
+					break
+				}
+			}
+			byRelay[relay] = routes
+		}
+		if route, ok := routes[destination]; ok {
+			pinned[destination] = route
+		}
+	}
+	r.current.Store(&routeSnapshot{
+		routes: computed, relayRoutes: computedRelay, names: names,
+		pinned: pinned, protocols: protocols,
+	})
+}
+
+func shortestRoutes(self types.PublicKey, start dijkstraItem, adj map[types.PublicKey][]edge, canTransit map[types.PublicKey]bool) (map[types.PublicKey]Route, map[types.PublicKey]Route) {
 	type stateKey struct {
 		node types.PublicKey
 		hops int
 	}
-	bestDist := make(map[types.PublicKey]float64, len(peers)+1)
-	bestPath := make(map[types.PublicKey][]types.PublicKey, len(peers))
-	bestRelayDist := make(map[types.PublicKey]float64, len(peers))
-	bestRelayPath := make(map[types.PublicKey][]types.PublicKey, len(peers))
-	bestDist[r.selfKey] = 0
+	bestDist := make(map[types.PublicKey]float64, len(adj))
+	bestPath := make(map[types.PublicKey][]types.PublicKey, len(adj))
+	bestRelayDist := make(map[types.PublicKey]float64, len(adj))
+	bestRelayPath := make(map[types.PublicKey][]types.PublicKey, len(adj))
+	bestDist[start.node] = start.cost
 
-	pq := &dijkstraHeap{{node: r.selfKey, cost: 0, path: nil}}
+	pq := &dijkstraHeap{start}
 	heap.Init(pq)
 
 	visitedAtHop := make(map[stateKey]float64)
@@ -150,12 +193,12 @@ func (r *Router) Recompute(selfDirect []types.PeerLink, peers []types.PeerNode) 
 			continue
 		}
 		// Only Self or CanRelay peers may forward traffic to a further hop!
-		if cur.node != r.selfKey && !canTransit[cur.node] {
+		if cur.node != self && !canTransit[cur.node] {
 			continue
 		}
 
 		for _, e := range adj[cur.node] {
-			if e.to == r.selfKey || containsKey(cur.path, e.to) {
+			if e.to == self || containsKey(cur.path, e.to) {
 				continue
 			}
 			nextHops := len(cur.path) + 1
@@ -223,7 +266,7 @@ func (r *Router) Recompute(selfDirect []types.PeerLink, peers []types.PeerNode) 
 		}
 	}
 
-	r.current.Store(&routeSnapshot{routes: computed, relayRoutes: computedRelay, names: names})
+	return computed, computedRelay
 }
 
 // Lookup returns the optimal computed route to dst (direct or multi-hop peer relay).
@@ -246,6 +289,24 @@ func (r *Router) LookupRelay(dst types.PublicKey) (Route, bool) {
 	}
 	rt, ok := snapshot.relayRoutes[dst]
 	return rt, ok
+}
+
+// LookupVia reports a computed route whose first hop is the selected transit peer.
+func (r *Router) LookupVia(dst, relay types.PublicKey) (Route, bool) {
+	snapshot := r.current.Load()
+	if snapshot == nil {
+		return Route{}, false
+	}
+	rt, ok := snapshot.pinned[dst]
+	return rt, ok && rt.NextHop == relay
+}
+
+// LinkProtocol returns the reported outbound protocol, never an inferred reverse link.
+func (r *Router) LinkProtocol(from, to types.PublicKey) types.TransportProto {
+	if snapshot := r.current.Load(); snapshot != nil {
+		return snapshot.protocols[linkDirection{from, to}]
+	}
+	return ""
 }
 
 // AllRoutes returns a snapshot of all computed mesh routes and node display names.

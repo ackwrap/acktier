@@ -29,6 +29,7 @@ import (
 
 type command struct {
 	PeerTransport      types.TransportProto      `json:"peerTransport"`
+	PeerRelay          string                    `json:"peerRelay"`
 	Action             string                    `json:"action"`
 	Directory          string                    `json:"directory"`
 	Join               mobilevpn.JoinRequest     `json:"join"`
@@ -100,7 +101,7 @@ func run(cmd command) reply {
 		return failure(err)
 	}
 	switch cmd.Action {
-	case "ping", "netcheck", "dns", "roam", "setPeerTransport":
+	case "ping", "netcheck", "dns", "roam", "setPeerTransport", "setPeerRelay":
 		mobile.Unlock()
 		return runDiagnostic(core, cmd)
 	}
@@ -197,6 +198,8 @@ func runDiagnostic(core *mobilevpn.Controller, cmd command) reply {
 		err = core.Roam()
 	case "setPeerTransport":
 		err = core.SetPeerTransport(cmd.Target, cmd.PeerTransport)
+	case "setPeerRelay":
+		err = core.SetPeerRelay(cmd.Target, cmd.PeerRelay)
 	}
 	return commandReply(core, data, err)
 }

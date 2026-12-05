@@ -27,6 +27,7 @@
 					"delete_enrollment",
 					"set_exit_node",
 					"set_peer_transport",
+					"set_peer_relay",
 					"network_change",
 					"service",
 					"set_config",

@@ -229,6 +229,10 @@ func (e *Engine) sendControlOrProbeToPeer(pr *peerRuntime, pkt []byte) {
 	peerKey := pr.meta.NodeKey
 	pr.mu.RUnlock()
 
+	if !e.pinnedPeerRelay(peerKey).IsZero() {
+		_ = e.sendViaPeerMesh(peerKey, pkt)
+		return
+	}
 	cands := e.selector.AllCandidates(peerKey)
 	for _, ep := range cands {
 		if ep.Proto.UsesUDP() && e.disableUDP {

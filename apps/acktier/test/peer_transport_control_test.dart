@@ -1,12 +1,83 @@
 import 'package:acktier_app/src/services/local_node.dart';
 import 'package:acktier_app/src/ui/local_node_overview.dart';
 import 'package:acktier_app/src/ui/local_node_peers_view.dart';
+import 'package:acktier_app/src/ui/peer_relay_control.dart';
 import 'package:acktier_app/src/ui/peer_transport_control.dart';
 import 'package:acktier_app/src/ui/theme.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  testWidgets('relay dialog lists protocols and selects an available relay', (
+    tester,
+  ) async {
+    (String, String)? selection;
+    (String, String)? transportSelection;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: PeerRelayControl(
+            peer: const {
+              'nodePublicKey': 'target-key',
+              'name': 'Target',
+              'peerRelay': 'auto',
+              'pathHops': [
+                {
+                  'from': 'Local',
+                  'to': 'Relay',
+                  'toKey': 'relay-key',
+                  'protocol': 'udp',
+                },
+                {'from': 'Relay', 'to': 'Later hop', 'protocol': 'hy2'},
+                {'from': 'Later hop', 'to': 'Target', 'protocol': 'anytls'},
+              ],
+            },
+            peers: const [
+              {
+                'nodePublicKey': 'relay-key',
+                'name': 'Relay',
+                'online': true,
+                'canRelay': true,
+                'peerTransport': 'auto',
+              },
+              {
+                'nodePublicKey': 'offline-key',
+                'name': 'Offline relay',
+                'online': false,
+                'canRelay': true,
+              },
+            ],
+            onSelected: (target, relay) async => selection = (target, relay),
+            onSetTransport: (peer, protocol) async =>
+                transportSelection = (peer, protocol),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Path settings'));
+    await tester.pumpAndSettle();
+    expect(find.text('Local → Relay'), findsOneWidget);
+    expect(find.text('Relay → Later hop'), findsOneWidget);
+    expect(find.text('Later hop → Target'), findsOneWidget);
+    expect(find.text('UDP'), findsOneWidget);
+    expect(find.text('Hysteria2'), findsOneWidget);
+    expect(find.text('AnyTLS'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('peer-transport')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('TCP').last);
+    await tester.pumpAndSettle();
+    expect(transportSelection, ('relay-key', 'tcp'));
+
+    await tester.tap(find.text('Path settings'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('peer-relay-target-key')));
+    await tester.pumpAndSettle();
+    expect(find.text('Offline relay'), findsNothing);
+    await tester.tap(find.text('Relay').last);
+    await tester.pumpAndSettle();
+    expect(selection, ('target-key', 'relay-key'));
+  });
+
   testWidgets('shows the saved protocol and sends an enabled selection', (
     tester,
   ) async {

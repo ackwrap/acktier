@@ -13,6 +13,7 @@ import 'cockpit_widgets.dart';
 import 'device_labels.dart';
 import 'local_node_enrollment.dart';
 import 'nat_labels.dart';
+import 'peer_relay_control.dart';
 import 'peer_transport_control.dart';
 import 'shared.dart';
 import 'theme.dart';
@@ -224,6 +225,39 @@ class _MobilePeersTabState extends State<MobilePeersTab> {
                           ),
                         _ => null,
                       },
+                      relayControl:
+                          widget.capabilities.contains(
+                                NodeCapability.peerRelay,
+                              ) &&
+                              peer['peerRelay'] is String
+                          ? PeerRelayControl(
+                              peer: peer,
+                              peers: peers,
+                              listeners: widget.nodeStatus?['activeProtocols'],
+                              onSetTransport:
+                                  widget.capabilities.contains(
+                                    NodeCapability.peerTransport,
+                                  )
+                                  ? (target, protocol) async {
+                                      await widget.bridge.rpc(
+                                        'setPeerTransport',
+                                        {
+                                          'target': target,
+                                          'peerTransport': protocol,
+                                        },
+                                      );
+                                      if (mounted) widget.onRefresh();
+                                    }
+                                  : null,
+                              onSelected: (target, relay) async {
+                                await widget.bridge.rpc('setPeerRelay', {
+                                  'target': target,
+                                  'peerRelay': relay,
+                                });
+                                if (mounted) widget.onRefresh();
+                              },
+                            )
+                          : null,
                       palette: p,
                     ),
                   ],
@@ -245,6 +279,7 @@ class _MobilePeerTile extends StatelessWidget {
     required this.onPing,
     required this.palette,
     this.transportControl,
+    this.relayControl,
   });
 
   final Json peer;
@@ -253,6 +288,7 @@ class _MobilePeerTile extends StatelessWidget {
   final VoidCallback? onPing;
   final CockpitPalette palette;
   final Widget? transportControl;
+  final Widget? relayControl;
 
   @override
   Widget build(BuildContext context) {
@@ -366,6 +402,8 @@ class _MobilePeerTile extends StatelessWidget {
               ].join('\n'),
               style: Theme.of(context).textTheme.bodySmall,
             ),
+          if (relayControl case final control?)
+            Align(alignment: AlignmentDirectional.centerStart, child: control),
           if (peer['lossRate'] case final num loss
               when online && path.startsWith('direct-'))
             Text(

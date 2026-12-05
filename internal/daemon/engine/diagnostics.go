@@ -24,6 +24,7 @@ type PeerStatus struct {
 	NodeKey         string             `json:"nodeKey"`
 	NodePublicKey   string             `json:"nodePublicKey"`
 	PeerTransport   string             `json:"peerTransport"`
+	PeerRelay       string             `json:"peerRelay"` // "auto" or the selected relay's public key.
 	IPv4            string             `json:"ipv4"`
 	IPv6            string             `json:"ipv6"`
 	Online          bool               `json:"online"`
@@ -31,6 +32,7 @@ type PeerStatus struct {
 	ActivePath      string             `json:"activePath"` // "direct-*" | "unavailable-*" | "peer-relay" | "relay" | "idle"
 	DirectAddr      string             `json:"directAddr,omitempty"`
 	MeshHops        string             `json:"meshHops,omitempty"`
+	PathHops        []PeerPathHop      `json:"pathHops,omitempty"`
 	RTTMillis       float64            `json:"rttMillis,omitempty"`
 	LossRate        float64            `json:"lossRate,omitempty"`
 	LossMeasured    bool               `json:"-"` // Distinguishes a measured zero from no direct probe sample.
@@ -173,11 +175,15 @@ func (e *Engine) Status() StatusResponse {
 			NodeKey:        p.NodeKey.ShortString(),
 			NodePublicKey:  p.NodeKey.String(),
 			PeerTransport:  e.peerTransportMode(p.NodeKey),
+			PeerRelay:      "auto",
 			Online:         p.Online,
 			CanRelay:       p.CanRelay,
 			AllowedIPs:     p.AllowedIPs,
 			ApprovedRoutes: p.ApprovedRoutes,
 			ActivePath:     "idle",
+		}
+		if relay := e.pinnedPeerRelay(p.NodeKey); !relay.IsZero() {
+			ps.PeerRelay = relay.String()
 		}
 		if p.IPv4.IsValid() {
 			ps.IPv4 = p.IPv4.String()
@@ -189,16 +195,20 @@ func (e *Engine) Status() StatusResponse {
 			mode, bestEp, meshRt, _ := e.selectPathDecision(pr, p.NodeKey)
 			switch mode {
 			case pathDecisionNone:
-				if p := e.fixedPeerTransport(pr); p != "" {
+				if ps.PeerRelay != "auto" {
+					ps.ActivePath = "unavailable-peer-relay"
+				} else if p := e.fixedPeerTransport(pr); p != "" {
 					ps.ActivePath = "unavailable-" + string(p)
 				}
 			case pathDecisionPeerMesh:
 				ps.ActivePath = "peer-relay"
 				ps.MeshHops = formatHopNames(meshRt.Hops, namesMap)
 				ps.EffectiveCostMs = meshRt.TotalCostMs
+				ps.PathHops = e.meshPathHops(nm.Self, meshRt.Hops, namesMap)
 			case pathDecisionDirect:
 				ps.ActivePath = "direct-" + string(bestEp.Proto)
 				ps.DirectAddr = bestEp.Addr
+				ps.PathHops = []PeerPathHop{{From: nm.Self.Name, To: p.Name, ToKey: p.NodeKey.String(), Protocol: string(bestEp.Proto)}}
 				if bq, ok := e.selector.EndpointQuality(p.NodeKey, bestEp); ok {
 					ps.RTTMillis = bq.ObservedRTTMillis
 					ps.LossRate, ps.LossMeasured = bq.LossRate, bq.HasLossSample
@@ -210,10 +220,18 @@ func (e *Engine) Status() StatusResponse {
 			case pathDecisionCenterRelay:
 				if e.cryptoMgr.HasActiveSession(p.NodeKey) {
 					ps.ActivePath = "relay"
+					firstHop := PeerPathHop{From: nm.Self.Name, To: "Center relay"}
+					if len(nm.Relays) > 0 {
+						firstHop.Protocol = "HTTP"
+						if nm.Relays[0].UseTLS {
+							firstHop.Protocol = "HTTPS"
+						}
+					}
+					ps.PathHops = []PeerPathHop{firstHop, {From: "Center relay", To: p.Name}}
 				}
 			}
 			pr.mu.RLock()
-			if ps.RTTMillis == 0 && e.fixedPeerTransport(pr) == "" && pr.lastRTTMicros > 0 {
+			if ps.RTTMillis == 0 && ps.PeerRelay == "auto" && e.fixedPeerTransport(pr) == "" && pr.lastRTTMicros > 0 {
 				ps.RTTMillis = float64(pr.lastRTTMicros) / 1000.0
 			}
 			pr.mu.RUnlock()
@@ -333,6 +351,13 @@ func (e *Engine) MeshStatus() MeshStatusReport {
 
 	infos := make([]MeshRouteInfo, 0, len(routes))
 	for _, rt := range routes {
+		if relay := e.pinnedPeerRelay(rt.Destination); !relay.IsZero() {
+			pinned, ok := e.meshRouter.LookupVia(rt.Destination, relay)
+			if !ok {
+				continue
+			}
+			rt = pinned
+		}
 		mode := "direct"
 		if rt.IsPeerRelayed {
 			mode = "peer-relay"
@@ -436,24 +461,30 @@ func (e *Engine) PingPeer(ctx context.Context, target string) (*PingResult, erro
 
 	// Race direct candidates for an interactive response without scoring this burst.
 	fixed := e.fixedPeerTransport(pr)
-	cands := e.selector.AllCandidates(peerKey)
-	for _, ep := range cands {
-		if fixed != "" && ep.Proto != fixed {
-			continue
+	pinned := !e.pinnedPeerRelay(peerKey).IsZero()
+	if pinned {
+		if err := e.sendViaPeerMesh(peerKey, pkt); err != nil {
+			return nil, fmt.Errorf("selected peer relay unavailable for %q: %w", target, err)
 		}
-		if ep.Proto == types.ProtoUDP {
-			e.sendPeerProbe(ctx, pr, ep, probeID, pkt, false)
-			continue
+	} else {
+		for _, ep := range e.selector.AllCandidates(peerKey) {
+			if fixed != "" && ep.Proto != fixed {
+				continue
+			}
+			if ep.Proto == types.ProtoUDP {
+				e.sendPeerProbe(ctx, pr, ep, probeID, pkt, false)
+				continue
+			}
+			go func(targetEp types.Endpoint) {
+				sCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+				defer cancel()
+				e.sendPeerProbe(sCtx, pr, targetEp, probeID, pkt, false)
+			}(ep)
 		}
-		go func(targetEp types.Endpoint) {
-			sCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			defer cancel()
-			e.sendPeerProbe(sCtx, pr, targetEp, probeID, pkt, false)
-		}(ep)
 	}
 
 	var meshTimer, relayTimer <-chan time.Time
-	if fixed == "" {
+	if fixed == "" && !pinned {
 		mesh := time.NewTimer(40 * time.Millisecond)
 		relay := time.NewTimer(95 * time.Millisecond)
 		defer mesh.Stop()
@@ -464,6 +495,9 @@ func (e *Engine) PingPeer(ctx context.Context, target string) (*PingResult, erro
 	for {
 		select {
 		case <-ctx.Done():
+			if pinned {
+				return nil, fmt.Errorf("selected peer relay unavailable for %q: %w", target, ctx.Err())
+			}
 			if fixed != "" {
 				return nil, fmt.Errorf("%s peer transport unavailable for %q: %w", fixed, target, ctx.Err())
 			}

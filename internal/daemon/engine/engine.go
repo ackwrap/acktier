@@ -101,6 +101,7 @@ type Engine struct {
 	listeners           *listenerBackend
 	selector            *transport.Selector
 	meshRouter          *mesh.Router
+	meshRouteMu         sync.Mutex
 	natDetector         *nat.Detector
 	portMapper          *nat.PortMapper
 	pktFilter           *filter.Engine
@@ -118,6 +119,7 @@ type Engine struct {
 	exitFlows           exitFlowTracker
 	returnPaths         returnPathTable
 	peerTransports      atomic.Pointer[map[types.PublicKey]types.TransportProto]
+	peerRelays          atomic.Pointer[map[types.PublicKey]types.PublicKey]
 	holdPeerTransport   bool
 	underlay            *underlay.Network
 	unmanagedUnderlay   bool
@@ -300,6 +302,7 @@ func New(opts Options) (*Engine, error) {
 		closedCh:           make(chan struct{}),
 	}
 	e.loadPeerTransports(st.PeerTransports)
+	e.loadPeerRelays(st.PeerRelays)
 	if trust != nil {
 		e.ownerNetworkID = trust.NetworkID()
 		plan := trust.Overlay

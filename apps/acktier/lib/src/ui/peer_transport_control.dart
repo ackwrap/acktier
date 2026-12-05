@@ -10,9 +10,13 @@ const peerTransportNames = {
   'anytls': 'AnyTLS',
 };
 
-bool isRelayedPeerPath(Object? path) => path == 'peer-relay' || path == 'relay';
+bool isRelayedPeerPath(Object? path) =>
+    path == 'peer-relay' || path == 'relay' || path == 'unavailable-peer-relay';
 
 String unavailablePeerTransport(BuildContext context, String path) {
+  if (path == 'unavailable-peer-relay') {
+    return tr(context, 'Selected relay unavailable');
+  }
   final protocol = path.substring('unavailable-'.length);
   final name = peerTransportNames[protocol] ?? protocol;
   return tr(context, '{0} unavailable').replaceFirst('{0}', name);

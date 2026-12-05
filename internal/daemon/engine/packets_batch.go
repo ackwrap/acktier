@@ -331,6 +331,9 @@ func (e *Engine) routeOutboundPacketCached(pkt []byte, cache *outboundBatchCache
 		return nil, 0, types.Endpoint{}
 	}
 	reply := e.returnPaths.outbound(peer, parsed)
+	if !e.pinnedPeerRelay(peer.nodeKey).IsZero() {
+		reply = types.Endpoint{}
+	}
 	isSYN := parsed.Proto == pktutil.ProtoTCP && parsed.TCPFlags&pktutil.TCPFlagSYN != 0
 	if isSYN || len(pkt) > tun.MinPathMTU {
 		var effMTU int

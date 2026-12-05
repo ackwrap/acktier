@@ -35,7 +35,7 @@ func classifyCommand(args []string) (dispatchKind, string, []string) {
 		return dispatchHelp, "", args[1:]
 	case "daemon", "run":
 		return dispatchDaemon, "", args[1:]
-	case "join", "trust-import", "up", "down", "status", "mesh", "netcheck", "dns", "exit-node", "transport", "ping", "service", "key", "route", "acl", "node-key", "trusted-node":
+	case "join", "trust-import", "up", "down", "status", "mesh", "netcheck", "dns", "exit-node", "transport", "peer-relay", "ping", "service", "key", "route", "acl", "node-key", "trusted-node":
 		return dispatchSubcommand, first, args[1:]
 	}
 	if strings.HasPrefix(first, "-") {
@@ -82,6 +82,8 @@ func main() {
 		runExitNode(apiBase, args)
 	case "transport":
 		runPeerTransport(apiBase, args)
+	case "peer-relay":
+		runPeerRelay(apiBase, args)
 	case "ping":
 		runPing(apiBase, args)
 	case "service":
@@ -116,7 +118,8 @@ Usage:
     acktierd netcheck [--json]
     acktierd dns <hostname>
     acktierd exit-node [--allow-lan-access[=true|false]] [--exit-bypass <ip-or-cidr,...>] <peer-name-or-none>
-    acktierd transport [<peer> <udp|tcp|hy2|anytls>]
+  acktierd transport [<peer> <udp|tcp|hy2|anytls>]
+  acktierd peer-relay <peer> <relay|auto>
     acktierd ping <peer-name-or-ip> [-c <count>]
     acktierd service install|uninstall|start|stop|restart|status [flags]
 

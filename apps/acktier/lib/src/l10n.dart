@@ -381,6 +381,13 @@ const _zh = {
       '免管理员密码直接接入中心节点（首次注册时填写一次性或可复用入网码即可）。',
   'Hostname (optional)': '主机名（可选）',
   'Relay mode': '中继模式',
+  'Path settings': '线路设置',
+  'First-hop relay': '首跳中继',
+  'First-hop protocol': '首跳协议',
+  'Each relay chooses its next hop automatically. The displayed downstream route is estimated from node reports.':
+      '各中继自动选择下一跳；所示后续线路根据节点上报推算。',
+  'Selected relay unavailable': '指定中继不可用',
+  'Set the direct link to Automatic first.': '请先将直连协议设为自动。',
   'Loopback IPC authenticated automatically by your OS-protected LocalAPI token file.':
       '自动读取当前系统用户私密目录中的 LocalAPI Token 文件进行免密鉴权。',
   'Advanced administration': '高级管理入口',

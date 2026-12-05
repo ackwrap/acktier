@@ -295,6 +295,15 @@ func (c *Controller) SetPeerTransport(peer string, proto types.TransportProto) e
 	return c.node.SetPeerTransport(peer, proto)
 }
 
+func (c *Controller) SetPeerRelay(peer, via string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.node == nil {
+		return ErrNotRunning
+	}
+	return c.node.SetPeerRelay(peer, via)
+}
+
 func (c *Controller) Roam() error {
 	c.mu.Lock()
 	node := c.node

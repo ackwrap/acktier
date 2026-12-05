@@ -7,6 +7,7 @@ enum NodeCapability {
   dns,
   roam,
   peerTransport,
+  peerRelay,
   exitNode,
   logs,
   configuration,
@@ -23,6 +24,7 @@ const desktopNodeCapabilities = {
   NodeCapability.dns,
   NodeCapability.roam,
   NodeCapability.peerTransport,
+  NodeCapability.peerRelay,
   NodeCapability.exitNode,
   NodeCapability.logs,
 };
@@ -34,6 +36,7 @@ const mobileNodeCapabilities = {
   NodeCapability.dns,
   NodeCapability.roam,
   NodeCapability.peerTransport,
+  NodeCapability.peerRelay,
   NodeCapability.configuration,
   NodeCapability.enrollment,
   NodeCapability.trustImport,
@@ -66,6 +69,8 @@ abstract class LocalNodeBackend {
   }) async => throw UnsupportedError('Exit node');
   Future<void> setPeerTransport(String peer, String protocol) async =>
       throw UnsupportedError('Peer transport');
+  Future<void> setPeerRelay(String peer, String relay) async =>
+      throw UnsupportedError('Peer relay');
   Future<Json> ping(String target, {int timeoutMs = 3000}) async =>
       throw UnsupportedError('Ping');
   Future<void> notifyNetworkChange() async => throw UnsupportedError('Roam');

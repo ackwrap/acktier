@@ -369,6 +369,11 @@ func (n *Node) SetPeerTransport(peer string, proto types.TransportProto) error {
 	return n.eng.SetPeerTransport(peer, proto)
 }
 
+// SetPeerRelay selects the first transit peer or restores automatic routing with "auto".
+func (n *Node) SetPeerRelay(peer, via string) error {
+	return n.eng.SetPeerRelay(peer, via)
+}
+
 // SetHostname persists a new device display name and immediately reports it to
 // the active control server without interrupting running data-plane tunnels.
 func (n *Node) SetHostname(ctx context.Context, hostname string) error {

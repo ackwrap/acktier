@@ -108,6 +108,9 @@ func (e *Engine) SetPeerTransport(target string, proto types.TransportProto) err
 	if err != nil {
 		return err
 	}
+	if proto.Valid() && !e.pinnedPeerRelay(peer.nodeKey).IsZero() {
+		return fmt.Errorf("restore automatic relay selection before locking a direct link transport")
+	}
 	cfg := e.stateMgr.Get()
 	if cfg.PeerTransports == nil {
 		cfg.PeerTransports = make(map[string]types.TransportProto)

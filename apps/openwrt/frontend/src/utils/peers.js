@@ -23,6 +23,7 @@ export function pathTone(kind) {
 export function unavailableTransport(peer, t) {
   const path = peer?.activePath;
   if (!peer?.online || !path?.startsWith('unavailable-')) return '';
+  if (path === 'unavailable-peer-relay') return t.peerRelayUnavailable;
   const protocol = path.slice('unavailable-'.length);
   const names = { hy2: 'Hysteria2', anytls: 'AnyTLS' };
   return t.peerTransportUnavailable.replace('{0}', names[protocol] || protocol.toUpperCase());

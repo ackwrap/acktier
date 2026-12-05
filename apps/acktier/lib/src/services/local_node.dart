@@ -236,6 +236,15 @@ class LocalNodeClient extends LocalNodeBackend {
   }
 
   @override
+  Future<void> setPeerRelay(String peer, String relay) async {
+    await _call(
+      'POST',
+      '/local/v1/peer-relay',
+      body: {'peer': peer, 'peerRelay': relay},
+    );
+  }
+
+  @override
   Future<Json> ping(String target, {int timeoutMs = 3000}) async => await _call(
     'POST',
     '/local/v1/ping',

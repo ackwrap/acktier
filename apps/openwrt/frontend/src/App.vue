@@ -283,6 +283,11 @@ function handlePeerTransport(peer, protocol) {
   return runDaemonAction(() => bridge.setPeerTransport(peer, protocol), msg);
 }
 
+function handlePeerRelay(peer, relay) {
+  if (!supports('setPeerRelay')) return;
+  return runDaemonAction(() => bridge.setPeerRelay(peer, relay), t.value.peerRelaySaved);
+}
+
 async function handlePing(target) {
   if (!supports('ping')) return;
   pingBusy.value = target;
@@ -713,12 +718,14 @@ onBeforeUnmount(() => {
         :ping-map="pingMap"
         :transports="transportList"
         :can-set-peer-transport="supports('setPeerTransport')"
+        :can-set-peer-relay="supports('setPeerRelay')"
         :can-ping="supports('ping')"
         :can-set-exit="supports('setExitNode')"
         :transport-busy="busyAction"
         @ping="handlePing"
         @set-exit="handleSetExit"
         @set-peer-transport="handlePeerTransport"
+        @set-peer-relay="handlePeerRelay"
       />
 
       <template v-else-if="activeTab === 'policy' && showPolicy">

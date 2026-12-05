@@ -9,6 +9,7 @@ import 'cockpit_controls.dart';
 import 'cockpit_widgets.dart';
 import 'device_labels.dart';
 import 'local_node_overview.dart';
+import 'peer_relay_control.dart';
 import 'peer_transport_control.dart';
 import 'shared.dart';
 import 'theme.dart';
@@ -105,9 +106,7 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
         .whereType<Json>()
         .toList(growable: false);
     final online = peers.where((x) => x['online'] == true).toList();
-    final directCount = online
-        .where((x) => peerPathKind(x) == 'direct')
-        .length;
+    final directCount = online.where((x) => peerPathKind(x) == 'direct').length;
     final meshCount = online.where((x) => peerPathKind(x) == 'mesh').length;
     final directPct = online.isEmpty
         ? 0
@@ -236,77 +235,102 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
             ],
           ),
           children: [
-                if (filtered.isEmpty)
-                  EmptyState(
-                    icon: Icons.devices_outlined,
-                    message: peers.isEmpty
-                        ? 'No other devices in this network'
-                        : 'No matching nodes',
-                  )
-                else
-                  LayoutBuilder(
-                    builder: (context, box) {
-                      final scale =
-                          MediaQuery.textScalerOf(context).scale(12) / 12;
-                      final wideTable = box.maxWidth >= 850 * scale;
-                      return Container(
-                        clipBehavior: Clip.antiAlias,
-                        decoration: BoxDecoration(
-                          border: Border.all(color: p.border),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            if (wideTable)
-                              _buildTableHeader(context, p, showTransport),
-                            for (final peer in filtered.take(
-                              _visibleLimit,
-                            )) ...[
-                              const Divider(height: 1),
-                              _PeerMatrixRow(
-                                key: ValueKey<String>(
-                                  '${peer['nodePublicKey'] ?? peer['nodeKey'] ?? peer['name']}',
-                                ),
-                                peer: peer,
-                                showTransport: showTransport,
-                                transportControl: showTransport
-                                    ? _transportControl(peer, status)
-                                    : null,
-                                wide: wideTable,
-                                currentExit:
-                                    '${widget.status?['exitNode'] ?? ''}',
-                                pinging: _pingingKey == _peerKey(peer),
-                                pingNote: _pingNotes[_peerKey(peer)],
-                                onPing:
+            if (filtered.isEmpty)
+              EmptyState(
+                icon: Icons.devices_outlined,
+                message: peers.isEmpty
+                    ? 'No other devices in this network'
+                    : 'No matching nodes',
+              )
+            else
+              LayoutBuilder(
+                builder: (context, box) {
+                  final scale = MediaQuery.textScalerOf(context).scale(12) / 12;
+                  final wideTable = box.maxWidth >= 850 * scale;
+                  return Container(
+                    clipBehavior: Clip.antiAlias,
+                    decoration: BoxDecoration(
+                      border: Border.all(color: p.border),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (wideTable)
+                          _buildTableHeader(context, p, showTransport),
+                        for (final peer in filtered.take(_visibleLimit)) ...[
+                          const Divider(height: 1),
+                          _PeerMatrixRow(
+                            key: ValueKey<String>(
+                              '${peer['nodePublicKey'] ?? peer['nodeKey'] ?? peer['name']}',
+                            ),
+                            peer: peer,
+                            showTransport: showTransport,
+                            transportControl: showTransport
+                                ? _transportControl(peer, status)
+                                : null,
+                            relayControl:
+                                selfOnline &&
                                     widget.capabilities.contains(
-                                      NodeCapability.ping,
-                                    )
-                                    ? () => _pingPeer(peer)
-                                    : null,
-                                onSetExit: widget.onSetExitNode,
-                              ),
-                            ],
-                          ],
-                        ),
-                      );
-                    },
+                                      NodeCapability.peerRelay,
+                                    ) &&
+                                    peer['peerRelay'] is String
+                                ? PeerRelayControl(
+                                    peer: peer,
+                                    peers: peers,
+                                    listeners: status?['activeProtocols'],
+                                    onSetTransport: showTransport
+                                        ? (target, protocol) async {
+                                            await widget.client
+                                                .setPeerTransport(
+                                                  target,
+                                                  protocol,
+                                                );
+                                            if (mounted) widget.onRefresh();
+                                          }
+                                        : null,
+                                    onSelected: (target, relay) async {
+                                      await widget.client.setPeerRelay(
+                                        target,
+                                        relay,
+                                      );
+                                      if (mounted) widget.onRefresh();
+                                    },
+                                  )
+                                : null,
+                            wide: wideTable,
+                            currentExit: '${widget.status?['exitNode'] ?? ''}',
+                            pinging: _pingingKey == _peerKey(peer),
+                            pingNote: _pingNotes[_peerKey(peer)],
+                            onPing:
+                                widget.capabilities.contains(
+                                  NodeCapability.ping,
+                                )
+                                ? () => _pingPeer(peer)
+                                : null,
+                            onSetExit: widget.onSetExitNode,
+                          ),
+                        ],
+                      ],
+                    ),
+                  );
+                },
+              ),
+            if (filtered.length > _visibleLimit)
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    '${tr(context, 'Devices shown')}: $_visibleLimit / ${filtered.length}',
                   ),
-                if (filtered.length > _visibleLimit)
-                  Wrap(
-                    alignment: WrapAlignment.spaceBetween,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Text(
-                        '${tr(context, 'Devices shown')}: $_visibleLimit / ${filtered.length}',
-                      ),
-                      OutlinedButton(
-                        onPressed: () => setState(() => _visibleLimit += 50),
-                        style: compactCockpitButtonStyle(context),
-                        child: Text(tr(context, 'Show more')),
-                      ),
-                    ],
+                  OutlinedButton(
+                    onPressed: () => setState(() => _visibleLimit += 50),
+                    style: compactCockpitButtonStyle(context),
+                    child: Text(tr(context, 'Show more')),
                   ),
+                ],
+              ),
           ],
         ),
         if (selfOnline)
@@ -532,6 +556,7 @@ class _PeerMatrixRow extends StatelessWidget {
     required this.onSetExit,
     required this.showTransport,
     this.transportControl,
+    this.relayControl,
   });
 
   final Json peer;
@@ -542,6 +567,7 @@ class _PeerMatrixRow extends StatelessWidget {
   final VoidCallback? onPing;
   final Future<void> Function(String)? onSetExit;
   final Widget? transportControl;
+  final Widget? relayControl;
   final bool showTransport;
 
   @override
@@ -820,6 +846,7 @@ class _PeerMatrixRow extends StatelessWidget {
                           ?.copyWith(color: p.muted),
                     ),
                   ),
+                ?relayControl,
               ],
             ),
             transport: showTransport ? transport : null,
@@ -849,6 +876,7 @@ class _PeerMatrixRow extends StatelessWidget {
               child: transport,
             ),
           if (pathMeta.isNotEmpty) Text(pathMeta),
+          ?relayControl,
           Wrap(
             alignment: WrapAlignment.spaceBetween,
             crossAxisAlignment: WrapCrossAlignment.center,

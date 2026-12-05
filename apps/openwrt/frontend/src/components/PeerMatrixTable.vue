@@ -14,14 +14,15 @@ const props = defineProps({
   pingMap: { type: Object, default: () => ({}) },
   transports: { type: Array, default: () => [] },
   canSetPeerTransport: Boolean,
+  canSetPeerRelay: Boolean,
   transportBusy: Boolean,
 });
 
-const emit = defineEmits(['ping', 'set-exit', 'set-peer-transport']);
+const emit = defineEmits(['ping', 'set-exit', 'set-peer-transport', 'set-peer-relay']);
 
 function canLockDirectLink(peer) {
   return props.canSetPeerTransport && props.status?.networkAuthorized &&
-    peer.nodePublicKey && peer.peerTransport && !['peer-relay', 'relay'].includes(peer.activePath);
+    peer.nodePublicKey && peer.peerTransport && !['peer-relay', 'relay', 'unavailable-peer-relay'].includes(peer.activePath);
 }
 
 const showTransportLockCol = computed(() =>
@@ -55,16 +56,49 @@ function changePeerTransport(peer, event) {
   if (protocol !== peer.peerTransport) emit('set-peer-transport', peer.nodePublicKey, protocol);
 }
 
+function changePeerRelay(peer, event) {
+  const relay = event.target.value;
+  event.target.value = peer.peerRelay;
+  if (relay !== peer.peerRelay) emit('set-peer-relay', peer.nodePublicKey, relay);
+}
+
+function relayCandidates(peer) {
+  return allPeers.value.filter((candidate) =>
+    candidate.nodePublicKey && candidate.nodePublicKey !== peer.nodePublicKey &&
+    (candidate.nodePublicKey === peer.peerRelay || (candidate.online && candidate.canRelay)),
+  );
+}
+
 const uid = useId();
 const query = ref('');
 const pathFilter = ref('all');
 const visibleLimit = ref(30);
+const relayDialog = ref(null);
+const relayTargetKey = ref('');
 
 watch([query, pathFilter], () => {
   visibleLimit.value = 30;
 });
 
 const allPeers = computed(() => props.status?.peers || []);
+const relayTarget = computed(() =>
+  allPeers.value.find((peer) => peer.nodePublicKey === relayTargetKey.value),
+);
+const firstHop = computed(() => {
+  const target = relayTarget.value;
+  const key = target?.pathHops?.[0]?.toKey ||
+    (target?.peerRelay !== 'auto' ? target?.peerRelay : undefined);
+  return key ? allPeers.value.find((peer) => peer.nodePublicKey === key) : undefined;
+});
+
+function openRelayDialog(peer) {
+  relayTargetKey.value = peer.nodePublicKey;
+  relayDialog.value.showModal();
+}
+
+function hopName(name) {
+  return name === 'Center relay' ? props.t.peerRelayCenter : name;
+}
 
 const peerStats = computed(() => {
   const { online, direct, mesh } = props.peerMetrics;
@@ -327,7 +361,13 @@ function rttToneClass(rtt) {
                     v-else-if="p.meshHops"
                     class="sub-line path-meta"
                     :title="p.meshHops.replace(/->/g, ' → ')"
-                  >{{ p.meshHops.replace(/->/g, ' → ') }}</span>
+                   >{{ p.meshHops.replace(/->/g, ' → ') }}</span>
+                   <button
+                     v-if="canSetPeerRelay && status?.networkAuthorized && p.nodePublicKey && p.peerRelay"
+                     type="button"
+                     class="act-pill"
+                     @click="openRelayDialog(p)"
+                   >{{ t.peerPathSettings }}</button>
                 </div>
               </td>
               <td v-if="showTransportLockCol" class="lock-cell">
@@ -462,7 +502,87 @@ function rttToneClass(rtt) {
       </div>
     </section>
   </div>
+  <dialog ref="relayDialog" class="cockpit-dialog relay-path-dialog" :aria-labelledby="`${uid}-relay-title`">
+    <form method="dialog" class="pane-block">
+      <h2 :id="`${uid}-relay-title`">
+        {{ t.peerPathSettings }}<template v-if="relayTarget">: {{ relayTarget.name }}</template>
+      </h2>
+      <template v-if="relayTarget">
+        <h3>{{ t.colPath }}</h3>
+        <p v-if="!relayTarget.pathHops?.length">
+          {{ unavailableTransport(relayTarget, t) || '—' }}
+        </p>
+        <ul v-else class="relay-path-list">
+          <li v-for="(hop, index) in relayTarget.pathHops" :key="index">
+            <strong>{{ hopName(hop.from) }} → {{ hopName(hop.to) }}</strong>
+            <span v-if="hop.protocol">{{ { hy2: 'Hysteria2', anytls: 'AnyTLS' }[hop.protocol] || hop.protocol.toUpperCase() }}</span>
+            <span v-else>—</span>
+          </li>
+        </ul>
+        <p v-if="isTransportLocked(relayTarget)">{{ t.peerRelayDirectLock }}</p>
+        <label v-else>
+          {{ t.peerRelaySelection }}
+          <select
+            class="field-select"
+            :value="relayTarget.peerRelay"
+            :disabled="transportBusy"
+            @change="changePeerRelay(relayTarget, $event)"
+          >
+            <option value="auto">{{ t.peerTransportAuto }}</option>
+            <option
+              v-if="relayTarget.peerRelay !== 'auto' && !allPeers.some((peer) => peer.nodePublicKey === relayTarget.peerRelay)"
+              :value="relayTarget.peerRelay"
+            >{{ t.peerRelayUnavailable }}</option>
+            <option v-for="candidate in relayCandidates(relayTarget)" :key="candidate.nodePublicKey" :value="candidate.nodePublicKey">
+              {{ candidate.name }}
+            </option>
+          </select>
+        </label>
+        <p>{{ t.peerRelayLaterAuto }}</p>
+        <label v-if="canSetPeerTransport && firstHop?.peerTransport">
+          {{ t.peerRelayFirstProtocol }}
+          <select
+            class="field-select"
+            :value="firstHop.peerTransport"
+            :disabled="transportBusy"
+            @change="changePeerTransport(firstHop, $event)"
+          >
+            <option value="auto">{{ t.peerTransportAuto }}</option>
+            <option v-if="firstHop.peerTransport === 'first'" value="first" disabled>{{ t.peerTransportFirst }}</option>
+            <option v-for="tr in transports" :key="tr.key" :value="tr.key" :disabled="!tr.addr">{{ tr.label }}</option>
+          </select>
+        </label>
+      </template>
+      <p><button type="submit" class="act-pill">{{ t.keyCloseBtn }}</button></p>
+    </form>
+  </dialog>
 </template>
+
+<style scoped>
+.relay-path-dialog {
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
+}
+
+.relay-path-list {
+  display: grid;
+  gap: .5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.relay-path-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  align-items: baseline;
+  gap: .75rem;
+}
+
+.relay-path-list strong {
+  overflow-wrap: anywhere;
+}
+</style>
 
 <style scoped>
 .peers-table tbody th,

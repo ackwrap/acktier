@@ -1,16 +1,45 @@
 package mesh_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/ackwrap/acktier/internal/daemon/mesh"
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
+func TestPinnedRelayCanReachDestinationOverMultipleHops(t *testing.T) {
+	self, first, second, destination := types.PublicKey{1}, types.PublicKey{2}, types.PublicKey{3}, types.PublicKey{4}
+	router := mesh.NewRouter(self)
+	links := []types.PeerLink{{Target: first, RTTMillis: 7}, {Target: destination, RTTMillis: 1}}
+	peers := []types.PeerNode{
+		{NodeKey: first, Online: true, CanRelay: true, Links: []types.PeerLink{{Target: second, RTTMillis: 4, Proto: types.ProtoTCP}}},
+		{NodeKey: second, Online: true, CanRelay: true, Links: []types.PeerLink{{Target: destination, RTTMillis: 3, Proto: types.ProtoHY2}}},
+		{NodeKey: destination, Online: true},
+	}
+	pins := map[types.PublicKey]types.PublicKey{destination: first}
+	router.RecomputeWithPins(links, peers, pins)
+	if route, ok := router.Lookup(destination); !ok || route.NextHop != destination {
+		t.Fatalf("automatic route = %+v, want direct", route)
+	}
+	if route, ok := router.LookupVia(destination, first); !ok ||
+		!slices.Equal(route.Hops, []types.PublicKey{first, second, destination}) {
+		t.Fatalf("pinned route = %+v, want both relays", route)
+	}
+	if router.LinkProtocol(first, second) != types.ProtoTCP || router.LinkProtocol(second, first) != "" {
+		t.Fatal("hop protocol must be reported in the selected direction")
+	}
+	peers[0].CanRelay = false
+	router.RecomputeWithPins(links, peers, pins)
+	if _, ok := router.LookupVia(destination, first); ok {
+		t.Fatal("a peer that disabled relaying still provided a pinned route")
+	}
+}
+
 func TestDijkstraMultiHopAndCanRelayEnforcement(t *testing.T) {
 	kSelf := types.PublicKey{1}
-	kR1 := types.PublicKey{2}   // CanRelay = true
-	kR2 := types.PublicKey{3}   // CanRelay = true
+	kR1 := types.PublicKey{2}      // CanRelay = true
+	kR2 := types.PublicKey{3}      // CanRelay = true
 	kNoRelay := types.PublicKey{4} // CanRelay = false!
 	kTarget := types.PublicKey{5}
 

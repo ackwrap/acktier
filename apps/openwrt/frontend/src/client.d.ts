@@ -14,6 +14,8 @@ export interface PeerStatus extends Details {
   online?: boolean;
   nodePublicKey?: string;
   peerTransport?: Transport | 'auto' | 'first';
+  peerRelay?: string;
+  pathHops?: Array<{ from: string; to: string; toKey?: string; protocol?: string }>;
   activePath?: string;
   rttMillis?: number;
   lossRate?: number;
@@ -114,6 +116,7 @@ export interface ClientCapabilities {
   logs?: boolean;
   setExitNode?: boolean;
   setPeerTransport?: boolean;
+  setPeerRelay?: boolean;
   ping?: boolean;
   netcheck?: boolean;
   dns?: boolean;
@@ -178,6 +181,7 @@ export interface AckTierBridge {
   networkChange?(): Awaitable<ActionResult>;
   setExitNode?(nodeName: string, allowLanAccess: boolean, exitBypass?: string[]): Awaitable<ActionResult>;
   setPeerTransport?(peerKey: string, protocol: Transport | 'auto'): Awaitable<ActionResult>;
+  setPeerRelay?(peerKey: string, relayKey: string): Awaitable<ActionResult>;
   up?(options: JoinOptions): Awaitable<ActionResult>;
   /** Forget this node's saved enrollment without contacting its center. */
   deleteEnrollment?(): Awaitable<{ ok: true } | ErrorResult>;
