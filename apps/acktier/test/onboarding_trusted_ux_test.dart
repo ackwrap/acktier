@@ -139,7 +139,19 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Members & routes (1)'));
+    final membersTab = find.widgetWithText(Tab, 'Members & routes (1)');
+    final tabBar = tester.widget<TabBar>(find.byType(TabBar));
+    final selectedShape = (tabBar.indicator! as BoxDecoration).borderRadius;
+    final target = tester.widget<InkWell>(
+      find.ancestor(of: membersTab, matching: find.byType(InkWell)).first,
+    );
+    expect(target.borderRadius, selectedShape);
+    final overlay = target.overlayColor!;
+    expect(
+      overlay.resolve({WidgetState.focused})!.a,
+      greaterThan(overlay.resolve({WidgetState.hovered})!.a),
+    );
+    await tester.tap(membersTab);
     await tester.pumpAndSettle();
 
     final main = find.byKey(const ValueKey('policy-members-panel'));

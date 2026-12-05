@@ -474,6 +474,7 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
     final membersTabLabel = _pendingRequests > 0
         ? '${tr(context, 'Members & routes')} (${members.length} · $_pendingRequests ${tr(context, 'Pending')})'
         : '${tr(context, 'Members & routes')} (${members.length})';
+    const tabRadius = BorderRadius.all(Radius.circular(999));
 
     final centerStage = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -492,29 +493,59 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
-                child: TabBar(
-                  controller: _tabs,
-                  isScrollable: true,
-                  tabAlignment: TabAlignment.start,
-                  dividerColor: Colors.transparent,
-                  dividerHeight: 0,
-                  indicatorSize: TabBarIndicatorSize.tab,
-                  indicator: BoxDecoration(
-                    color: p.teal.withValues(alpha: .17),
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  labelPadding: const EdgeInsets.symmetric(horizontal: 12),
-                  tabs: [
-                    Tab(
-                      height: 32,
-                      text: '${tr(context, 'ACL rules')} (${rules.length})',
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 6,
+                ),
+                child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: Material(
+                    shape: StadiumBorder(side: BorderSide(color: p.border)),
+                    color: p.cardSubtle,
+                    clipBehavior: Clip.antiAlias,
+                    child: Padding(
+                      padding: const EdgeInsets.all(2),
+                      child: TabBar(
+                        controller: _tabs,
+                        isScrollable: true,
+                        tabAlignment: TabAlignment.start,
+                        dividerColor: Colors.transparent,
+                        dividerHeight: 0,
+                        indicatorSize: TabBarIndicatorSize.tab,
+                        indicator: BoxDecoration(
+                          color: p.teal.withValues(alpha: .17),
+                          borderRadius: tabRadius,
+                        ),
+                        splashBorderRadius: tabRadius,
+                        overlayColor: WidgetStateProperty.resolveWith((states) {
+                          if (states.contains(WidgetState.focused)) {
+                            return p.teal.withValues(alpha: .28);
+                          }
+                          if (states.contains(WidgetState.pressed)) {
+                            return p.teal.withValues(alpha: .12);
+                          }
+                          if (states.contains(WidgetState.hovered)) {
+                            return p.ink.withValues(alpha: .06);
+                          }
+                          return Colors.transparent;
+                        }),
+                        labelPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                        ),
+                        tabs: [
+                          Tab(
+                            height: 32,
+                            text:
+                                '${tr(context, 'ACL rules')} (${rules.length})',
+                          ),
+                          Tab(height: 32, text: membersTabLabel),
+                          Tab(height: 32, text: tr(context, 'Enrollment')),
+                          Tab(height: 32, text: tr(context, 'DNS & STUN')),
+                          Tab(height: 32, text: tr(context, 'Policy source')),
+                        ],
+                      ),
                     ),
-                    Tab(height: 32, text: membersTabLabel),
-                    Tab(height: 32, text: tr(context, 'Enrollment')),
-                    Tab(height: 32, text: tr(context, 'DNS & STUN')),
-                    Tab(height: 32, text: tr(context, 'Policy source')),
-                  ],
+                  ),
                 ),
               ),
               const Divider(height: 1),
