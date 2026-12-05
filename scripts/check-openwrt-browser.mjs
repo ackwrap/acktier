@@ -57,10 +57,19 @@ async function checkView(source) {
     result.initialTheme = cockpit().dataset.theme;
     const workspace = root.querySelector('.workspace');
     const header = root.querySelector('.topbar-inner');
+    const bypass = root.querySelector('.cmd-bypass');
+    const bypassLabel = bypass.querySelector('.field-label');
+    const bypassInput = bypass.querySelector('.field-input');
+    const wideLabel = bypassLabel.getBoundingClientRect();
+    const wideInput = bypassInput.getBoundingClientRect();
+    result.wideBypass = wideLabel.right <= wideInput.left
+      && Math.abs(wideLabel.y + wideLabel.height / 2 - wideInput.y - wideInput.height / 2) < 1
+      && wideInput.width >= 160;
     result.wideLayout = cockpit().clientWidth > 1360
       && workspace.clientWidth === cockpit().clientWidth
       && header.clientWidth === workspace.clientWidth;
     surface.style.width = '390px';
+    result.narrowBypass = bypassLabel.getBoundingClientRect().bottom <= bypassInput.getBoundingClientRect().top;
     result.narrowLayout = workspace.clientWidth === 390
       && workspace.scrollWidth <= workspace.clientWidth
       && header.scrollWidth <= header.clientWidth;
@@ -146,6 +155,8 @@ try {
   assert.deepEqual(result.errors, []);
   assert.equal(result.manifestCache, 'no-store');
   assert.equal(result.initialTheme, 'dark');
+  assert.equal(result.wideBypass, true);
+  assert.equal(result.narrowBypass, true);
   assert.equal(result.wideLayout, true);
   assert.equal(result.narrowLayout, true);
   assert.equal(result.localLanguageControl, false);

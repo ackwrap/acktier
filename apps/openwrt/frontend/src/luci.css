@@ -5,3 +5,21 @@
 .luci-cockpit .lang-seg {
   display: none;
 }
+
+@container (min-width: 1120px) {
+  .luci-cockpit .command-slot .cmd-bypass {
+    flex-basis: 300px;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .luci-cockpit .cmd-bypass .field-label {
+    white-space: nowrap;
+  }
+
+  .luci-cockpit .cmd-bypass .field-input {
+    min-inline-size: 0;
+    block-size: 30px;
+  }
+}
