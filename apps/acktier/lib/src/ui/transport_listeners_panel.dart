@@ -127,6 +127,72 @@ class _TransportListenersPanelState extends State<TransportListenersPanel> {
     super.dispose();
   }
 
+  Widget _protocolTile(
+    TransportListenerProtocol protocol, {
+    required bool canEdit,
+    Object? error,
+  }) {
+    final p = CockpitPalette.of(context);
+    final theme = Theme.of(context);
+    final enabled = _enabled[protocol] == true;
+    return Material(
+      color: p.cardSubtle,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        side: BorderSide(color: p.border),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 0, 10, 0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SwitchListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: Text(protocol.label, style: theme.textTheme.titleSmall),
+              value: enabled,
+              onChanged: canEdit
+                  ? (value) => setState(() {
+                      _enabled[protocol] = value;
+                      _saved = false;
+                    })
+                  : null,
+            ),
+            if (enabled)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: TextFormField(
+                  controller: _addresses[protocol],
+                  enabled: canEdit,
+                  validator: _validate,
+                  onChanged: (_) {
+                    if (_saved) setState(() => _saved = false);
+                  },
+                  decoration: InputDecoration(
+                    isDense: true,
+                    labelText:
+                        '${protocol.label} · ${tr(context, 'Listen address and port')}',
+                    hintText: TransportListeners.automaticAddress,
+                  ),
+                ),
+              ),
+            if (error case final String message)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Text(
+                  '${tr(context, 'Listen failed')}: $message',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.error,
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final canEdit = !_busy && widget.configuration.save != null;
@@ -140,55 +206,35 @@ class _TransportListenersPanelState extends State<TransportListenersPanel> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             spacing: 10,
             children: [
-              const CockpitPanelHeader(
+              CockpitPanelHeader(
                 icon: Icons.settings_ethernet_rounded,
                 title: 'Transport protocols',
                 subtitle:
                     'Applies on next start. Port 0 selects an automatic port.',
+                trailing: _ready && widget.configuration.save != null
+                    ? CockpitActionButton(
+                        compact: true,
+                        label: tr(context, 'Save transport protocols'),
+                        onPressed: canEdit ? _save : null,
+                      )
+                    : null,
               ),
               if (_error case final error?) FailureText(error),
               if (_busy) const LinearProgressIndicator(),
               if (_ready)
-                for (final protocol in TransportListenerProtocol.values) ...[
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(protocol.label),
-                    value: _enabled[protocol] == true,
-                    onChanged: !canEdit
-                        ? null
-                        : (value) => setState(() {
-                            _enabled[protocol] = value;
-                            _saved = false;
-                          }),
-                  ),
-                  if (_enabled[protocol] == true)
-                    TextFormField(
-                      controller: _addresses[protocol],
-                      enabled: canEdit,
-                      validator: _validate,
-                      onChanged: (_) {
-                        if (_saved) setState(() => _saved = false);
-                      },
-                      decoration: InputDecoration(
-                        labelText:
-                            '${protocol.label} · ${tr(context, 'Listen address and port')}',
-                        hintText: TransportListeners.automaticAddress,
-                      ),
-                    ),
-                  if (errors?[protocol.name] case final String error)
-                    Text(
-                      '${protocol.label} · ${tr(context, 'Listen failed')}: $error',
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.error,
-                      ),
-                    ),
-                ],
-              if (_ready && widget.configuration.save != null)
-                Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: FilledButton(
-                    onPressed: canEdit ? _save : null,
-                    child: Text(tr(context, 'Save transport protocols')),
+                LayoutBuilder(
+                  builder: (context, bounds) => CockpitResponsiveGrid(
+                    minItemWidth: 208,
+                    maxColumns: bounds.maxWidth >= 862 ? 4 : 2,
+                    spacing: 10,
+                    children: [
+                      for (final protocol in TransportListenerProtocol.values)
+                        _protocolTile(
+                          protocol,
+                          canEdit: canEdit,
+                          error: errors?[protocol.name],
+                        ),
+                    ],
                   ),
                 ),
               if (!_ready && !_busy)

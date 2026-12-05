@@ -6,7 +6,7 @@ void main() {
   testWidgets('listener intent is saved separately from live results', (
     tester,
   ) async {
-    tester.view.physicalSize = const Size(620, 1200);
+    tester.view.physicalSize = const Size(1280, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -42,6 +42,20 @@ void main() {
     expect(find.text('UDP :41234'), findsOneWidget);
     expect(find.text('AnyTLS Listen failed'), findsOneWidget);
     expect(find.textContaining('address in use'), findsOneWidget);
+
+    Finder tile(String protocol) =>
+        find.widgetWithText(SwitchListTile, protocol);
+    double row(String protocol) => tester.getTopLeft(tile(protocol)).dy;
+    expect(row('UDP'), row('TCP'));
+
+    tester.view.physicalSize = const Size(620, 900);
+    await tester.pumpAndSettle();
+    expect(row('UDP'), row('HY2'));
+    expect(row('AnyTLS'), greaterThan(row('HY2')));
+
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpAndSettle();
+    expect(row('HY2'), greaterThan(row('UDP')));
 
     await tester.tap(find.widgetWithText(SwitchListTile, 'UDP'));
     await tester.pumpAndSettle();

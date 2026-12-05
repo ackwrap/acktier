@@ -57,7 +57,7 @@ onMounted(load);
 </script>
 
 <template>
-  <section class="sheet pane-block" :aria-label="t.transportListenerTitle">
+  <section class="sheet pane-block transport-panel" :aria-label="t.transportListenerTitle">
     <div class="tl-head">
       <div>
         <h3 class="group-heading">{{ t.transportListenerTitle }}</h3>
@@ -89,7 +89,6 @@ onMounted(load);
           :placeholder="automaticListenAddress"
           :disabled="disabled || !configuration.save"
         />
-        <span v-else class="tl-off">{{ t.cfgEnabledOff }}</span>
         <span v-if="status?.transportListenErrors?.[protocol]" class="callout-banner err">
           {{ label }} · {{ t.transportListenerFailed }}: {{ status.transportListenErrors[protocol] }}
         </span>
@@ -100,6 +99,7 @@ onMounted(load);
 </template>
 
 <style scoped>
+.transport-panel { container-type: inline-size; }
 .tl-head {
   display: flex;
   flex-wrap: wrap;
@@ -111,20 +111,27 @@ onMounted(load);
 .group-heading { margin: 0 0 2px; font-size: var(--text-sm); font-weight: 700; }
 .listener-settings {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
+}
+@container (min-width: 426px) {
+  .listener-settings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (min-width: 862px) {
+  .listener-settings { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 .tl-tile {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   gap: 8px;
   padding: 10px 12px;
   border-radius: 10px;
   background: var(--bg-subtle);
   border: 1px solid var(--border-faint);
 }
-.tl-switch { margin: 0; }
+.tl-switch { margin: 0; justify-content: space-between; }
 .tl-name { font-weight: 700; font-size: var(--text-sm); color: var(--text-main); }
 .tl-addr { height: 34px; font-size: 0.82rem; }
-.tl-off { font-size: var(--text-sm); color: var(--text-muted); line-height: 34px; }
+.tl-tile .callout-banner { overflow-wrap: anywhere; }
 </style>
