@@ -438,7 +438,14 @@ void main() {
         home: Scaffold(
           body: LocalNodePeersTab(
             client: client,
-            mesh: null,
+            mesh: {
+              'routes': [
+                {
+                  'targetName': 'edge-d',
+                  'hopChain': ['local', 'stale-hop', 'edge-d'],
+                },
+              ],
+            },
             status: {
               'state': 'Running',
               'networkAuthorized': true,
@@ -466,9 +473,11 @@ void main() {
                 {
                   'name': 'edge-d',
                   'nodePublicKey': 'nodekey:d',
+                  'ipv4': '10.77.0.4',
                   'online': true,
                   'activePath': 'peer-relay',
-                  'peerTransport': 'first',
+                  'peerTransport': 'auto',
+                  'peerRelay': 'auto',
                   'meshHops': 'local -> edge-a -> edge-d',
                 },
               ],
@@ -487,9 +496,12 @@ void main() {
     );
     final first = linkPicker('a');
     final second = linkPicker('c');
+    final relayed = linkPicker('d');
     expect(tester.widget<DropdownButton<String>>(first).value, 'anytls');
     expect(tester.widget<DropdownButton<String>>(second).value, 'udp');
-    expect(linkPicker('d'), findsNothing);
+    expect(tester.widget<DropdownButton<String>>(relayed).value, 'auto');
+    expect(find.text('10.77.0.4 · peer-relay'), findsOneWidget);
+    expect(find.text('stale-hop'), findsNothing);
     final clearExit = find.text('Clear exit node');
     await tester.tap(clearExit);
     await tester.pumpAndSettle();
@@ -503,6 +515,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(client.changes, [('nodekey:c', 'tcp')]);
     expect(tester.widget<DropdownButton<String>>(first).value, 'anytls');
+    await tester.ensureVisible(relayed);
+    await tester.pumpAndSettle();
+    await tester.tap(relayed);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Force direct').last);
+    await tester.pumpAndSettle();
+    expect(client.changes, [('nodekey:c', 'tcp'), ('nodekey:d', 'direct')]);
   });
 }
 

@@ -176,14 +176,15 @@ func (e *Engine) estimateCenterRelayCostMs(pr *peerRuntime) (rttMs float64, cost
 }
 
 func (e *Engine) selectPathDecision(pr *peerRuntime, peerKey types.PublicKey) (pathDecisionKind, types.Endpoint, mesh.Route, float64) {
-	if relay := e.pinnedPeerRelay(peerKey); !relay.IsZero() {
+	directOnly := e.peerDirectOnly(peerKey)
+	if relay := e.pinnedPeerRelay(peerKey); !relay.IsZero() && !directOnly {
 		if route, ok := e.meshRouter.LookupVia(peerKey, relay); ok {
 			return pathDecisionPeerMesh, types.Endpoint{}, route, route.TotalCostMs
 		}
 		return pathDecisionNone, types.Endpoint{}, mesh.Route{}, 0
 	}
 	bestQ, hasDirect := e.directPathQuality(pr, peerKey)
-	if e.fixedPeerTransport(pr) != "" {
+	if directOnly || e.fixedPeerTransport(pr) != "" {
 		if hasDirect {
 			return pathDecisionDirect, bestQ.Endpoint, mesh.Route{}, bestQ.RTTMillis
 		}
@@ -322,7 +323,7 @@ func (e *Engine) sendWireBatchOnPath(ctx context.Context, pr *peerRuntime, wireP
 	if !e.isRunning() {
 		return
 	}
-	if !e.pinnedPeerRelay(peerKey).IsZero() {
+	if !e.pinnedPeerRelay(peerKey).IsZero() && !e.peerDirectOnly(peerKey) {
 		meshPkts, _ := e.partitionWireBatchForMTU(pr, wirePkts, pathDecisionPeerMesh, types.Endpoint{})
 		_, _ = e.sendViaPeerMeshBatch(peerKey, meshPkts)
 		return
@@ -330,7 +331,7 @@ func (e *Engine) sendWireBatchOnPath(ctx context.Context, pr *peerRuntime, wireP
 	if sameProtocol {
 		return
 	}
-	if e.fixedPeerTransport(pr) != "" {
+	if e.peerDirectOnly(peerKey) || e.fixedPeerTransport(pr) != "" {
 		if decision == pathDecisionNone {
 			e.triggerCoordinatedHolePunch(pr)
 		}

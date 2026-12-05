@@ -76,7 +76,7 @@ func (e *Engine) SetPeerRelay(target, via string) error {
 		if relay == peer {
 			return errors.New("the relay must differ from the destination")
 		}
-		if e.manualPeerTransport(peer.nodeKey) != "" {
+		if e.peerDirectOnly(peer.nodeKey) || e.manualPeerTransport(peer.nodeKey) != "" {
 			return errors.New("set the destination link transport to auto before selecting a relay")
 		}
 		relay.mu.RLock()

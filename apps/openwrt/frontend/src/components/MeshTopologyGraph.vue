@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue';
 import TopologyBackdrop from '../../../../../web/shared/TopologyBackdrop.vue';
 import { cableMidpoint, controlSpinePaths, topologyCable, verticalCable } from '../../../../../web/shared/topology_edges.js';
-import { pathKind, unavailableTransport } from '../utils/peers.js';
+import { pathKind, peerPathChain, unavailableTransport } from '../utils/peers.js';
 
 const props = defineProps({
   selfNode: { type: Object, required: true },
@@ -100,8 +100,8 @@ function peerTransportTag(p) {
 }
 
 function extractViaPeer(p) {
-  if (p.activePath !== 'peer-relay' || !p.meshHops) return '';
-  const hops = p.meshHops.split('->').map((s) => s.trim()).filter(Boolean);
+  if (p.activePath !== 'peer-relay') return '';
+  const hops = peerPathChain(p, props.selfNode.name, props.t.radarLegendRelay);
   return hops.length >= 3 ? hops[1] : '';
 }
 

@@ -22,14 +22,16 @@ const (
 	handshakeInitLabel = "ACKTIER-HS-INIT-V1"
 	handshakeAckLabel  = "ACKTIER-HS-ACK-V1"
 	maxClockSkew       = 5 * time.Minute
+	maxHandshakeAckAge = 30 * time.Second
 	sessionRekeyAge    = 2 * time.Hour
 )
 
 var (
-	ErrUnknownPeer     = errors.New("crypto: unknown peer public key")
-	ErrHandshakeReplay = errors.New("crypto: stale or replayed handshake")
-	ErrNoActiveSession = errors.New("crypto: session not established yet")
-	ErrReplayPacket    = errors.New("crypto: replayed or out-of-window packet")
+	ErrUnknownPeer         = errors.New("crypto: unknown peer public key")
+	ErrHandshakeReplay     = errors.New("crypto: stale or replayed handshake")
+	ErrConcurrentHandshake = errors.New("crypto: keeping local handshake initiation")
+	ErrNoActiveSession     = errors.New("crypto: session not established yet")
+	ErrReplayPacket        = errors.New("crypto: replayed or out-of-window packet")
 )
 
 const (
@@ -287,8 +289,8 @@ func (m *Manager) InitiateHandshake(peerPub types.PublicKey) ([]byte, error) {
 	return m.initiateHandshake(peerPub, false)
 }
 
-// InitiateMissingHandshake leaves a session that was installed concurrently
-// alone. It returns nil when the authorized peer already has a cipher.
+// InitiateMissingHandshake leaves a usable session that was installed
+// concurrently alone.
 func (m *Manager) InitiateMissingHandshake(peerPub types.PublicKey) ([]byte, error) {
 	return m.initiateHandshake(peerPub, true)
 }
@@ -306,7 +308,7 @@ func (m *Manager) initiateHandshake(peerPub types.PublicKey, missingOnly bool) (
 
 	if missingOnly {
 		pe.mu.RLock()
-		hasSession := pe.active != nil
+		hasSession := pe.active != nil && time.Since(pe.active.established) < sessionRekeyAge
 		pe.mu.RUnlock()
 		if hasSession {
 			return nil, nil
@@ -404,6 +406,18 @@ func (m *Manager) HandleHandshakeInit(pkt []byte) (peerPub types.PublicKey, ackP
 		return peerPub, nil, nil, errors.New("crypto: handshake init authentication failed")
 	}
 
+	// If both peers initiated, keep the attempt of the smaller public key.
+	// Consume the authenticated timestamp even when ignoring the initiation,
+	// so a duplicate on another path cannot replace the winning session.
+	pe.mu.Lock()
+	if pe.pending != nil && time.Since(pe.pending.createdAt) <= maxHandshakeAckAge &&
+		bytes.Compare(m.localPub[:], initPub[:]) < 0 {
+		pe.lastInitTs = tsNano
+		pe.mu.Unlock()
+		return peerPub, nil, nil, ErrConcurrentHandshake
+	}
+	pe.mu.Unlock()
+
 	// Generate Responder ephemeral keypair for Forward Secrecy
 	respEphPriv, err := types.GeneratePrivateKey()
 	if err != nil {
@@ -449,6 +463,7 @@ func (m *Manager) HandleHandshakeInit(pkt []byte) (peerPub types.PublicKey, ackP
 		return peerPub, nil, nil, ErrHandshakeReplay
 	}
 	pe.lastInitTs = tsNano
+	pe.pending = nil
 	pe.active = &activeCipher{
 		txAEAD:      txAEAD,
 		rxAEAD:      rxAEAD,
@@ -488,7 +503,7 @@ func (m *Manager) HandleHandshakeAck(pkt []byte) (peerPub types.PublicKey, queue
 	pe.mu.RLock()
 	pend := pe.pending
 	pe.mu.RUnlock()
-	if pend == nil || time.Since(pend.createdAt) > 30*time.Second {
+	if pend == nil || time.Since(pend.createdAt) > maxHandshakeAckAge {
 		return peerPub, nil, ErrHandshakeReplay
 	}
 
@@ -541,6 +556,9 @@ func (m *Manager) HandleHandshakeAck(pkt []byte) (peerPub types.PublicKey, queue
 		return peerPub, nil, ErrHandshakeReplay
 	}
 	pe.pending = nil
+	// The authenticated ACK is newer than any crossed initiation that the
+	// responder abandoned. Reject such an initiation if it arrives late.
+	pe.lastInitTs = max(pe.lastInitTs, ackTs)
 	pe.active = &activeCipher{
 		txAEAD:      txAEAD,
 		rxAEAD:      rxAEAD,

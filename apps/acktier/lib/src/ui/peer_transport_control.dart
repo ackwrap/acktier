@@ -13,7 +13,12 @@ const peerTransportNames = {
 bool isRelayedPeerPath(Object? path) =>
     path == 'peer-relay' || path == 'relay' || path == 'unavailable-peer-relay';
 
+bool hasPinnedPeerRelay(Object? relay) =>
+    relay is String && relay.isNotEmpty && relay != 'auto';
+
 String unavailablePeerTransport(BuildContext context, String path) {
+  if (path == 'unavailable-direct')
+    return tr(context, 'Direct path unavailable');
   if (path == 'unavailable-peer-relay') {
     return tr(context, 'Selected relay unavailable');
   }
@@ -64,7 +69,11 @@ class _PeerTransportControlState extends State<PeerTransportControl> {
     final current = widget.current;
     final listeners = widget.listeners;
     final autoLabel = tr(context, 'Automatic');
-    final mode = current == 'auto' || peerTransportNames.containsKey(current)
+    final directLabel = tr(context, 'Force direct');
+    final mode =
+        current == 'auto' ||
+            current == 'direct' ||
+            peerTransportNames.containsKey(current)
         ? current
         : null;
     final theme = Theme.of(context);
@@ -105,10 +114,12 @@ class _PeerTransportControlState extends State<PeerTransportControl> {
                   hint: caption(tr(context, 'First connection')),
                   selectedItemBuilder: (_) => [
                     caption(autoLabel),
+                    caption(directLabel),
                     for (final name in peerTransportNames.values) caption(name),
                   ],
                   items: [
                     DropdownMenuItem(value: 'auto', child: Text(autoLabel)),
+                    DropdownMenuItem(value: 'direct', child: Text(directLabel)),
                     for (final protocol in peerTransportNames.entries)
                       DropdownMenuItem(
                         value: protocol.key,

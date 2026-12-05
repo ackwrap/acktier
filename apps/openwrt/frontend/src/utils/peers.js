@@ -16,6 +16,22 @@ export function pathKind(peer) {
   return 'idle';
 }
 
+export function peerPathChain(peer, selfName, centerRelayLabel) {
+  switch (pathKind(peer)) {
+    case 'direct':
+      return [selfName, peer.name];
+    case 'relay':
+      return [selfName, centerRelayLabel, peer.name];
+    case 'mesh': {
+      const hops = peer.pathHops;
+      if (hops?.length) return [hops[0].from || selfName, ...hops.map((hop) => hop.to)];
+      return peer.meshHops?.split('->').map((name) => name.trim()).filter(Boolean) || [];
+    }
+    default:
+      return [];
+  }
+}
+
 export function pathTone(kind) {
   return pathTones[kind] || 'off';
 }
@@ -23,6 +39,7 @@ export function pathTone(kind) {
 export function unavailableTransport(peer, t) {
   const path = peer?.activePath;
   if (!peer?.online || !path?.startsWith('unavailable-')) return '';
+  if (path === 'unavailable-direct') return t.peerDirectUnavailable;
   if (path === 'unavailable-peer-relay') return t.peerRelayUnavailable;
   const protocol = path.slice('unavailable-'.length);
   const names = { hy2: 'Hysteria2', anytls: 'AnyTLS' };

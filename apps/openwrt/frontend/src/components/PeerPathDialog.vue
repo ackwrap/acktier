@@ -67,11 +67,13 @@ function close() {
 defineExpose({ open, close });
 
 const isDirectLocked = computed(() =>
-  Boolean(props.peer && props.transports.some((tr) => tr.key === props.peer.peerTransport)),
+  Boolean(props.peer && (props.peer.peerTransport === 'direct' ||
+    props.transports.some((tr) => tr.key === props.peer.peerTransport))),
 );
 
 const lockedProtocolLabel = computed(() => {
   if (!props.peer) return '';
+  if (props.peer.peerTransport === 'direct') return props.t.peerTransportDirect;
   const match = props.transports.find((tr) => tr.key === props.peer.peerTransport);
   return match?.label || String(props.peer.peerTransport || '').toUpperCase();
 });
@@ -394,6 +396,17 @@ function unlockDirectLink() {
                 @click="selectProtocol('auto')"
               >
                 {{ t.peerTransportAuto }}
+              </button>
+              <button
+                type="button"
+                role="radio"
+                class="relay-proto-btn"
+                :class="{ active: firstHop.peerTransport === 'direct' }"
+                :aria-checked="firstHop.peerTransport === 'direct'"
+                :disabled="transportBusy"
+                @click="selectProtocol('direct')"
+              >
+                {{ t.peerTransportDirect }}
               </button>
               <button
                 v-if="firstHop.peerTransport === 'first'"

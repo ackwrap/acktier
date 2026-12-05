@@ -61,7 +61,7 @@ func (e *Engine) sealOutboundPacket(dst []byte, pr *peerRuntime, pkt []byte) []b
 	}
 
 	if errors.Is(err, crypto.ErrNoActiveSession) {
-		if initPkt := e.startMissingPeerHandshake(pr, peerKey); initPkt != nil {
+		if initPkt := e.startMissingPeerHandshake(pr, handshakeRetryInterval); initPkt != nil {
 			e.triggerCoordinatedHolePunch(pr)
 			e.sendControlOrProbeToPeer(pr, initPkt)
 		}
@@ -69,29 +69,11 @@ func (e *Engine) sealOutboundPacket(dst []byte, pr *peerRuntime, pkt []byte) []b
 	return nil
 }
 
-func (e *Engine) startMissingPeerHandshake(pr *peerRuntime, peerKey types.PublicKey) []byte {
-	pr.mu.Lock()
-	shouldInit := time.Since(pr.lastHandshake) > 800*time.Millisecond
-	if shouldInit {
-		pr.lastHandshake = time.Now()
-	}
-	pr.mu.Unlock()
-
-	if !shouldInit {
-		return nil
-	}
-	pkt, err := e.cryptoMgr.InitiateMissingHandshake(peerKey)
-	if err != nil {
-		return nil
-	}
-	return pkt
-}
-
 // A restarted receiver can recover even when its application only listens.
 // The undecryptable frame does not prove identity; it can only prompt the
 // ordinary authenticated handshake on a path already associated with the peer.
 func (e *Engine) recoverMissingPeerSession(peerKey types.PublicKey, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey) {
-	if srcMode != sourceDirect && relaySrc != peerKey {
+	if srcMode != sourceDirect && (relaySrc != peerKey || e.peerDirectOnly(peerKey)) {
 		return
 	}
 	pr := e.getPeerRuntime(peerKey)
@@ -109,7 +91,7 @@ func (e *Engine) recoverMissingPeerSession(peerKey types.PublicKey, srcEp types.
 		}
 	}
 
-	initPkt := e.startMissingPeerHandshake(pr, peerKey)
+	initPkt := e.startMissingPeerHandshake(pr, handshakeRetryInterval)
 	if initPkt == nil {
 		return
 	}
@@ -120,7 +102,9 @@ func (e *Engine) recoverMissingPeerSession(peerKey types.PublicKey, srcEp types.
 			return
 		}
 	}
-	e.sendReplyOverMeshOrRelay(peerKey, initPkt, srcMode)
+	if !e.peerDirectOnly(peerKey) {
+		e.sendReplyOverMeshOrRelay(peerKey, initPkt, srcMode)
+	}
 }
 
 func (e *Engine) flushQueuedPackets(pr *peerRuntime, peerKey types.PublicKey, queued [][]byte) {
@@ -201,7 +185,7 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 		}
 
 	case protocol.PacketHandshakeInit:
-		if srcMode != sourceDirect && !handshakeMatchesRelay(pkt, relaySrc) {
+		if srcMode != sourceDirect && (e.peerDirectOnly(relaySrc) || !handshakeMatchesRelay(pkt, relaySrc)) {
 			return
 		}
 		peerKey, ackPkt, queued, err := e.cryptoMgr.HandleHandshakeInit(pkt)
@@ -227,7 +211,7 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 		e.flushQueuedPackets(pr, peerKey, queued)
 
 	case protocol.PacketHandshakeAck:
-		if srcMode != sourceDirect && !handshakeMatchesRelay(pkt, relaySrc) {
+		if srcMode != sourceDirect && (e.peerDirectOnly(relaySrc) || !handshakeMatchesRelay(pkt, relaySrc)) {
 			return
 		}
 		peerKey, queued, err := e.cryptoMgr.HandleHandshakeAck(pkt)
@@ -372,7 +356,7 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 			return
 		}
 		// A peer Pong must bind to an active outbound probe ID.
-		if srcMode != sourceDirect && relaySrc != sender {
+		if srcMode != sourceDirect && (relaySrc != sender || e.peerDirectOnly(sender)) {
 			return
 		}
 		pr := e.getPeerRuntime(sender)

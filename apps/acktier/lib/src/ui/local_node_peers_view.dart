@@ -70,7 +70,7 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
 
   Widget? _transportControl(Json peer, Json? status) {
     if (!hasCenterAuthorization(status) ||
-        isRelayedPeerPath(peer['activePath'])) {
+        hasPinnedPeerRelay(peer['peerRelay'])) {
       return null;
     }
     final key = peer['nodePublicKey'];
@@ -138,7 +138,12 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
         )
         .toList(growable: false);
 
-    final routes = rows(widget.mesh?['routes']);
+    final routedPeers = peers.where((peer) {
+      final kind = peerPathKind(peer);
+      return kind == 'direct' ||
+          kind == 'mesh' ||
+          (kind == 'relay' && status?['centerRelaySignalingOnly'] != true);
+    }).toList();
 
     return AppPage.workbench(
       children: [
@@ -358,8 +363,9 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
               ],
             ),
             children: [
-              if (routes.isEmpty) Text(tr(context, 'No reported routes')),
-              for (final route in routes) _SmartRouteRow(route),
+              if (routedPeers.isEmpty) Text(tr(context, 'No active routes')),
+              for (final peer in routedPeers)
+                _SmartRouteRow(peer, '${status?['selfName'] ?? '—'}'),
             ],
           ),
         if (selfOnline)
@@ -420,18 +426,32 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
 }
 
 class _SmartRouteRow extends StatelessWidget {
-  const _SmartRouteRow(this.route);
+  const _SmartRouteRow(this.peer, this.selfName);
 
-  final Json route;
+  final Json peer;
+  final String selfName;
 
   @override
   Widget build(BuildContext context) {
     final p = CockpitPalette.of(context);
     final text = Theme.of(context).textTheme;
-    final hops = (route['hopChain'] as List? ?? const [])
-        .whereType<String>()
-        .toList();
-    final rtt = route['estRttMillis'];
+    final name = '${peer['name'] ?? '—'}';
+    final reportedHops = rows(peer['pathHops']);
+    final hops = switch (peerPathKind(peer)) {
+      'direct' => [selfName, name],
+      'relay' => [selfName, tr(context, 'Center relay'), name],
+      'mesh' when reportedHops.isNotEmpty => [
+        '${reportedHops.first['from'] ?? selfName}',
+        for (final hop in reportedHops) '${hop['to'] ?? '—'}',
+      ],
+      _ =>
+        '${peer['meshHops'] ?? ''}'
+            .split('->')
+            .map((hop) => hop.trim())
+            .where((hop) => hop.isNotEmpty)
+            .toList(),
+    };
+    final rtt = peer['rttMillis'];
     final target = Row(
       mainAxisSize: MainAxisSize.min,
       spacing: 8,
@@ -442,11 +462,11 @@ class _SmartRouteRow extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                '${route['targetName'] ?? route['targetIpv4'] ?? '—'}',
+                name,
                 style: text.bodySmall?.copyWith(fontWeight: FontWeight.w700),
               ),
               Text(
-                '${route['targetIpv4'] ?? '—'} · ${route['mode'] ?? '—'}',
+                '${peer['ipv4'] ?? '—'} · ${peer['activePath'] ?? '—'}',
                 style: text.bodySmall?.copyWith(color: p.muted),
               ),
             ],
@@ -459,6 +479,7 @@ class _SmartRouteRow extends StatelessWidget {
       runSpacing: 4,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
+        if (hops.isEmpty) const Text('—'),
         for (final (index, hop) in hops.indexed) ...[
           if (index > 0) Text('→', style: TextStyle(color: p.muted)),
           CockpitStatusPill(

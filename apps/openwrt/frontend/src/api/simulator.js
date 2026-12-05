@@ -426,10 +426,12 @@ export function createSimulatorBridge() {
       magicDNSSuffix: 'acktier.internal',
       revision,
       peers: peers.map((p) => {
+        const peerTransport = peerTransports.get(p.nodeKey) || 'first';
         const peerRelay = peerRelays.get(p.nodeKey) || 'auto';
         const relay = peers.find((candidate) => candidate.nodeKey === peerRelay);
-        const activePath = relay ? 'peer-relay' : p.activePath;
-        const chain = relay ? [relay.name, p.name]
+        const directUnavailable = peerTransport === 'direct' && !p.activePath.startsWith('direct-');
+        const activePath = directUnavailable ? 'unavailable-direct' : relay ? 'peer-relay' : p.activePath;
+        const chain = directUnavailable ? [] : relay ? [relay.name, p.name]
           : p.meshHops ? p.meshHops.split(' -> ').slice(1)
           : activePath.startsWith('direct-') ? [p.name] : [];
         const pathHops = chain.map((name, index) => {
@@ -445,8 +447,9 @@ export function createSimulatorBridge() {
         return {
           ...p, activePath, pathHops, peerRelay,
           ...(relay ? { directAddr: '', meshHops: [config.hostname, ...chain].join(' -> ') } : {}),
+          ...(directUnavailable ? { meshHops: '', rttMillis: 0, lossRate: undefined } : {}),
           nodePublicKey: p.nodeKey,
-          peerTransport: peerTransports.get(p.nodeKey) || 'first',
+          peerTransport,
         };
       }),
     };
@@ -593,11 +596,12 @@ export function createSimulatorBridge() {
       return { exitNode };
     },
     async setPeerTransport(peer, protocol) {
-      if (protocol === 'auto') {
-        peerTransports.set(peer, 'auto');
-        return { peer, peerTransport: 'auto' };
+      if (!['auto', 'direct', 'udp', 'tcp', 'hy2', 'anytls'].includes(protocol)) {
+        return { error: 'Invalid peer transport' };
       }
-      if (!['udp', 'tcp', 'hy2', 'anytls'].includes(protocol)) return { error: 'Invalid peer transport' };
+      if (protocol !== 'auto' && peerRelays.has(peer)) {
+        return { error: 'Restore automatic relay selection before locking a direct link' };
+      }
       peerTransports.set(peer, protocol);
       return { peer, peerTransport: protocol };
     },
@@ -605,6 +609,9 @@ export function createSimulatorBridge() {
       if (relay === 'auto') {
         peerRelays.delete(peer);
       } else {
+        if (peerTransports.has(peer) && peerTransports.get(peer) !== 'auto') {
+          return { error: 'Restore automatic transport selection before setting a relay' };
+        }
         if (relay === peer || !peers.some((candidate) => candidate.nodeKey === relay && candidate.online && candidate.canRelay)) {
           return { error: 'Selected relay unavailable' };
         }

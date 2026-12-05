@@ -62,6 +62,7 @@ function changePeerTransport(peer, event) {
               @change="changePeerTransport(localPeer, $event)"
             >
               <option value="auto">{{ t.peerTransportAuto }}</option>
+              <option value="direct">{{ t.peerTransportDirect }}</option>
               <option v-if="localPeer.peerTransport === 'first'" value="first" disabled>{{ t.peerTransportFirst }}</option>
               <option v-for="item in transports" :key="item.key" :value="item.key" :disabled="!item.addr">{{ item.label }}</option>
             </select>

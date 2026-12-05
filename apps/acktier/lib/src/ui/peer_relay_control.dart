@@ -266,7 +266,12 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
     if (key is! String || key.isEmpty || widget.peer['peerRelay'] is! String) {
       return const SizedBox.shrink();
     }
-    final directLocked = peerTransportNames.containsKey(_directTransport);
+    final directLocked =
+        _directTransport == 'direct' ||
+        peerTransportNames.containsKey(_directTransport);
+    final directModeLabel = _directTransport == 'direct'
+        ? tr(context, 'Force direct')
+        : peerTransportNames[_directTransport] ?? _directTransport;
     final candidates = _sortedCandidates(key);
     final missingSelected =
         _selectedRelay != 'auto' &&
@@ -403,7 +408,7 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
                   spacing: 10,
                   children: [
                     Text(
-                      '${tr(context, 'Set the direct link to Automatic first.')} (${peerTransportNames[_directTransport] ?? _directTransport})',
+                      '${tr(context, 'Set the direct link to Automatic first.')} ($directModeLabel)',
                       style: theme.textTheme.bodySmall,
                     ),
                     if (setTransport != null)
@@ -543,6 +548,12 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
                     selected: currentHopTransport == 'auto',
                     enabled: !_saving,
                     onTap: () => _selectProtocol(firstHopKey, 'auto'),
+                  ),
+                  _ProtocolPill(
+                    label: tr(context, 'Force direct'),
+                    selected: currentHopTransport == 'direct',
+                    enabled: !_saving,
+                    onTap: () => _selectProtocol(firstHopKey, 'direct'),
                   ),
                   if (currentHopTransport == 'first')
                     _ProtocolPill(

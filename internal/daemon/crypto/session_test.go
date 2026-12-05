@@ -9,6 +9,61 @@ import (
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
+func TestConcurrentHandshakeKeepsOneBidirectionalSession(t *testing.T) {
+	privA, privB := types.PrivateKey{0, 1}, types.PrivateKey{0, 2}
+	pubA, pubB := privA.Public(), privB.Public()
+	if bytes.Compare(pubA[:], pubB[:]) > 0 {
+		privA, privB = privB, privA
+		pubA, pubB = pubB, pubA
+	}
+	for _, arrival := range []string{"init before ack", "init after ack"} {
+		t.Run(arrival, func(t *testing.T) {
+			a, b := crypto.NewManager(privA), crypto.NewManager(privB)
+			a.SetAuthorizedPeers([]types.PublicKey{pubB})
+			b.SetAuthorizedPeers([]types.PublicKey{pubA})
+
+			initA, err := a.InitiateMissingHandshake(pubB)
+			if err != nil {
+				t.Fatal(err)
+			}
+			initB, err := b.InitiateMissingHandshake(pubA)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if arrival == "init before ack" {
+				if _, _, _, err := a.HandleHandshakeInit(initB); !errors.Is(err, crypto.ErrConcurrentHandshake) {
+					t.Fatalf("smaller key should keep its initiation: %v", err)
+				}
+			}
+			_, ack, _, err := b.HandleHandshakeInit(initA)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := a.HandleHandshakeAck(ack); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, _, err := a.HandleHandshakeInit(initB); !errors.Is(err, crypto.ErrHandshakeReplay) {
+				t.Fatalf("a delayed losing initiation must not replace the session: %v", err)
+			}
+			for _, direction := range []struct {
+				sender, receiver *crypto.Manager
+				target           types.PublicKey
+			}{
+				{a, b, pubB},
+				{b, a, pubA},
+			} {
+				wire, err := direction.sender.SealPacket(direction.target, []byte("data"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, plain, err := direction.receiver.OpenPacket(wire); err != nil || string(plain) != "data" {
+					t.Fatalf("concurrent handshake produced mismatched ciphers: %q (%v)", plain, err)
+				}
+			}
+		})
+	}
+}
+
 func TestHandshakeAndAEADSession(t *testing.T) {
 	privA, _ := types.GeneratePrivateKey()
 	privB, _ := types.GeneratePrivateKey()

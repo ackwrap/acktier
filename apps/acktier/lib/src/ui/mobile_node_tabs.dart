@@ -211,7 +211,7 @@ class _MobilePeersTabState extends State<MobilePeersTab> {
                             when widget.capabilities.contains(
                                   NodeCapability.peerTransport,
                                 ) &&
-                                !isRelayedPeerPath(peer['activePath']) =>
+                                !hasPinnedPeerRelay(peer['peerRelay']) =>
                           PeerTransportControl(
                             current: current,
                             listeners: widget.nodeStatus?['activeProtocols'],

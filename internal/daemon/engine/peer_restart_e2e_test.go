@@ -94,6 +94,10 @@ func TestPeerTransportsRecoverSessionAfterRestart(t *testing.T) {
 			sender, receiver := members[0], members[1]
 			a, ta := start(sender, key)
 			b, tb := start(receiver, key)
+			if withRelay {
+				awaitWarmCenterRelay(t, ctx, a, b)
+				checkDirectOnlyWithoutDirectPath(t, ctx, a, receiver.Name)
+			}
 			awaitPeerPath(t, ctx, a, receiver.Name, via)
 			first := pktutil.BuildUDPPacket(sender.IPv4, receiver.IPv4, 34000, 38200, []byte("before restart"))
 			checkPeerCarrierPacket(t, ctx, ta, tb, first)
@@ -135,6 +139,55 @@ func TestPeerTransportsRecoverSessionAfterRestart(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func checkDirectOnlyWithoutDirectPath(t *testing.T, ctx context.Context, node *client.Node, peer string) {
+	t.Helper()
+	if err := node.SetPeerTransport(peer, "direct"); err != nil {
+		t.Fatal(err)
+	}
+	peers := node.Status().Peers
+	if len(peers) != 1 || peers[0].PeerTransport != "direct" || peers[0].ActivePath != "unavailable-direct" {
+		t.Fatalf("direct-only link should report an unavailable path: %+v", peers)
+	}
+	pingCtx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	if result, err := node.Ping(pingCtx, peer); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("direct-only ping reached a peer without a direct path: %+v, %v", result, err)
+	}
+	if err := node.SetPeerTransport(peer, "auto"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// No diagnostic probe or application packet should be required for the
+// center-relay-only pair to report an active path in both directions.
+func awaitWarmCenterRelay(t *testing.T, ctx context.Context, nodes ...*client.Node) {
+	t.Helper()
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		ready := 0
+		for _, node := range nodes {
+			for _, peer := range node.Status().Peers {
+				if peer.ActivePath != "relay" {
+					continue
+				}
+				if peer.TxBytes != 0 || peer.RxBytes != 0 {
+					t.Fatalf("unexpected application traffic during prewarm: %+v", peer)
+				}
+				ready++
+			}
+		}
+		if ready == len(nodes) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("center-relay session did not establish without application traffic")
+		case <-ticker.C:
+		}
 	}
 }
 

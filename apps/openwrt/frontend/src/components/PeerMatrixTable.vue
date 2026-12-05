@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref, useId, watch } from 'vue';
 import { formatBytes } from '../utils/formatBytes.js';
-import { formatPeerLoss, formatPeerRtt, matchesPeerQuery, pathKind, pathTone, peerBytes, peerPathFilters, unavailableTransport } from '../utils/peers.js';
+import { formatPeerLoss, formatPeerRtt, matchesPeerQuery, pathKind, pathTone, peerPathChain, peerPathFilters, unavailableTransport } from '../utils/peers.js';
 import PeerPathDialog from './PeerPathDialog.vue';
 
 const props = defineProps({
@@ -23,7 +23,7 @@ const emit = defineEmits(['ping', 'set-exit', 'set-peer-transport', 'set-peer-re
 
 function canLockDirectLink(peer) {
   return props.canSetPeerTransport && props.status?.networkAuthorized &&
-    peer.nodePublicKey && peer.peerTransport && !['peer-relay', 'relay', 'unavailable-peer-relay'].includes(peer.activePath);
+    peer.nodePublicKey && peer.peerTransport && (!peer.peerRelay || peer.peerRelay === 'auto');
 }
 
 const showTransportLockCol = computed(() =>
@@ -31,7 +31,7 @@ const showTransportLockCol = computed(() =>
 );
 
 function isTransportLocked(peer) {
-  return props.transports.some((tr) => tr.key === peer.peerTransport);
+  return peer.peerTransport === 'direct' || props.transports.some((tr) => tr.key === peer.peerTransport);
 }
 
 const tableLabels = computed(() => (showTransportLockCol.value
@@ -106,30 +106,12 @@ const visiblePeers = computed(() => filteredPeers.value.slice(0, visibleLimit.va
 
 const displayRoutes = computed(() => {
   const selfName = props.status?.selfName || props.t.routerCoreLabel;
-  const routes = (props.mesh?.routes || []).map((r) => ({
-    targetName: r.targetName,
-    targetIpv4: r.targetIpv4,
-    mode: r.mode || 'peer-relay',
-    hopChain: r.hopChain?.length ? r.hopChain : [selfName, r.targetName],
-    estRttMillis: Number(r.estRttMillis || 0),
-  }));
-  const seen = new Set(routes.map((r) => r.targetName));
-  if (routes.length < 3) {
-    const directTop = allPeers.value
-      .filter((p) => pathKind(p) === 'direct' && !seen.has(p.name))
-      .sort((a, b) => peerBytes(b) - peerBytes(a))
-      .slice(0, 3 - routes.length);
-    for (const p of directTop) {
-      routes.push({
-        targetName: p.name,
-        targetIpv4: p.ipv4,
-        mode: 'direct',
-        hopChain: [selfName, p.name],
-        estRttMillis: Number(p.rttMillis || 0),
-      });
-    }
-  }
-  return routes;
+  return filteredPeers.value
+    .filter((peer) => ['direct', 'mesh', 'relay'].includes(pathKind(peer)))
+    .map((peer) => ({
+      peer,
+      hopChain: peerPathChain(peer, selfName, props.t.radarLegendRelay),
+    }));
 });
 
 function deviceKind(p) {
@@ -140,6 +122,7 @@ function deviceKind(p) {
 }
 
 function rttToneClass(rtt) {
+  if (!Number.isFinite(rtt) || rtt <= 0) return '';
   if (rtt < 100) return 'rtt-ok';
   if (rtt < 500) return 'rtt-warn';
   return 'rtt-err';
@@ -360,6 +343,7 @@ function rttToneClass(rtt) {
                   @change="changePeerTransport(p, $event)"
                 >
                   <option value="auto">{{ t.peerTransportAuto }}</option>
+                  <option value="direct">{{ t.peerTransportDirect }}</option>
                   <option v-if="p.peerTransport === 'first'" value="first" disabled>{{ t.peerTransportFirst }}</option>
                   <option v-for="tr in transports" :key="tr.key" :value="tr.key" :disabled="!tr.addr">{{ tr.label }}</option>
                 </select>
@@ -447,32 +431,33 @@ function rttToneClass(rtt) {
         </div>
 
         <div v-if="displayRoutes.length" class="route-rows num">
-          <div v-for="r in displayRoutes" :key="r.targetName" class="route-row">
+          <div v-for="{ peer, hopChain } in displayRoutes" :key="peer.nodePublicKey || peer.name" class="route-row">
             <div class="route-target">
               <span class="dev-ico active" aria-hidden="true">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="7" rx="1.5" /><rect x="3" y="13" width="18" height="7" rx="1.5" /></svg>
               </span>
               <div class="route-target-txt">
-                <strong>{{ r.targetName }}</strong>
-                <span class="sub-line">{{ r.targetIpv4 }} · {{ r.mode }}</span>
+                <strong>{{ peer.name }}</strong>
+                <span class="sub-line">{{ peer.ipv4 || '—' }} · {{ peer.activePath }}</span>
               </div>
             </div>
 
             <div class="route-chain">
-              <template v-for="(hop, idx) in r.hopChain" :key="`${r.targetName}-${idx}`">
+              <span v-if="!hopChain.length" class="sub-line">—</span>
+              <template v-for="(hop, idx) in hopChain" :key="idx">
                 <span
                   class="hop-chip"
-                  :class="idx === 0 ? 'hop-origin' : idx === r.hopChain.length - 1 ? 'hop-dest' : 'hop-mid'"
+                  :class="idx === 0 ? 'hop-origin' : idx === hopChain.length - 1 ? 'hop-dest' : 'hop-mid'"
                 >
                   <span class="hop-dot"></span>
                   <span>{{ hop }}</span>
                 </span>
-                <span v-if="idx < r.hopChain.length - 1" class="hop-arrow" aria-hidden="true">→</span>
+                <span v-if="idx < hopChain.length - 1" class="hop-arrow" aria-hidden="true">→</span>
               </template>
             </div>
 
-            <div class="route-rtt" :class="rttToneClass(r.estRttMillis)">
-              {{ r.estRttMillis.toFixed(1) }} ms
+            <div class="route-rtt" :class="rttToneClass(peer.rttMillis)">
+              {{ formatPeerRtt(peer, 1) }}
             </div>
           </div>
         </div>

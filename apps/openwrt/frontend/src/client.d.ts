@@ -13,7 +13,7 @@ export interface PeerStatus extends Details {
   ipv6?: string;
   online?: boolean;
   nodePublicKey?: string;
-  peerTransport?: Transport | 'auto' | 'first';
+  peerTransport?: Transport | 'auto' | 'first' | 'direct';
   peerRelay?: string;
   pathHops?: Array<{ from: string; to: string; toKey?: string; protocol?: string }>;
   activePath?: string;
@@ -180,7 +180,7 @@ export interface AckTierBridge {
   dns?(name: string): Awaitable<DnsResult | ErrorResult>;
   networkChange?(): Awaitable<ActionResult>;
   setExitNode?(nodeName: string, allowLanAccess: boolean, exitBypass?: string[]): Awaitable<ActionResult>;
-  setPeerTransport?(peerKey: string, protocol: Transport | 'auto'): Awaitable<ActionResult>;
+  setPeerTransport?(peerKey: string, protocol: Transport | 'auto' | 'direct'): Awaitable<ActionResult>;
   setPeerRelay?(peerKey: string, relayKey: string): Awaitable<ActionResult>;
   up?(options: JoinOptions): Awaitable<ActionResult>;
   /** Forget this node's saved enrollment without contacting its center. */

@@ -229,7 +229,8 @@ func (e *Engine) sendControlOrProbeToPeer(pr *peerRuntime, pkt []byte) {
 	peerKey := pr.meta.NodeKey
 	pr.mu.RUnlock()
 
-	if !e.pinnedPeerRelay(peerKey).IsZero() {
+	directOnly := e.peerDirectOnly(peerKey)
+	if !e.pinnedPeerRelay(peerKey).IsZero() && !directOnly {
 		_ = e.sendViaPeerMesh(peerKey, pkt)
 		return
 	}
@@ -246,6 +247,9 @@ func (e *Engine) sendControlOrProbeToPeer(pr *peerRuntime, pkt []byte) {
 			defer cancel()
 			_ = e.sendPeerPacket(ctx, targetEp, pkt)
 		}(ep)
+	}
+	if directOnly {
+		return
 	}
 	_ = e.sendViaPeerMesh(peerKey, pkt)
 	_ = e.relayCli.Send(peerKey, pkt)

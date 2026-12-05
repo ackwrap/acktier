@@ -195,7 +195,9 @@ func (e *Engine) Status() StatusResponse {
 			mode, bestEp, meshRt, _ := e.selectPathDecision(pr, p.NodeKey)
 			switch mode {
 			case pathDecisionNone:
-				if ps.PeerRelay != "auto" {
+				if e.peerDirectOnly(p.NodeKey) {
+					ps.ActivePath = "unavailable-direct"
+				} else if ps.PeerRelay != "auto" {
 					ps.ActivePath = "unavailable-peer-relay"
 				} else if p := e.fixedPeerTransport(pr); p != "" {
 					ps.ActivePath = "unavailable-" + string(p)
@@ -231,7 +233,7 @@ func (e *Engine) Status() StatusResponse {
 				}
 			}
 			pr.mu.RLock()
-			if ps.RTTMillis == 0 && ps.PeerRelay == "auto" && e.fixedPeerTransport(pr) == "" && pr.lastRTTMicros > 0 {
+			if ps.RTTMillis == 0 && ps.PeerRelay == "auto" && !e.peerDirectOnly(p.NodeKey) && e.fixedPeerTransport(pr) == "" && pr.lastRTTMicros > 0 {
 				ps.RTTMillis = float64(pr.lastRTTMicros) / 1000.0
 			}
 			pr.mu.RUnlock()
@@ -461,7 +463,8 @@ func (e *Engine) PingPeer(ctx context.Context, target string) (*PingResult, erro
 
 	// Race direct candidates for an interactive response without scoring this burst.
 	fixed := e.fixedPeerTransport(pr)
-	pinned := !e.pinnedPeerRelay(peerKey).IsZero()
+	directOnly := e.peerDirectOnly(peerKey)
+	pinned := !e.pinnedPeerRelay(peerKey).IsZero() && !directOnly
 	if pinned {
 		if err := e.sendViaPeerMesh(peerKey, pkt); err != nil {
 			return nil, fmt.Errorf("selected peer relay unavailable for %q: %w", target, err)
@@ -484,7 +487,9 @@ func (e *Engine) PingPeer(ctx context.Context, target string) (*PingResult, erro
 	}
 
 	var meshTimer, relayTimer <-chan time.Time
-	if fixed == "" && !pinned {
+	if directOnly {
+		e.triggerCoordinatedHolePunch(pr)
+	} else if fixed == "" && !pinned {
 		mesh := time.NewTimer(40 * time.Millisecond)
 		relay := time.NewTimer(95 * time.Millisecond)
 		defer mesh.Stop()
@@ -497,6 +502,9 @@ func (e *Engine) PingPeer(ctx context.Context, target string) (*PingResult, erro
 		case <-ctx.Done():
 			if pinned {
 				return nil, fmt.Errorf("selected peer relay unavailable for %q: %w", target, ctx.Err())
+			}
+			if directOnly {
+				return nil, fmt.Errorf("direct path unavailable for %q: %w", target, ctx.Err())
 			}
 			if fixed != "" {
 				return nil, fmt.Errorf("%s peer transport unavailable for %q: %w", fixed, target, ctx.Err())

@@ -9,18 +9,23 @@ import (
 )
 
 const (
-	peerTransportAuto  types.TransportProto = "auto"
-	peerTransportFirst types.TransportProto = "first"
+	peerTransportAuto   types.TransportProto = "auto"
+	peerTransportFirst  types.TransportProto = "first"
+	peerTransportDirect types.TransportProto = "direct"
 )
 
 func (e *Engine) loadPeerTransports(saved map[string]types.TransportProto) {
 	links := make(map[types.PublicKey]types.TransportProto, len(saved))
 	for target, proto := range saved {
-		if key, err := types.ParsePublicKey(target); err == nil && !key.IsZero() && (proto.Valid() || proto == peerTransportAuto) {
+		if key, err := types.ParsePublicKey(target); err == nil && !key.IsZero() && (proto.Valid() || proto == peerTransportAuto || proto == peerTransportDirect) {
 			links[key] = proto
 		}
 	}
 	e.peerTransports.Store(&links)
+}
+
+func (e *Engine) peerDirectOnly(key types.PublicKey) bool {
+	return e.configuredPeerTransport(key) == peerTransportDirect
 }
 
 func (e *Engine) configuredPeerTransport(key types.PublicKey) types.TransportProto {
@@ -82,8 +87,8 @@ func (e *Engine) directPathQuality(pr *peerRuntime, key types.PublicKey) (transp
 	return q, ok && !(e.disableUDP && q.Endpoint.Proto.UsesUDP())
 }
 
-// SetPeerTransport pins locally originated and received traffic for one peer,
-// or restores automatic direct transport selection when proto is "auto".
+// SetPeerTransport restricts locally originated and received traffic for one
+// peer to direct paths or a specific protocol. "auto" restores automatic routing.
 // Endpoint verification and control-plane traffic are unchanged.
 func (e *Engine) SetPeerTransport(target string, proto types.TransportProto) error {
 	target = strings.ToLower(strings.TrimSpace(target))
@@ -93,8 +98,9 @@ func (e *Engine) SetPeerTransport(target string, proto types.TransportProto) err
 	proto = types.TransportProto(strings.ToLower(strings.TrimSpace(string(proto))))
 	isAuto := proto == peerTransportAuto
 	isFirst := proto == peerTransportFirst && e.holdPeerTransport
-	if !isAuto && !isFirst && !proto.Valid() {
-		return fmt.Errorf("invalid peer transport %q; use auto, udp, tcp, hy2, or anytls", proto)
+	isDirect := proto == peerTransportDirect
+	if !isAuto && !isFirst && !isDirect && !proto.Valid() {
+		return fmt.Errorf("invalid peer transport %q; use auto, direct, udp, tcp, hy2, or anytls", proto)
 	}
 	if proto.Valid() && (!e.hub.HasProto(proto) || (e.disableUDP && proto.UsesUDP())) {
 		return fmt.Errorf("peer transport %q is not enabled on this node", proto)
@@ -108,7 +114,7 @@ func (e *Engine) SetPeerTransport(target string, proto types.TransportProto) err
 	if err != nil {
 		return err
 	}
-	if proto.Valid() && !e.pinnedPeerRelay(peer.nodeKey).IsZero() {
+	if (isDirect || proto.Valid()) && !e.pinnedPeerRelay(peer.nodeKey).IsZero() {
 		return fmt.Errorf("restore automatic relay selection before locking a direct link transport")
 	}
 	cfg := e.stateMgr.Get()
@@ -135,6 +141,9 @@ func (e *Engine) SetPeerTransport(target string, proto types.TransportProto) err
 }
 
 func (e *Engine) allowPeerTransport(key types.PublicKey, ep types.Endpoint, source incomingSource) bool {
+	if e.peerDirectOnly(key) {
+		return source == sourceDirect
+	}
 	p := e.manualPeerTransport(key)
 	return p == "" || (source == sourceDirect && ep.Proto == p)
 }

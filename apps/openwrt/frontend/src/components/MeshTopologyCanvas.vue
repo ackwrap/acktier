@@ -4,7 +4,7 @@ import MeshTopologyGraph from './MeshTopologyGraph.vue';
 import TopologyPanel from '../../../../../web/shared/TopologyPanel.vue';
 import { formatPathDelivery, formatPathLoad } from '../../../../../web/shared/topology_edges.js';
 import { formatBytes } from '../utils/formatBytes.js';
-import { formatPeerLoss, formatPeerRtt, matchesPeerQuery, pathTone, peerLossRate, peerPathFilters, pathKind, unavailableTransport } from '../utils/peers.js';
+import { formatPeerLoss, formatPeerRtt, matchesPeerQuery, pathTone, peerLossRate, peerPathChain, peerPathFilters, pathKind, unavailableTransport } from '../utils/peers.js';
 import { useDialogClose } from '../utils/useDialog.js';
 
 const props = defineProps({
@@ -51,11 +51,8 @@ function protocolLabel(p) {
 function routeSummary(p) {
   const unavailable = unavailableTransport(p, props.t);
   if (unavailable) return unavailable;
-  if (!p?.online || pathKind(p) === 'idle') return '—';
-  if (p.meshHops) return p.meshHops.replace(/->/g, '→');
   const selfName = props.status?.selfName || props.t.routerCoreLabel;
-  if (p.activePath === 'relay') return `${selfName} → ${props.t.radarLegendRelay} → ${p.name}`;
-  return `${selfName} → ${p.name}`;
+  return peerPathChain(p, selfName, props.t.radarLegendRelay).join(' → ') || '—';
 }
 
 const topoSearchTerm = computed(() => topoQuery.value.trim().toLowerCase());
