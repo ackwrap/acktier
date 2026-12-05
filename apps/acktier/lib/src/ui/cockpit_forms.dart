@@ -1,9 +1,13 @@
+import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'cockpit_widgets.dart';
 import 'theme.dart';
+
+part 'cockpit_select.dart';
 
 double cockpitControlHeight(BuildContext context) {
   final base = isDesktopConsole(context) ? 34.0 : 42.0;
@@ -237,33 +241,43 @@ class CockpitSelectField<T> extends StatelessWidget {
       0.0,
       (controlHeight - dropdownInner) / 2 - densityPad,
     );
-    final control = DropdownButtonFormField<T>(
-      key: fieldKey,
-      initialValue: value,
-      isExpanded: isExpanded,
-      isDense: true,
-      dropdownColor: p.elevated,
-      borderRadius: BorderRadius.circular(p.radiusField),
-      alignment: AlignmentDirectional.centerStart,
-      iconSize: desktop ? 16 : 18,
-      icon: Icon(
-        Icons.keyboard_arrow_down_rounded,
-        size: desktop ? 16 : 18,
-        color: p.muted,
-      ),
-      style: (desktop ? theme.textTheme.bodyMedium : theme.textTheme.bodyLarge)
-          ?.copyWith(color: p.ink, fontSize: fontSize, height: 1.25),
-      decoration: InputDecoration(
-        isDense: true,
-        constraints: const BoxConstraints(),
-        contentPadding: EdgeInsets.symmetric(
-          horizontal: 12,
-          vertical: verticalPad,
-        ),
-      ),
-      items: items,
-      onChanged: onChanged,
-    );
+    final control = desktop
+        ? _CockpitDesktopSelect<T>(
+            key: fieldKey,
+            value: value,
+            items: items,
+            onChanged: onChanged,
+          )
+        : DropdownButtonFormField<T>(
+            key: fieldKey,
+            initialValue: value,
+            isExpanded: isExpanded,
+            isDense: true,
+            dropdownColor: p.elevated,
+            borderRadius: BorderRadius.circular(p.radiusField),
+            alignment: AlignmentDirectional.centerStart,
+            iconSize: 18,
+            icon: Icon(
+              Icons.keyboard_arrow_down_rounded,
+              size: 18,
+              color: p.muted,
+            ),
+            style: theme.textTheme.bodyLarge?.copyWith(
+              color: p.ink,
+              fontSize: fontSize,
+              height: 1.25,
+            ),
+            decoration: InputDecoration(
+              isDense: true,
+              constraints: const BoxConstraints(),
+              contentPadding: EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: verticalPad,
+              ),
+            ),
+            items: items,
+            onChanged: onChanged,
+          );
     final fieldLabel = label;
     if (fieldLabel == null) return control;
     return Column(

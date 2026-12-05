@@ -139,16 +139,17 @@ void main() {
 
       final card = find.byKey(const ValueKey('exit-link-settings'));
       final topology = find.byKey(const ValueKey('mesh-topology-panel'));
-      final exitSelect = find.byType(DropdownButtonFormField<String>);
+      final exitSelect = find.byType(CockpitSelectField<String>);
       Future<void> chooseExit(String value) async {
         await tester.ensureVisible(exitSelect);
         await tester.pumpAndSettle();
         await tester.tap(exitSelect);
         await tester.pumpAndSettle();
+        final label = value.isEmpty ? 'Direct / Off' : value;
         final option = find
-            .byWidgetPredicate(
-              (widget) =>
-                  widget is DropdownMenuItem<String> && widget.value == value,
+            .descendant(
+              of: find.byType(MenuItemButton),
+              matching: find.textContaining(label),
             )
             .hitTestable();
         await tester.tap(option.last);

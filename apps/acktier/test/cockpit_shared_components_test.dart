@@ -48,9 +48,11 @@ void main() {
     await tester.pumpAndSettle();
 
     final leftInput = tester.getRect(find.byType(TextField));
-    final rightSelect = tester.getRect(
-      find.byType(DropdownButtonFormField<String>),
+    final rightSelectFinder = find.descendant(
+      of: find.byKey(const ValueKey('right-select')),
+      matching: find.byType(InputDecorator),
     );
+    final rightSelect = tester.getRect(rightSelectFinder);
     expect(leftInput.top, closeTo(rightSelect.top, 1.0));
     expect(leftInput.height, closeTo(34.0, 1.0));
     expect(rightSelect.height, closeTo(34.0, 1.0));
@@ -62,12 +64,17 @@ void main() {
         isSemantics(label: 'Hostname\nnode-01', isTextField: true),
       );
       expect(
-        tester.getSemantics(find.byType(DropdownButton<String>)),
-        isSemantics(label: 'Relay mode\nAuto', hasTapAction: true),
+        tester.getSemantics(rightSelectFinder),
+        isSemantics(label: 'Relay mode\nAuto', isButton: true, hasTapAction: true),
       );
     } finally {
       semantics.dispose();
     }
+
+    await tester.tap(rightSelectFinder);
+    await tester.pumpAndSettle();
+    final menuItem = find.byType(MenuItemButton).first;
+    expect(tester.getRect(menuItem).top, greaterThanOrEqualTo(rightSelect.bottom));
   });
 
   testWidgets('switch exposes its name and state in one keyboard stop', (
