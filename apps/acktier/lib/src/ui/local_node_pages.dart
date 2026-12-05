@@ -321,7 +321,7 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
     final embeddedTrust = hasEmbeddedTrustSuffix(_authKeyCtrl.text);
     final nodeKey = widget.nodeKey;
 
-    return AppPage(
+    return AppPage.workbench(
       children: [
         if (widget.transportListeners case final listeners?)
           TransportListenersPanel(

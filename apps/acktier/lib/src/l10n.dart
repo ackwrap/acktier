@@ -938,6 +938,7 @@ const _zh = {
   'Pinned owner key': '已固定所有者公钥',
   'trust.json content': 'trust.json 内容',
   'Clear saved trust': '清除已保存信任',
+  'Export config JSON': '导出配置 JSON',
   'Import config JSON': '导入恢复配置',
   'Re-pair trusted node': '重新配对可信节点',
   'Detect signing directory': '检测签名目录',
