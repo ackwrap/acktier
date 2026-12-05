@@ -409,34 +409,31 @@ class _TopNavTabState extends State<_TopNavTab> {
         behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 10),
+          padding: const EdgeInsets.symmetric(vertical: 12),
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 150),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(p.radiusButton),
               color: selected
-                  ? (p.isDark ? null : p.sidebarActive)
+                  ? (p.isDark
+                        ? Color.alphaBlend(p.accentWash, p.buttonFill)
+                        : p.sidebarActive)
                   : _hovered
                   ? p.sidebarHover
                   : Colors.transparent,
-              gradient: selected && p.isDark
-                  ? const LinearGradient(
-                      begin: AlignmentDirectional.centerStart,
-                      end: AlignmentDirectional.centerEnd,
-                      colors: [Color(0xFF30251E), Color(0xFF343E49)],
-                    )
-                  : null,
               border: Border.all(
-                color: selected ? p.sidebarActiveBorder : Colors.transparent,
+                color: selected
+                    ? (p.isDark ? p.accentBorder : p.sidebarActiveBorder)
+                    : Colors.transparent,
               ),
             ),
             child: Text(
               widget.label,
               style: theme.textTheme.labelLarge?.copyWith(
                 fontSize: 13,
-                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
                 color: selected ? p.ink : p.sidebarText,
               ),
             ),

@@ -806,12 +806,50 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                         ),
                       if (_pendingRequests > 0 && _tabs.index != 1)
                         InkWell(
-                          borderRadius: BorderRadius.circular(10),
+                          borderRadius: BorderRadius.circular(12),
+                          splashFactory: NoSplash.splashFactory,
+                          overlayColor: const WidgetStatePropertyAll(
+                            Colors.transparent,
+                          ),
                           onTap: () => _tabs.animateTo(1),
-                          child: StudioBannerNote(
-                            tone: PillTone.info,
-                            text:
-                                '$_pendingRequests · ${tr(context, 'Pending device enrollment requests')} — ${tr(context, 'Approve device')}',
+                          child: CockpitInsetBox(
+                            tone: PillTone.warn,
+                            radius: 12,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 10,
+                            ),
+                            child: Row(
+                              spacing: 10,
+                              children: [
+                                CockpitStatusPill(
+                                  label: '$_pendingRequests',
+                                  tone: PillTone.warn,
+                                  compact: true,
+                                ),
+                                Expanded(
+                                  child: Text(
+                                    tr(
+                                      context,
+                                      'Pending device enrollment requests',
+                                    ),
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodyMedium
+                                        ?.copyWith(fontWeight: FontWeight.w500),
+                                  ),
+                                ),
+                                OutlinedButton.icon(
+                                  onPressed: () => _tabs.animateTo(1),
+                                  style: compactCockpitButtonStyle(context),
+                                  icon: const Icon(
+                                    Icons.arrow_forward_rounded,
+                                    size: 14,
+                                  ),
+                                  label: Text(tr(context, 'Approve device')),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       if (node == null && widget.onConnectCenter != null)

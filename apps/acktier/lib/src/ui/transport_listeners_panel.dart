@@ -157,7 +157,13 @@ class _TransportListenersPanelState extends State<TransportListenersPanel> {
                 if (_saved) setState(() => _saved = false);
               },
             )
-          : null,
+          : Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                tr(context, 'Disabled'),
+                style: theme.textTheme.bodySmall?.copyWith(color: p.muted),
+              ),
+            ),
       errorChild: error is String
           ? Text(
               '${tr(context, 'Listen failed')}: $error',
@@ -195,6 +201,7 @@ class _TransportListenersPanelState extends State<TransportListenersPanel> {
                 minItemWidth: 208,
                 maxColumns: bounds.maxWidth >= 862 ? 4 : 2,
                 spacing: 10,
+                equalHeight: true,
                 children: [
                   for (final protocol in TransportListenerProtocol.values)
                     _protocolTile(

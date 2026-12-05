@@ -80,13 +80,10 @@ class CockpitField extends StatelessWidget {
     final controlHeight = cockpitControlHeight(context);
     final singleLine = maxLines == 1 && (minLines ?? 1) == 1;
     final fontSize = monospace ? 12.5 : (desktop ? 13.0 : 14.0);
-    final hasExtraDecoration =
-        validator != null ||
-        errorText != null ||
-        helperText != null ||
-        maxLength != null;
-    final tightHeight = singleLine && !hasExtraDecoration;
-    final verticalPad = math.max(6.0, (controlHeight - fontSize * 1.25) / 2);
+    final verticalPad = math.max(
+      7.0,
+      ((controlHeight - fontSize * 1.25) / 2).roundToDouble(),
+    );
     final textStyle =
         (desktop ? theme.textTheme.bodyMedium : theme.textTheme.bodyLarge)
             ?.copyWith(
@@ -100,16 +97,9 @@ class CockpitField extends StatelessWidget {
         : null;
     final decoration = InputDecoration(
       isDense: singleLine ? true : null,
-      constraints: tightHeight
-          ? BoxConstraints.tightFor(height: controlHeight)
-          : singleLine
-          ? BoxConstraints(minHeight: controlHeight)
-          : null,
+      constraints: singleLine ? BoxConstraints(minHeight: controlHeight) : null,
       contentPadding: singleLine
-          ? EdgeInsets.symmetric(
-              horizontal: 12,
-              vertical: tightHeight ? 0 : verticalPad,
-            )
+          ? EdgeInsets.symmetric(horizontal: 12, vertical: verticalPad)
           : null,
       hintText: hint,
       hintStyle: theme.textTheme.bodySmall?.copyWith(
@@ -240,6 +230,10 @@ class CockpitSelectField<T> extends StatelessWidget {
     final desktop = isDesktopConsole(context);
     final controlHeight = cockpitControlHeight(context);
     final fontSize = desktop ? 13.0 : 14.0;
+    final verticalPad = math.max(
+      7.0,
+      ((controlHeight - fontSize * 1.25) / 2).roundToDouble(),
+    );
     final control = DropdownButtonFormField<T>(
       key: fieldKey,
       initialValue: value,
@@ -248,6 +242,7 @@ class CockpitSelectField<T> extends StatelessWidget {
       dropdownColor: p.elevated,
       borderRadius: BorderRadius.circular(p.radiusField),
       alignment: AlignmentDirectional.centerStart,
+      iconSize: desktop ? 16 : 18,
       icon: Icon(
         Icons.keyboard_arrow_down_rounded,
         size: desktop ? 16 : 18,
@@ -257,8 +252,11 @@ class CockpitSelectField<T> extends StatelessWidget {
           ?.copyWith(color: p.ink, fontSize: fontSize, height: 1.25),
       decoration: InputDecoration(
         isDense: true,
-        constraints: BoxConstraints.tightFor(height: controlHeight),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 0),
+        constraints: BoxConstraints(minHeight: controlHeight),
+        contentPadding: EdgeInsets.symmetric(
+          horizontal: 12,
+          vertical: verticalPad,
+        ),
       ),
       items: items,
       onChanged: onChanged,
@@ -315,26 +313,44 @@ class CockpitSwitchTile extends StatelessWidget {
     final p = CockpitPalette.of(context);
     final theme = Theme.of(context);
     final desktop = isDesktopConsole(context);
-    final tile = SwitchListTile(
-      value: value,
-      onChanged: onChanged,
-      dense: true,
-      visualDensity: const VisualDensity(horizontal: -2, vertical: -2),
-      contentPadding: EdgeInsets.zero,
-      minVerticalPadding: desktop ? 2 : 4,
-      horizontalTitleGap: 8,
-      title: Text(
-        title,
-        style: theme.textTheme.titleSmall?.copyWith(
-          fontSize: desktop ? 13 : 13.5,
+    final tile = MergeSemantics(
+      child: MouseRegion(
+        cursor: onChanged == null
+            ? MouseCursor.defer
+            : SystemMouseCursors.click,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onChanged == null ? null : () => onChanged!(!value),
+          child: ListTile(
+            dense: true,
+            visualDensity: const VisualDensity(horizontal: -2, vertical: -2),
+            contentPadding: EdgeInsets.zero,
+            minVerticalPadding: desktop ? 2 : 4,
+            horizontalTitleGap: 8,
+            title: Text(
+              title,
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontSize: desktop ? 13 : 13.5,
+              ),
+            ),
+            subtitle: subtitle == null
+                ? null
+                : Text(
+                    subtitle!,
+                    style: theme.textTheme.bodySmall?.copyWith(color: p.muted),
+                  ),
+            trailing: Transform.scale(
+              scale: desktop ? 0.76 : 0.9,
+              alignment: AlignmentDirectional.centerEnd,
+              child: Switch(
+                value: value,
+                onChanged: onChanged,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+            ),
+          ),
         ),
       ),
-      subtitle: subtitle == null
-          ? null
-          : Text(
-              subtitle!,
-              style: theme.textTheme.bodySmall?.copyWith(color: p.muted),
-            ),
     );
 
     final body = Column(
