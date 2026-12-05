@@ -6,6 +6,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -48,7 +49,10 @@ def prepare_wintun(arch, work):
         if hashlib.sha256(staged.read_bytes()).hexdigest() != WINTUN_SHA256:
             raise ValueError("Wintun archive SHA-256 does not match the official release")
         if cached is not None:
-            staged.replace(download)
+            tmp_cached = download.parent / f".wintun-{os.getpid()}.tmp"
+            shutil.copy2(staged, tmp_cached)
+            tmp_cached.replace(download)
+            staged.unlink(missing_ok=True)
         else:
             download = staged
     files = {
