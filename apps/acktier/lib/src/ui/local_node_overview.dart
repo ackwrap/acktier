@@ -11,6 +11,7 @@ import 'cockpit_widgets.dart';
 import 'exit_link_settings.dart';
 import 'local_node_enrollment.dart';
 import 'nat_labels.dart';
+import 'netmap_path.dart';
 import 'overview_analytics_row.dart';
 import 'policy_acl_helpers.dart' show splitCsvTokens;
 import 'shared.dart';
@@ -190,7 +191,8 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
     final nat = authorizedStatus?['nat'] as Map?;
     final relayConnected = authorizedStatus?['relayConnected'] == true;
     final hasRelayRtt = relayConnected && rtt > 0;
-    final controlViaRelay = '${status?['controlViaRelay'] ?? ''}'.trim();
+    final controlViaRelay = netMapRelayName(status);
+    final mapPath = netMapPathLabel(context, status);
     final running = status?['state'] == 'Running';
     final aclRules = status?['aclActiveRules'] as int?;
     final droppedIn = status?['aclDroppedIn'] as int?;
@@ -381,11 +383,12 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
                                     status: status,
                                     inline: true,
                                   ),
-                                if (controlViaRelay.isNotEmpty)
+                                if (mapPath != null)
                                   CockpitStatusPill(
-                                    label:
-                                        '${tr(context, 'Control via')} $controlViaRelay',
-                                    tone: PillTone.warn,
+                                    label: mapPath,
+                                    tone: controlViaRelay.isEmpty
+                                        ? PillTone.neutral
+                                        : PillTone.warn,
                                     compact: true,
                                   ),
                                 CockpitStatusPill(

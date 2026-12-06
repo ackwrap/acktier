@@ -294,6 +294,8 @@ func (s *FileStore) registerNodeLocked(req types.RegisterRequest, token string,
 	sn.Node.CanRelay = req.CanRelay
 	sn.Node.MeshSourceRoute = req.MeshSourceRoute
 	sn.Node.PreferredRelayID = req.PreferredRelayID
+	sn.Node.ControlMapPath = ""
+	sn.Node.ControlViaRelay = ""
 	sn.Node.Online = true
 	sn.Node.LastSeen = time.Now().UTC()
 	err = s.saveNodeChangeLocked(sn, oldKey, change, audit...)

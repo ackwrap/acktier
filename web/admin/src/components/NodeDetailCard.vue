@@ -116,9 +116,9 @@ async function handleRevoke() {
           <span v-if="signed" class="state-pill ok">{{ t('Signed member #{0}', signed.id) }}</span>
           <span v-else class="state-pill warn">{{ t('Not in the active member list') }}</span>
           <span v-if="flags.revoked" class="state-pill err">{{ t('Coordination key revoked') }}</span>
-          <span v-else-if="rep?.online" class="state-pill ok">{{ t('Control stream online') }}</span>
-          <span v-else class="state-pill off">{{ t('Control stream offline') }}</span>
-          <span v-if="!flags.revoked && rep?.online && rep?.controlViaRelay" class="state-pill warn">{{ t('Control via {0}', rep.controlViaRelay) }}</span>
+          <span v-else-if="rep?.online" class="state-pill ok">{{ t('Online') }}</span>
+          <span v-else class="state-pill off">{{ t('Offline') }}</span>
+          <span v-if="!flags.revoked && rep?.online && rep.controlMapPath === 'relay' && rep.controlViaRelay" class="state-pill warn">{{ t('Control via {0}', rep.controlViaRelay) }}</span>
         </div>
         <CopyPill :text="detail.nodeKey" :label="t('Copy node public key')" truncate />
       </div>
@@ -200,10 +200,12 @@ async function handleRevoke() {
         <dl v-if="rep" class="kv-list">
           <div class="kv-row"><dt class="kv-key">{{ t('Reported hostname / OS') }}</dt><dd class="kv-val">{{ rep.hostname || '—' }} ({{ rep.os || '—' }})</dd></div>
           <div v-if="rep.online" class="kv-row">
-            <dt class="kv-key">{{ t('Control plane') }}</dt>
+            <dt class="kv-key">{{ t('NetMap connection') }}</dt>
             <dd class="kv-val">
-              <span v-if="rep.controlViaRelay" class="state-pill warn">{{ t('Via relay peer {0}', rep.controlViaRelay) }}</span>
-              <span v-else>{{ t('Direct') }}</span>
+              <span v-if="rep.controlMapPath === 'relay' && rep.controlViaRelay" class="state-pill warn">{{ t('Via relay peer {0}', rep.controlViaRelay) }}</span>
+              <span v-else-if="rep.controlMapPath === 'direct'">{{ t('Direct') }}</span>
+              <span v-else-if="rep.controlMapPath === 'disconnected'">{{ t('No active NetMap connection') }}</span>
+              <span v-else>—</span>
             </dd>
           </div>
           <div class="kv-row">

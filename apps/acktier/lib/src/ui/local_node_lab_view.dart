@@ -10,6 +10,7 @@ import '../services/node_backend.dart';
 import 'cockpit_charts.dart';
 import 'cockpit_widgets.dart';
 import 'nat_labels.dart';
+import 'netmap_path.dart';
 import 'shared.dart';
 import 'theme.dart';
 
@@ -137,7 +138,7 @@ class _LocalNodeDiagnosticsTabState extends State<LocalNodeDiagnosticsTab> {
     final relayState =
         widget.status?['relayConnected'] ?? _netcheck?['relayConnected'];
     final relayConnected = authorized && relayState is bool ? relayState : null;
-    final controlViaRelay = '${widget.status?['controlViaRelay'] ?? ''}'.trim();
+    final controlViaRelay = netMapRelayName(widget.status);
     final candidates = (_netcheck?['candidates'] as List? ?? const [])
         .whereType<Json>()
         .toList();
@@ -187,11 +188,11 @@ class _LocalNodeDiagnosticsTabState extends State<LocalNodeDiagnosticsTab> {
                       compact: true,
                     )
                   : null,
-              subtitle: controlViaRelay.isNotEmpty
-                  ? '${tr(context, 'Control via')} $controlViaRelay'
-                  : authorized
-                  ? '${online.length} / ${peers.length} ${tr(context, 'Online')}'
-                  : null,
+              subtitle:
+                  netMapPathLabel(context, widget.status) ??
+                  (authorized
+                      ? '${online.length} / ${peers.length} ${tr(context, 'Online')}'
+                      : null),
             ),
             CockpitKpiCard(
               icon: Icons.shield_outlined,

@@ -67,7 +67,7 @@
 | --- | --- |
 | `acktierd up --server <URL> [flags]` | 连接中心或提交入网申请（支持 `--auth-key`、`--hostname`、`--advertise-routes`、`--advertise-exit-node`、`--exit-node`、`--allow-lan-access`、`--relay-mode`） |
 | `acktierd down` | 断开组网连接并恢复系统路由与 DNS |
-| `acktierd status [--json]` | 查看本机虚拟 IP、NAT 类型、签名版本、对端路径、延迟与流量 |
+| `acktierd status [--json]` | 查看本机虚拟 IP、NAT 类型、签名版本、NetMap 控制连接、对端路径、延迟与流量 |
 | `acktierd ping <节点名或IP> [-c <次数>]` | 端到端数据面延迟探测并显示所走路径（直连/跳板/中继） |
 | `acktierd mesh [--json]` | 查看多跳 Peer Mesh 路由与链路成本 |
 | `acktierd peer-relay <目标节点> <中继节点\|auto>` | 为本机到目标指定第一跳中继，后续跳自动选路；指定线路不可用时不回退 |
@@ -78,6 +78,8 @@
 | `acktierd node-key [--state <路径>]` | 打印本机节点公钥，用于入网前人工核验 |
 | `acktierd trusted-node <子命令>` | 可信节点模式全套管理（`pair`、`join-local`、`requests`、`nodes`、`prepare-member`、`apply`、`renew`、`watch`、`key-create`、`key-list`、`key-revoke`）；`watch` 常驻并提前自动续签 |
 | `acktierd join` / `key` / `route` / `acl` | 离线入网及委托控制面管理命令 |
+
+`acktierd status --json` 的 `controlMapPath` 取自节点实际使用的 NetMap 长连接：`direct` 表示直连中心；`relay` 搭配 `controlViaRelay` 给出中继节点名；`disconnected` 表示当前没有已确认的 NetMap 连接。字段缺失表示未报告。中心节点详情显示最近一次心跳上报的观测值；心跳本身能够直连、或中心中继 RTT 较低，都不能证明 NetMap 已恢复直连。
 
 ## 4. 环境变量
 

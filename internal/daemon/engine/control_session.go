@@ -115,6 +115,7 @@ func (e *Engine) renewControlLeaseLocked(now time.Time) {
 }
 
 func (e *Engine) suspendAuthorizationLocked() {
+	e.updateControlMapPathLocked(controlMapPath{})
 	e.clearAuthorizationLocked()
 	if err := e.syncNetworkLocked(types.NetMap{}, nil); err != nil {
 		log.Printf("[engine] synchronize routes after authorization loss: %v", err)

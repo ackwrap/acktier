@@ -91,6 +91,7 @@ type StatusResponse struct {
 	Peers                 []PeerStatus                    `json:"peers"`
 
 	CenterRelaySignalingOnly bool   `json:"centerRelaySignalingOnly,omitempty"`
+	ControlMapPath           string `json:"controlMapPath"`
 	ControlViaRelay          string `json:"controlViaRelay,omitempty"`
 }
 
@@ -339,7 +340,8 @@ func (e *Engine) Status() StatusResponse {
 		Peers:                 peers,
 	}
 	res.CenterRelaySignalingOnly = authorized && centerMode == centerRelaySignalingOnly
-	res.ControlViaRelay = e.controlViaRelayName()
+	path := e.currentControlMapPath()
+	res.ControlMapPath, res.ControlViaRelay = path.kind(), path.relay
 	if authorized && !nm.CenterNodeKey.IsZero() {
 		res.CenterNodeKey = nm.CenterNodeKey.String()
 	}

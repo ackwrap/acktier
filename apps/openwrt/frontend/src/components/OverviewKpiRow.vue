@@ -87,10 +87,12 @@ const ringOffset = computed(() => ringCirc * (1 - onlineRate.value / 100));
       </template>
         <div class="kpi-val-row">
           <span class="kpi-val">{{ relayRtt > 0 ? `${relayRtt.toFixed(1)} ms` : '—' }}</span>
-          <span v-if="status?.controlViaRelay" class="kpi-pill pill-warn">{{ t.controlViaRelay.replace('{0}', status.controlViaRelay) }}</span>
+          <span v-if="status?.controlMapPath === 'relay' && status.controlViaRelay" class="kpi-pill pill-warn">{{ t.controlViaRelay.replace('{0}', status.controlViaRelay) }}</span>
           <span v-else-if="relayRtt > 0 && relayRtt < 80" class="kpi-pill pill-mint">{{ t.badgeLowRtt }}</span>
         </div>
-        <div v-if="status?.controlViaRelay" class="kpi-sub kpi-warn">{{ t.controlPlaneVia.replace('{0}', status.controlViaRelay) }}</div>
+        <div v-if="status?.controlMapPath === 'relay' && status.controlViaRelay" class="kpi-sub kpi-warn">{{ t.controlPlaneVia.replace('{0}', status.controlViaRelay) }}</div>
+        <div v-else-if="status?.controlMapPath === 'direct'" class="kpi-sub">{{ t.netMapDirect }}</div>
+        <div v-else-if="status?.controlMapPath === 'disconnected'" class="kpi-sub">{{ t.netMapDisconnected }}</div>
         <div v-else-if="status?.nat" class="kpi-sub kpi-nat">{{ t.labNatLocal }}: {{ nat.type }}</div>
       <template v-if="rttGeom" #visual>
       <svg class="kpi-spark" viewBox="0 0 96 34" preserveAspectRatio="none" aria-hidden="true">

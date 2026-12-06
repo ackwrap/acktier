@@ -81,3 +81,19 @@ func TestRestoreLinksChecksBothDirectionsSeparately(t *testing.T) {
 		t.Fatalf("reverse link hid the missing outbound direction: %+v", restored)
 	}
 }
+
+func TestReportedMapPathRequiresExplicitEvidence(t *testing.T) {
+	for _, tc := range []struct{ path, relay, wantPath, wantRelay string }{
+		{"relay", " cn2rak ", "relay", "cn2rak"},
+		{"direct", "old-relay", "direct", ""},
+		{"disconnected", "old-relay", "disconnected", ""},
+		{"", "legacy-dial", "", ""},
+		{"relay", "", "", ""},
+		{"unexpected", "cn2rak", "", ""},
+	} {
+		path, relay := reportedMapPath(tc.path, tc.relay)
+		if path != tc.wantPath || relay != tc.wantRelay {
+			t.Errorf("reportedMapPath(%q, %q) = (%q, %q), want (%q, %q)", tc.path, tc.relay, path, relay, tc.wantPath, tc.wantRelay)
+		}
+	}
+}

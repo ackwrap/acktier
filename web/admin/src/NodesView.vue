@@ -56,7 +56,7 @@ const metrics = computed(() => {
   const counts = overview.value?.counts || {};
   return [
     { label: t('Signed members'), value: counts.members || 0, icon: 'members', href: '#nodes/status:member' },
-    { label: t('Control stream online'), value: counts.membersOnline || 0, icon: 'online' },
+    { label: t('Online members'), value: counts.membersOnline || 0, icon: 'online' },
     { label: t('Pending join requests'), value: counts.requests || 0, icon: 'requests', tone: '#3b82f6', href: '#requests' },
     { label: t('Tracked devices'), value: counts.records || 0, icon: 'members', tone: 'var(--status-mesh)' },
   ];
@@ -399,7 +399,7 @@ function handleRefresh() {
                 <span class="hb-row">
                   <span class="dot" :class="node.online ? 'ok' : ''"></span>
                   <span>{{ node.online ? t('Online') : t('Offline') }}</span>
-                  <span v-if="node.online && node.controlViaRelay" class="state-pill warn">{{ t('Control via {0}', node.controlViaRelay) }}</span>
+                  <span v-if="node.online && node.controlMapPath === 'relay' && node.controlViaRelay" class="state-pill warn">{{ t('Control via {0}', node.controlViaRelay) }}</span>
                   <span v-if="node.lastSeen" class="sec-desc">· {{ fmtRelative(node.lastSeen) }}</span>
                 </span>
               </td>

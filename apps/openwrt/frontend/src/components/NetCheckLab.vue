@@ -106,7 +106,9 @@ function runPingProbe() {
             <span class="dk-lbl">{{ t.labConnectivity }}</span>
           </div>
           <strong class="dk-val" :class="{ ok: authorized }">{{ connectivity }}</strong>
-          <span v-if="status?.controlViaRelay" class="dk-sub" style="color: var(--status-warn, #f59e0b); font-weight: 600;">{{ t.controlPlaneVia.replace('{0}', status.controlViaRelay) }}</span>
+          <span v-if="status?.controlMapPath === 'relay' && status.controlViaRelay" class="dk-sub" style="color: var(--status-warn, #f59e0b); font-weight: 600;">{{ t.controlPlaneVia.replace('{0}', status.controlViaRelay) }}</span>
+          <span v-else-if="status?.controlMapPath === 'direct'" class="dk-sub">{{ t.netMapDirect }}</span>
+          <span v-else-if="status?.controlMapPath === 'disconnected'" class="dk-sub">{{ t.netMapDisconnected }}</span>
           <span v-else-if="Array.isArray(status?.peers)" class="dk-sub">{{ onlinePeers.length }} / {{ status.peers.length }} {{ t.badgeOnline }}</span>
         </div>
       </article>

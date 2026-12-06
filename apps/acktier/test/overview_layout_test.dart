@@ -18,6 +18,10 @@ void main() {
               'networkAuthorized': true,
               'selfName': 'test-desktop',
               'ipv4': '192.0.2.1',
+              'controlMapPath': 'relay',
+              'controlViaRelay': 'cn2rak',
+              'relayConnected': true,
+              'centerRelayRttMs': 3,
               'peers': <Json>[],
             },
             rxSeries: const [],
@@ -33,6 +37,8 @@ void main() {
     await tester.pumpAndSettle();
 
     final summary = find.text('Network overview');
+    expect(find.text('NetMap via cn2rak'), findsOneWidget);
+    expect(find.text('NetMap: direct'), findsNothing);
     final quality = find.text('Link quality');
     final events = find.text('Recent events');
     final topology = find.byKey(const ValueKey('mesh-topology-panel'));

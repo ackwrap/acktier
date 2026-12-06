@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log"
 	"net"
-	"net/http"
 	"net/url"
 	"slices"
 	"sort"
@@ -44,17 +43,6 @@ func controlHostPort(u *url.URL) string {
 		}
 	}
 	return net.JoinHostPort(host, port)
-}
-
-// The relay opens its own center. Only reuse it for requests to the same origin,
-// including during registration when a node is switching between centers.
-type controlOriginKey struct{}
-
-type controlTransport struct{ *http.Transport }
-
-func (t controlTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	origin := state.NormalizeServerOrigin(req.URL.Scheme + "://" + req.URL.Host)
-	return t.Transport.RoundTrip(req.WithContext(context.WithValue(req.Context(), controlOriginKey{}, origin)))
 }
 
 func (e *Engine) initCtrlProxy() {
@@ -231,14 +219,6 @@ func (e *Engine) clearControlBootstrap() {
 	e.ctrlMu.Unlock()
 }
 
-func (e *Engine) clearControlRelayStatus() {
-	e.ctrlMu.Lock()
-	e.controlViaRelay = ""
-	e.directControlFails = 0
-	e.preferControlRelayUntil = time.Time{}
-	e.ctrlMu.Unlock()
-}
-
 // handleBootstrapWirePacket processes ONLY authenticated handshake, probe, and
 // ctrlproxy frames from cached relay peers during cold-boot recovery before a
 // fresh NetMap is obtained.
@@ -299,75 +279,6 @@ func (e *Engine) flushBootstrapQueued(peerKey types.PublicKey, queued [][]byte) 
 		}
 		if wire, err := e.cryptoMgr.SealPacket(peerKey, raw); err == nil {
 			e.sendBootstrapWire(peerKey, wire)
-		}
-	}
-}
-
-func (e *Engine) dialControlContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	origin, _ := ctx.Value(controlOriginKey{}).(string)
-	if origin == "" || origin != state.NormalizeServerOrigin(e.stateMgr.Get().ServerURL) ||
-		(network != "tcp" && network != "tcp4" && network != "tcp6") {
-		return e.directControlDial(ctx, network, addr)
-	}
-
-	now := time.Now()
-	e.ctrlMu.Lock()
-	preferRelay := e.directControlFails >= 2 && now.Before(e.preferControlRelayUntil)
-	e.ctrlMu.Unlock()
-
-	if preferRelay {
-		if conn, err := e.dialControlViaRelay(ctx); err == nil {
-			return conn, nil
-		}
-		// Relay failed during cooldown; fall back to probing direct immediately.
-		conn, err := e.directControlDial(ctx, network, addr)
-		if err == nil {
-			e.markControlDirectSuccess()
-		}
-		return conn, err
-	}
-
-	directCtx := ctx
-	var directCancel context.CancelFunc
-	if dl, ok := ctx.Deadline(); !ok || time.Until(dl) > directControlDialTimeout {
-		directCtx, directCancel = context.WithTimeout(ctx, directControlDialTimeout)
-	}
-	conn, directErr := e.directControlDial(directCtx, network, addr)
-	if directCancel != nil {
-		directCancel()
-	}
-	if directErr == nil {
-		e.markControlDirectSuccess()
-		return conn, nil
-	}
-
-	e.ctrlMu.Lock()
-	e.directControlFails++
-	if e.directControlFails >= 2 {
-		e.preferControlRelayUntil = time.Now().Add(controlRelayPreferTTL)
-	}
-	e.ctrlMu.Unlock()
-
-	if ctx.Err() != nil {
-		return nil, directErr
-	}
-	if relayConn, rErr := e.dialControlViaRelay(ctx); rErr == nil {
-		return relayConn, nil
-	}
-	return nil, directErr
-}
-
-func (e *Engine) markControlDirectSuccess() {
-	e.ctrlMu.Lock()
-	prev := e.controlViaRelay
-	e.directControlFails = 0
-	e.preferControlRelayUntil = time.Time{}
-	e.controlViaRelay = ""
-	e.ctrlMu.Unlock()
-	if prev != "" {
-		log.Printf("[engine] control connection recovered to direct (previously via %s)", prev)
-		if e.isRunning() {
-			e.requestImmediateHeartbeat()
 		}
 	}
 }
@@ -464,17 +375,7 @@ func (e *Engine) dialControlViaRelay(ctx context.Context) (net.Conn, error) {
 			if label == "" {
 				label = cand.key.ShortString()
 			}
-			e.ctrlMu.Lock()
-			prev := e.controlViaRelay
-			e.controlViaRelay = label
-			e.ctrlMu.Unlock()
-			if prev != label {
-				log.Printf("[engine] control plane failed over via relay peer %s", label)
-				if e.isRunning() {
-					e.requestImmediateHeartbeat()
-				}
-			}
-			return conn, nil
+			return &controlRelayConn{Conn: conn, relay: label}, nil
 		}
 		lastErr = err
 	}
@@ -566,10 +467,4 @@ func controlRelaysEqual(a, b []state.ControlRelayEntry) bool {
 		}
 	}
 	return true
-}
-
-func (e *Engine) controlViaRelayName() string {
-	e.ctrlMu.Lock()
-	defer e.ctrlMu.Unlock()
-	return e.controlViaRelay
 }

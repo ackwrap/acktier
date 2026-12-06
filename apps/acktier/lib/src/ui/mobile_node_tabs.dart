@@ -13,6 +13,7 @@ import 'cockpit_widgets.dart';
 import 'device_labels.dart';
 import 'local_node_enrollment.dart';
 import 'nat_labels.dart';
+import 'netmap_path.dart';
 import 'peer_relay_control.dart';
 import 'peer_transport_control.dart';
 import 'shared.dart';
@@ -531,7 +532,6 @@ class _MobileDiagnosticsTabState extends State<MobileDiagnosticsTab> {
     final natLabel = natTypeLabel(context, natMap);
     final relayRtt = (st?['centerRelayRttMs'] as num?)?.toDouble();
     final relayConnected = st?['relayConnected'] == true;
-    final controlViaRelay = '${st?['controlViaRelay'] ?? ''}'.trim();
 
     return AppPage(
       children: [
@@ -553,9 +553,7 @@ class _MobileDiagnosticsTabState extends State<MobileDiagnosticsTab> {
               tone: widget.authorized && relayConnected
                   ? PillTone.ok
                   : PillTone.neutral,
-              subtitle: controlViaRelay.isNotEmpty
-                  ? '${tr(context, 'Control via')} $controlViaRelay'
-                  : null,
+              subtitle: netMapPathLabel(context, st),
             ),
             CockpitKpiCard(
               icon: Icons.shield_outlined,

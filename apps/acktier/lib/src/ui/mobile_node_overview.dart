@@ -6,6 +6,7 @@ import '../services/center.dart';
 import 'cockpit_widgets.dart';
 import 'local_node_enrollment.dart';
 import 'nat_labels.dart';
+import 'netmap_path.dart';
 import 'shared.dart';
 import 'transport_listeners_panel.dart';
 
@@ -69,7 +70,8 @@ class MobileNodeOverview extends StatelessWidget {
     final onlinePeers = peers.where((peer) => peer['online'] == true).length;
     final relayRtt = (node?['centerRelayRttMs'] as num?)?.toDouble() ?? 0;
     final relayConnected = node?['relayConnected'] == true;
-    final controlViaRelay = '${node?['controlViaRelay'] ?? ''}'.trim();
+    final controlViaRelay = netMapRelayName(node);
+    final mapPath = netMapPathLabel(context, node);
     final nat = node?['nat'] as Map?;
     var totalBytes = (node?['peerRelayedBytes'] as num?)?.toInt();
     for (final peer in peers) {
@@ -122,10 +124,12 @@ class MobileNodeOverview extends StatelessWidget {
                     Text(
                       '${tr(context, 'Enrollment')}: ${tr(context, status == null ? 'Unknown' : enrollmentState)}',
                     ),
-                    if (controlViaRelay.isNotEmpty)
+                    if (mapPath != null)
                       CockpitStatusPill(
-                        label: '${tr(context, 'Control via')} $controlViaRelay',
-                        tone: PillTone.warn,
+                        label: mapPath,
+                        tone: controlViaRelay.isEmpty
+                            ? PillTone.neutral
+                            : PillTone.warn,
                         compact: true,
                       ),
                   ],

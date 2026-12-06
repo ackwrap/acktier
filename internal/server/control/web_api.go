@@ -167,26 +167,27 @@ func (a *webAdmin) overview(w http.ResponseWriter, r *http.Request, s webSession
 }
 
 type nodeRow struct {
-	NodeKey        string               `json:"nodeKey"`
-	Status         string               `json:"status"` // member | request | revoked
-	Name           string               `json:"name,omitempty"`
-	MemberID       uint64               `json:"memberId,omitempty"`
-	IPv4           string               `json:"ipv4,omitempty"`
-	IPv6           string               `json:"ipv6,omitempty"`
-	Tags           []string             `json:"tags,omitempty"`
-	Hostname       string               `json:"hostname,omitempty"`
+	NodeKey         string               `json:"nodeKey"`
+	Status          string               `json:"status"` // member | request | revoked
+	Name            string               `json:"name,omitempty"`
+	MemberID        uint64               `json:"memberId,omitempty"`
+	IPv4            string               `json:"ipv4,omitempty"`
+	IPv6            string               `json:"ipv6,omitempty"`
+	Tags            []string             `json:"tags,omitempty"`
+	Hostname        string               `json:"hostname,omitempty"`
 	OS              string               `json:"os,omitempty"`
 	Online          bool                 `json:"online"`
 	ControlViaRelay string               `json:"controlViaRelay,omitempty"`
+	ControlMapPath  string               `json:"controlMapPath,omitempty"`
 	Reported        bool                 `json:"reported"`
-	LastSeen       time.Time            `json:"lastSeen,omitzero"`
-	TransportPorts types.TransportPorts `json:"transportPorts,omitempty"`
-	Transports     []string             `json:"transports"`
-	Endpoints      int                  `json:"endpoints"`
-	Routes         []string             `json:"advertisedRoutes,omitempty"`
-	ApprovedRoutes []string             `json:"approvedRoutes,omitempty"`
-	RoutesReview   bool                 `json:"routesReview,omitempty"`
-	Inventory      bool                 `json:"inventory"`
+	LastSeen        time.Time            `json:"lastSeen,omitzero"`
+	TransportPorts  types.TransportPorts `json:"transportPorts,omitempty"`
+	Transports      []string             `json:"transports"`
+	Endpoints       int                  `json:"endpoints"`
+	Routes          []string             `json:"advertisedRoutes,omitempty"`
+	ApprovedRoutes  []string             `json:"approvedRoutes,omitempty"`
+	RoutesReview    bool                 `json:"routesReview,omitempty"`
+	Inventory       bool                 `json:"inventory"`
 }
 
 func transportsOf(eps []types.Endpoint, ports types.TransportPorts) []string {
@@ -224,7 +225,7 @@ func (a *webAdmin) nodeRows() []nodeRow {
 	fill := func(row *nodeRow, n types.PeerNode) {
 		row.Reported, row.Hostname, row.OS, row.Online = true, n.Hostname, n.OS, n.Online
 		if n.Online {
-			row.ControlViaRelay = n.ControlViaRelay
+			row.ControlMapPath, row.ControlViaRelay = reportedMapPath(n.ControlMapPath, n.ControlViaRelay)
 		}
 		row.LastSeen, row.TransportPorts = n.LastSeen, n.TransportPorts
 		row.Transports, row.Endpoints = transportsOf(n.Endpoints, n.TransportPorts), len(n.Endpoints)
@@ -393,6 +394,7 @@ type reportedView struct {
 	OS               string               `json:"os"`
 	Online           bool                 `json:"online"`
 	ControlViaRelay  string               `json:"controlViaRelay,omitempty"`
+	ControlMapPath   string               `json:"controlMapPath,omitempty"`
 	KeyRevoked       bool                 `json:"keyRevoked"`
 	LastSeen         time.Time            `json:"lastSeen,omitzero"`
 	CreatedAt        time.Time            `json:"createdAt,omitzero"`
@@ -454,7 +456,7 @@ func (a *webAdmin) nodeDetail(w http.ResponseWriter, r *http.Request, s webSessi
 			AdvertisedRoutes: prefixStrings(n.AdvertisedRoutes), Links: []linkView{},
 		}
 		if n.Online {
-			rv.ControlViaRelay = n.ControlViaRelay
+			rv.ControlMapPath, rv.ControlViaRelay = reportedMapPath(n.ControlMapPath, n.ControlViaRelay)
 		}
 		if rv.Endpoints == nil {
 			rv.Endpoints = []types.Endpoint{}

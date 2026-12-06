@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -193,43 +194,9 @@ func (e *Engine) mapStreamLoop(ctx context.Context, serverURL, token string) {
 		default:
 		}
 
-		streamCtx, cancel := context.WithCancel(ctx)
-		e.mu.Lock()
-		if ctx.Err() == nil {
-			e.mapStreamCancel = cancel
+		if e.readControlMapStream(ctx, streamURL, token) {
+			backoff = initialBackoff
 		}
-		e.mu.Unlock()
-		silence := time.AfterFunc(controlStreamIdleTimeout, cancel)
-		req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, streamURL, nil)
-		if err == nil {
-			req.Header.Set("Authorization", "Bearer "+token)
-			resp, err := e.httpClient.Do(req)
-			if err == nil && resp.StatusCode == http.StatusOK {
-				scanner := bufio.NewScanner(resp.Body)
-				scanner.Buffer(make([]byte, 64*1024), types.MaxControlMessageBytes)
-				for scanner.Scan() {
-					if streamCtx.Err() != nil {
-						break
-					}
-					var ev types.MapStreamEvent
-					if json.Unmarshal(scanner.Bytes(), &ev) != nil || !e.acceptControlEvent(ctx, ev) {
-						break
-					}
-					// A one-shot signed withdrawal is a successful HTTP response,
-					// but only a live keepalive proves the stream is stable.
-					if ev.Type == "keepalive" {
-						backoff = initialBackoff
-					}
-					silence.Reset(controlStreamIdleTimeout)
-				}
-				_ = resp.Body.Close()
-			} else if resp != nil {
-				e.handleControlRejection(ctx, resp.StatusCode)
-				_ = resp.Body.Close()
-			}
-		}
-		silence.Stop()
-		cancel()
 
 		select {
 		case <-ctx.Done():
@@ -238,6 +205,98 @@ func (e *Engine) mapStreamLoop(ctx context.Context, serverURL, token string) {
 		}
 		backoff = min(backoff*2, 5*time.Second)
 	}
+}
+
+// readControlMapStream returns whether a valid keepalive reset the reconnect
+// backoff. Direct route health additionally distinguishes early EOF after an
+// initial snapshot from a normal reconnect after a sustained stream.
+func (e *Engine) readControlMapStream(session context.Context, streamURL, token string) (keepalive bool) {
+	stream, cancel := context.WithCancelCause(session)
+	defer cancel(nil)
+	e.mu.Lock()
+	if e.running && session.Err() == nil {
+		e.mapStreamCancel = func() { cancel(context.Canceled) }
+	}
+	e.mu.Unlock()
+	silence := time.AfterFunc(controlStreamIdleTimeout, func() { cancel(context.DeadlineExceeded) })
+	defer silence.Stop()
+	var a controlAttempt
+	req, err := http.NewRequestWithContext(context.WithValue(stream, controlMapAttemptKey{}, &a), http.MethodGet, streamURL, nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+
+	failed := true
+	measure := true
+	var validated time.Time
+	const shortMapStream = 15 * time.Second // shorter than the center's first periodic keepalive
+	defer func() {
+		e.setControlMapPath(session, controlMapPath{})
+		if session.Err() != nil || errors.Is(context.Cause(stream), context.Canceled) {
+			return // Down, session replacement or a deliberate network-change reconnect.
+		}
+		if a.directFailed {
+			e.recordDirectOutcome(a.health, true)
+		} else if !a.relayed && measure {
+			e.recordDirectOutcome(a.health, failed || stream.Err() != nil)
+		}
+	}()
+	resp, err := e.httpClient.Do(req)
+	if a.directFailed && a.relayed && stream.Err() == nil {
+		// Date the failed setup now, not when the fallback stream eventually
+		// ends (possibly hours later).
+		e.recordDirectOutcome(a.health, true)
+		a.directFailed = false
+	}
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		e.handleControlRejection(session, resp.StatusCode)
+		// An explicit authorization rejection won't be fixed by another route.
+		measure = resp.StatusCode >= 500
+		return false
+	}
+
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 64*1024), types.MaxControlMessageBytes)
+	for scanner.Scan() && stream.Err() == nil {
+		var ev types.MapStreamEvent
+		if json.Unmarshal(scanner.Bytes(), &ev) != nil {
+			return keepalive
+		}
+		if !e.acceptControlEvent(session, ev) {
+			measure = false
+			return keepalive
+		}
+		silence.Reset(controlStreamIdleTimeout)
+		if !e.isRunning() {
+			// A signed withdrawal may be one-shot, or remain subscribed for
+			// reapproval. Neither case is evidence of a bad network path.
+			measure = false
+			validated = time.Time{}
+			continue
+		}
+		measure = true
+		if ev.Type == "netmap" {
+			if validated.IsZero() {
+				validated = time.Now()
+			}
+			if !a.relayed || a.relay != "" {
+				e.setControlMapPath(session, controlMapPath{connected: true, relay: a.relay})
+			}
+		}
+		if ev.Type == "keepalive" {
+			keepalive = true
+			if !a.relayed && !validated.IsZero() && time.Since(validated) >= shortMapStream {
+				e.recordDirectOutcome(a.health, false)
+			}
+		}
+	}
+	failed = validated.IsZero() || time.Since(validated) < shortMapStream
+	return keepalive
 }
 
 func (e *Engine) requestImmediateHeartbeat() {
@@ -256,6 +315,7 @@ func (e *Engine) sendHeartbeatOnce(ctx context.Context, serverURL, token string)
 	if links == nil {
 		links = []types.PeerLink{}
 	}
+	path := e.currentControlMapPath()
 	hb := types.HeartbeatRequest{
 		NodeKey:          st.NodeKey.Public(),
 		TransportPorts:   e.collectLocalTransportPorts(),
@@ -264,12 +324,13 @@ func (e *Engine) sendHeartbeatOnce(ctx context.Context, serverURL, token string)
 		AdvertisedRoutes: st.AdvertisedRoutes,
 		CanRelay:         e.effectiveCanRelay(),
 		MeshSourceRoute:  true,
-		ControlViaRelay:  e.controlViaRelayName(),
+		ControlMapPath:   path.kind(),
+		ControlViaRelay:  path.relay,
 		OwnerNetworkID:   e.ownerNetworkID,
 		NAT:              e.natDetector.Report(),
 	}
 	raw, _ := json.Marshal(hb)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, serverURL+"/api/v1/node/heartbeat", bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(context.WithValue(ctx, controlHeartbeatKey{}, true), http.MethodPost, serverURL+"/api/v1/node/heartbeat", bytes.NewReader(raw))
 	if err != nil {
 		return
 	}

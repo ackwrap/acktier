@@ -243,11 +243,13 @@ func TestWebAdminIsolationPasswordSetupInventoryAndDraftWorkflow(t *testing.T) {
 
 	// Heartbeat updates transport ports and node-reported NAT observations.
 	hbBody, _ := json.Marshal(types.HeartbeatRequest{
-		OwnerNetworkID: trust.NetworkID(),
-		NodeKey:        nodeKeyA,
-		TransportPorts: types.TransportPorts{types.ProtoUDP: 51820, types.ProtoHY2: 51821, types.ProtoAnyTLS: 8443},
-		Endpoints:      []types.Endpoint{{Proto: types.ProtoUDP, Addr: "198.51.100.10:51820"}, {Proto: types.ProtoAnyTLS, Addr: "198.51.100.10:8443"}},
-		NAT:            types.NATReport{Type: "full-cone", Mapping: types.NATMappingSameAddress, Filtering: types.NATFilteringPortRestricted},
+		ControlMapPath:  "relay",
+		ControlViaRelay: "cn2rak",
+		OwnerNetworkID:  trust.NetworkID(),
+		NodeKey:         nodeKeyA,
+		TransportPorts:  types.TransportPorts{types.ProtoUDP: 51820, types.ProtoHY2: 51821, types.ProtoAnyTLS: 8443},
+		Endpoints:       []types.Endpoint{{Proto: types.ProtoUDP, Addr: "198.51.100.10:51820"}, {Proto: types.ProtoAnyTLS, Addr: "198.51.100.10:8443"}},
+		NAT:             types.NATReport{Type: "full-cone", Mapping: types.NATMappingSameAddress, Filtering: types.NATFilteringPortRestricted},
 	})
 	hbReq := httptest.NewRequest(http.MethodPost, "https://node.test/api/v1/node/heartbeat", bytes.NewReader(hbBody))
 	hbReq.Header.Set("Authorization", "Bearer "+regResp.NodeToken)
@@ -270,14 +272,19 @@ func TestWebAdminIsolationPasswordSetupInventoryAndDraftWorkflow(t *testing.T) {
 
 	var detail struct {
 		Reported struct {
-			TransportPorts map[string]uint16 `json:"transportPorts"`
-			NAT            types.NATReport   `json:"nat"`
+			ControlMapPath  string            `json:"controlMapPath"`
+			ControlViaRelay string            `json:"controlViaRelay"`
+			TransportPorts  map[string]uint16 `json:"transportPorts"`
+			NAT             types.NATReport   `json:"nat"`
 		} `json:"reported"`
 		Inventory struct {
 			Note string `json:"note"`
 		} `json:"inventory"`
 	}
 	cli.doJSON(http.MethodGet, "/admin/api/nodes/"+nodeKeyA.String(), nil, http.StatusOK, &detail)
+	if detail.Reported.ControlMapPath != "relay" || detail.Reported.ControlViaRelay != "cn2rak" {
+		t.Fatalf("reported NetMap path = %q via %q", detail.Reported.ControlMapPath, detail.Reported.ControlViaRelay)
+	}
 	if detail.Reported.TransportPorts["anytls"] != 8443 || detail.Inventory.Note != "ops-sheet" {
 		t.Fatalf("node detail did not preserve separate reported vs manual inventory: %+v", detail)
 	}

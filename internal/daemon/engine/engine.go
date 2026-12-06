@@ -133,9 +133,7 @@ type Engine struct {
 	customRelayDial         bool
 	ctrlProxy               *ctrlproxy.Manager
 	ctrlMu                  sync.Mutex
-	directControlFails      int
-	preferControlRelayUntil time.Time
-	controlViaRelay         string
+	controlConnectionStatus controlPaths // ctrlMu
 	ctrlProxyReplyEp        map[types.PublicKey]types.Endpoint
 	bootstrapRelays         map[types.PublicKey]state.ControlRelayEntry
 	bootstrapLastHS         map[types.PublicKey]time.Time
@@ -287,7 +285,7 @@ func New(opts Options) (*Engine, error) {
 				RootCAs:    rootPool,
 			},
 		}
-		httpCli = &http.Client{Transport: controlTransport{defaultControlTransport}}
+		httpCli = &http.Client{Transport: defaultControlTransport}
 	}
 
 	e := &Engine{
@@ -354,7 +352,7 @@ func New(opts Options) (*Engine, error) {
 	e.initMeshSeq()
 	e.initCtrlProxy()
 	if defaultControlTransport != nil {
-		defaultControlTransport.DialContext = e.dialControlContext
+		e.httpClient.Transport = newControlTransport(e, defaultControlTransport)
 	}
 	e.hub.SetBatchHandler(e.OnTransportPacketBatch)
 	if opts.UDPConn != nil && !opts.DisableUDP && !e.hub.HasProto(types.ProtoUDP) {
@@ -714,7 +712,6 @@ func (e *Engine) Down() error {
 	defer e.sessionMu.Unlock()
 	e.sessionEpoch++
 	e.stopSessionLocked()
-	e.clearControlRelayStatus()
 	networkErr := e.clearSystemNetworkLocked()
 	stateErr := e.stateMgr.Update(func(s *state.ConfigState) {
 		s.WantRunning = false
@@ -732,6 +729,7 @@ func (e *Engine) stopSessionLocked() {
 	e.mu.Lock()
 	cancel := e.runCancel
 	e.runCancel = nil
+	e.mapStreamCancel = nil
 	e.running = false
 	e.activeControlHost = ""
 	e.activeControlAddr = ""
@@ -739,6 +737,12 @@ func (e *Engine) stopSessionLocked() {
 
 	if cancel != nil {
 		cancel()
+	}
+	e.ctrlMu.Lock()
+	e.controlConnectionStatus = controlPaths{}
+	e.ctrlMu.Unlock()
+	if !e.customHTTP {
+		e.httpClient.CloseIdleConnections()
 	}
 	e.relayCli.CloseCurrent()
 	e.clearAuthorizationLocked()
@@ -752,7 +756,6 @@ func (e *Engine) Close() error {
 		close(e.closedCh)
 		e.sessionEpoch++
 		e.stopSessionLocked()
-		e.clearControlRelayStatus()
 		closeErr = e.clearSystemNetworkLocked()
 		if e.kernelGateway != nil {
 			closeErr = errors.Join(closeErr, e.kernelGateway.Sync(nil, nil, netip.Addr{}, types.Overlay{}))

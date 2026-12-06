@@ -44,9 +44,9 @@ const metrics = computed(() => {
       href: props.readOnly ? '' : '#publish',
     },
     {
-      label: t('Control stream online'),
+      label: t('Online members'),
       value: `${counts.membersOnline || 0} / ${counts.members || 0}`,
-      detail: t("Based on the center's control-stream heartbeat"),
+      detail: t('Members the center currently sees online'),
       icon: 'online',
       href: props.readOnly ? '' : '#nodes/status:member',
     },

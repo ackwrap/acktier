@@ -1,9 +1,12 @@
 package engine
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -34,9 +37,40 @@ func TestControlProxyHotFailoverAndColdBootRecovery(t *testing.T) {
 	handler := srv.Handler()
 	var relaySockets, receivedViaRelay sync.Map
 	var ccsAuth atomic.Value
+	var shortMap atomic.Pointer[[]byte]
+	var directMapEOFs atomic.Int32
+	var rejectDirectHeartbeat, directReportsRelay, relayReportsDirect atomic.Bool
 	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := relaySockets.Load(r.RemoteAddr); ok && r.Header.Get("Authorization") == ccsAuth.Load() {
-			receivedViaRelay.Store(r.URL.Path, true)
+		if r.Header.Get("Authorization") == ccsAuth.Load() {
+			_, viaRelay := relaySockets.Load(r.RemoteAddr)
+			if viaRelay {
+				receivedViaRelay.Store(r.URL.Path, true)
+			}
+			switch r.URL.Path {
+			case "/api/v1/node/map/stream":
+				if raw := shortMap.Load(); !viaRelay && raw != nil {
+					directMapEOFs.Add(1)
+					_, _ = w.Write(*raw) // Valid, authenticated snapshot followed by EOF.
+					return
+				}
+			case "/api/v1/node/heartbeat":
+				raw, _ := io.ReadAll(r.Body)
+				r.Body = io.NopCloser(bytes.NewReader(raw))
+				var hb types.HeartbeatRequest
+				if err := json.Unmarshal(raw, &hb); err != nil {
+					t.Error(err)
+				}
+				if !viaRelay && hb.ControlMapPath == "relay" && hb.ControlViaRelay == "cn2rak" {
+					directReportsRelay.Store(true)
+				}
+				if viaRelay && hb.ControlMapPath == "direct" && hb.ControlViaRelay == "" {
+					relayReportsDirect.Store(true)
+				}
+				if !viaRelay && rejectDirectHeartbeat.Load() {
+					w.WriteHeader(http.StatusBadGateway)
+					return
+				}
+			}
 		}
 		handler.ServeHTTP(w, r)
 	}))
@@ -113,6 +147,7 @@ func TestControlProxyHotFailoverAndColdBootRecovery(t *testing.T) {
 
 	var blockCCS atomic.Bool
 	ccs := startNode("ccs", ccsState, false, &blockCCS)
+	defer ccs.Close()
 
 	// Wait until ccs verifies a direct UDP path to cn2rak and caches cn2rak in ControlRelays.
 	deadline := time.Now().Add(8 * time.Second)
@@ -124,7 +159,7 @@ func TestControlProxyHotFailoverAndColdBootRecovery(t *testing.T) {
 				directOK = true
 			}
 		}
-		if directOK && len(ccs.stateMgr.Get().ControlRelays) > 0 {
+		if directOK && st.ControlMapPath == "direct" && len(ccs.stateMgr.Get().ControlRelays) > 0 {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -134,11 +169,18 @@ func TestControlProxyHotFailoverAndColdBootRecovery(t *testing.T) {
 		t.Fatal("expected ccs to cache cn2rak in ControlRelays")
 	}
 
-	// Phase 1: Hot failover — block ccs direct access to Control Server and drop its map stream.
-	blockCCS.Store(true)
+	// Phase 1: direct TCP, TLS, heartbeat and HTTP 200 all work. Only the
+	// authenticated map response keeps ending immediately after its snapshot.
+	token := ccs.stateMgr.TokenForServer(ts.URL)
+	ccsAuth.Store("Bearer " + token)
 	ccs.mu.RLock()
 	cancelStream := ccs.mapStreamCancel
+	raw, err := json.Marshal(types.MapStreamEvent{Type: "netmap", NetMap: &ccs.netMap})
 	ccs.mu.RUnlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shortMap.Store(&raw)
 	if cancelStream != nil {
 		cancelStream()
 	}
@@ -170,10 +212,15 @@ func TestControlProxyHotFailoverAndColdBootRecovery(t *testing.T) {
 		_ = ccs.Close()
 		t.Fatalf("hot failover failed: ControlViaRelay=%q peers=%d", st.ControlViaRelay, len(st.Peers))
 	}
+	ccs.sendHeartbeatOnce(t.Context(), ts.URL, token)
+	if directMapEOFs.Load() != 2 || !directReportsRelay.Load() {
+		t.Fatalf("direct short streams=%d; direct heartbeat reported cn2rak=%v", directMapEOFs.Load(), directReportsRelay.Load())
+	}
 
 	// Phase 2: Cold-boot recovery — shut down ccs completely while direct dial stays blocked,
 	// then boot a brand-new Engine instance from ccsState; it MUST register via cached cn2rak!
-	ccsAuth.Store("Bearer " + ccs.stateMgr.TokenForServer(ts.URL))
+	shortMap.Store(nil)
+	blockCCS.Store(true)
 	if err := ccs.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -193,9 +240,6 @@ func TestControlProxyHotFailoverAndColdBootRecovery(t *testing.T) {
 	defer ccsRebooted.Close()
 
 	rebootStatus := ccsRebooted.Status()
-	if rebootStatus.ControlViaRelay != "cn2rak" {
-		t.Fatalf("cold boot expected ControlViaRelay=cn2rak, got %q", rebootStatus.ControlViaRelay)
-	}
 	if !rebootStatus.NetworkAuthorized || len(rebootStatus.Peers) < 2 {
 		t.Fatalf("cold boot did not receive full NetMap: authorized=%v peers=%d", rebootStatus.NetworkAuthorized, len(rebootStatus.Peers))
 	}
@@ -236,7 +280,7 @@ func TestControlProxyHotFailoverAndColdBootRecovery(t *testing.T) {
 	// bounce map stream, and verify automatic recovery to direct control plane.
 	blockCCS.Store(false)
 	ccsRebooted.ctrlMu.Lock()
-	ccsRebooted.preferControlRelayUntil = time.Time{}
+	ccsRebooted.controlConnectionStatus.health.stream.preferUntil = time.Time{}
 	ccsRebooted.ctrlMu.Unlock()
 	ccsRebooted.mu.RLock()
 	cancelRebootStream := ccsRebooted.mapStreamCancel
@@ -247,12 +291,22 @@ func TestControlProxyHotFailoverAndColdBootRecovery(t *testing.T) {
 
 	recoverDeadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(recoverDeadline) {
-		if ccsRebooted.Status().ControlViaRelay == "" {
-			return
+		if st := ccsRebooted.Status(); st.ControlMapPath == "direct" && st.ControlViaRelay == "" {
+			break
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	t.Fatalf("expected direct recovery, still ControlViaRelay=%q", ccsRebooted.Status().ControlViaRelay)
+	if path := ccsRebooted.currentControlMapPath(); path.kind() != "direct" {
+		t.Fatalf("expected direct map stream after recovery, got %+v", path)
+	}
+	// Short requests can independently need cn2rak while NetMap stays direct.
+	rejectDirectHeartbeat.Store(true)
+	for i := 0; i < 3; i++ {
+		ccsRebooted.sendHeartbeatOnce(t.Context(), ts.URL, ccsRebooted.stateMgr.TokenForServer(ts.URL))
+	}
+	if !relayReportsDirect.Load() || ccsRebooted.Status().ControlMapPath != "direct" {
+		t.Fatal("heartbeat did not report the direct NetMap path from its cn2rak socket")
+	}
 }
 
 func TestControlRelayCacheIsScopedAndClearedOnWithdrawal(t *testing.T) {

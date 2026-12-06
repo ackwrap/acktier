@@ -115,6 +115,37 @@ func TestConcurrentEnrollmentKeepsUniqueIdentity(t *testing.T) {
 	}
 }
 
+func TestReregistrationClearsLastReportedMapPath(t *testing.T) {
+	st, err := store.NewFileStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	key, err := st.CreatePreAuthKey("test", false, false, nil, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allocator := ipam.NewAllocator(ipam.DefaultIPv4Prefix, ipam.DefaultIPv6Prefix)
+	req := types.RegisterRequest{MachineKey: newPublicKey(t), NodeKey: newPublicKey(t), AuthKey: key.Key}
+	first, _, err := st.RegisterNode(req, "", allocator.Allocate, allocator.Release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateAuthenticatedNode(req.NodeKey, first.NodeToken, func(n *types.PeerNode) bool {
+		n.ControlMapPath, n.ControlViaRelay = "relay", "cn2rak"
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	next, _, err := st.RegisterNode(req, first.NodeToken, allocator.Allocate, allocator.Release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Node.ControlMapPath != "" || next.Node.ControlViaRelay != "" {
+		t.Fatalf("new registration retained NetMap path %q via %q", next.Node.ControlMapPath, next.Node.ControlViaRelay)
+	}
+}
+
 func TestApplicationKeyChangesRequirePersistence(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "private", "state.sqlite")
 	st, err := store.NewFileStore(path)

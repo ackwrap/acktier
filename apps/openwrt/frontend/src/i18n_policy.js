@@ -80,6 +80,8 @@ export const policyMessages = {
     peerRelayNeedPrevHop: '需先选择第 {0} 跳中继',
     controlViaRelay: '借道 {0}',
     controlPlaneVia: '控制通道：借道 {0}',
+    netMapDirect: 'NetMap：直连',
+    netMapDisconnected: 'NetMap：未连接',
   },
   en: {
     keySubtitle: 'An enrollment key permits a join request. Approving signs and distributes data-plane access immediately.',
@@ -162,5 +164,7 @@ export const policyMessages = {
     peerRelayNeedPrevHop: 'Select Hop {0} first',
     controlViaRelay: 'Via {0}',
     controlPlaneVia: 'Control via {0}',
+    netMapDirect: 'NetMap: direct',
+    netMapDisconnected: 'NetMap: disconnected',
   },
 };

@@ -118,7 +118,7 @@ const metrics = computed(() => {
   const auth = data.value?.authorization;
   return [
     {
-      label: t('Control stream online'),
+      label: t('Online members'),
       value: `${counts.membersOnline || 0} / ${counts.members || 0}`,
       detail: counts.requests ? t('{0} pending join request(s)', counts.requests) : (auth ? t(auth.expired ? 'Expired' : 'Active') : t('No signed authorization published.')),
       icon: 'online',

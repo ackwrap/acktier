@@ -340,6 +340,7 @@ func (s *Server) scheduleNodeOfflineLocked(id types.NodeID, nodeKey types.Public
 			wentOffline = node.Online
 			node.Online = false
 			node.ControlViaRelay = ""
+			node.ControlMapPath = ""
 			node.LastSeen = time.Now().UTC()
 			return wentOffline
 		})
@@ -599,6 +600,7 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 					wentOffline = node.Online
 					node.Online = false
 					node.ControlViaRelay = ""
+					node.ControlMapPath = ""
 					node.LastSeen = time.Now().UTC()
 					return wentOffline
 				})

@@ -130,20 +130,20 @@ func NewServer(cfg Config, st *store.FileStore) *Server {
 	}
 
 	s := &Server{
-		cfg:               cfg,
-		store:             st,
-		ipam:              alloc,
-		controller:        newControllerAuth(),
+		cfg:                cfg,
+		store:              st,
+		ipam:               alloc,
+		controller:         newControllerAuth(),
 		subscribers:        make(map[uint64]*subscriber),
 		nodeSubscribers:    make(map[types.NodeID]uint64),
 		nodeLiveStreams:    make(map[types.NodeID]int),
 		offlineTimers:      make(map[types.NodeID]*offlineGraceEntry),
 		offlineGracePeriod: defaultOfflineGrace,
 		hbStates:           make(map[types.PublicKey]*nodeHeartbeatState),
-		hbMinInterval:     500 * time.Millisecond,
-		hbBurst:           4,
-		hbPersistWindow:   30 * time.Second,
-		broadcastCoalesce: 50 * time.Millisecond,
+		hbMinInterval:      500 * time.Millisecond,
+		hbBurst:            4,
+		hbPersistWindow:    30 * time.Second,
+		broadcastCoalesce:  50 * time.Millisecond,
 	}
 	s.revision.Store(1)
 	if !cfg.DisableKeylessJoin || !cfg.CenterNodeKey.IsZero() {
@@ -492,7 +492,7 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 	if req.NAT != (types.NATReport{}) {
 		natReport = types.ClassifyNAT(req.NAT.Mapping, req.NAT.Filtering)
 	}
-	ctrlRelay := sanitizeControlViaRelay(req.ControlViaRelay)
+	mapPath, ctrlRelay := reportedMapPath(req.ControlMapPath, req.ControlViaRelay)
 
 	var nodeID types.NodeID
 	var changed bool
@@ -518,9 +518,10 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 		node.PreferredRelayID = req.PreferredRelayID
 		node.Online = true
 		node.LastSeen = now
-		persisted = changed || persistLastSeen || node.NAT != natReport || node.ControlViaRelay != ctrlRelay
+		persisted = changed || persistLastSeen || node.NAT != natReport || node.ControlViaRelay != ctrlRelay || node.ControlMapPath != mapPath
 		node.NAT = natReport
 		node.ControlViaRelay = ctrlRelay
+		node.ControlMapPath = mapPath
 		return persisted
 	})
 	if err != nil {
@@ -909,6 +910,18 @@ func (s *Server) handleAdminPutDNS(w http.ResponseWriter, r *http.Request) {
 	}
 	s.broadcastTopologyChange()
 	writeJSON(w, http.StatusOK, cfg)
+}
+
+func reportedMapPath(path, relay string) (string, string) {
+	switch path {
+	case "direct", "disconnected":
+		return path, ""
+	case "relay":
+		if name := sanitizeControlViaRelay(relay); name != "" {
+			return path, name
+		}
+	}
+	return "", ""
 }
 
 func sanitizeControlViaRelay(raw string) string {
