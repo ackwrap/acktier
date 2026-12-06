@@ -52,6 +52,7 @@ type forwarder struct {
 	forwarding     bool
 	v4WasOff       bool
 	v6WasOff       bool
+	hasV6          bool
 	packets        atomic.Uint64
 
 	// Optional test hooks (nil in production; default to real OS operations).
@@ -213,7 +214,8 @@ func (f *forwarder) readTableDigest(program string) ([32]byte, error) {
 			rules++
 		}
 	}
-	return linuxnet.NFTTableDigest(out, tableName, tableOwner, rules)
+	return linuxnet.NFTTableDigestWithLayout(out, tableName, tableOwner, strconv.Itoa(returnMark), rules,
+		"classify", "forward", "ingress", "input", "nat", "replies")
 }
 
 func (f *forwarder) logFallback(reason string) {
@@ -264,7 +266,13 @@ func (f *forwarder) start() error {
 	}
 	v6Off, err := f.forwardingDisabled("/proc/sys/net/ipv6/conf/all/forwarding")
 	if err != nil {
-		return err
+		if !os.IsNotExist(err) {
+			return err
+		}
+		f.hasV6 = false
+		v6Off = false
+	} else {
+		f.hasV6 = true
 	}
 	f.v4WasOff, f.v6WasOff = v4Off, v6Off
 	dev, err := tun.CreateOSDevice(deviceName, f.mtu)
@@ -281,6 +289,9 @@ func (f *forwarder) start() error {
 		return err
 	}
 	for i, family := range f.families() {
+		if family.flag == "-6" && !f.hasV6 {
+			continue
+		}
 		for _, p := range family.prefixes {
 			if err := command("", "ip", family.flag, "route", "add", p.String(), "dev", dev.Name(), "table", returnTable); err != nil {
 				return err
@@ -302,26 +313,28 @@ func (f *forwarder) enableForwarding() error {
 	if f.forwarding {
 		return nil
 	}
-	// Preserve host IPv6 router advertisements when enabling forwarding.
-	if f.v6WasOff {
-		ifaces, err := net.Interfaces()
-		if err != nil {
-			return err
-		}
-		for _, iface := range ifaces {
-			if iface.Name == deviceName || iface.Flags&net.FlagLoopback != 0 {
-				continue
+	if f.hasV6 {
+		// Preserve host IPv6 router advertisements when enabling forwarding.
+		if f.v6WasOff {
+			ifaces, err := net.Interfaces()
+			if err != nil {
+				return err
 			}
-			path := "/proc/sys/net/ipv6/conf/" + iface.Name + "/accept_ra"
-			if value, err := os.ReadFile(path); err == nil && strings.TrimSpace(string(value)) == "1" {
-				if err := f.sysctl(path, "2"); err != nil {
-					return err
+			for _, iface := range ifaces {
+				if iface.Name == deviceName || iface.Flags&net.FlagLoopback != 0 {
+					continue
+				}
+				path := "/proc/sys/net/ipv6/conf/" + iface.Name + "/accept_ra"
+				if value, err := os.ReadFile(path); err == nil && strings.TrimSpace(string(value)) == "1" {
+					if err := f.sysctl(path, "2"); err != nil {
+						return err
+					}
 				}
 			}
 		}
-	}
-	if err := f.sysctl("/proc/sys/net/ipv6/conf/all/forwarding", "1"); err != nil {
-		return err
+		if err := f.sysctl("/proc/sys/net/ipv6/conf/all/forwarding", "1"); err != nil {
+			return err
+		}
 	}
 	if err := f.sysctl("/proc/sys/net/ipv4/ip_forward", "1"); err != nil {
 		return err

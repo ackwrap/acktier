@@ -70,3 +70,16 @@ func TestExistingUnreachableRuleUsesSelectorAndChecksAction(t *testing.T) {
 		})
 	}
 }
+
+func TestNFTTableDigestAcceptsNFT106OmittedTableComment(t *testing.T) {
+	nft106 := `{"nftables":[{"metainfo":{"version":"1.0.6"}},{"table":{"family":"inet","name":"acktier_egress","handle":1}},{"chain":{"name":"classify"}},{"chain":{"name":"forward"}},{"chain":{"name":"ingress"}},{"chain":{"name":"input"}},{"chain":{"name":"nat"}},{"chain":{"name":"replies"}},{"rule":{"expr":[{"mangle":{"value":524288}}]}}]}`
+	if _, err := NFTTableDigestWithLayout(nft106, "acktier_egress", "AckTier kernel exit forwarding", "524288", 1,
+		"classify", "forward", "ingress", "input", "nat", "replies"); err != nil {
+		t.Fatalf("expected nft 1.0.6 table with matching layout and mark to pass: %v", err)
+	}
+	foreign := `{"nftables":[{"table":{"family":"inet","name":"acktier_egress","comment":"other"}},{"chain":{"name":"classify"}},{"chain":{"name":"forward"}},{"chain":{"name":"ingress"}},{"chain":{"name":"input"}},{"chain":{"name":"nat"}},{"chain":{"name":"replies"}},{"rule":{"expr":[{"mangle":{"value":524288}}]}}]}`
+	if _, err := NFTTableDigestWithLayout(foreign, "acktier_egress", "AckTier kernel exit forwarding", "524288", 1,
+		"classify", "forward", "ingress", "input", "nat", "replies"); err == nil {
+		t.Fatal("expected foreign table comment to be rejected")
+	}
+}

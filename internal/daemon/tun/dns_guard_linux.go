@@ -109,7 +109,7 @@ func (d *linuxTUN) readNFTDNSGuard() ([32]byte, error) {
 	if err != nil {
 		return [32]byte{}, err
 	}
-	return linuxnet.NFTTableDigest(out, exitDNSFirewallTable, exitDNSFirewallOwner, 5)
+	return linuxnet.NFTTableDigestWithLayout(out, exitDNSFirewallTable, exitDNSFirewallOwner, strconv.Itoa(underlay.SocketMark), 5, "output")
 }
 
 // isIPTablesHookFirst inspects OUTPUT via `iptables -w -S OUTPUT` and reports
