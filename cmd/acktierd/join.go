@@ -160,6 +160,12 @@ func enrollNode(ctx context.Context, path string, request client.UpOptions) erro
 		return err
 	}
 	defer lock.Close()
+	request.SubmitUnpinnedRequest = true
+	if strings.TrimSpace(request.AuthKey) == "" &&
+		strings.TrimSpace(request.OwnerTrustFile) == "" &&
+		strings.TrimSpace(request.EnrollmentTrust) == "" {
+		request.TrustOnFirstUse = true
+	}
 	return enrollment.Register(ctx, path, os.Getenv("ACKTIER_TLS_CA"), request)
 }
 

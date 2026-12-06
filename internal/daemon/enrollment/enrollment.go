@@ -51,18 +51,25 @@ func Decode(raw []byte) (Saved, error) {
 		saved.NodeKey = st.NodeKey.Public()
 		saved.NodeKeyString = saved.NodeKey.String()
 	}
-	if st.Owner == nil || st.NodeKey.IsZero() || st.MachineKey.IsZero() {
+	if st.NodeKey.IsZero() || st.MachineKey.IsZero() {
 		return saved, nil
 	}
 	origin := state.NormalizeServerOrigin(st.ServerURL)
-	if origin == "" || (st.NodeTokens[origin] == "" && st.LegacyNodeToken == "") ||
-		st.Owner.Trust.Validate() != nil || st.Owner.Checkpoint.Validate() != nil {
+	if origin == "" || (st.NodeTokens[origin] == "" && st.LegacyNodeToken == "") {
+		return saved, nil
+	}
+	saved.MachineKey = st.MachineKey.Public()
+	if st.Owner == nil {
+		saved.Pending = st.PendingOwnerNetworkID != "" && st.NodeTokens[origin] != ""
+		return saved, nil
+	}
+	if st.Owner.Trust.Validate() != nil || st.Owner.Checkpoint.Validate() != nil {
 		return saved, nil
 	}
 	saved.Pending = st.Owner.Excluded || st.Owner.Checkpoint.Version == 0
 	saved.Ready = st.WantRunning && !saved.Pending &&
 		st.Owner.Checkpoint.Version >= st.Owner.Trust.MinimumVersion
-	saved.NodeKey, saved.MachineKey, saved.Owner = st.NodeKey.Public(), st.MachineKey.Public(), *st.Owner
+	saved.Owner = *st.Owner
 	return saved, nil
 }
 

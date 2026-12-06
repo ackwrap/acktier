@@ -418,19 +418,25 @@ function openJoinModal() {
   joinDialogRef.value?.showModal();
 }
 
+const pendingJoin = ref(null);
+
 async function submitJoinModal() {
   if (!supports('join', 'up')) return;
   await closeJoinModal();
+  const payload = {
+    serverUrl: joinForm.serverUrl,
+    authKey: joinForm.authKey,
+    hostname: joinForm.hostname,
+    allowLanAccess: allowLan.value,
+    trustOnFirstUse: !joinForm.authKey,
+  };
   await runDaemonAction(async () => {
-    const res = await bridge.up({
-      serverUrl: joinForm.serverUrl,
-      authKey: joinForm.authKey,
-      hostname: joinForm.hostname,
-      allowLanAccess: allowLan.value,
-    });
+    const res = await bridge.up(payload);
     if (typeof res?.error === 'string' && res.error.includes('waiting for owner approval')) {
+      pendingJoin.value = { serverUrl: payload.serverUrl, hostname: payload.hostname };
       return { pendingApproval: true };
     }
+    pendingJoin.value = null;
     return res;
   }, t.value.toastConnected);
 }
@@ -489,6 +495,15 @@ function onMediaChange(ev) {
 }
 
 async function poll() {
+  if (pendingJoin.value && !busyAction.value && !status.value?.networkAuthorized) {
+    const res = await bridge.up({ ...pendingJoin.value, allowLanAccess: allowLan.value }).catch(() => null);
+    if (res && !res.error) {
+      pendingJoin.value = null;
+      notify(t.value.toastConnected);
+    }
+  } else if (status.value?.networkAuthorized) {
+    pendingJoin.value = null;
+  }
   await Promise.all([
     refreshOverview(),
     activeTab.value === 'logs' && !logsPaused.value ? refreshLogs() : null,

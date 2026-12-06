@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ackwrap/acktier/internal/enrollmentproof"
+	"github.com/ackwrap/acktier/internal/owner"
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
@@ -31,25 +32,21 @@ func (s *Server) mountKeylessJoin(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+enrollmentproof.ChallengePath, s.handleKeylessJoinChallenge)
 }
 
-func (s *Server) keylessJoinNetwork(r *http.Request) string {
+func (s *Server) keylessJoinTrust(r *http.Request) (owner.Trust, bool) {
 	local := r.Context().Value(centerNodeRequest{}) != nil
 	if s.keyless == nil || (!local && s.cfg.DisableKeylessJoin) {
-		return ""
+		return owner.Trust{}, false
 	}
 	mode := s.OwnerMode()
 	if mode != "managed" && mode != "trusted-node" {
-		return ""
+		return owner.Trust{}, false
 	}
-	trust, locked := s.store.OwnerTrust()
-	if !locked {
-		return ""
-	}
-	return trust.NetworkID()
+	return s.store.OwnerTrust()
 }
 
 func (s *Server) handleKeylessJoinChallenge(w http.ResponseWriter, r *http.Request) {
-	network := s.keylessJoinNetwork(r)
-	if network == "" {
+	trust, ok := s.keylessJoinTrust(r)
+	if !ok {
 		writeError(w, http.StatusNotFound, "keyless join requests are not enabled")
 		return
 	}
@@ -57,12 +54,18 @@ func (s *Server) handleKeylessJoinChallenge(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, types.KeylessJoinChallenge{
 		Challenge:      challenge,
 		ServerKey:      s.keyless.challengeKey(challenge).Public(),
-		OwnerNetworkID: network,
+		OwnerNetworkID: trust.NetworkID(),
+		OwnerPublicKey: trust.PublicKey,
+		MinimumVersion: trust.MinimumVersion,
 	})
 }
 
 func (s *Server) checkKeylessJoin(w http.ResponseWriter, r *http.Request, req types.RegisterRequest, token string) bool {
-	network := s.keylessJoinNetwork(r)
+	trust, ok := s.keylessJoinTrust(r)
+	network := ""
+	if ok {
+		network = trust.NetworkID()
+	}
 	local := r.Context().Value(centerNodeRequest{}) != nil
 	if network == "" || req.OwnerNetworkID != network || req.AuthKey != "" || token != "" ||
 		(local && req.NodeKey != s.cfg.CenterNodeKey) {

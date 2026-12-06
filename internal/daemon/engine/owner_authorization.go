@@ -47,7 +47,8 @@ func (e *Engine) configureEnrollmentLocked(req UpRequest) (string, string, *owne
 			return "", "", nil, err
 		}
 	}
-	if e.requireOwner && e.ownerTrust == nil {
+	allowKeyless := (req.SubmitUnpinnedRequest || req.TrustOnFirstUse) && secret == ""
+	if e.requireOwner && e.ownerTrust == nil && !allowKeyless {
 		return "", "", nil, errors.New("no owner configured: use a managed enrollment code or provision the selected owner's trust.json")
 	}
 	return secret, e.ownerNetworkID, nil, nil
@@ -171,10 +172,13 @@ func (e *Engine) controlDeadlineLocked(now time.Time) time.Time {
 	return until
 }
 
-func (e *Engine) persistPendingOwnerToken(origin, serverURL, token string) error {
+func (e *Engine) persistPendingOwnerToken(origin, serverURL, hostname, token string) error {
 	if err := e.stateMgr.Update(func(s *state.ConfigState) {
 		if s.ServerURL == "" {
 			s.ServerURL = serverURL
+		}
+		if hostname != "" && s.Hostname == "" {
+			s.Hostname = hostname
 		}
 		s.NodeTokens[origin] = token
 	}); err != nil {

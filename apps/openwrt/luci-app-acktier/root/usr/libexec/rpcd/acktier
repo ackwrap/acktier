@@ -144,6 +144,7 @@ json_list_methods() {
 		"relayMode": "str",
 		"maxRelayMbps": 0,
 		"canRelay": false,
+		"trustOnFirstUse": false,
 		"allowInsecureHttp": false
 	},
 	"down": {},

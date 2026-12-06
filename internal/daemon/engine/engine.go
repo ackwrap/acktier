@@ -78,9 +78,11 @@ type UpRequest struct {
 	MaxRelayMbps       float64                   `json:"maxRelayMbps,omitempty"`
 	CanRelay           bool                      `json:"canRelay,omitempty"`
 	AllowInsecureHTTP  bool                      `json:"allowInsecureHttp,omitempty"`
-	OwnerTrustFile     string                    `json:"ownerTrustFile,omitempty"`
-	EnrollmentTrust    string                    `json:"enrollmentTrust,omitempty"`    // Public trust JSON for a first join with a plain code.
-	TransportListeners *types.TransportListeners `json:"transportListeners,omitempty"` // Optional host-owned addresses for this startup.
+	OwnerTrustFile        string                    `json:"ownerTrustFile,omitempty"`
+	EnrollmentTrust       string                    `json:"enrollmentTrust,omitempty"`    // Public trust JSON for a first join with a plain code.
+	TransportListeners    *types.TransportListeners `json:"transportListeners,omitempty"` // Optional host-owned addresses for this startup.
+	TrustOnFirstUse       bool                      `json:"trustOnFirstUse,omitempty"`    // Pin advertised owner trust over HTTPS on a first keyless request.
+	SubmitUnpinnedRequest bool                      `json:"-"`                            // Permit submission only when no owner trust or enrollment code is available.
 }
 
 type systemDNSController interface {
@@ -445,6 +447,26 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 	if err != nil {
 		return nil, err
 	}
+	if (req.TrustOnFirstUse || req.SubmitUnpinnedRequest) && e.requireOwner && networkID == "" {
+		if parsedURL.Scheme != "https" && !isLoopbackCtrl && !allowInsecure {
+			return nil, errors.New("join requests without owner trust require HTTPS")
+		}
+		if req.TrustOnFirstUse {
+			discovered, err := e.fetchKeylessTrust(ctx, state.NormalizeServerOrigin(serverURL))
+			if err != nil {
+				return nil, err
+			}
+			if discovered != nil {
+				importedTrust = discovered
+				networkID = discovered.NetworkID()
+			} else if !req.SubmitUnpinnedRequest {
+				return nil, errors.New("this center did not advertise owner trust; import trust.json or use an enrollment code")
+			}
+		}
+		if networkID == "" {
+			return nil, e.submitUnpinnedEnrollment(ctx, epoch, state.NormalizeServerOrigin(serverURL), req.Hostname, cur)
+		}
+	}
 	if err := e.applyListenersForUp(epoch, req.TransportListeners); err != nil {
 		return nil, err
 	}
@@ -521,6 +543,10 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 
 	// Origin-scoped token lookup: NEVER send a saved NodeToken to a different control server!
 	originToken := e.stateMgr.TokenForServer(serverURL)
+	if cur.PendingOwnerNetworkID != "" && cur.PendingOwnerNetworkID != networkID &&
+		state.NormalizeServerOrigin(cur.ServerURL) == state.NormalizeServerOrigin(serverURL) {
+		originToken = ""
+	}
 	if originToken == "" && authKey != "" {
 		regReq.InviteRecovery = inviteRecovery(cur.MachineKey, authKey)
 	}
@@ -555,7 +581,7 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 				if v != nil {
 					e.suspendAuthorizationLocked()
 				}
-				if err := e.persistPendingOwnerToken(normOrigin, serverURL, regResp.NodeToken); err != nil {
+				if err := e.persistPendingOwnerToken(normOrigin, serverURL, hostname, regResp.NodeToken); err != nil {
 					return nil, err
 				}
 			}
@@ -577,6 +603,7 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 	}
 	if err := e.stateMgr.Update(func(s *state.ConfigState) {
 		s.ServerURL = serverURL
+		s.PendingOwnerNetworkID = ""
 		if normOrigin != "" && regResp.NodeToken != "" {
 			s.NodeTokens[normOrigin] = regResp.NodeToken
 		}

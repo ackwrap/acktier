@@ -92,6 +92,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
   bool get _refreshing => _refreshRequest != null;
   bool _checkingApproval = false;
   bool _autoStartAfterApproval = false;
+  bool _startupApprovalChecked = false;
   bool _streamingActive = false;
   String _tab = 'Overview';
   String _diagnosticsTarget = '';
@@ -104,6 +105,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
         widget.initialTrustedNode ??
         (widget.detectTrustedOnDisk ? _detectTrustedNode() : null);
     _trustedDirInput = _trustedNode?.directory ?? '';
+    _autoStartAfterApproval = _savedAutoStart();
     if (_runtime case final runtime?) {
       _telemetry.appendLog(
         'INFO',
@@ -134,11 +136,13 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
       _telemetry.clearLogs();
       _enrollment = null;
       _serviceStatus = null;
-      _autoStartAfterApproval = false;
+      _autoStartAfterApproval = _savedAutoStart();
+      _startupApprovalChecked = false;
       _busy = false;
       _error = null;
       _trustedNode = widget.initialTrustedNode;
       _trustedDirInput = _trustedNode?.directory ?? '';
+    _autoStartAfterApproval = _savedAutoStart();
       _tab = 'Overview';
       _diagnosticsTarget = '';
       _syncApprovalPolling();
@@ -269,6 +273,15 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
       _enrollment = snapshot.enrollment;
     });
     _syncApprovalPolling();
+    if (widget.autoPoll && _status == null && !_busy) {
+      if (_enrollment?.ready == true && _autoStartAfterApproval) {
+        _setAutoStartAfterApproval(false);
+        unawaited(_startDaemon());
+      } else if (_enrollment?.pending == true && !_startupApprovalChecked) {
+        _startupApprovalChecked = true;
+        unawaited(_silentCheckApproval());
+      }
+    }
   }
 
   void _syncApprovalPolling() {
@@ -309,7 +322,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
         setState(() => _error = null);
         showNotice(context, 'Center enrollment confirmed');
         if (_autoStartAfterApproval && _status == null) {
-          _autoStartAfterApproval = false;
+          _setAutoStartAfterApproval(false);
           await _startDaemon();
         }
       }
@@ -498,65 +511,6 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
     );
   }
 
-  Future<void> _showQuickJoinDialog() async {
-    final runtime = _runtime;
-    if (runtime == null) return;
-    final signing = _trustedNode;
-    final server = _savedCenterUrl ?? signing?.centerUrl;
-    final daemonOffline = _status == null && runtime.targetsLocalDaemon;
-    final body = await showDialog<Json>(
-      context: context,
-      builder: (context) => LocalNodeJoinDialog(
-        serverUrl: server ?? '',
-        useSigningCenter: signing?.usesCenter(server) == true,
-        hostname: '${_status?['selfName'] ?? _enrollment?.hostname ?? ''}',
-        executable: _executable,
-        trustStore: _trustStore,
-        offerAutoStart: daemonOffline,
-      ),
-    );
-    if (body == null || !mounted || _runtime != runtime) return;
-    final wantAutoStart = body['autoStart'] == true;
-    final request = Map<String, dynamic>.of(body)..remove('autoStart');
-    _autoStartAfterApproval = wantAutoStart;
-    final ok = await _joinCenter(request);
-    if (ok &&
-        wantAutoStart &&
-        mounted &&
-        _status == null &&
-        _enrollment?.ready == true) {
-      _autoStartAfterApproval = false;
-      await _startDaemon();
-    }
-  }
-
-  Future<bool> _joinCenter(Json body) => _runAction(
-    () async {
-      try {
-        if (_trustStore.busy) {
-          throw const AppFailure('enrollment_trust_busy');
-        }
-        final trust = _trustStore.documentForJoin(
-          body['serverUrl'] as String?,
-          _trustedNode,
-        );
-        await _runtime!.join({...body, 'enrollmentTrust': ?trust});
-      } on AppFailure catch (error) {
-        if (error.detail?.contains('waiting for owner approval') == true) {
-          throw const AppFailure('daemon_enrollment_pending');
-        }
-        if (error.detail?.contains('no owner configured:') == true) {
-          throw const AppFailure('daemon_enrollment_trust_missing');
-        }
-        rethrow;
-      } finally {
-        await _refreshServiceStatus();
-      }
-    },
-    notice: 'Center enrollment confirmed',
-    notifyFailure: true,
-  );
-
   Future<void> _openTrustedNode(String centerUrl) async {
     final signing = _trustedNode;
     final identity = await showDialog<TrustedNodeIdentity>(
@@ -618,57 +572,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
   }
 
   void _openTrustedPolicy() => setState(() => _tab = 'Policy');
-
-  Future<void> _deleteEnrollment() async {
-    final runtime = _runtime;
-    if (runtime is! DesktopConfigRuntime) return;
-    final configRuntime = runtime as DesktopConfigRuntime;
-    await _runAction(() async {
-      if (_trustStore.busy) throw const AppFailure('enrollment_trust_busy');
-      _stopLiveWatch();
-      try {
-        await configRuntime.deleteEnrollment(trusted: _trustedNode);
-        await _trustStore.forget();
-        if (_trustStore.error case final error?) throw error;
-        if (mounted) {
-          setState(() {
-            _trustedNode = null;
-            _enrollment = null;
-            _clearDaemonStatus();
-            _telemetry.clearLogs();
-            _autoStartAfterApproval = false;
-            if (_tab == 'Policy') _tab = 'Overview';
-          });
-        }
-      } finally {
-        if (mounted && _runtime == runtime) {
-          await _refreshServiceStatus();
-          if (widget.autoPoll && mounted) _startLiveWatch();
-        }
-      }
-    }, notice: 'Local mesh config deleted', notifyFailure: true);
-  }
-
-  void _applyDaemonSettings(String apiUrl, String executable) {
-    final runtime = _runtime;
-    if (runtime == null) return;
-    runtime.configure(apiUrl, executable);
-    _stopLiveWatch();
-    setState(() {
-      _clearDaemonStatus();
-      _telemetry.clearLogs();
-      _enrollment = null;
-      _serviceStatus = null;
-      _refreshRequest = null;
-      _autoStartAfterApproval = false;
-      _busy = false;
-    });
-    if (widget.autoPoll) {
-      unawaited(_refreshServiceStatus());
-      _startLiveWatch();
-    }
-    unawaited(_refresh());
-  }
+  void _updateState(VoidCallback fn) => setState(fn);
 
   @override
   Widget build(BuildContext context) {
@@ -908,7 +812,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
             onJoin:
                 !_trustStore.busy &&
                     (runtime.targetsLocalDaemon || _status != null)
-                ? _joinCenter
+                ? _joinFromConfig
                 : null,
             onDisconnect: _status?['wantRunning'] == true || authorized
                 ? () => _runAction(() async {

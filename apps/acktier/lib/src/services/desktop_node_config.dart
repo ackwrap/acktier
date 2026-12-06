@@ -20,6 +20,7 @@ class DesktopNodeConfig {
     this.controlLeaseTtl = '4h',
     this.advertisedRoutes = '',
     this.hostname = '',
+    this.autoStartAfterApproval = false,
   });
 
   factory DesktopNodeConfig.fromJson(Json map) {
@@ -64,6 +65,7 @@ class DesktopNodeConfig {
       controlLeaseTtl: rawLease.isEmpty ? '4h' : rawLease,
       advertisedRoutes: '${map['advertisedRoutes'] ?? ''}'.trim(),
       hostname: '${map['hostname'] ?? ''}'.trim(),
+      autoStartAfterApproval: map['autoStartAfterApproval'] == true,
     );
   }
 
@@ -82,6 +84,7 @@ class DesktopNodeConfig {
   final String controlLeaseTtl;
   final String advertisedRoutes;
   final String hostname;
+  final bool autoStartAfterApproval;
 
   DesktopNodeConfig copyWith({
     String? tlsCaPath,
@@ -99,6 +102,7 @@ class DesktopNodeConfig {
     String? controlLeaseTtl,
     String? advertisedRoutes,
     String? hostname,
+    bool? autoStartAfterApproval,
   }) => DesktopNodeConfig(
     tlsCaPath: tlsCaPath ?? this.tlsCaPath,
     ownerTrustPath: ownerTrustPath ?? this.ownerTrustPath,
@@ -115,6 +119,8 @@ class DesktopNodeConfig {
     controlLeaseTtl: controlLeaseTtl ?? this.controlLeaseTtl,
     advertisedRoutes: advertisedRoutes ?? this.advertisedRoutes,
     hostname: hostname ?? this.hostname,
+    autoStartAfterApproval:
+        autoStartAfterApproval ?? this.autoStartAfterApproval,
   );
 
   Json toJson() => {
@@ -133,6 +139,7 @@ class DesktopNodeConfig {
     'controlLeaseTtl': controlLeaseTtl,
     'advertisedRoutes': advertisedRoutes,
     'hostname': hostname,
+    'autoStartAfterApproval': autoStartAfterApproval,
   };
 
   /// Only the supported desktop startup options; host and routes are part of

@@ -62,6 +62,7 @@ export const policyMessages = {
     tagUdpPunchProbing: '打洞中',
     tagUdpPunchVerified: '打洞成功',
     tagUdpPunchUnconfirmed: '打洞未通',
+    joinNoCodeHint: '留空即可直接提交免码申请；首次连接中心会自动锁定网络信任，管理员同意后自动入网。',
   },
   en: {
     keySubtitle: 'An enrollment key permits a join request. Approving signs and distributes data-plane access immediately.',
@@ -126,5 +127,6 @@ export const policyMessages = {
     tagUdpPunchProbing: 'Punching',
     tagUdpPunchVerified: 'Punched',
     tagUdpPunchUnconfirmed: 'Punch timeout',
+    joinNoCodeHint: 'Leave blank to submit a code-less join request. Network trust is pinned automatically on first HTTPS connection.',
   },
 };

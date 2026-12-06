@@ -334,7 +334,8 @@ const _zh = {
   'The center did not confirm enrollment for this node.': '尚未确认本机获准入网。',
   'Waiting for owner approval. Retry joining after the owner approves this node.':
       '节点正在等待所有者审批。批准后请再点一次加入。',
-  'Trust file for requests without bundled trust': '信任文件（入网码未附带信任或无码申请）',
+  'Trust file for requests without bundled trust':
+      '手动导入信任文件（可选，留空将自动从中心获取）',
   'Get trust.json from the trusted signing node, or download it from the managed center’s Security page.':
       '可信节点签发：从该节点获取 trust.json。中心托管签发：可到中心管理后台的「安全」页下载。',
   'Drop trust.json here or choose a file.': '把 trust.json 拖到这里，或点击选择文件。',
@@ -732,8 +733,8 @@ const _zh = {
   'Enter a number from 1 through 24.': '请输入 1 至 24 之间的数字。',
   'Enrollment code': '入网码',
   'Enrollment code (optional)': '入网码（选填）',
-  'Leave the code blank to request approval using imported network trust.':
-      '可使用已导入的网络信任，留空提交入网申请。',
+  'Leave the code blank to request approval directly. Network trust is pinned automatically on first HTTPS connection.':
+      '留空即可直接提交免码申请；首次连接中心会自动锁定网络信任，管理员同意后自动入网。',
   'Pairing code': '配对码',
   'Advanced options': '高级选项',
   'Use the pairing code from the center. The signing key is saved on this device.':

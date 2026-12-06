@@ -441,7 +441,7 @@ class _LocalNodeEnrollmentCodeFieldState
         : widget.controller.text.trim().isEmpty
         ? tr(
             context,
-            'Leave the code blank to request approval using imported network trust.',
+            'Leave the code blank to request approval directly. Network trust is pinned automatically on first HTTPS connection.',
           )
         : bundled
         ? tr(

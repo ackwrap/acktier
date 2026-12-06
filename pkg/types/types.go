@@ -322,6 +322,8 @@ type KeylessJoinChallenge struct {
 	Challenge      string    `json:"challenge"`
 	ServerKey      PublicKey `json:"serverKey"`
 	OwnerNetworkID string    `json:"ownerNetworkId"`
+	OwnerPublicKey string    `json:"ownerPublicKey,omitempty"`
+	MinimumVersion uint64    `json:"minimumVersion,omitempty"`
 }
 
 // KeylessJoinProof authenticates both device keys without an enrollment code.
