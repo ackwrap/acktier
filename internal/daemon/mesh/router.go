@@ -155,8 +155,12 @@ func (r *Router) RecomputeWithRoutes(selfDirect []types.PeerLink, peers []types.
 		reported bool
 	}
 	peerState := make(map[types.PublicKey]peerLinkState, len(peers))
+	knownPeer := make(map[types.PublicKey]bool, len(peers))
 	for _, p := range peers {
 		names[p.NodeKey] = p.Name
+		if !p.KeyRevoked {
+			knownPeer[p.NodeKey] = true
+		}
 		if p.Online {
 			peerState[p.NodeKey] = peerLinkState{online: true, reported: p.Links != nil}
 			if p.CanRelay {
@@ -194,7 +198,7 @@ func (r *Router) RecomputeWithRoutes(selfDirect []types.PeerLink, peers []types.
 			continue
 		}
 		for _, lk := range p.Links {
-			if lk.Target != r.selfKey && !peerState[lk.Target].online {
+			if lk.Target != r.selfKey && !knownPeer[lk.Target] {
 				continue
 			}
 			if p.NodeKey == lk.Target || p.NodeKey.IsZero() || lk.Target.IsZero() {
@@ -228,7 +232,7 @@ func (r *Router) RecomputeWithRoutes(selfDirect []types.PeerLink, peers []types.
 
 	// The local link and its reverse report can describe different carriers.
 	for _, lk := range selfDirect {
-		if peerState[lk.Target].online {
+		if knownPeer[lk.Target] {
 			cost := lk.EffectiveCostMs()
 			if rev, ok := reported[linkDirection{from: lk.Target, to: r.selfKey}]; ok && lk.Proto.Valid() && lk.Proto == rev.proto {
 				cost = max(cost, rev.costMs)
@@ -264,7 +268,7 @@ func (r *Router) RecomputeWithRoutes(selfDirect []types.PeerLink, peers []types.
 		}
 		cost := report.costMs
 		if reverse, ok := reported[linkDirection{from: dir.to, to: dir.from}]; !ok {
-			if !peerState[dir.to].reported {
+			if peerState[dir.to].online && !peerState[dir.to].reported {
 				addDirectedEdge(dir.to, dir.from, cost)
 				if report.rttMs > 0 && linkRTTs[linkDirection{from: dir.to, to: dir.from}] <= 0 {
 					linkRTTs[linkDirection{from: dir.to, to: dir.from}] = report.rttMs
@@ -291,7 +295,7 @@ func (r *Router) RecomputeWithRoutes(selfDirect []types.PeerLink, peers []types.
 	activePins := make(map[linkDirection]bool, len(configured))
 	byRelay := make(map[types.PublicKey]map[types.PublicKey]Route)
 	for destination, chain := range configured {
-		if len(chain) == 0 || !peerState[destination].online {
+		if len(chain) == 0 || !knownPeer[destination] {
 			continue
 		}
 		firstRelay := chain[0].Target

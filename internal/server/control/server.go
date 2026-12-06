@@ -104,6 +104,8 @@ type Server struct {
 	subscribers        map[uint64]*subscriber
 	nodeSubscribers    map[types.NodeID]uint64
 	nodeLiveStreams    map[types.NodeID]int
+	offlineTimers      map[types.NodeID]*offlineGraceEntry
+	offlineGracePeriod time.Duration
 	liveStreams        int
 	pendingStreams     int
 	nextSubID          uint64
@@ -132,10 +134,12 @@ func NewServer(cfg Config, st *store.FileStore) *Server {
 		store:             st,
 		ipam:              alloc,
 		controller:        newControllerAuth(),
-		subscribers:       make(map[uint64]*subscriber),
-		nodeSubscribers:   make(map[types.NodeID]uint64),
-		nodeLiveStreams:   make(map[types.NodeID]int),
-		hbStates:          make(map[types.PublicKey]*nodeHeartbeatState),
+		subscribers:        make(map[uint64]*subscriber),
+		nodeSubscribers:    make(map[types.NodeID]uint64),
+		nodeLiveStreams:    make(map[types.NodeID]int),
+		offlineTimers:      make(map[types.NodeID]*offlineGraceEntry),
+		offlineGracePeriod: defaultOfflineGrace,
+		hbStates:           make(map[types.PublicKey]*nodeHeartbeatState),
 		hbMinInterval:     500 * time.Millisecond,
 		hbBurst:           4,
 		hbPersistWindow:   30 * time.Second,
@@ -306,6 +310,7 @@ func sanitizeEndpoints(in []types.Endpoint, overlay types.Overlay) []types.Endpo
 func (s *Server) disconnectNodeSessions(nodeKey types.PublicKey) {
 	s.relay.Disconnect(nodeKey)
 	s.subMu.Lock()
+	s.cancelOfflineTimerByKeyLocked(nodeKey)
 	var targets []*subscriber
 	for id, sub := range s.subscribers {
 		if sub.nodeKey == nodeKey {
@@ -488,9 +493,11 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 		natReport = types.ClassifyNAT(req.NAT.Mapping, req.NAT.Filtering)
 	}
 
+	var nodeID types.NodeID
 	var changed bool
 	var persisted bool
 	err := s.store.UpdateAuthenticatedNode(req.NodeKey, bearer, func(node *types.PeerNode) bool {
+		nodeID = node.ID
 		portsChanged := req.TransportPorts != nil && !transportPortsEqual(node.TransportPorts, cleanPorts)
 		changed = !node.Online || node.CanRelay != req.CanRelay || node.MeshSourceRoute != req.MeshSourceRoute || portsChanged ||
 			node.PreferredRelayID != req.PreferredRelayID ||
@@ -524,6 +531,14 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 	if persisted {
 		s.markHeartbeatPersisted(req.NodeKey, now)
+	}
+	if nodeID != 0 {
+		s.subMu.Lock()
+		s.cancelOfflineTimerLocked(nodeID)
+		if s.nodeSubscribers[nodeID] == 0 && s.offlineGracePeriod > 0 {
+			s.scheduleNodeOfflineLocked(nodeID, req.NodeKey, bearer)
+		}
+		s.subMu.Unlock()
 	}
 
 	// Only approved nodes participate in fleet topology; coalesce rapid heartbeat bursts.

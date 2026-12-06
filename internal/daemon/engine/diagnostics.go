@@ -257,11 +257,20 @@ func (e *Engine) Status() StatusResponse {
 			}
 			ps.RxBytes = pr.rxBytes.Load()
 			ps.TxBytes = pr.txBytes.Load()
+			if pr == exitPeer {
+				confirmedExit, missedExit = pr.exitProbeState()
+			}
+			if !ps.Online {
+				dataPlaneAlive := mode == pathDecisionDirect ||
+					(mode == pathDecisionPeerMesh && (ps.RTTMillis > 0 || (pr == exitPeer && confirmedExit)))
+				if dataPlaneAlive {
+					ps.Online = true
+				}
+			}
 		}
 		peers = append(peers, ps)
 		if pr != nil && pr == exitPeer {
 			exitStatus = ps
-			confirmedExit, missedExit = pr.exitProbeState()
 		}
 	}
 	e.mu.RUnlock()

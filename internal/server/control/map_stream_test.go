@@ -836,3 +836,87 @@ func TestMapStreamGlobalDrainingBudgetEnforcesHardCap(t *testing.T) {
 		t.Fatalf("expected 503 when global draining budget exhausted, got %d", rec.Code)
 	}
 }
+
+func TestMapStreamOfflineGraceSuppressesTransientDisconnects(t *testing.T) {
+	st, err := store.NewFileStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pak, err := st.CreatePreAuthKey("test", true, false, nil, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(Config{}, st)
+	srv.offlineGracePeriod = 150 * time.Millisecond
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	mk, _ := types.GeneratePrivateKey()
+	nk, _ := types.GeneratePrivateKey()
+	sn, _, err := st.RegisterNode(types.RegisterRequest{
+		MachineKey: mk.Public(),
+		NodeKey:    nk.Public(),
+		Hostname:   "ccs-flaky-control",
+		AuthKey:    pak.Key,
+	}, "", srv.ipam.Allocate, srv.ipam.Release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	openStream := func() (context.CancelFunc, *http.Response) {
+		t.Helper()
+		ctx, cancel := context.WithCancel(context.Background())
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/node/map/stream?nodeKey="+url.QueryEscape(nk.Public().String()), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+sn.NodeToken)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		br := bufio.NewReader(resp.Body)
+		if _, err := br.ReadBytes('\n'); err != nil {
+			t.Fatalf("read initial stream event: %v", err)
+		}
+		return cancel, resp
+	}
+	isOnline := func() bool {
+		got, ok := st.AuthenticateNode(nk.Public(), sn.NodeToken)
+		return ok && got.Node.Online
+	}
+
+	cancel1, resp1 := openStream()
+	if !isOnline() {
+		t.Fatal("expected node online after opening map stream")
+	}
+	broadcastsBefore := srv.broadcastCount.Load()
+
+	// Brief disconnect followed by reconnect inside grace window: must NOT go offline or broadcast.
+	cancel1()
+	_ = resp1.Body.Close()
+	time.Sleep(40 * time.Millisecond)
+	if !isOnline() {
+		t.Fatal("node went offline immediately instead of waiting for offline grace period")
+	}
+	if srv.broadcastCount.Load() != broadcastsBefore {
+		t.Fatalf("unexpected offline topology broadcast during grace window")
+	}
+
+	cancel2, resp2 := openStream()
+	time.Sleep(180 * time.Millisecond)
+	if !isOnline() {
+		t.Fatal("reconnected node was marked offline by a stale grace timer")
+	}
+
+	// Permanent disconnect with no reconnect: must transition offline after grace expires.
+	cancel2()
+	_ = resp2.Body.Close()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if !isOnline() {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("node did not transition offline after grace period expired")
+}

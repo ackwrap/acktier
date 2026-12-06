@@ -390,3 +390,47 @@ func TestLookupForwardBypassesIncumbentPointingBackToSourceOrPrevious(t *testing
 		t.Fatalf("LookupForward failed to bypass incumbent pointing back to sender: got %+v ok=%v, want kRelayD", fwd, ok)
 	}
 }
+
+func TestWitnessedDestinationStaysRoutableWhenControlOffline(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	kSelf := types.PublicKey{1}
+	kRelay := types.PublicKey{2}
+	kExit := types.PublicKey{9}
+
+	r := mesh.NewRouterWithClock(kSelf, func() time.Time { return now })
+	selfLinks := []types.PeerLink{{Target: kRelay, RTTMillis: 30, Proto: types.ProtoTCP}}
+	peers := []types.PeerNode{
+		{
+			NodeKey:         kRelay,
+			Online:          true,
+			CanRelay:        true,
+			MeshSourceRoute: true,
+			Links:           []types.PeerLink{{Target: kExit, RTTMillis: 110, Proto: types.ProtoUDP}},
+		},
+		{
+			NodeKey: kExit,
+			Online:  false, // Control stream to center dropped, but kRelay still sees kExit live!
+		},
+	}
+	configured := map[types.PublicKey][]types.PeerRouteHop{
+		kExit: {{Target: kRelay, Proto: types.ProtoTCP}, {Target: kExit, Proto: types.ProtoUDP}},
+	}
+	r.RecomputeWithRoutes(selfLinks, peers, configured)
+
+	if rt, ok := r.LookupRelay(kExit); !ok || rt.NextHop != kRelay {
+		t.Fatalf("expected automatic relay route to witnessed destination, got %+v ok=%v", rt, ok)
+	}
+	if rt, ok := r.LookupVia(kExit, kRelay); !ok || len(rt.Hops) != 2 || rt.Hops[0] != kRelay || rt.Hops[1] != kExit {
+		t.Fatalf("expected pinned relay route to witnessed destination, got %+v ok=%v", rt, ok)
+	}
+
+	// Once the online relay stops witnessing kExit, both routes cleanly drop.
+	peers[0].Links = nil
+	r.RecomputeWithRoutes(selfLinks, peers, configured)
+	if _, ok := r.LookupRelay(kExit); ok {
+		t.Fatal("expected unwitnessed offline destination to drop automatic route")
+	}
+	if _, ok := r.LookupVia(kExit, kRelay); ok {
+		t.Fatal("expected unwitnessed offline destination to drop pinned route")
+	}
+}

@@ -139,12 +139,15 @@ func (e *Engine) meshRTTProbeLoop(ctx context.Context) {
 	}
 	for ctx.Err() == nil {
 		e.mu.RLock()
+		exitPeer := e.exitNodePeer
 		peers := make([]*peerRuntime, 0, len(e.peersByKey))
 		for _, pr := range e.peersByKey {
 			pr.mu.RLock()
 			online := pr.meta.Online
 			pr.mu.RUnlock()
-			if online {
+			if online || pr == exitPeer || !e.pinnedPeerRelay(pr.nodeKey).IsZero() {
+				peers = append(peers, pr)
+			} else if _, ok := e.meshRouter.LookupRelay(pr.nodeKey); ok {
 				peers = append(peers, pr)
 			}
 		}

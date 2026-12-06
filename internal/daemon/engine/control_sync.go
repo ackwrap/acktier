@@ -302,6 +302,8 @@ func (e *Engine) maintenanceLoop(ctx context.Context, serverURL, token string) {
 				pr.mu.RUnlock()
 				if online {
 					peers = append(peers, k)
+				} else if _, _, hasDirect := e.selector.BestEndpoint(k); hasDirect {
+					peers = append(peers, k)
 				}
 			}
 			e.mu.RUnlock()

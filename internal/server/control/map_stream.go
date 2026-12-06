@@ -19,7 +19,14 @@ const (
 	defaultMaxDrainingStreams = 256
 	maxLiveStreamsPerNode     = 2 // 1 active + at most 1 draining superseded handler
 	netMapWrapperHeadroom     = 64 * 1024
+	defaultOfflineGrace       = 30 * time.Second
+	streamWriteDeadline       = 15 * time.Second
 )
+
+type offlineGraceEntry struct {
+	key   types.PublicKey
+	timer *time.Timer
+}
 
 func (s *Server) mapStreamLimit() int {
 	if s.maxMapStreams > 0 {
@@ -294,6 +301,56 @@ func (s *Server) releaseMapStreamLocked(id types.NodeID) {
 	}
 }
 
+func (s *Server) cancelOfflineTimerLocked(id types.NodeID) {
+	if entry := s.offlineTimers[id]; entry != nil {
+		entry.timer.Stop()
+		delete(s.offlineTimers, id)
+	}
+}
+
+func (s *Server) cancelOfflineTimerByKeyLocked(key types.PublicKey) {
+	for id, entry := range s.offlineTimers {
+		if entry.key == key {
+			entry.timer.Stop()
+			delete(s.offlineTimers, id)
+		}
+	}
+}
+
+func (s *Server) scheduleNodeOfflineLocked(id types.NodeID, nodeKey types.PublicKey, bearer string) {
+	s.cancelOfflineTimerLocked(id)
+	grace := s.offlineGracePeriod
+	if grace <= 0 {
+		return
+	}
+	entry := &offlineGraceEntry{key: nodeKey}
+	entry.timer = time.AfterFunc(grace, func() {
+		s.subMu.Lock()
+		if s.offlineTimers[id] != entry {
+			s.subMu.Unlock()
+			return
+		}
+		delete(s.offlineTimers, id)
+		if s.nodeSubscribers[id] != 0 {
+			s.subMu.Unlock()
+			return
+		}
+		var wentOffline bool
+		err := s.store.UpdateAuthenticatedNode(nodeKey, bearer, func(node *types.PeerNode) bool {
+			wentOffline = node.Online
+			node.Online = false
+			node.LastSeen = time.Now().UTC()
+			return wentOffline
+		})
+		wentOffline = wentOffline && err == nil
+		s.subMu.Unlock()
+		if wentOffline && s.isOwnerApproved(nodeKey) {
+			s.broadcastTopologyChange()
+		}
+	})
+	s.offlineTimers[id] = entry
+}
+
 func (s *Server) scheduleTopologyBroadcast() {
 	delay := s.broadcastCoalesce
 	if delay <= 0 {
@@ -496,6 +553,7 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	s.cancelOfflineTimerLocked(sn.Node.ID)
 	if replacing {
 		s.removeSubscriberLocked(oldSubID)
 	}
@@ -533,13 +591,17 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 		s.releaseMapStreamLocked(sn.Node.ID)
 		var wentOffline bool
 		if wasCurrent {
-			err := s.store.UpdateAuthenticatedNode(nodeKey, bearer, func(node *types.PeerNode) bool {
-				wentOffline = node.Online
-				node.Online = false
-				node.LastSeen = time.Now().UTC()
-				return wentOffline
-			})
-			wentOffline = wentOffline && err == nil
+			if s.offlineGracePeriod > 0 {
+				s.scheduleNodeOfflineLocked(sn.Node.ID, nodeKey, bearer)
+			} else {
+				err := s.store.UpdateAuthenticatedNode(nodeKey, bearer, func(node *types.PeerNode) bool {
+					wentOffline = node.Online
+					node.Online = false
+					node.LastSeen = time.Now().UTC()
+					return wentOffline
+				})
+				wentOffline = wentOffline && err == nil
+			}
 		}
 		s.subMu.Unlock()
 		if wentOffline && s.isOwnerApproved(nodeKey) {
@@ -562,7 +624,7 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 			sub.deadlineMu.Unlock()
 			return false
 		}
-		_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		_ = rc.SetWriteDeadline(time.Now().Add(streamWriteDeadline))
 		sub.deadlineMu.Unlock()
 
 		if err := enc.Encode(ev); err != nil {

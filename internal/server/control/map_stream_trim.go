@@ -45,8 +45,9 @@ func essentialMeshEdges(peers []types.PeerNode) map[[2]int]int {
 		return [2]int{i, j}
 	}
 
-	// Collect bidirectional lowest-cost edges strictly between Online peers,
-	// matching mesh.Router.Recompute's symmetric peer link semantics.
+	// Collect lowest-cost edges between Online peers, plus live links from Online
+	// relays to known non-revoked peers (peer-witnessed destinations whose control
+	// stream to the center is temporarily offline).
 	bestEdge := make(map[[2]int]float64)
 	for i, p := range peers {
 		if !p.Online {
@@ -54,7 +55,7 @@ func essentialMeshEdges(peers []types.PeerNode) map[[2]int]int {
 		}
 		for _, lk := range p.Links {
 			j, ok := idxByKey[lk.Target]
-			if !ok || j == i || !peers[j].Online {
+			if !ok || j == i || (!peers[j].Online && (!p.CanRelay || peers[j].KeyRevoked)) {
 				continue
 			}
 			k := edgeKey(i, j)
@@ -86,7 +87,7 @@ func essentialMeshEdges(peers []types.PeerNode) map[[2]int]int {
 	// Phase 1: Minimum Spanning Forest strictly across Online && CanRelay peers.
 	relayEdges := make([]edge, 0, len(bestEdge))
 	for k, cost := range bestEdge {
-		if peers[k[0]].CanRelay && peers[k[1]].CanRelay {
+		if peers[k[0]].Online && peers[k[1]].Online && peers[k[0]].CanRelay && peers[k[1]].CanRelay {
 			relayEdges = append(relayEdges, edge{u: k[0], v: k[1], cost: cost})
 		}
 	}
@@ -130,16 +131,16 @@ func essentialMeshEdges(peers []types.PeerNode) map[[2]int]int {
 		u, v := k[0], k[1]
 		fullAdjCost[u] = append(fullAdjCost[u], neighborCost{idx: v, cost: cost})
 		fullAdjCost[v] = append(fullAdjCost[v], neighborCost{idx: u, cost: cost})
-		if peers[v].CanRelay {
+		if peers[v].Online && peers[v].CanRelay {
 			adjRelays[u] = append(adjRelays[u], neighborCost{idx: v, cost: cost})
 		}
-		if peers[u].CanRelay {
+		if peers[u].Online && peers[u].CanRelay {
 			adjRelays[v] = append(adjRelays[v], neighborCost{idx: u, cost: cost})
 		}
 	}
 	const maxEssentialRelaysPerLeaf = 2
 	for i := range peers {
-		if !peers[i].Online || len(adjRelays[i]) == 0 {
+		if len(adjRelays[i]) == 0 || (!peers[i].Online && peers[i].KeyRevoked) {
 			continue
 		}
 		slices.SortFunc(adjRelays[i], func(a, b neighborCost) int {

@@ -158,7 +158,7 @@ func matchesExitTarget(p types.PeerNode, target string) bool {
 func (pr *peerRuntime) exitProbeState() (confirmed, missed bool) {
 	pr.mu.RLock()
 	defer pr.mu.RUnlock()
-	return !pr.lastExitProbe.IsZero() && time.Since(pr.lastExitProbe) < 12*time.Second, pr.exitProbeMisses >= 2
+	return !pr.lastExitProbe.IsZero() && time.Since(pr.lastExitProbe) < 20*time.Second, pr.exitProbeMisses >= 3
 }
 
 func exitPathUnavailable(confirmed, missed, online, active bool) bool {
@@ -208,7 +208,7 @@ func (e *Engine) watchExitReachability(runCtx context.Context) {
 		exit.mu.RLock()
 		key := exit.meta.NodeKey
 		exit.mu.RUnlock()
-		ctx, cancel := context.WithTimeout(runCtx, 2*time.Second)
+		ctx, cancel := context.WithTimeout(runCtx, 3*time.Second)
 		_, err := e.PingPeer(ctx, key.String())
 		cancel()
 		if runCtx.Err() != nil {
@@ -219,7 +219,7 @@ func (e *Engine) watchExitReachability(runCtx context.Context) {
 			exit.exitProbeMisses = 0
 			exit.lastExitProbe = time.Now()
 		} else {
-			exit.exitProbeMisses = min(exit.exitProbeMisses+1, 2)
+			exit.exitProbeMisses = min(exit.exitProbeMisses+1, 3)
 		}
 		exit.mu.Unlock()
 	}
