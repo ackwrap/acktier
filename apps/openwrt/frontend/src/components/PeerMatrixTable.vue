@@ -60,6 +60,12 @@ function isCurrentExit(peer) {
 
 const exitReachable = computed(() => props.status?.exitNodeState === 'reachable');
 
+const udpPunchTags = new Map([
+  ['probing', ['tagUdpPunchProbing', 'info']],
+  ['verified', ['tagUdpPunchVerified', 'ok']],
+  ['unconfirmed', ['tagUdpPunchUnconfirmed', 'neutral']],
+]);
+
 function peerRoleTags(peer) {
   const routes = Array.isArray(peer.approvedRoutes) ? peer.approvedRoutes.map(String) : [];
   const canExit = routes.includes('0.0.0.0/0') || routes.includes('::/0');
@@ -80,6 +86,11 @@ function peerRoleTags(peer) {
   }
   if (subnets.length) {
     tags.push({ key: 'subnet', label: props.t.tagSubnet, tone: 'neutral', title: subnets.join(', ') });
+  }
+  const punch = peer.online && udpPunchTags.get(peer.udpPunch);
+  if (punch) {
+    const [label, tone] = punch;
+    tags.push({ key: 'udp-punch', label: props.t[label], tone });
   }
   return tags;
 }

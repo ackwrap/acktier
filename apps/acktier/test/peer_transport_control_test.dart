@@ -461,8 +461,9 @@ void main() {
                   'name': 'edge-c',
                   'nodePublicKey': 'nodekey:c',
                   'online': false,
-                  'activePath': 'unavailable-udp',
-                  'peerTransport': 'udp',
+                  'activePath': 'unavailable-anytls',
+                  'peerTransport': 'anytls',
+                  'udpPunch': 'unconfirmed',
                 },
                 {
                   'name': 'edge-d',
@@ -473,6 +474,7 @@ void main() {
                   'peerTransport': 'auto',
                   'peerRelay': 'auto',
                   'meshHops': 'local -> edge-a -> edge-d',
+                  'udpPunch': 'probing',
                 },
                 {
                   'name': 'edge-a',
@@ -480,8 +482,9 @@ void main() {
                   'ipv4': '10.77.0.2',
                   'online': true,
                   'canRelay': true,
-                  'activePath': 'direct-anytls',
-                  'peerTransport': 'anytls',
+                  'activePath': 'direct-udp',
+                  'peerTransport': 'udp',
+                  'udpPunch': 'verified',
                 },
               ],
             },
@@ -500,16 +503,19 @@ void main() {
     final first = linkPicker('a');
     final second = linkPicker('c');
     final relayed = linkPicker('d');
-    expect(tester.widget<DropdownButton<String>>(first).value, 'anytls');
-    expect(tester.widget<DropdownButton<String>>(second).value, 'udp');
+    expect(tester.widget<DropdownButton<String>>(first).value, 'udp');
+    expect(tester.widget<DropdownButton<String>>(second).value, 'anytls');
     expect(tester.widget<DropdownButton<String>>(relayed).value, 'auto');
     expect(find.text('Tags'), findsOneWidget);
     expect(find.text('Can relay'), findsOneWidget);
     expect(find.text('Active exit'), findsOneWidget);
+    expect(find.text('Punching'), findsOneWidget);
+    expect(find.text('Punched'), findsOneWidget);
+    expect(find.text('Punch timeout'), findsNothing);
     expect(find.text('· Relay'), findsNothing);
     expect(find.text('10.77.0.4 · peer-relay'), findsOneWidget);
     expect(
-      tester.getTopLeft(find.text('10.77.0.2 · direct-anytls')).dy,
+      tester.getTopLeft(find.text('10.77.0.2 · direct-udp')).dy,
       lessThan(tester.getTopLeft(find.text('10.77.0.4 · peer-relay')).dy),
     );
     expect(find.text('stale-hop'), findsNothing);
@@ -525,7 +531,7 @@ void main() {
     await tester.tap(find.text('TCP').last);
     await tester.pumpAndSettle();
     expect(client.changes, [('nodekey:c', 'tcp')]);
-    expect(tester.widget<DropdownButton<String>>(first).value, 'anytls');
+    expect(tester.widget<DropdownButton<String>>(first).value, 'udp');
     await tester.ensureVisible(relayed);
     await tester.pumpAndSettle();
     await tester.tap(relayed);

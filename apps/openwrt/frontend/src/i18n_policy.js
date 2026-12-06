@@ -59,6 +59,9 @@ export const policyMessages = {
     tagExitCapable: '可做出口',
     tagExitCapableHint: '该节点已获批默认出口路由',
     tagSubnet: '子网',
+    tagUdpPunchProbing: '打洞中',
+    tagUdpPunchVerified: '打洞成功',
+    tagUdpPunchUnconfirmed: '打洞未通',
   },
   en: {
     keySubtitle: 'An enrollment key permits a join request. Approving signs and distributes data-plane access immediately.',
@@ -120,5 +123,8 @@ export const policyMessages = {
     tagExitCapable: 'Exit capable',
     tagExitCapableHint: 'Approved to advertise a default exit route',
     tagSubnet: 'Subnet',
+    tagUdpPunchProbing: 'Punching',
+    tagUdpPunchVerified: 'Punched',
+    tagUdpPunchUnconfirmed: 'Punch timeout',
   },
 };

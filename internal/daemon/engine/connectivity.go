@@ -72,6 +72,7 @@ func (e *Engine) restartEndpointDiscovery() {
 			online := pr.meta.Online
 			peerKey := pr.meta.NodeKey
 			pr.lastPunch = time.Time{} // bypass punch cooldown on local network switch
+			pr.udpPunch = nil
 			pr.mu.Unlock()
 			pr.resetAutoPathState()
 			e.resetPeerPathMTU(pr)
@@ -100,18 +101,18 @@ func (e *Engine) triggerCoordinatedHolePunch(pr *peerRuntime) {
 		coordPkt, err := protocol.EncodeAuthPunchCoord(e.cryptoMgr.LocalPublicKey(), peerKey, false, byte(kind), step, time.Now().UnixNano(), myEps, func(data []byte) ([protocol.ControlAuthTagSize]byte, error) {
 			return e.cryptoMgr.SignControl(peerKey, data)
 		})
+		coordinated := false
 		if err == nil {
-			if e.relayCli.Send(peerKey, coordPkt) != nil {
-				_ = e.sendViaPeerMesh(peerKey, coordPkt)
-			}
+			coordinated = e.relayCli.Send(peerKey, coordPkt) == nil ||
+				e.sendViaPeerMesh(peerKey, coordPkt) == nil
 		}
 
 		cands := e.selector.AllCandidates(peerKey)
-		e.executePunchBurst(peerKey, cands, nat.KindUnknown, 0)
+		e.executePunchBurst(peerKey, cands, nat.KindUnknown, 0, coordinated)
 	}()
 }
 
-func (e *Engine) executePunchBurst(peerKey types.PublicKey, cands []types.Endpoint, peerKind nat.Kind, peerStep int16) {
+func (e *Engine) executePunchBurst(peerKey types.PublicKey, cands []types.Endpoint, peerKind nat.Kind, peerStep int16, coordinated bool) {
 	if !e.isRunning() {
 		return
 	}
@@ -125,10 +126,14 @@ func (e *Engine) executePunchBurst(peerKey types.PublicKey, cands []types.Endpoi
 		if len(udpTargets) > 12 {
 			udpTargets = udpTargets[:12]
 		}
+		var punch *udpPunchAttempt
+		if coordinated && len(udpTargets) > 0 {
+			punch = e.beginUDPPunch(pr, peerKind, cands)
+		}
 		for round := 0; round < 3; round++ {
 			for _, addr := range udpTargets {
 				ep := types.Endpoint{Proto: types.ProtoUDP, Addr: addr}
-				e.sendNewPeerProbe(context.Background(), pr, ep, false)
+				e.sendNewPeerProbe(context.Background(), pr, ep, false, punch)
 			}
 			if round < 2 && len(udpTargets) > 0 {
 				time.Sleep(40 * time.Millisecond)
@@ -169,7 +174,7 @@ func (e *Engine) onAuthenticatedInboundDirectRx(pr *peerRuntime, peerKey types.P
 	pr.mu.Unlock()
 	if canChallenge {
 		// Send first bound challenge probe synchronously for instant 1-RTT verification, then calibrate!
-		e.sendNewPeerProbe(context.Background(), pr, srcEp, false)
+		e.sendNewPeerProbe(context.Background(), pr, srcEp, false, nil)
 		go e.probePeerCalibrationBurst(peerKey, []types.Endpoint{srcEp})
 	}
 }
@@ -220,7 +225,7 @@ func (e *Engine) probePeerCandidates(peerKey types.PublicKey, cands []types.Endp
 		go func(targetEp types.Endpoint) {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
-			e.sendNewPeerProbe(ctx, pr, targetEp, measure)
+			e.sendNewPeerProbe(ctx, pr, targetEp, measure, nil)
 		}(ep)
 	}
 }

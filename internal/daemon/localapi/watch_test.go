@@ -31,6 +31,9 @@ func TestWatchFingerprintTracksMembershipAndCenter(t *testing.T) {
 		{"peer offline", func(status *engine.StatusResponse) {
 			status.Peers = []engine.PeerStatus{{ID: 2, Online: false}}
 		}},
+		{"UDP punch status", func(status *engine.StatusResponse) {
+			status.Peers = []engine.PeerStatus{{ID: 2, Online: true, UDPPunch: "probing"}}
+		}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

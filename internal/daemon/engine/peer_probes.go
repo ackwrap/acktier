@@ -14,6 +14,7 @@ import (
 const (
 	peerDiagnosticRequest      = "peer-diagnostic"
 	peerProbePeriod            = time.Second
+	peerProbeReplyTTL          = 15 * time.Second
 	peerInboundProbeLimit      = 32
 	peerOutboundProbeLimit     = 24
 	peerVerificationProbeLimit = 20
@@ -59,7 +60,7 @@ func (pr *peerRuntime) allowOutboundPeerProbe(measure bool) bool {
 	return pr.outboundProbeWindow.allow(time.Now(), measure)
 }
 
-func (e *Engine) sendNewPeerProbe(ctx context.Context, pr *peerRuntime, ep types.Endpoint, measure bool) {
+func (e *Engine) sendNewPeerProbe(ctx context.Context, pr *peerRuntime, ep types.Endpoint, measure bool, punch *udpPunchAttempt) {
 	probeID := cryptoRandUint64()
 	var request string
 	if measure {
@@ -67,7 +68,7 @@ func (e *Engine) sendNewPeerProbe(ctx context.Context, pr *peerRuntime, ep types
 	}
 	pkt, err := e.buildAuthProbe(protocol.PacketPing, pr.nodeKey, probeID, time.Now().UnixNano(), request)
 	if err == nil {
-		e.sendPeerProbe(ctx, pr, ep, probeID, pkt, measure)
+		e.sendPeerProbe(ctx, pr, ep, probeID, pkt, measure, punch)
 	}
 }
 
@@ -118,7 +119,7 @@ func decodePathDeliveryReport(observation string) transport.PathDeliveryReport {
 	return report
 }
 
-func (e *Engine) sendPeerProbe(ctx context.Context, pr *peerRuntime, rawEp types.Endpoint, probeID uint64, pkt []byte, measure bool) {
+func (e *Engine) sendPeerProbe(ctx context.Context, pr *peerRuntime, rawEp types.Endpoint, probeID uint64, pkt []byte, measure bool, punch *udpPunchAttempt) {
 	if ctx.Err() != nil || !e.isRunning() {
 		return
 	}
@@ -133,9 +134,16 @@ func (e *Engine) sendPeerProbe(ctx context.Context, pr *peerRuntime, rawEp types
 		e.selector.FinishProbe(pr.nodeKey, ep, probeID, false)
 		return
 	}
+	trackPunch := punch != nil && punch.matches(ep)
+	if trackPunch {
+		pr.trackUDPPunchProbe(punch, probeID, true)
+	}
 	start := time.Now()
 	err := e.sendPeerPacket(ctx, ep, pkt)
 	e.selector.FinishProbe(pr.nodeKey, ep, probeID, err == nil)
+	if trackPunch && err != nil {
+		pr.trackUDPPunchProbe(punch, probeID, false)
+	}
 	if measure && err != nil && time.Since(start) >= time.Second && e.isRunning() {
 		e.selector.RecordProbeBackpressure(pr.nodeKey, ep)
 	}

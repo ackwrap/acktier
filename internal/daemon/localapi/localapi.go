@@ -256,8 +256,8 @@ func snapshotFingerprint(st engine.StatusResponse, mesh engine.MeshStatusReport)
 		fmt.Fprintf(&b, "%q:%q|", st.ActiveProtocols[protocol], st.TransportListenErrors[protocol])
 	}
 	for _, p := range st.Peers {
-		fmt.Fprintf(&b, "%d:%t:%s:%.1f:%d:%d;",
-			p.ID, p.Online, p.ActivePath, p.RTTMillis, p.RxBytes, p.TxBytes)
+		fmt.Fprintf(&b, "%d:%t:%s:%s:%.1f:%d:%d;",
+			p.ID, p.Online, p.ActivePath, p.UDPPunch, p.RTTMillis, p.RxBytes, p.TxBytes)
 	}
 	fmt.Fprintf(&b, "|%d:%d", mesh.PeerRelayedFrames, mesh.PeerRelayedBytes)
 	return b.String()

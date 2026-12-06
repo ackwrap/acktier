@@ -141,6 +141,17 @@ class _PeerMatrixRow extends StatelessWidget {
       currentExit: currentExit,
       exitReachable: exitReachable,
     );
+    final punch = switch (online ? peer['udpPunch'] : null) {
+      'probing' => ('Punching', PillTone.info),
+      'verified' => ('Punched', PillTone.ok),
+      'unconfirmed' => ('Punch timeout', PillTone.neutral),
+      _ => null,
+    };
+    if (punch case (final label, final tone)) {
+      rolePills.add(
+        CockpitStatusPill(label: tr(context, label), tone: tone, compact: true),
+      );
+    }
     final tagsWrap = Wrap(
       spacing: 4,
       runSpacing: 4,

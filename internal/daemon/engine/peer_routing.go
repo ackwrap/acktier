@@ -41,6 +41,7 @@ type peerRuntime struct {
 	meta                 types.PeerNode
 	lastHandshake        time.Time
 	lastPunch            time.Time
+	udpPunch             *udpPunchAttempt
 	lastDirectChallenge  time.Time
 	lastInboundPingWin   time.Time
 	inboundPingCount     int

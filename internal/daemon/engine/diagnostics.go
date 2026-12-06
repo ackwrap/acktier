@@ -32,6 +32,7 @@ type PeerStatus struct {
 	CanRelay        bool                 `json:"canRelay,omitempty"`
 	ActivePath      string               `json:"activePath"` // "direct-*" | "unavailable-*" | "peer-relay" | "relay" | "idle"
 	DirectAddr      string               `json:"directAddr,omitempty"`
+	UDPPunch        string               `json:"udpPunch,omitempty"` // "probing" | "verified" | "unconfirmed"
 	MeshHops        string               `json:"meshHops,omitempty"`
 	PathHops        []PeerPathHop        `json:"pathHops,omitempty"`
 	RTTMillis       float64              `json:"rttMillis,omitempty"`
@@ -166,6 +167,7 @@ func (e *Engine) Status() StatusResponse {
 	systemExit, networkErr, networkWarn := e.systemExitActive, e.networkError, e.networkWarning
 	var exitStatus PeerStatus
 	var confirmedExit, missedExit bool
+	now := time.Now()
 	peers := make([]PeerStatus, 0, len(nm.Peers))
 	for _, p := range nm.Peers {
 		pr := e.peersByKey[p.NodeKey]
@@ -245,6 +247,13 @@ func (e *Engine) Status() StatusResponse {
 				ps.RTTMillis = float64(pr.lastRTTMicros) / 1000.0
 			}
 			pr.mu.RUnlock()
+			if authorized && p.Online {
+				var activeUDPAddr string
+				if mode == pathDecisionDirect && bestEp.Proto == types.ProtoUDP {
+					activeUDPAddr = bestEp.Addr
+				}
+				ps.UDPPunch = e.udpPunchStatus(pr, now, activeUDPAddr)
+			}
 			ps.RxBytes = pr.rxBytes.Load()
 			ps.TxBytes = pr.txBytes.Load()
 		}
@@ -485,13 +494,13 @@ func (e *Engine) PingPeer(ctx context.Context, target string) (*PingResult, erro
 				continue
 			}
 			if ep.Proto == types.ProtoUDP {
-				e.sendPeerProbe(ctx, pr, ep, probeID, pkt, false)
+				e.sendPeerProbe(ctx, pr, ep, probeID, pkt, false, nil)
 				continue
 			}
 			go func(targetEp types.Endpoint) {
 				sCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 				defer cancel()
-				e.sendPeerProbe(sCtx, pr, targetEp, probeID, pkt, false)
+				e.sendPeerProbe(sCtx, pr, targetEp, probeID, pkt, false, nil)
 			}(ep)
 		}
 	}

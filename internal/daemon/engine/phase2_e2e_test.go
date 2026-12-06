@@ -3,8 +3,10 @@ package engine_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -257,7 +259,31 @@ func testPhase2StatefulNATHolePunchAndAnyTLS(t *testing.T, disableRelayData bool
 		DisableRelayData: disableRelayData,
 	}, st)
 
-	httpCli := &http.Client{Transport: &memRoundTripper{handler: ctrlSrv.Handler()}}
+	controlHandler := ctrlSrv.Handler()
+	handler := controlHandler
+	if disableRelayData {
+		// Withhold WAN candidates from the NetMap so that ordinary discovery
+		// cannot complete before the authenticated PunchCoord exchange.
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/node/heartbeat" {
+				var body types.HeartbeatRequest
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				body.Endpoints = nil
+				payload, err := json.Marshal(body)
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
+				r.Body = io.NopCloser(bytes.NewReader(payload))
+				r.ContentLength = int64(len(payload))
+			}
+			controlHandler.ServeHTTP(w, r)
+		})
+	}
+	httpCli := &http.Client{Transport: &memRoundTripper{handler: handler}}
 	relayDial := makeRelayDialer(ctrlSrv.Relay())
 
 	// =========================================================================
@@ -363,6 +389,25 @@ waitForData:
 	}
 	if !upgraded {
 		t.Fatal("expected stateful cone NAT nodes to establish direct-udp")
+	}
+	if disableRelayData {
+		deadline := time.Now().Add(time.Second)
+		verified := false
+	checkPunch:
+		for time.Now().Before(deadline) {
+			for _, eng := range []*engine.Engine{engA, engB} {
+				for _, peer := range eng.Status().Peers {
+					if peer.ActivePath == "direct-udp" && peer.UDPPunch == "verified" {
+						verified = true
+						break checkPunch
+					}
+				}
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		if !verified {
+			t.Fatal("expected a live direct-udp path verified by the coordinated punch")
+		}
 	}
 
 	// =========================================================================

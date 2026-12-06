@@ -271,7 +271,7 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 		}
 		pr.mu.Unlock()
 		if canBurst {
-			go e.executePunchBurst(sender, peerEps, nat.Kind(peerNATKind), peerStep)
+			go e.executePunchBurst(sender, peerEps, nat.Kind(peerNATKind), peerStep, true)
 		}
 
 	case protocol.PacketPing:
@@ -360,7 +360,7 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 		}
 
 		rtt := time.Since(time.Unix(0, txNano))
-		if rtt < 0 || rtt > 15*time.Second {
+		if rtt < 0 || rtt > peerProbeReplyTTL {
 			return
 		}
 
@@ -370,7 +370,7 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 				return
 			}
 			prevQ, hadBefore := e.selector.BestQualityForProto(sender, srcEp.Proto)
-			boundRTT, validProbe, exactMatch := e.selector.ValidateProbeDelivery(sender, srcEp, probeID, connID, 15*time.Second, decodePathDeliveryReport(observation))
+			boundRTT, validProbe, exactMatch := e.selector.ValidateProbeDelivery(sender, srcEp, probeID, connID, peerProbeReplyTTL, decodePathDeliveryReport(observation))
 			if !validProbe {
 				return // Reject unsolicited or replayed Pong that does not match an outbound probe!
 			}
@@ -381,6 +381,9 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 			}
 			pr.mu.Lock()
 			pr.lastRTTMicros = boundRTT.Microseconds()
+			if !hadBefore && srcEp.Proto == types.ProtoUDP {
+				pr.recordUDPPunchReplyLocked(probeID, srcEp)
+			}
 			pr.mu.Unlock()
 
 			e.recomputeMeshRoutes()
