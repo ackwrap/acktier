@@ -301,6 +301,7 @@ type queuedRelayFrame struct {
 	nextPeer    types.PublicKey
 	ep          types.Endpoint
 	forcedProto types.TransportProto
+	inProto     types.TransportProto // Incoming hop's transport, used to rebuild the return trail on retry.
 	connID      uint64
 	wire        []byte
 	frame       protocol.MeshForward // Outbound frame with remaining downstream Route for nextPeer.
@@ -586,7 +587,7 @@ func (e *Engine) flushRelayForwardBatch(items []queuedRelayFrame) {
 		ep := items[i].ep
 		nextPeer := items[i].nextPeer
 		if !e.relayEndpointUsable(nextPeer, ep, items[i].forcedProto) {
-			e.retryRelayFrameFallback(items[i].retryFrame, e.controlUntil.Load())
+			e.retryRelayFrameFallback(&items[i], e.controlUntil.Load())
 			items[i].wire = nil
 			continue
 		}
@@ -627,7 +628,7 @@ func (e *Engine) flushRelayForwardBatch(items []queuedRelayFrame) {
 			e.selector.RecordSendFailure(nextPeer, ep)
 			lease := e.controlUntil.Load()
 			for k := sent; k < len(g); k++ {
-				e.retryRelayFrameFallback(items[idx[k]].retryFrame, lease)
+				e.retryRelayFrameFallback(&items[idx[k]], lease)
 			}
 		}
 		clear(g)
@@ -635,7 +636,8 @@ func (e *Engine) flushRelayForwardBatch(items []queuedRelayFrame) {
 	}
 }
 
-func (e *Engine) retryRelayFrameFallback(frame protocol.MeshForward, lease *time.Time) {
+func (e *Engine) retryRelayFrameFallback(item *queuedRelayFrame, lease *time.Time) {
+	frame := item.retryFrame
 	if !e.isLeaseActive(lease) || len(frame.Inner) == 0 {
 		return
 	}
@@ -644,7 +646,7 @@ func (e *Engine) retryRelayFrameFallback(frame protocol.MeshForward, lease *time
 		return
 	}
 	frame.Route = remRoute
-	frame.Return = nil
+	frame.Return = e.appendMeshReturnTrail(frame.Source, frame.Previous, item.inProto, frame.Return, nextPeer, nil)
 	wire, connID, circuitExp, err := e.encodeMeshHopCached(nil, nextPeer, ep, frame, lease, true, nil)
 	if err != nil || !e.isLeaseActive(lease) {
 		return
@@ -728,7 +730,8 @@ func (e *Engine) processInboundMeshFrame(pkt []byte, pType protocol.PacketType, 
 		}
 		frame = protocol.MeshForward{
 			Previous: circuit.key.peer, Source: circuit.key.route.Source, Target: circuit.key.route.Target,
-			TTL: circuit.key.route.TTL, Route: circuit.key.route.SourceRoute(), Inner: cd.Inner,
+			TTL: circuit.key.route.TTL, Route: circuit.key.route.SourceRoute(),
+			Return: circuit.key.route.ReturnRoute(), Inner: cd.Inner,
 		}
 	case protocol.PacketMeshBound:
 		boundPeer, ok := e.hub.BoundStreamRxPeer(srcEp, srcConnID)
@@ -757,7 +760,8 @@ func (e *Engine) processInboundMeshFrame(pkt []byte, pType protocol.PacketType, 
 		e.onAuthenticatedInboundDirectRx(hop, frame.Previous, srcEp)
 	}
 	if frame.Target == e.cryptoMgr.LocalPublicKey() {
-		e.handleIncomingWirePacket(frame.Inner, types.Endpoint{}, sourcePeerRelay, frame.Source, 0)
+		ret := meshReturnRoute(frame.Source, frame.Previous, srcEp.Proto, frame.Return)
+		e.handleIncomingWirePacketWithReturn(frame.Inner, types.Endpoint{}, sourcePeerRelay, frame.Source, ret, 0)
 		return queuedRelayFrame{}, false
 	}
 	if frame.TTL <= 1 || !e.effectiveCanRelay() || e.getPeerRuntime(frame.Target) == nil {
@@ -783,12 +787,13 @@ func (e *Engine) processInboundMeshFrame(pkt []byte, pType protocol.PacketType, 
 		}
 		frame.Route = remRoute
 	}
+	frame.Return = e.appendMeshReturnTrail(frame.Source, frame.Previous, srcEp.Proto, frame.Return, nextPeer, nil)
 	wire, connID, err := e.reencodeMeshRelayFrame(pkt, pType, dst, nextPeer, ep, frame)
 	if err != nil {
 		return queuedRelayFrame{}, false
 	}
 	return queuedRelayFrame{
-		nextPeer: nextPeer, ep: ep, forcedProto: forcedProto, connID: connID,
+		nextPeer: nextPeer, ep: ep, forcedProto: forcedProto, inProto: srcEp.Proto, connID: connID,
 		wire: wire, frame: frame, retryFrame: retryFrame,
 	}, true
 }

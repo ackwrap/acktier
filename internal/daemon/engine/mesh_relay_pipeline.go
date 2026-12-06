@@ -283,7 +283,7 @@ func (e *Engine) flushQueuedRelayFrames(items []queuedRelayFrame, scratchBufs *[
 		ep := items[i].ep
 		nextPeer := items[i].nextPeer
 		if !e.relayEndpointUsable(nextPeer, ep, items[i].forcedProto) {
-			e.retryRelayFrameFallback(items[i].retryFrame, lease)
+			e.retryRelayFrameFallback(&items[i], lease)
 			i++
 			continue
 		}
@@ -388,8 +388,8 @@ func (e *Engine) flushQueuedRelayFrames(items []queuedRelayFrame, scratchBufs *[
 			if e.relayEndpointUsable(nextPeer, ep, items[runStart].forcedProto) {
 				return false
 			}
-			for _, item := range items[runStart:i] {
-				e.retryRelayFrameFallback(item.retryFrame, lease)
+			for k := runStart; k < i; k++ {
+				e.retryRelayFrameFallback(&items[k], lease)
 			}
 			clear(g)
 			return true
@@ -460,7 +460,7 @@ func (e *Engine) flushQueuedRelayFrames(items []queuedRelayFrame, scratchBufs *[
 					clear(g)
 					return
 				}
-				e.retryRelayFrameFallback(items[runStart+k].retryFrame, lease)
+				e.retryRelayFrameFallback(&items[runStart+k], lease)
 			}
 		}
 		clear(g)
@@ -888,6 +888,7 @@ func (e *Engine) processInboundMeshFrameCached(
 		nextPeer:    nextPeer,
 		ep:          ep,
 		forcedProto: forcedProto,
+		inProto:     srcEp.Proto,
 		frame:       frame,
 		retryFrame:  retryFrame,
 		poolBuf:     pb,
