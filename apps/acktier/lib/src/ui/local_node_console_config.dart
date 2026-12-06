@@ -187,31 +187,19 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
 
   bool _requiresSystemServiceInstall() {
     final runtime = _runtime;
-    final service = _serviceStatus;
-    if (runtime == null ||
-        runtime is! DesktopSystemRoutingRuntime ||
-        service == null ||
-        service.installed ||
-        !runtime.targetsLocalDaemon ||
-        _nodeConfig.tunMode == 'memory') {
-      return false;
-    }
-    return runtime.endpointSetting.isEmpty ||
-        runtime.endpointSetting == 'auto' ||
-        runtime.activeEndpoint == service.ipcAddr;
+    return runtime is DesktopSystemRoutingRuntime &&
+        runtime!.targetsLocalDaemon &&
+        _serviceStatus?.installed != true &&
+        _nodeConfig.tunMode != 'memory';
   }
 
-  Future<void> _startDaemon() async {
-    if (!_requiresSystemServiceInstall()) {
-      await _changeDaemon(DaemonAction.start);
-      return;
-    }
-    await _installSystemService();
-  }
+  Future<bool> _startDaemon() => _requiresSystemServiceInstall()
+      ? _installSystemService()
+      : _changeDaemon(DaemonAction.start);
 
-  Future<void> _installSystemService() async {
+  Future<bool> _installSystemService() async {
     final runtime = _runtime;
-    if (runtime is! DesktopSystemRoutingRuntime) return;
+    if (runtime is! DesktopSystemRoutingRuntime) return false;
     final routing = runtime as DesktopSystemRoutingRuntime;
     Object? authError;
     final ok = await _runAction(
@@ -232,20 +220,46 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
       },
       notifyFailure: false,
     );
-    if (!mounted) return;
+    if (!mounted || _runtime != runtime) return false;
     if (ok) {
       showNotice(context, 'System service installed and started with system TUN.');
-      return;
+      return true;
     }
     if (authError != null) {
       final retry = await showSystemServiceRequiredDialog(context);
-      if (retry && mounted) {
-        await _installSystemService();
+      if (retry && mounted && _runtime == runtime) {
+        return _installSystemService();
       }
-      return;
+      return false;
     }
     if (_error case final error?) {
       showNotice(context, describeFailure(context, error));
     }
+    return false;
+  }
+
+  Future<void> _controlOsService(String action, String notice) async {
+    if (action == 'install' && _runtime is DesktopSystemRoutingRuntime) {
+      await _installSystemService();
+      return;
+    }
+    await _runAction(
+      () async {
+        _stopLiveWatch();
+        try {
+          await _runtime?.controlService(action);
+          if (action == 'uninstall' && mounted) {
+            _autoStartAttempted = true;
+            _setAutoStartAfterApproval(true);
+            _updateState(_clearDaemonStatus);
+          }
+        } finally {
+          await _refreshServiceStatus();
+          if (widget.autoPoll && mounted) _startLiveWatch();
+        }
+      },
+      notice: notice,
+      notifyFailure: true,
+    );
   }
 }

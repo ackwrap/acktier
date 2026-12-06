@@ -523,21 +523,6 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
     notifyFailure: true,
   );
 
-  Future<void> _controlOsService(String action, String notice) async {
-    await _runAction(
-      () async {
-        try {
-          await _runtime?.controlService(action);
-        } finally {
-          await _refreshServiceStatus();
-          if (widget.autoPoll && mounted) _startLiveWatch();
-        }
-      },
-      notice: notice,
-      notifyFailure: true,
-    );
-  }
-
   Future<void> _openTrustedNode(String centerUrl) async {
     final signing = _trustedNode;
     final identity = await showDialog<TrustedNodeIdentity>(
@@ -977,7 +962,9 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
           canRestart: canRestartDaemon,
           summary: membershipLabel,
           virtualIp: virtualIpv4.isEmpty ? null : virtualIpv4,
-          onAction: _changeDaemon,
+          onAction: (action) => action == DaemonAction.start
+              ? _startDaemon()
+              : _changeDaemon(action),
         )) ??
         content;
   }

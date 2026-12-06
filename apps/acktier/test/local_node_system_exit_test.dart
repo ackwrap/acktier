@@ -157,6 +157,55 @@ void main() {
       expect(runtime.client.systemTun, isTrue);
     },
   );
+
+  testWidgets(
+    'uninstalling system service stays offline now and requires UAC again on next launch',
+    (tester) async {
+      final runtime = _RoutingRuntime(
+        cancelled: false,
+        offlineInitially: false,
+        serviceInstalled: true,
+        enrolled: true,
+      );
+      runtime.client.systemTun = true;
+      await tester.binding.setSurfaceSize(const Size(1360, 1500));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      Widget buildApp(Key key) => MaterialApp(
+        home: LocalNodeConsole(
+          key: key,
+          client: runtime.client,
+          runtime: runtime,
+          autoPoll: true,
+          capabilities: const {NodeCapability.exitNode},
+        ),
+      );
+
+      await tester.pumpWidget(buildApp(const ValueKey('first-session')));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Config'));
+      await tester.pumpAndSettle();
+      final uninstall = find.text('Uninstall system service');
+      await tester.ensureVisible(uninstall);
+      await tester.tap(uninstall);
+      await tester.pumpAndSettle();
+
+      expect(runtime.events, ['uninstall']);
+      expect(runtime.serviceInstalled, isFalse);
+      expect(runtime.client.online, isFalse);
+      expect(runtime.nodeConfig.autoStartAfterApproval, isTrue);
+
+      // Reopen desktop app: should automatically request UAC to reinstall OS service.
+      await tester.pumpWidget(buildApp(const ValueKey('relaunch-session')));
+      await tester.pumpAndSettle();
+
+      expect(runtime.events, ['uninstall', 'authorize']);
+      expect(runtime.serviceInstalled, isTrue);
+      expect(runtime.client.online, isTrue);
+      expect(runtime.client.systemTun, isTrue);
+    },
+  );
 }
 
 Future<void> _applyExit(WidgetTester tester, _RoutingRuntime runtime) async {
@@ -223,17 +272,35 @@ class _RoutingBackend extends LocalNodeBackend {
   }
 }
 
-class _RoutingRuntime implements LocalNodeRuntime, DesktopSystemRoutingRuntime {
+class _RoutingRuntime
+    implements
+        LocalNodeRuntime,
+        DesktopConfigRuntime,
+        DesktopSystemRoutingRuntime {
   _RoutingRuntime({
     required this.cancelled,
     this.offlineInitially = false,
     this.serviceInstalled,
+    this.enrolled = false,
   });
 
   bool cancelled;
   final bool offlineInitially;
+  final bool enrolled;
   bool? serviceInstalled;
+  DesktopNodeConfig _nodeConfig = const DesktopNodeConfig();
   final events = <String>[];
+
+  @override
+  DesktopNodeConfig get nodeConfig => _nodeConfig;
+
+  @override
+  void saveNodeConfig(DesktopNodeConfig config) {
+    _nodeConfig = config;
+  }
+
+  @override
+  Future<void> deleteEnrollment({TrustedNodeIdentity? trusted}) async {}
 
   @override
   late final _RoutingBackend client = _RoutingBackend(
@@ -273,7 +340,7 @@ class _RoutingRuntime implements LocalNodeRuntime, DesktopSystemRoutingRuntime {
             statePath: '/var/lib/acktier/state.json',
             logPath: '/var/log/acktierd.log',
           ),
-    enrollment: offlineInitially
+    enrollment: offlineInitially || enrolled
         ? (
             ready: true,
             pending: false,
@@ -283,6 +350,17 @@ class _RoutingRuntime implements LocalNodeRuntime, DesktopSystemRoutingRuntime {
           )
         : null,
   );
+
+  @override
+  Future<void> controlService(String action) async {
+    events.add(action);
+    if (action == 'uninstall') {
+      serviceInstalled = false;
+      client
+        ..online = false
+        ..systemTun = false;
+    }
+  }
 
   @override
   Future<void> change(DaemonAction action) async {
