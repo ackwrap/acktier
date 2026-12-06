@@ -124,3 +124,81 @@ func icmpTestPacket(src, dst netip.Addr, kind byte) []byte {
 	raw[offset] = kind
 	return raw
 }
+
+func TestAllowsExitAccess(t *testing.T) {
+	ip := netip.MustParseAddr
+	pfx := netip.MustParsePrefix
+	self := types.PeerNode{IPv4: ip("10.77.77.8"), IPv6: ip("fd77::8")}
+	exit := types.PeerNode{
+		IPv4:           ip("10.77.77.5"),
+		IPv6:           ip("fd77::5"),
+		ApprovedRoutes: []netip.Prefix{pfx("0.0.0.0/0"), pfx("::/0")},
+	}
+	denyAll := types.FilterRule{
+		Action:      types.FilterDrop,
+		SrcPrefixes: []netip.Prefix{pfx("0.0.0.0/0"), pfx("::/0")},
+		DstPrefixes: []netip.Prefix{pfx("0.0.0.0/0"), pfx("::/0")},
+	}
+	meshOnly := types.FilterRule{
+		Action:      types.FilterAccept,
+		SrcPrefixes: []netip.Prefix{pfx("10.77.77.0/24")},
+		DstPrefixes: []netip.Prefix{pfx("10.77.77.0/24")},
+	}
+	allowInternet := types.FilterRule{
+		Action:       types.FilterAccept,
+		IPProto:      pktutil.ProtoTCP,
+		SrcPrefixes:  []netip.Prefix{pfx("10.77.77.8/32")},
+		DstPrefixes:  []netip.Prefix{pfx("1.0.0.0/8"), pfx("128.0.0.0/1")},
+		DstPortStart: 443,
+		DstPortEnd:   443,
+	}
+	allowExitDNS := types.FilterRule{
+		Action:       types.FilterAccept,
+		IPProto:      pktutil.ProtoUDP,
+		SrcPrefixes:  []netip.Prefix{pfx("10.77.77.8/32")},
+		DstPrefixes:  []netip.Prefix{pfx("10.77.77.5/32")},
+		DstPortStart: 53,
+		DstPortEnd:   53,
+	}
+
+	f := New()
+	// Unapproved exit route fails immediately.
+	if approved, _, _ := f.AllowsExitAccess(self, types.PeerNode{IPv4: exit.IPv4}); approved {
+		t.Fatal("peer without default approved route should not be reported as exit-approved")
+	}
+
+	// Deny-all blocks both Internet and DNS.
+	f.SetRules([]types.FilterRule{denyAll})
+	if approved, netOK, dnsOK := f.AllowsExitAccess(self, exit); !approved || netOK || dnsOK {
+		t.Fatalf("denyAll: got approved=%v netOK=%v dnsOK=%v", approved, netOK, dnsOK)
+	}
+
+	// Mesh-only allows exit DNS (same overlay) but blocks public Internet.
+	f.SetRules([]types.FilterRule{meshOnly, denyAll})
+	if approved, netOK, dnsOK := f.AllowsExitAccess(self, exit); !approved || netOK || !dnsOK {
+		t.Fatalf("meshOnly: got approved=%v netOK=%v dnsOK=%v", approved, netOK, dnsOK)
+	}
+
+	// Internet-only without UDP/53 reports internetOK=true, dnsOK=false.
+	f.SetRules([]types.FilterRule{allowInternet, denyAll})
+	if approved, netOK, dnsOK := f.AllowsExitAccess(self, exit); !approved || !netOK || dnsOK {
+		t.Fatalf("internetOnly: got approved=%v netOK=%v dnsOK=%v", approved, netOK, dnsOK)
+	}
+
+	// Both Internet and exit DNS allowed.
+	f.SetRules([]types.FilterRule{allowInternet, allowExitDNS, denyAll})
+	if approved, netOK, dnsOK := f.AllowsExitAccess(self, exit); !approved || !netOK || !dnsOK {
+		t.Fatalf("fullExit: got approved=%v netOK=%v dnsOK=%v", approved, netOK, dnsOK)
+	}
+
+	// Leading drop rule shadowing Internet rule still reports internetOK=false while keeping exit DNS allowed.
+	dropInternet := types.FilterRule{
+		Action:      types.FilterDrop,
+		SrcPrefixes: []netip.Prefix{pfx("10.77.77.8/32")},
+		DstPrefixes: []netip.Prefix{pfx("1.0.0.0/8"), pfx("128.0.0.0/1")},
+	}
+	f.SetRules([]types.FilterRule{dropInternet, allowInternet, allowExitDNS, denyAll})
+	if approved, netOK, dnsOK := f.AllowsExitAccess(self, exit); !approved || netOK || !dnsOK {
+		t.Fatalf("shadowedDrop: got approved=%v netOK=%v dnsOK=%v", approved, netOK, dnsOK)
+	}
+}

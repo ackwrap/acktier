@@ -588,6 +588,23 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
     );
   }
 
+  Future<void> _applyExitNode(
+    String exitNode, {
+    bool? allowLan,
+    List<String>? bypass,
+  }) async {
+    final ok = await _runAction(
+      () => _client.setExitNode(
+        exitNode,
+        allowLanAccess: allowLan,
+        exitBypass: bypass,
+      ),
+    );
+    if (!ok || !mounted) return;
+    final warning = '${_status?['exitNodeWarning'] ?? ''}'.trim();
+    showNotice(context, warning.isNotEmpty ? warning : 'Exit node updated');
+  }
+
   void _openTrustedPolicy() => setState(() => _tab = 'Policy');
   void _updateState(VoidCallback fn) => setState(fn);
 
@@ -678,13 +695,10 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
                 onRefresh: () => unawaited(_refresh()),
                 onApplyExitNode: !_has(NodeCapability.exitNode)
                     ? null
-                    : (exitNode, allowLan, bypass) => _runAction(
-                        () => _client.setExitNode(
-                          exitNode,
-                          allowLanAccess: allowLan,
-                          exitBypass: bypass,
-                        ),
-                        notice: 'Exit node updated',
+                    : (exitNode, allowLan, bypass) => _applyExitNode(
+                        exitNode,
+                        allowLan: allowLan,
+                        bypass: bypass,
                       ),
                 onStartDaemon: canStartDaemon ? _startDaemon : null,
                 onPing: _has(NodeCapability.ping) ? _client.ping : null,
@@ -725,10 +739,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
             onRefresh: () => unawaited(_refresh()),
             onSetExitNode: !_has(NodeCapability.exitNode)
                 ? null
-                : (exitNode) => _runAction(
-                    () => _client.setExitNode(exitNode),
-                    notice: 'Exit node updated',
-                  ),
+                : (exitNode) => _applyExitNode(exitNode),
           ),
         ),
       if (widget.policyBuilder case final builder?)

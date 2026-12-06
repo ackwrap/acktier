@@ -707,7 +707,7 @@ class _ExitOrStartCard {
     final missingSystemRoutes =
         activeExit.isNotEmpty && transportStatus?['exitSystemRoutes'] == false;
     final routeNotice = exitWarning.isNotEmpty
-        ? exitWarning
+        ? tr(context, exitWarning)
         : missingSystemRoutes
         ? tr(
             context,

@@ -61,7 +61,7 @@
     ]
   },
   "src/components/ExitLinkSettings.vue": {
-    "file": "chunks/ExitLinkSettings-BQvmt9fB.js",
+    "file": "chunks/ExitLinkSettings-DKxAYHF8.js",
     "name": "ExitLinkSettings",
     "src": "src/components/ExitLinkSettings.vue",
     "isDynamicEntry": true,
@@ -118,7 +118,7 @@
     ]
   },
   "src/main.js": {
-    "file": "app-BBm9SanF.js",
+    "file": "app-0vjKGRxp.js",
     "name": "main",
     "src": "src/main.js",
     "isEntry": true,
@@ -143,7 +143,7 @@
     ]
   },
   "style.css": {
-    "file": "app-Cj8x4cDt.css",
+    "file": "app-CMXj0sB5.css",
     "src": "style.css"
   }
 }

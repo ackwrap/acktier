@@ -252,6 +252,12 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
             ],
           ),
           children: [
+            if ('${status?['exitNodeWarning'] ?? ''}'.trim()
+                case final warning when warning.isNotEmpty)
+              CockpitNoticeBanner(
+                tone: PillTone.warn,
+                message: tr(context, warning),
+              ),
             if (filtered.isEmpty)
               EmptyState(
                 icon: Icons.devices_outlined,

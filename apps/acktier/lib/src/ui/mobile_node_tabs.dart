@@ -183,6 +183,12 @@ class _MobilePeersTabState extends State<MobilePeersTab> {
                     ),
                   ],
                 ),
+                if ('${widget.nodeStatus?['exitNodeWarning'] ?? ''}'.trim()
+                    case final warning when warning.isNotEmpty)
+                  CockpitNoticeBanner(
+                    tone: PillTone.warn,
+                    message: tr(context, warning),
+                  ),
                 if (filtered.isEmpty)
                   EmptyState(
                     icon: Icons.devices_outlined,

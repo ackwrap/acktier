@@ -34,6 +34,18 @@ const hops = computed(() => {
   }));
 });
 
+const exitWarningText = computed(() => {
+  const raw = String(props.status?.exitNodeWarning || '').trim();
+  if (!raw) return '';
+  if (raw.includes('blocks Internet and DNS')) return props.t.exitWarnAclBoth || raw;
+  if (raw.includes('blocks Internet access')) return props.t.exitWarnAclInternet || raw;
+  if (raw.includes('blocks exit DNS')) return props.t.exitWarnAclDns || raw;
+  if (raw.includes('not approved to advertise')) return props.t.exitWarnNotApproved || raw;
+  if (raw.includes('Selected exit is unavailable')) return props.t.exitWarnUnavailable || raw;
+  if (raw.includes('No confirmed path')) return props.t.exitWarnConnecting || raw;
+  return raw;
+});
+
 function changePeerTransport(peer, event) {
   const protocol = event.target.value;
   event.target.value = peer.peerTransport;
@@ -45,6 +57,7 @@ function changePeerTransport(peer, event) {
   <section class="sheet exit-link-settings">
     <div class="pane-block">
       <h2 class="sec-heading">{{ t.exitLinkSettings }}</h2>
+      <p v-if="exitWarningText" class="exit-warn-banner" role="alert">{{ exitWarningText }}</p>
       <p class="sec-desc">{{ t.exitLinkHint }}</p>
       <p v-if="!hops.length" class="sec-desc">
         {{ exitPeer?.activePath === 'relay' ? t.exitLinkCenter : t.exitLinkWaiting }}
@@ -79,6 +92,15 @@ function changePeerTransport(peer, event) {
   list-style: none;
   margin: 10px 0 0;
   padding: 0;
+}
+.exit-warn-banner {
+  margin: 8px 0 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--warn, #d97706) 40%, transparent);
+  background: color-mix(in srgb, var(--warn, #d97706) 12%, transparent);
+  color: var(--warn, #d97706);
+  font-size: var(--text-sm);
 }
 .exit-link-list li {
   display: flex;

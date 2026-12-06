@@ -108,6 +108,143 @@ func (f *Engine) AllowsTuple(srcIP netip.Addr, srcPort uint16, dstIP netip.Addr,
 	})
 }
 
+var (
+	cgnatPrefix4   = netip.MustParsePrefix("100.64.0.0/10")
+	publicSamples4 = []netip.Addr{
+		netip.MustParseAddr("1.1.1.1"),
+		netip.MustParseAddr("8.8.8.8"),
+		netip.MustParseAddr("198.51.100.1"),
+	}
+	publicSamples6 = []netip.Addr{
+		netip.MustParseAddr("2606:4700:4700::1111"),
+		netip.MustParseAddr("2001:4860:4860::8888"),
+	}
+)
+
+// AllowsExitAccess reports whether the active ACL rules permit self to send
+// public Internet traffic via exit's approved default routes and whether exit
+// DNS (UDP port 53 to exit) is permitted.
+func (f *Engine) AllowsExitAccess(self, exit types.PeerNode) (exitApproved, internetAllowed, dnsAllowed bool) {
+	var exitV4, exitV6 bool
+	for _, r := range exit.ApprovedRoutes {
+		if r.Bits() == 0 {
+			if r.Addr().Is4() {
+				exitV4 = true
+			} else if r.Addr().Is6() {
+				exitV6 = true
+			}
+		}
+	}
+	if !exitV4 && !exitV6 {
+		return false, false, false
+	}
+	f.mu.RLock()
+	rules := f.rules
+	f.mu.RUnlock()
+	if len(rules) == 0 {
+		return true, true, true
+	}
+
+	dnsAllowed = (self.IPv4.IsValid() && exit.IPv4.IsValid() &&
+		evalRules(rules, pktutil.ParsedPacket{Version: 4, Proto: pktutil.ProtoUDP, SrcIP: self.IPv4, DstIP: exit.IPv4, DstPort: 53})) ||
+		(self.IPv6.IsValid() && exit.IPv6.IsValid() &&
+			evalRules(rules, pktutil.ParsedPacket{Version: 6, Proto: pktutil.ProtoUDP, SrcIP: self.IPv6, DstIP: exit.IPv6, DstPort: 53}))
+
+	for _, r := range rules {
+		if r.Action != types.FilterAccept {
+			continue
+		}
+		v4Src := exitV4 && self.IPv4.IsValid() && prefixSliceContains(r.SrcPrefixes, self.IPv4)
+		v6Src := exitV6 && self.IPv6.IsValid() && prefixSliceContains(r.SrcPrefixes, self.IPv6)
+		if !v4Src && !v6Src {
+			continue
+		}
+		protos := []uint8{r.IPProto}
+		if r.IPProto == 0 {
+			protos = []uint8{pktutil.ProtoTCP, pktutil.ProtoUDP}
+		}
+		port := r.DstPortStart
+		if port == 0 {
+			port = 443
+		}
+		for _, dst := range r.DstPrefixes {
+			sample, version, ok := samplePublicExitIP(dst)
+			if !ok {
+				continue
+			}
+			var src netip.Addr
+			if version == 4 {
+				if !v4Src {
+					continue
+				}
+				src = self.IPv4
+			} else {
+				if !v6Src {
+					continue
+				}
+				src = self.IPv6
+			}
+			for _, proto := range protos {
+				if evalRules(rules, pktutil.ParsedPacket{
+					Version: version,
+					Proto:   proto,
+					SrcIP:   src,
+					DstIP:   sample,
+					DstPort: port,
+				}) {
+					return true, true, dnsAllowed
+				}
+			}
+		}
+	}
+	return true, false, dnsAllowed
+}
+
+func samplePublicExitIP(p netip.Prefix) (netip.Addr, uint8, bool) {
+	if !p.IsValid() {
+		return netip.Addr{}, 0, false
+	}
+	masked := p.Masked()
+	if masked.Addr().Is4() {
+		for _, s := range publicSamples4 {
+			if masked.Contains(s) {
+				return s, 4, true
+			}
+		}
+		if addr := masked.Addr(); isPublicInternetIP(addr) {
+			return addr, 4, true
+		}
+		if next := masked.Addr().Next(); masked.Contains(next) && isPublicInternetIP(next) {
+			return next, 4, true
+		}
+		return netip.Addr{}, 0, false
+	}
+	for _, s := range publicSamples6 {
+		if masked.Contains(s) {
+			return s, 6, true
+		}
+	}
+	if addr := masked.Addr(); isPublicInternetIP(addr) {
+		return addr, 6, true
+	}
+	if next := masked.Addr().Next(); masked.Contains(next) && isPublicInternetIP(next) {
+		return next, 6, true
+	}
+	return netip.Addr{}, 0, false
+}
+
+func isPublicInternetIP(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return ip.IsValid() &&
+		!ip.IsPrivate() &&
+		!ip.IsLoopback() &&
+		!ip.IsLinkLocalUnicast() &&
+		!ip.IsLinkLocalMulticast() &&
+		!ip.IsMulticast() &&
+		!ip.IsUnspecified() &&
+		!(ip.Is4() && cgnatPrefix4.Contains(ip))
+}
+
 func (f *Engine) Stats() (activeRules int, droppedInbound, droppedOutbound uint64) {
 	f.mu.RLock()
 	activeRules = len(f.rules)

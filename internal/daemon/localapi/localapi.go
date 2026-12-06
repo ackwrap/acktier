@@ -252,7 +252,7 @@ func snapshotFingerprint(st engine.StatusResponse, mesh engine.MeshStatusReport)
 		st.ServerURL, st.RelayConnected, st.CenterRelaySignalingOnly, st.CenterRelayRTTMs)
 	fmt.Fprintf(&b, "%s|%s|%s|%s|%s|%s|",
 		st.NAT.Type, st.NAT.Mapping, st.NAT.Filtering, st.NAT.PublicUDPAddr, st.NAT.UPnPMappedUDP, st.NAT.UPnPMappedTCP)
-	fmt.Fprintf(&b, "%s|%s|%d|%d|", st.ExitNode, st.ExitNodeState, len(st.Peers), len(mesh.Routes))
+	fmt.Fprintf(&b, "%s|%s|%t|%s|%d|%d|", st.ExitNode, st.ExitNodeState, st.ExitSystemRoutes, st.ExitNodeWarning, len(st.Peers), len(mesh.Routes))
 	for _, protocol := range types.PeerTransports() {
 		fmt.Fprintf(&b, "%q:%q|", st.ActiveProtocols[protocol], st.TransportListenErrors[protocol])
 	}

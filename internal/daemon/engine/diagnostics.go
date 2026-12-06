@@ -346,6 +346,19 @@ func (e *Engine) Status() StatusResponse {
 			res.ExitNodeWarning = "No confirmed path to the selected exit."
 		default:
 			res.ExitNodeState = "reachable"
+			if exitPeer != nil {
+				exitApproved, internetOK, dnsOK := e.pktFilter.AllowsExitAccess(nm.Self, exitPeer.meta)
+				switch {
+				case !exitApproved:
+					res.ExitNodeWarning = "Selected exit node is not approved to advertise default Internet routes."
+				case !internetOK && !dnsOK:
+					res.ExitNodeWarning = "Current ACL policy blocks Internet and DNS access via the selected exit node. Allow autogroup:internet and UDP port 53 to the exit node."
+				case !internetOK:
+					res.ExitNodeWarning = "Current ACL policy blocks Internet access via the selected exit node. Allow autogroup:internet for this device."
+				case !dnsOK:
+					res.ExitNodeWarning = "Current ACL policy blocks exit DNS (UDP 53) to the selected exit node; domain resolution may fail."
+				}
+			}
 		}
 	}
 	if nm.Self.IPv4.IsValid() {
