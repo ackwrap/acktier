@@ -250,6 +250,7 @@ export function createSimulatorBridge() {
   };
   let trustedPolicy = {
     overlay: { ...trustedTrust.overlay },
+    autoIPv6: true,
     members: [
       {
         id: 1,
@@ -770,10 +771,22 @@ export function createSimulatorBridge() {
         for (let host = 1; host < 255; host++) {
           if (subnet === first && host === 53) continue;
           const ipv4 = `${a}.${b}.${subnet}.${host}`;
-          const ipv6 = autoIPv6 ? `${ipv6Prefix}${subnet === first ? '' : `${subnet}:`}${host}` : '';
-          if (!used.has(ipv4) && (!ipv6 || !used.has(ipv6))) {
-            return { ok: true, member: { id, name, nodeKey, ipv4, ipv6 } };
+          if (used.has(ipv4)) continue;
+          let ipv6 = '';
+          if (autoIPv6) {
+            ipv6 = subnet === first ? `${ipv6Prefix}${host}` : '';
+            if (!ipv6 || used.has(ipv6)) {
+              for (let suffix = 1; suffix < 1024; suffix++) {
+                const candidate = ipv6Prefix + suffix.toString(16);
+                if (suffix !== 0x53 && !used.has(candidate)) {
+                  ipv6 = candidate;
+                  break;
+                }
+              }
+              if (!ipv6 || used.has(ipv6)) return { ok: false, error: 'The automatic IPv6 pool is exhausted.' };
+            }
           }
+          return { ok: true, member: { id, name, nodeKey, ipv4, ipv6 } };
         }
       }
       return { ok: false, error: 'The virtual IPv4 pool is exhausted.' };

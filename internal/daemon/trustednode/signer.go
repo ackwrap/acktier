@@ -92,12 +92,10 @@ func Prepare(dir string) error {
 	if _, err := os.Stat(filepath.Join(dir, PolicyFile)); !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return writeOwnerFile(dir, PolicyFile, owner.Policy{
-		Members: []owner.Member{},
-		ACL:     types.ACLPolicy{ACLs: []types.ACLGrantEntry{}},
-		DNS:     types.DNSConfig{EnableMagicDNS: true, MagicDNSSuffix: "ack.internal"},
-		Overlay: signer.Overlay,
-	})
+	if signer.LastVersion != 0 {
+		return errors.New("restore the trusted node's original policy.json before pairing")
+	}
+	return writeOwnerFile(dir, PolicyFile, owner.InitialPolicy(signer.Overlay))
 }
 
 func generateSigner(dir string, pool netip.Prefix, last netip.Addr) error {

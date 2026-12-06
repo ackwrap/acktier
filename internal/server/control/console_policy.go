@@ -449,7 +449,7 @@ func assignMemberAddrs(overlay types.Overlay, m *owner.Member, used map[netip.Ad
 	}
 	if !m.IPv4.IsValid() {
 		for ip := overlay.IPv4Pool.Addr().Next(); overlay.Contains(ip); ip = ip.Next() {
-			if overlay.IsMemberAddr(ip) && !used[ip] && (!autoIPv6 || m.IPv6.IsValid() || !used[overlay.PairedIPv6(ip)]) {
+			if overlay.IsMemberAddr(ip) && !used[ip] {
 				m.IPv4 = ip
 				break
 			}
@@ -459,10 +459,11 @@ func assignMemberAddrs(overlay types.Overlay, m *owner.Member, used map[netip.Ad
 		}
 	}
 	if autoIPv6 && !m.IPv6.IsValid() {
-		m.IPv6 = overlay.PairedIPv6(m.IPv4)
-		if used[m.IPv6] {
-			return fmt.Errorf("配对 IPv6 地址 %s 已被占用，请手动指定", m.IPv6)
+		ip, err := owner.AllocateMemberIPv6(overlay, m.IPv4, used)
+		if err != nil {
+			return err
 		}
+		m.IPv6 = ip
 	}
 	return nil
 }

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -90,6 +91,46 @@ func (d *failingSystemDNS) Disable() error {
 }
 
 func (d *failingSystemDNS) Refresh() error { return nil }
+
+func TestIPv6OverlayRoutesWithdrawAndRecoverOnConflict(t *testing.T) {
+	st, err := state.LoadOrCreate(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev := &recordingSystemTUN{MemoryDevice: tun.NewMemoryDevice("acktier-test", tun.DefaultMTU)}
+	e, err := New(Options{State: st, TUN: dev})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	e.systemDNS = &failingSystemDNS{}
+	overlay := types.Overlay{IPv4Pool: types.DefaultPrivateIPv4Pool, IPv6Pool: netip.MustParsePrefix("fd12:3456:789a:bcde::/64")}
+	e.setOverlay(overlay)
+	self := overlay.IPv6Pool.Addr().Next()
+	peerRoute := netip.PrefixFrom(self.Next(), 128)
+	nm := types.NetMap{Overlay: overlay, Self: types.PeerNode{ID: 1, IPv6: self}, Peers: []types.PeerNode{{ID: 2, IPv6: peerRoute.Addr()}}}
+	for _, conflict := range []netip.Prefix{{}, peerRoute, netip.MustParsePrefix("fd00::/8"), {}} {
+		e.underlay.SetDiscoverFunc(func(context.Context, string) (*underlay.Snapshot, error) {
+			s := &underlay.Snapshot{Routes: []underlay.Route{{Prefix: netip.MustParsePrefix("::/0"), Interface: 2}}}
+			if conflict.IsValid() {
+				s.OtherRoutes = []underlay.Route{{Prefix: conflict, Interface: 3}}
+			}
+			return s, nil
+		})
+		if _, err := e.underlay.Refresh(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		err := e.syncNetworkLocked(nm, nil)
+		last := dev.plans[len(dev.plans)-1]
+		if conflict.IsValid() {
+			if !errors.Is(err, errOverlayConflict) || dev.v6.IsValid() || len(last.Prefixes) != 0 {
+				t.Fatalf("route %v: addr=%v routes=%v err=%v", conflict, dev.v6, last.Prefixes, err)
+			}
+		} else if err != nil || dev.v6 != netip.PrefixFrom(self, 128) || !slices.Contains(last.Prefixes, peerRoute) || slices.Contains(last.Prefixes, overlay.IPv6Pool) {
+			t.Fatalf("uncontested: addr=%v routes=%v err=%v", dev.v6, last.Prefixes, err)
+		}
+	}
+}
 
 func TestRestoreExitNodeKeepsFailClosedBlockWhenDNSInitFails(t *testing.T) {
 	st, err := state.LoadOrCreate(filepath.Join(t.TempDir(), "state.json"))

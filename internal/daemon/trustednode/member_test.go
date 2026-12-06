@@ -8,7 +8,7 @@ import (
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
-func TestNextMemberIPv6RequiresOptInAndSupport(t *testing.T) {
+func TestNextMemberIPv6RequiresPolicyAndSupport(t *testing.T) {
 	policy := owner.Policy{Overlay: types.Overlay{
 		IPv4Pool: types.DefaultPrivateIPv4Pool,
 		IPv6Pool: netip.MustParsePrefix("fd4a:9d2e:7c81:77::/64"),
@@ -19,7 +19,7 @@ func TestNextMemberIPv6RequiresOptInAndSupport(t *testing.T) {
 		support types.IPv6Support
 		want    bool
 	}{
-		{name: "default", support: types.IPv6Supported},
+		{name: "disabled", support: types.IPv6Supported},
 		{name: "supported", auto: true, support: types.IPv6Supported, want: true},
 		{name: "unavailable", auto: true, support: types.IPv6Unavailable},
 		{name: "unreported", auto: true},

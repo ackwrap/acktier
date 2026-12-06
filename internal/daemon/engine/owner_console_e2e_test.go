@@ -145,10 +145,6 @@ func TestConsoleDraftSignPublishAndLiveACL(t *testing.T) {
 	}
 	webCall(http.MethodPost, "/admin/api/drafts", map[string]any{"name": "prod-v1", "fromActive": true}, http.StatusCreated, &draftWrap)
 	draftID := draftWrap.Draft.ID
-	optedIn := draftWrap.Draft.Policy
-	optedIn.AutoIPv6 = true
-	revision := url.QueryEscape(draftWrap.Draft.UpdatedAt.Format(time.RFC3339Nano))
-	webCall(http.MethodPut, "/admin/api/drafts/"+draftID+"?revision="+revision, map[string]any{"policy": optedIn}, http.StatusOK, &draftWrap)
 
 	ipA := netip.MustParseAddr("10.77.77.1")
 	ipB := netip.MustParseAddr("10.77.77.2")

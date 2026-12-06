@@ -26,12 +26,25 @@ func TestLocalTrustedNodeSigningWorkflow(t *testing.T) {
 	dns4, dns6 := initial.Overlay.DNSAddrs()
 	if initial.Overlay.IPv4Pool != types.DefaultPrivateIPv4Pool || initial.Overlay.IPv4LastSubnet != types.DefaultPrivateIPv4LastSubnet ||
 		initial.Overlay.IPv6Pool.Bits() != 64 ||
-		initial.Overlay.IPv6Pool.Addr().As16()[7] != 0x77 || dns4 != netip.MustParseAddr("10.77.77.53") ||
+		initial.Overlay.IPv6Pool.Addr().As16()[0] != 0xfd || dns4 != netip.MustParseAddr("10.77.77.53") ||
 		!initial.Overlay.IPv6Pool.Contains(dns6) || dns6.As16()[15] != 0x53 {
 		t.Fatalf("unexpected new network pools: %+v", initial.Overlay)
 	}
+	savedPolicy := filepath.Join(dir, trustednode.PolicyFile)
+	var fresh owner.Policy
+	if err := owner.ReadJSON(savedPolicy, owner.MaxPayload, &fresh); err != nil || !fresh.AutoIPv6 {
+		t.Fatalf("new signer IPv6 allocation: enabled=%v err=%v", fresh.AutoIPv6, err)
+	}
+	// A repeat preparation must preserve a policy with the legacy field omitted.
+	if err := os.WriteFile(savedPolicy, []byte(`{"members":[],"acl":{"acls":[]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := trustednode.Prepare(dir); err != nil {
 		t.Fatal(err)
+	}
+	var saved owner.Policy
+	if err := owner.ReadJSON(savedPolicy, owner.MaxPayload, &saved); err != nil || saved.AutoIPv6 {
+		t.Fatalf("existing signer IPv6 allocation: enabled=%v err=%v", saved.AutoIPv6, err)
 	}
 	signer, pin, err := trustednode.LoadSigner(dir)
 	if err != nil || pin != initial {
@@ -59,5 +72,14 @@ func TestLocalTrustedNodeSigningWorkflow(t *testing.T) {
 	inspected, err := trustednode.Inspect(dir)
 	if err != nil || !inspected.Paired || inspected.ExpiresAt == "" || inspected.TrustJSON == "" {
 		t.Fatalf("expected inspected status with lease expiry and trust json: %+v (%v)", inspected, err)
+	}
+	if err := os.Remove(savedPolicy); err != nil {
+		t.Fatal(err)
+	}
+	if err := trustednode.Prepare(dir); err == nil {
+		t.Fatal("prepared a new policy for an existing signed network")
+	}
+	if _, err := os.Stat(savedPolicy); !os.IsNotExist(err) {
+		t.Fatalf("missing published policy was recreated: %v", err)
 	}
 }

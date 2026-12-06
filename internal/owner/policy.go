@@ -26,6 +26,18 @@ type Policy struct {
 	STUNAltAddr string          `json:"stunAltAddr,omitempty"`
 }
 
+// InitialPolicy is used only to create a policy, never to fill in fields of
+// a saved policy: a missing autoIPv6 in an existing network still means off.
+func InitialPolicy(overlay types.Overlay) Policy {
+	return Policy{
+		Members:  []Member{},
+		ACL:      types.ACLPolicy{ACLs: []types.ACLGrantEntry{}},
+		DNS:      types.DNSConfig{EnableMagicDNS: true, MagicDNSSuffix: "ack.internal"},
+		Overlay:  overlay,
+		AutoIPv6: overlay != (types.Overlay{}),
+	}
+}
+
 // Peers returns the authorized identities used to resolve ACL selectors.
 func (p Policy) Peers() []types.PeerNode {
 	nodes := make([]types.PeerNode, 0, len(p.Members))

@@ -91,6 +91,10 @@ func TestManagedApprovalPublishesOnlyReviewedDevice(t *testing.T) {
 	memberIPs := []netip.Prefix{netip.PrefixFrom(before.Snapshot.Members[0].IPv4, 32), netip.PrefixFrom(approved.Member.IPv4, 32)}
 	expectedRules := slices.Clone(before.Snapshot.PacketFilter)
 	expectedRules[1].SrcPrefixes, expectedRules[1].DstPrefixes = memberIPs, memberIPs
+	if approved.Member.IPv6.Is6() {
+		memberIPs6 := []netip.Prefix{netip.PrefixFrom(before.Snapshot.Members[0].IPv6, 128), netip.PrefixFrom(approved.Member.IPv6, 128)}
+		expectedRules[2].SrcPrefixes, expectedRules[2].DstPrefixes = memberIPs6, memberIPs6
+	}
 	if !reflect.DeepEqual(active.Snapshot.DNS, before.Snapshot.DNS) ||
 		!reflect.DeepEqual(active.Snapshot.PacketFilter, expectedRules) ||
 		len(active.Snapshot.Members) != 2 || !reflect.DeepEqual(active.Snapshot.Members[0], before.Snapshot.Members[0]) {

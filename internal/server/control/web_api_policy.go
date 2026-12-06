@@ -125,14 +125,10 @@ func activePolicySource(active owner.Snapshot, drafts []store.Draft) (owner.Poli
 
 func (a *webAdmin) initialPolicy() owner.Policy {
 	trust, _ := a.server.store.OwnerTrust()
-	return owner.Policy{
-		Members:     []owner.Member{},
-		ACL:         types.ACLPolicy{ACLs: []types.ACLGrantEntry{}},
-		DNS:         types.DNSConfig{EnableMagicDNS: true, MagicDNSSuffix: "ack.internal"},
-		Overlay:     trust.Overlay,
-		STUNAddr:    defaultLiteralIPPort(a.server.cfg.STUNAddr),
-		STUNAltAddr: defaultLiteralIPPort(a.server.cfg.STUNAltAddr),
-	}
+	pol := owner.InitialPolicy(trust.Overlay)
+	pol.STUNAddr = defaultLiteralIPPort(a.server.cfg.STUNAddr)
+	pol.STUNAltAddr = defaultLiteralIPPort(a.server.cfg.STUNAltAddr)
+	return pol
 }
 
 func sanitizeDraftMeta(name, note string) (string, string, error) {

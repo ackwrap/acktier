@@ -188,14 +188,9 @@ func (s *Server) InitializeManagedOwner(ipv4 netip.Prefix, ipv4Last netip.Addr, 
 		return owner.Trust{}, 0, err
 	}
 
-	pol := owner.Policy{
-		Members:     []owner.Member{},
-		ACL:         types.ACLPolicy{ACLs: []types.ACLGrantEntry{}},
-		DNS:         types.DNSConfig{EnableMagicDNS: true, MagicDNSSuffix: "ack.internal"},
-		Overlay:     overlay,
-		STUNAddr:    defaultLiteralIPPort(s.cfg.STUNAddr),
-		STUNAltAddr: defaultLiteralIPPort(s.cfg.STUNAltAddr),
-	}
+	pol := owner.InitialPolicy(overlay)
+	pol.STUNAddr = defaultLiteralIPPort(s.cfg.STUNAddr)
+	pol.STUNAltAddr = defaultLiteralIPPort(s.cfg.STUNAltAddr)
 	if err := pol.IncludeCenterNode(s.cfg.CenterNodeKey); err != nil {
 		return owner.Trust{}, 0, err
 	}

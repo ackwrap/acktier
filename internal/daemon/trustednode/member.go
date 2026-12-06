@@ -303,10 +303,11 @@ func NextMember(policy owner.Policy, current []owner.Member, key types.PublicKey
 			continue
 		}
 		var pair netip.Addr
-		if autoIPv6 {
-			pair = policy.Overlay.PairedIPv6(ip)
-			if usedIPs[pair] {
-				continue
+		if autoIPv6 && policy.Overlay != (types.Overlay{}) {
+			var err error
+			pair, err = owner.AllocateMemberIPv6(policy.Overlay, ip, usedIPs)
+			if err != nil {
+				return owner.Member{}, err
 			}
 		}
 		return owner.Member{ID: maxID + 1, NodeKey: key, Name: name, IPv4: ip, IPv6: pair}, nil

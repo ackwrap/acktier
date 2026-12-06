@@ -397,7 +397,7 @@ func TestManagedIPv6PreferenceFollowsPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	draft := st.ListDrafts()[0]
-	draft.Policy.AutoIPv6 = true
+	draft.Policy.AutoIPv6 = false
 	draft, err := st.UpdateDraft(draft)
 	if err != nil {
 		t.Fatal(err)
@@ -412,7 +412,7 @@ func TestManagedIPv6PreferenceFollowsPublication(t *testing.T) {
 			t.Fatalf("new draft allocation=%v, want %v", reply.Draft.Policy.AutoIPv6, enabled)
 		}
 	}
-	checkNewDraft("before IPv6 publication", false)
+	checkNewDraft("before disabling IPv6", true)
 	active, err := srv.ManagedPublishDraft(draft, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -423,7 +423,7 @@ func TestManagedIPv6PreferenceFollowsPublication(t *testing.T) {
 	if _, _, renewed, err := srv.RenewManagedAuthorization("test", true); err != nil || !renewed {
 		t.Fatalf("renewal: renewed=%v err=%v", renewed, err)
 	}
-	checkNewDraft("after IPv6 publication and renewal", true)
+	checkNewDraft("after disabling IPv6 and renewing", false)
 }
 
 func TestManagedOwnerAutoRenewalLoop(t *testing.T) {

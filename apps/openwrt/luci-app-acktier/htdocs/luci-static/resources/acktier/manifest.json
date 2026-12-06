@@ -42,7 +42,7 @@
     ]
   },
   "src/api/simulator.js": {
-    "file": "chunks/simulator-D83wPVzX.js",
+    "file": "chunks/simulator-DOaeCPkk.js",
     "name": "simulator",
     "src": "src/api/simulator.js",
     "isDynamicEntry": true
@@ -129,7 +129,7 @@
     ]
   },
   "src/main.js": {
-    "file": "app-Dcclm4rH.js",
+    "file": "app-BOUTS2uL.js",
     "name": "main",
     "src": "src/main.js",
     "isEntry": true,

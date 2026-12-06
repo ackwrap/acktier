@@ -31,7 +31,7 @@ Open [http://127.0.0.1:8081/admin/](http://127.0.0.1:8081/admin/) and sign in wi
 
 Choose **Center-managed signing** to initialize the default mode. Create an enrollment code and give it to the device together with the node control URL through a trusted channel. Newly issued managed codes carry the owner's public pin and minimum authorization version. The device can submit its request without a separate `trust.json` and waits for you to approve it by publishing a signed policy draft. The trust file remains available for older codes. Use the steps below to choose **Trusted node** instead.
 
-New networks use `10.77.77.0/24` through `10.77.253.0/24` and subnet `:77:` in a randomly generated IPv6 ULA prefix. The console fills the ordinary `/24`s in order, starting at `10.77.77.1`, and reserves `10.77.77.53` and `::53` for MagicDNS. Later subnets include the third octet in the paired IPv6 address: `10.77.78.23` maps to `::78:23`. A signed authorization supports up to 512 members.
+New networks use `10.77.77.0/24` through `10.77.253.0/24` and a randomly generated IPv6 ULA subnet. The console fills the IPv4 `/24`s in order and reserves `10.77.77.53` and `::53` for MagicDNS. For the first IPv4 subnet the allocator prefers matching suffixes (e.g. `.23` and `::23`); otherwise it picks a free IPv6 address in the automatic pool. A signed authorization supports up to 512 members.
 
 `10.77.254.0/24` and `10.77.255.0/24` are reserved for a future official relay service shared across networks. The reservation does not enable a relay. The existing center and peer relays serve their own owner network.
 
@@ -90,6 +90,7 @@ Treat join requests as **unverified information supplied by the center**. Confir
     "ipv6Pool": "fd4a:9d2e:7c81:77::/64",
     "ipv4LastSubnet": "10.77.253.0"
   },
+  "autoIPv6": true,
   "members": [
     {"id": 1, "name": "laptop", "nodeKey": "<LAPTOP_PUBLIC_KEY>", "ipv4": "10.77.77.1", "ipv6": "fd4a:9d2e:7c81:77::1"},
     {"id": 2, "name": "nas", "nodeKey": "<NAS_PUBLIC_KEY>", "ipv4": "10.77.77.2", "ipv6": "fd4a:9d2e:7c81:77::2"}
@@ -102,6 +103,7 @@ Treat join requests as **unverified information supplied by the center**. Confir
 ```
 
 - Use the pools from your own `trust.json` or the exported draft; the IPv6 prefix shown above is an example. Clients install host routes for authorized peers and the reserved DNS addresses, as well as explicitly approved subnet or exit routes. See `acktierd status` if a LAN or VPN route conflicts with the overlay.
+- New networks enable `autoIPv6` for new members reporting IPv6 support. Automatic assignments come from the first `/118` of a randomly generated ULA `/64`. Changing the preference does not renumber members. Existing policies with the field absent or false remain IPv4-only for automatic assignments.
 - To expand an existing `10.77.77.0/24` network, upgrade the center, signer and nodes first. Add `ipv4LastSubnet` as shown above to the exported policy, keep its current IPv6 pool and member addresses, then sign and publish it. Networks without the new field retain their current pools.
 - To renumber a network, issue a new signed policy containing `overlay`, updated member addresses, and any address literals used in ACLs or host aliases.
 - The signed snapshot assigns `id`, `name`, virtual addresses, and `nodeKey`. `ipv6`, `tags`, and `routes` are optional. To authorize an exit, include `0.0.0.0/0` or `::/0` in the node's `routes` and configure the ACL. Each client selects its exit node separately. An empty ACL denies application traffic by default.

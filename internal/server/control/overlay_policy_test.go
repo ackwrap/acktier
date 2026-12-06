@@ -10,7 +10,7 @@ import (
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
-func TestMemberIPv6AllocationRequiresOptInAndSupport(t *testing.T) {
+func TestMemberIPv6AllocationRequiresPolicyAndSupport(t *testing.T) {
 	overlay := types.Overlay{
 		IPv4Pool: types.DefaultPrivateIPv4Pool,
 		IPv6Pool: netip.MustParsePrefix("fd4a:9d2e:7c81:77::/64"),
@@ -22,7 +22,7 @@ func TestMemberIPv6AllocationRequiresOptInAndSupport(t *testing.T) {
 		support types.IPv6Support
 		want    bool
 	}{
-		{name: "default", support: types.IPv6Supported},
+		{name: "disabled", support: types.IPv6Supported},
 		{name: "supported", auto: true, support: types.IPv6Supported, want: true},
 		{name: "unavailable", auto: true, support: types.IPv6Unavailable},
 		{name: "unreported", auto: true},
@@ -43,10 +43,13 @@ func TestMemberIPv6AllocationRequiresOptInAndSupport(t *testing.T) {
 }
 
 func TestSignedPolicyExtendsIPv4AllocationBeyondOneSubnet(t *testing.T) {
-	p := owner.Policy{Overlay: types.Overlay{
+	p := owner.InitialPolicy(types.Overlay{
 		IPv4Pool: types.DefaultPrivateIPv4Pool,
 		IPv6Pool: netip.MustParsePrefix("fd4a:9d2e:7c81:77::/64"),
-	}}
+	})
+	autoPool := netip.PrefixFrom(p.Overlay.IPv6Pool.Addr(), 118)
+	assigned := make(map[netip.Addr]bool)
+	record := &types.PeerNode{IPv6Support: types.IPv6Supported}
 	pub, signer, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -65,13 +68,17 @@ func TestSignedPolicyExtendsIPv4AllocationBeyondOneSubnet(t *testing.T) {
 			}
 			p.Overlay.IPv4LastSubnet = types.DefaultPrivateIPv4LastSubnet
 		}
-		m, err := nextMember(p, nil, nil, req)
+		m, err := nextMember(p, nil, record, req)
 		if err != nil {
 			t.Fatalf("allocating member %d: %v", n, err)
 		}
 		if ip, ok := want[n]; ok && m.IPv4.String() != ip {
 			t.Fatalf("member %d has IPv4 %v, want %s", n, m.IPv4, ip)
 		}
+		if !autoPool.Contains(m.IPv6) || !p.Overlay.IsMemberAddr(m.IPv6) || assigned[m.IPv6] {
+			t.Fatalf("member %d has invalid or duplicate automatic IPv6 %v", n, m.IPv6)
+		}
+		assigned[m.IPv6] = true
 		p.Members = append(p.Members, m)
 	}
 	for _, ip := range []string{"10.77.254.1", "10.77.255.1"} {
@@ -95,5 +102,25 @@ func TestSignedPolicyExtendsIPv4AllocationBeyondOneSubnet(t *testing.T) {
 	}
 	if active.Snapshot.Overlay != p.Overlay || len(active.Snapshot.Members) != 512 {
 		t.Fatalf("published range or membership was lost: %+v, %d members", active.Snapshot.Overlay, len(active.Snapshot.Members))
+	}
+}
+
+func TestAutoIPv6RespectsManuallyAssignedAddresses(t *testing.T) {
+	plan := types.Overlay{IPv4Pool: types.DefaultPrivateIPv4Pool, IPv6Pool: netip.MustParsePrefix("fd12:3456:789a:bcde::/64")}
+	ip4 := plan.IPv4Pool.Addr().Next()
+	preferred := plan.PairedIPv6(ip4)
+	used := map[netip.Addr]bool{preferred: true}
+	m := owner.Member{IPv4: ip4}
+	if err := assignMemberAddrs(plan, &m, used, true); err != nil || m.IPv6 != preferred.Next() {
+		t.Fatalf("occupied preferred IPv6: assigned %v, err=%v", m.IPv6, err)
+	}
+	manual := netip.MustParseAddr("fd12:3456:789a:bcde::78:23")
+	m.IPv6 = manual
+	if err := assignMemberAddrs(plan, &m, used, true); err != nil || m.IPv6 != manual {
+		t.Fatalf("manual address outside automatic pool: assigned %v, err=%v", m.IPv6, err)
+	}
+	used[manual] = true
+	if err := assignMemberAddrs(plan, &m, used, true); err == nil {
+		t.Fatal("allowed duplicate manual IPv6")
 	}
 }
