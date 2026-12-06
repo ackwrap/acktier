@@ -190,7 +190,7 @@ void main() {
   }, skip: skip);
 
   test(
-    'trusted pairing, observer permissions and enrollment with imported trust',
+    'trusted pairing, observer permissions and enrollment without a trust file',
     () async {
       final admin = CenterClient(centerOrigin(trustedAdmin!), language: 'en');
       addTearDown(admin.close);
@@ -322,11 +322,36 @@ void main() {
       final snapshot = updated['snapshot'] as Json;
       final original = active['snapshot'] as Json;
       expect(snapshot['version'], pairedVersion + 2);
-      expect(rows(snapshot['members']).map((member) => member['nodeKey']), [
+      final members = rows(snapshot['members']);
+      expect(members.map((member) => member['nodeKey']), [
         request['nodeKey'],
         localKey,
       ]);
-      expect(snapshot['packetFilter'], original['packetFilter']);
+
+      // Default ICMP rules are compiled from the new signed member list.
+      final memberRules = <Json>[];
+      for (final (field, prefixLength, protocol) in [
+        ('ipv4', 32, 1),
+        ('ipv6', 128, 58),
+      ]) {
+        final prefixes = [
+          for (final member in members)
+            if (member[field] case final String address when address.isNotEmpty)
+              '$address/$prefixLength',
+        ];
+        if (prefixes.isNotEmpty) {
+          memberRules.add({
+            'action': 'accept',
+            'ipProto': protocol,
+            'srcPrefixes': prefixes,
+            'dstPrefixes': prefixes,
+          });
+        }
+      }
+      expect(rows(snapshot['packetFilter']), [
+        ...memberRules,
+        rows(original['packetFilter']).last,
+      ]);
       expect(snapshot['expiresAt'], original['expiresAt']);
       expect(await node.list('requests'), isEmpty);
       final keys = await node.list('key-list');
