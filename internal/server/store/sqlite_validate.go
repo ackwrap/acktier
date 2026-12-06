@@ -24,8 +24,9 @@ func (s *FileStore) validatePersistentState() error {
 		return errors.New("missing or invalid next node ID")
 	}
 	for id, n := range d.Nodes {
+		retiredWithoutToken := n.Node.KeyRevoked && n.TokenHash == "" && d.RetiredKeys[n.Node.NodeKey.String()]
 		if id == 0 || id >= d.NextNodeID || n.Node.NodeKey.IsZero() || n.Node.MachineKey.IsZero() ||
-			!validCredentialHash(n.TokenHash) {
+			(!retiredWithoutToken && !validCredentialHash(n.TokenHash)) {
 			return errors.New("invalid stored node identity or credentials")
 		}
 		// A persisted node isn't online until it contacts this process.
