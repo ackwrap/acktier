@@ -7,6 +7,8 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/ackwrap/acktier/internal/daemon/nat"
@@ -351,22 +353,61 @@ func (e *Engine) collectLocalTransportPorts() types.TransportPorts {
 	return ports
 }
 
-func (e *Engine) recordPendingSTUN(token [16]byte, serverAddr netip.AddrPort, target nat.STUNTarget) {
-	now := time.Now()
-	e.stunMu.Lock()
+func isLoopbackControlURL(rawURL string) bool {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return false
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	host := strings.TrimSpace(u.Hostname())
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.Unmap().IsLoopback()
+}
+
+func (e *Engine) syncPublicSTUNFallback(serverURL string) {
+	allow := e.enablePublicSTUN && (len(e.publicSTUNServers) > 0 || !isLoopbackControlURL(serverURL))
+	pub := e.cryptoMgr.LocalPublicKey()
+	e.natDetector.SetPublicSTUNFallback(allow, pub[:], e.publicSTUNServers)
+}
+
+func (e *Engine) expirePendingSTUNLocked(now time.Time) []nat.STUNTarget {
+	var expired []nat.STUNTarget
 	for k, v := range e.pendingSTUN {
 		if now.Sub(v.sentAt) > 5*time.Second {
+			expired = append(expired, v.target)
 			delete(e.pendingSTUN, k)
 		}
 	}
+	for k, v := range e.pendingStandardSTUN {
+		if now.Sub(v.sentAt) > 5*time.Second {
+			expired = append(expired, v.target)
+			delete(e.pendingStandardSTUN, k)
+		}
+	}
+	return expired
+}
+
+func (e *Engine) recordPendingSTUN(token [16]byte, serverAddr netip.AddrPort, target nat.STUNTarget) {
+	now := e.now()
+	e.stunMu.Lock()
+	expired := e.expirePendingSTUNLocked(now)
 	if len(e.pendingSTUN) < 64 {
 		e.pendingSTUN[token] = stunProbeEntry{serverAddr: serverAddr, target: target, sentAt: now}
 	}
 	e.stunMu.Unlock()
+	for _, t := range expired {
+		e.natDetector.RecordSTUNProbeTimeout(t, now)
+	}
 }
 
 func (e *Engine) consumePendingSTUN(token [16]byte, fromAddr netip.AddrPort) (time.Duration, nat.STUNTarget, bool) {
-	now := time.Now()
+	now := e.now()
 	e.stunMu.Lock()
 	defer e.stunMu.Unlock()
 	ent, ok := e.pendingSTUN[token]
@@ -381,24 +422,100 @@ func (e *Engine) consumePendingSTUN(token [16]byte, fromAddr netip.AddrPort) (ti
 	return age, ent.target, true
 }
 
+func (e *Engine) recordPendingStandardSTUN(txID protocol.STUNTransactionID, serverAddr netip.AddrPort, target nat.STUNTarget) {
+	now := e.now()
+	e.stunMu.Lock()
+	expired := e.expirePendingSTUNLocked(now)
+	if len(e.pendingStandardSTUN) < 64 {
+		e.pendingStandardSTUN[txID] = stunProbeEntry{serverAddr: serverAddr, target: target, sentAt: now}
+	}
+	e.stunMu.Unlock()
+	for _, t := range expired {
+		e.natDetector.RecordSTUNProbeTimeout(t, now)
+	}
+}
+
+func (e *Engine) consumePendingStandardSTUN(txID protocol.STUNTransactionID, fromAddr netip.AddrPort) (time.Duration, nat.STUNTarget, bool) {
+	now := e.now()
+	e.stunMu.Lock()
+	defer e.stunMu.Unlock()
+	ent, ok := e.pendingStandardSTUN[txID]
+	if !ok || ent.serverAddr != fromAddr {
+		return 0, nat.STUNTarget{}, false
+	}
+	delete(e.pendingStandardSTUN, txID)
+	age := now.Sub(ent.sentAt)
+	if age < 0 || age > 5*time.Second {
+		return 0, nat.STUNTarget{}, false
+	}
+	return age, ent.target, true
+}
+
 func (e *Engine) sendSTUNProbes(ctx context.Context) {
+	e.sendSTUNProbesWithMode(ctx, false)
+}
+
+func (e *Engine) sendSTUNProbesForced(ctx context.Context) {
+	e.sendSTUNProbesWithMode(ctx, true)
+}
+
+func (e *Engine) sendSTUNProbesWithMode(ctx context.Context, force bool) {
 	if !e.isRunning() || e.disableUDP || !e.hub.HasProto(types.ProtoUDP) {
+		return
+	}
+	now := e.now()
+	e.stunMu.Lock()
+	expired := e.expirePendingSTUNLocked(now)
+	e.stunMu.Unlock()
+	for _, t := range expired {
+		e.natDetector.RecordSTUNProbeTimeout(t, now)
+	}
+
+	var targets [2]nat.STUNTarget
+	if force {
+		targets = e.natDetector.STUNTargets()
+	} else {
+		targets = e.natDetector.ShouldProbeTargets(now)
+	}
+	if targets[0].Address == "" && targets[1].Address == "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	for _, target := range e.natDetector.STUNTargets() {
+	for _, target := range targets {
 		if target.Address == "" || ctx.Err() != nil {
 			continue
 		}
 		addr, ok := e.resolveNATProbeAddr(ctx, target.Address)
 		if !ok {
+			e.natDetector.RecordSTUNProbeTimeout(target, now)
+			continue
+		}
+		ep := types.Endpoint{Proto: types.ProtoUDP, Addr: addr.String()}
+		e.natDetector.RecordSTUNProbeSent(target, now)
+		if target.Protocol == nat.STUNProtoRFC5389 {
+			var txID protocol.STUNTransactionID
+			rand.Read(txID[:])
+			e.recordPendingStandardSTUN(txID, addr, target)
+			_ = e.hub.Send(ctx, ep, protocol.EncodeSTUNBindingRequest(txID))
 			continue
 		}
 		var req protocol.NATProbeRequest
 		rand.Read(req.Token[:])
 		e.recordPendingSTUN(req.Token, addr, target)
-		_ = e.hub.Send(ctx, types.Endpoint{Proto: types.ProtoUDP, Addr: addr.String()}, protocol.EncodeNATProbeRequest(req))
+		_ = e.hub.Send(ctx, ep, protocol.EncodeNATProbeRequest(req))
+		// Also probe standard RFC 5389 STUN when the user points Center's STUNAddr
+		// at a third-party standard STUN server (e.g. stun.cloudflare.com:3478)
+		// before native observations are established. Self-hosted acktier-server
+		// replies to native NATProbe and keeps full RFC 5780 behavior diagnosis.
+		if !e.natDetector.HasFreshNativeObservation(now) {
+			var txID protocol.STUNTransactionID
+			rand.Read(txID[:])
+			stdTarget := target
+			stdTarget.Protocol = nat.STUNProtoRFC5389
+			e.recordPendingStandardSTUN(txID, addr, stdTarget)
+			_ = e.hub.Send(ctx, ep, protocol.EncodeSTUNBindingRequest(txID))
+		}
 	}
 }
 

@@ -103,8 +103,10 @@ type NodeConfig struct {
 	DialContext  func(ctx context.Context, network, address string) (net.Conn, error)
 
 	EnableUPnP             bool
-	EnableLANDiscovery     bool
-	EnableNetMonitor       bool
+	EnableLANDiscovery       bool
+	EnableNetMonitor         bool
+	EnablePublicSTUNFallback bool
+	PublicSTUNServers        []string
 	DisableUDP             bool
 	HoldPeerTransport      bool
 	TLSCAFile              string
@@ -136,8 +138,9 @@ func DefaultNodeConfig(statePath string) NodeConfig {
 		InterfaceName:      tun.DefaultInterfaceName,
 		MTU:                tun.DefaultMTU,
 		EnableUPnP:         true,
-		EnableLANDiscovery: true,
-		EnableNetMonitor:   true,
+		EnableLANDiscovery:       true,
+		EnableNetMonitor:         true,
+		EnablePublicSTUNFallback: true,
 		ControlLeaseTTL:    DefaultControlLeaseTTL,
 		ExitForwarding:     string(kernelforward.ModeAuto),
 	}
@@ -241,9 +244,11 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 		LocalAPIAddr:           cfg.LocalAPIAddr,
 		DisableUDP:             cfg.DisableUDP,
 		HoldPeerTransport:      cfg.HoldPeerTransport,
-		EnableLANDiscovery:     cfg.EnableLANDiscovery,
-		EnablePortMap:          cfg.EnableUPnP,
-		EnableNetMonitor:       cfg.EnableNetMonitor,
+		EnableLANDiscovery:       cfg.EnableLANDiscovery,
+		EnablePortMap:            cfg.EnableUPnP,
+		EnableNetMonitor:         cfg.EnableNetMonitor,
+		EnablePublicSTUNFallback: cfg.EnablePublicSTUNFallback,
+		PublicSTUNServers:        append([]string(nil), cfg.PublicSTUNServers...),
 		BlackholeProbeAfter:    cfg.BlackholeProbeAfter,
 		BlackholeTimeout:       cfg.BlackholeTimeout,
 		NetMonitorInterval:     cfg.NetMonitorInterval,

@@ -41,6 +41,8 @@ type daemonFlags struct {
 	anyTLSAddr        string
 	enableUPnP        bool
 	enableLANDis      bool
+	enablePublicSTUN  bool
+	publicSTUNServers string
 	tunMode           string
 	ifName            string
 	mtu               int
@@ -74,6 +76,8 @@ func newDaemonFlagSet() (*flag.FlagSet, *daemonFlags) {
 	fs.StringVar(&opts.anyTLSAddr, "anytls", "0.0.0.0:0", "AnyTLS direct TCP listener (empty to disable)")
 	fs.BoolVar(&opts.enableUPnP, "upnp", true, "Enable UPnP IGD & NAT-PMP automatic port mapping")
 	fs.BoolVar(&opts.enableLANDis, "lan-discovery", true, "Enable L2 LAN peer discovery beacons")
+	fs.BoolVar(&opts.enablePublicSTUN, "public-stun", true, "Fall back to polite public RFC 5389 STUN servers when center STUN is unavailable")
+	fs.StringVar(&opts.publicSTUNServers, "stun-servers", "", "Optional comma-separated standard RFC 5389 STUN servers (empty uses built-in multi-provider pool)")
 	fs.StringVar(&opts.tunMode, "tun", "auto", "TUN device mode: auto | os | memory")
 	fs.StringVar(&opts.ifName, "ifname", tun.DefaultInterfaceName, "System TUN name on Linux and Windows (macOS assigns utunN)")
 	fs.IntVar(&opts.mtu, "mtu", tun.DefaultMTU, "Inner tunnel MTU in bytes")
@@ -236,6 +240,14 @@ func serveDaemonWithRestartStatus(runCtx context.Context, opts *daemonFlags, asS
 	cfg.AllowLiveTransportListeners = opts.liveListeners
 	cfg.EnableUPnP = opts.enableUPnP
 	cfg.EnableLANDiscovery = opts.enableLANDis
+	cfg.EnablePublicSTUNFallback = opts.enablePublicSTUN
+	if raw := strings.TrimSpace(opts.publicSTUNServers); raw != "" {
+		for _, item := range strings.Split(raw, ",") {
+			if s := strings.TrimSpace(item); s != "" {
+				cfg.PublicSTUNServers = append(cfg.PublicSTUNServers, s)
+			}
+		}
+	}
 	cfg.TLSCAFile = opts.tlsCAFile
 	cfg.AllowInsecureHTTP = opts.allowInsecureHTTP
 	cfg.ControlLeaseTTL = opts.controlLeaseTTL

@@ -37,6 +37,25 @@ func (key *natProbeKey) cookie(mapped netip.AddrPort, slot int64) [16]byte {
 }
 
 func serveNATProbe(conn net.PacketConn, alternates STUNAlternates, key natProbeKey, pkt []byte, source net.Addr) {
+	if protocol.IsSTUNPacket(pkt) {
+		txID, ok := protocol.DecodeSTUNBindingRequest(pkt)
+		if !ok {
+			return
+		}
+		addr, ok := source.(*net.UDPAddr)
+		if !ok || addr == nil {
+			return
+		}
+		mapped := addr.AddrPort()
+		ip := mapped.Addr().Unmap()
+		if !ip.IsValid() || ip.IsUnspecified() || mapped.Port() == 0 {
+			return
+		}
+		if resp := protocol.EncodeSTUNBindingResponse(txID, netip.AddrPortFrom(ip, mapped.Port())); resp != nil {
+			_, _ = conn.WriteTo(resp, source)
+		}
+		return
+	}
 	req, ok := protocol.DecodeNATProbeRequest(pkt)
 	if !ok {
 		return

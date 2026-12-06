@@ -343,6 +343,7 @@ func (e *Engine) sendHeartbeatOnce(ctx context.Context, serverURL, token string)
 }
 
 func (e *Engine) maintenanceLoop(ctx context.Context, serverURL, token string) {
+	e.syncPublicSTUNFallback(serverURL)
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	go e.probeBusyPaths(ctx)

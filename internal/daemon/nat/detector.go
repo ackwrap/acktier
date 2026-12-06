@@ -47,8 +47,28 @@ type Summary struct {
 	UpdatedAt        time.Time `json:"updatedAt"`
 }
 
+// STUNProtocol identifies the wire protocol used to query a STUN target.
+type STUNProtocol uint8
+
+const (
+	// STUNProtoNative uses AckTier's native NATProbe framing (self-hosted acktier-server).
+	STUNProtoNative STUNProtocol = 0
+	// STUNProtoRFC5389 uses standard RFC 5389 STUN Binding Requests (public pool or standard STUN).
+	STUNProtoRFC5389 STUNProtocol = 1
+)
+
+const (
+	selfHostedFailoverMisses   = 3
+	selfHostedRecoveryInterval = 2 * time.Minute
+	publicSTUNRefreshTTL       = 5 * time.Minute
+	publicSTUNMaxJitter        = 90 * time.Second
+	publicSTUNMinRetry         = 15 * time.Second
+)
+
 type STUNTarget struct {
 	Address   string
+	Protocol  STUNProtocol
+	Public    bool
 	alternate bool
 	epoch     uint64
 }
@@ -56,24 +76,36 @@ type STUNTarget struct {
 type stunObservation struct {
 	server, mapped netip.AddrPort
 	untranslated   bool
+	fromPeer       bool
+	publicSTUN     bool
+	observedAt     time.Time
 }
 
 // Detector tracks endpoints for routing and measurements for diagnostics.
 type Detector struct {
-	mu              sync.RWMutex
-	primarySTUN     string
-	altSTUN         string
-	observedPrimary stunObservation
-	observedAlt     stunObservation
-	stunRTT         time.Duration
-	kind            Kind
-	portStep        int16
-	updatedAt       time.Time
-	epoch           uint64
-	behavior        types.NATReport
-	behaviorAt      time.Time
-	lastBehaviorTry time.Time
-	behaviorDone    chan struct{}
+	mu                    sync.RWMutex
+	primarySTUN           string
+	altSTUN               string
+	publicFallbackEnabled bool
+	publicPool            *STUNPool
+	publicJitter          time.Duration
+	selfMisses            int
+	selfProbePending      bool
+	lastSelfProbe         time.Time
+	lastSelfReply         time.Time
+	lastNativeReply       time.Time
+	lastPublicProbe       time.Time
+	observedPrimary       stunObservation
+	observedAlt           stunObservation
+	stunRTT               time.Duration
+	kind                  Kind
+	portStep              int16
+	updatedAt             time.Time
+	epoch                 uint64
+	behavior              types.NATReport
+	behaviorAt            time.Time
+	lastBehaviorTry       time.Time
+	behaviorDone          chan struct{}
 }
 
 func NewDetector() *Detector {
@@ -84,9 +116,32 @@ func (d *Detector) SetSTUNServers(primary, alt string) {
 	d.mu.Lock()
 	if d.primarySTUN != primary || d.altSTUN != alt {
 		d.primarySTUN, d.altSTUN = primary, alt
+		d.selfMisses = 0
+		d.selfProbePending = false
+		d.lastSelfProbe = time.Time{}
+		d.lastSelfReply = time.Time{}
+		d.lastNativeReply = time.Time{}
 		d.resetObservationsLocked()
 	}
 	d.mu.Unlock()
+}
+
+// SetPublicSTUNFallback enables or disables the multi-provider public RFC 5389 STUN
+// fallback pool, deterministically seeded by seed (for example, the node public key).
+func (d *Detector) SetPublicSTUNFallback(enabled bool, seed []byte, customServers []string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.publicFallbackEnabled = enabled
+	if !enabled {
+		d.publicPool = nil
+		d.publicJitter = 0
+		d.lastPublicProbe = time.Time{}
+		return
+	}
+	if d.publicPool == nil || !d.publicPool.sameConfig(seed, customServers) {
+		d.publicPool = NewSTUNPool(seed, customServers)
+		d.publicJitter = deterministicJitter(seed, publicSTUNMaxJitter)
+	}
 }
 
 // ResetObservations clears cached WAN observations when the host switches network interfaces (e.g. Wi-Fi -> Hotspot).
@@ -103,18 +158,176 @@ func (d *Detector) resetObservationsLocked() {
 	d.portStep = 0
 	d.stunRTT = 0
 	d.updatedAt = time.Time{}
+	d.lastPublicProbe = time.Time{}
+	d.lastSelfProbe = time.Time{}
+	d.selfProbePending = false
 	d.behavior = types.NATReport{}
 	d.behaviorAt, d.lastBehaviorTry = time.Time{}, time.Time{}
 	d.epoch++
 }
 
+func (d *Detector) isFailedOverLocked() bool {
+	return d.primarySTUN != "" &&
+		d.selfMisses >= selfHostedFailoverMisses &&
+		d.publicFallbackEnabled &&
+		d.publicPool != nil
+}
+
+func (d *Detector) selfTargetsLocked() [2]STUNTarget {
+	return [2]STUNTarget{
+		{Address: d.primarySTUN, Protocol: STUNProtoNative, Public: false, epoch: d.epoch},
+		{Address: d.altSTUN, Protocol: STUNProtoNative, Public: false, alternate: true, epoch: d.epoch},
+	}
+}
+
+func (d *Detector) publicTargetsLocked(now time.Time) [2]STUNTarget {
+	if d.publicPool == nil {
+		return [2]STUNTarget{}
+	}
+	pair := d.publicPool.SelectPair(now)
+	var out [2]STUNTarget
+	if pair[0] != "" {
+		out[0] = STUNTarget{Address: pair[0], Protocol: STUNProtoRFC5389, Public: true, epoch: d.epoch}
+	}
+	if pair[1] != "" {
+		out[1] = STUNTarget{Address: pair[1], Protocol: STUNProtoRFC5389, Public: true, alternate: true, epoch: d.epoch}
+	}
+	return out
+}
+
 func (d *Detector) STUNTargets() [2]STUNTarget {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	return [2]STUNTarget{
-		{Address: d.primarySTUN, epoch: d.epoch},
-		{Address: d.altSTUN, alternate: true, epoch: d.epoch},
+	if d.primarySTUN != "" {
+		if d.isFailedOverLocked() {
+			return d.publicTargetsLocked(time.Now())
+		}
+		return d.selfTargetsLocked()
 	}
+	if d.publicFallbackEnabled && d.publicPool != nil {
+		return d.publicTargetsLocked(time.Now())
+	}
+	return d.selfTargetsLocked()
+}
+
+// ShouldProbePublicSTUN reports whether a public STUN probe is permitted at now
+// under the polite steady-state TTL (5m + deterministic per-node jitter) and
+// minimum retry interval (15s).
+func (d *Detector) ShouldProbePublicSTUN(now time.Time) bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.shouldProbePublicLocked(now)
+}
+
+func (d *Detector) shouldProbePublicLocked(now time.Time) bool {
+	if !d.publicFallbackEnabled || d.publicPool == nil {
+		return false
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if !d.lastPublicProbe.IsZero() && now.Sub(d.lastPublicProbe) < publicSTUNMinRetry {
+		return false
+	}
+	if !d.observedPrimary.mapped.IsValid() || d.updatedAt.IsZero() {
+		return true
+	}
+	return now.Sub(d.updatedAt) >= publicSTUNRefreshTTL+d.publicJitter
+}
+
+// ShouldProbeTargets returns the STUN targets to probe at now. Active self-hosted
+// targets are always returned; once failed over to public STUN, a recovery probe
+// of self-hosted STUN is scheduled every 2 minutes, and public STUN targets are
+// gated by ShouldProbePublicSTUN(now).
+func (d *Detector) ShouldProbeTargets(now time.Time) [2]STUNTarget {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+
+	if d.primarySTUN != "" {
+		if !d.isFailedOverLocked() {
+			return d.selfTargetsLocked()
+		}
+		if d.lastSelfProbe.IsZero() || now.Sub(d.lastSelfProbe) >= selfHostedRecoveryInterval {
+			return d.selfTargetsLocked()
+		}
+		if d.shouldProbePublicLocked(now) {
+			return d.publicTargetsLocked(now)
+		}
+		return [2]STUNTarget{}
+	}
+	if d.publicFallbackEnabled && d.publicPool != nil {
+		if d.shouldProbePublicLocked(now) {
+			return d.publicTargetsLocked(now)
+		}
+		return [2]STUNTarget{}
+	}
+	return d.selfTargetsLocked()
+}
+
+// RecordSTUNProbeSent records that a STUN probe was transmitted to target at now.
+// For self-hosted primary probes, sending a new probe while the previous one went
+// unanswered automatically counts as a consecutive miss.
+func (d *Detector) RecordSTUNProbeSent(target STUNTarget, now time.Time) {
+	if target.Address == "" {
+		return
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if target.epoch != d.epoch {
+		return
+	}
+	if target.Public {
+		d.lastPublicProbe = now
+		return
+	}
+	if target.alternate {
+		return
+	}
+	if d.selfProbePending {
+		d.selfMisses++
+	}
+	d.selfProbePending = true
+	d.lastSelfProbe = now
+}
+
+// RecordSTUNProbeTimeout records that a STUN probe to target timed out at now.
+// Public targets feed their per-server circuit breaker; self-hosted primary
+// targets advance consecutive miss tracking toward automatic failover.
+func (d *Detector) RecordSTUNProbeTimeout(target STUNTarget, now time.Time) {
+	if target.Address == "" {
+		return
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if target.epoch != d.epoch {
+		return
+	}
+	if target.Public {
+		if d.publicPool != nil {
+			d.publicPool.RecordFailure(target.Address, now)
+		}
+		return
+	}
+	if target.alternate {
+		return
+	}
+	if !d.lastSelfReply.IsZero() && now.Sub(d.lastSelfReply) < 30*time.Second {
+		return
+	}
+	d.selfMisses++
+	if !d.selfProbePending {
+		d.lastSelfProbe = now
+	}
+	d.selfProbePending = false
 }
 
 // RecordObservation ignores replies from probes sent before a network change.
@@ -125,18 +338,140 @@ func (d *Detector) RecordObservation(target STUNTarget, server, mapped netip.Add
 	if target.epoch != d.epoch || !mapped.IsValid() {
 		return
 	}
-	d.updatedAt = time.Now()
+	mapped = netip.AddrPortFrom(mapped.Addr().Unmap(), mapped.Port())
+	if server.IsValid() {
+		server = netip.AddrPortFrom(server.Addr().Unmap(), server.Port())
+	}
+	now := time.Now()
+	d.updatedAt = now
 	if rtt > 0 {
 		d.stunRTT = rtt
 	}
-
-	observation := stunObservation{server: server, mapped: mapped, untranslated: isPublicMapping(mapped, localIPs, localPort)}
-	if target.alternate {
-		d.observedAlt = observation
-	} else {
-		d.observedPrimary = observation
+	if !target.Public {
+		d.selfMisses = 0
+		d.selfProbePending = false
+		d.lastSelfReply = now
+		if target.Protocol == STUNProtoNative {
+			d.lastNativeReply = now
+		}
+	} else if d.publicPool != nil && target.Address != "" {
+		d.publicPool.RecordSuccess(target.Address, now)
 	}
 
+	observation := stunObservation{
+		server:       server,
+		mapped:       mapped,
+		untranslated: isPublicMapping(mapped, localIPs, localPort),
+		publicSTUN:   target.Public,
+		observedAt:   now,
+	}
+	if target.alternate {
+		d.observedAlt = observation
+		if d.observedPrimary.mapped.IsValid() && !d.observedPrimary.fromPeer && d.observedPrimary.publicSTUN != target.Public {
+			d.observedPrimary = stunObservation{}
+		}
+	} else {
+		d.observedPrimary = observation
+		if d.observedAlt.mapped.IsValid() && !d.observedAlt.fromPeer && d.observedAlt.publicSTUN != target.Public {
+			d.observedAlt = stunObservation{}
+		}
+	}
+
+	d.reclassifyLocked(localIPs)
+}
+
+// HasFreshNativeObservation reports whether the configured self-hosted STUN
+// server recently answered AckTier's native NATProbe protocol.
+func (d *Detector) HasFreshNativeObservation(now time.Time) bool {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return !d.lastNativeReply.IsZero() && now.Sub(d.lastNativeReply) < 2*time.Minute
+}
+
+// RecordPeerObservation ingests a peer-reflected WAN endpoint observation from a
+// public unicast peer (Zero-STUN self-healing). Non-public peer sources (LAN,
+// loopback, link-local, CGNAT, multicast) are rejected so local traffic never
+// pollutes WAN detection.
+func (d *Detector) RecordPeerObservation(peerAddr, observedLocal netip.AddrPort, localIPs []netip.Addr, localPort uint16) {
+	if !peerAddr.IsValid() || !observedLocal.IsValid() || peerAddr.Port() == 0 || observedLocal.Port() == 0 {
+		return
+	}
+	peerAddr = netip.AddrPortFrom(peerAddr.Addr().Unmap(), peerAddr.Port())
+	observedLocal = netip.AddrPortFrom(observedLocal.Addr().Unmap(), observedLocal.Port())
+
+	if !isPublicUnicast(peerAddr.Addr()) {
+		return
+	}
+	onLocalInterface := slices.ContainsFunc(localIPs, func(ip netip.Addr) bool {
+		return ip.Unmap() == observedLocal.Addr()
+	})
+	if !isPublicUnicast(observedLocal.Addr()) && !onLocalInterface {
+		return
+	}
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	now := time.Now()
+	obs := stunObservation{
+		server:       peerAddr,
+		mapped:       observedLocal,
+		untranslated: isPublicMapping(observedLocal, localIPs, localPort),
+		fromPeer:     true,
+		observedAt:   now,
+	}
+
+	modified := false
+	switch {
+	case !d.observedPrimary.mapped.IsValid():
+		d.observedPrimary = obs
+		modified = true
+	case d.observedPrimary.fromPeer:
+		if d.observedPrimary.server.Addr() == peerAddr.Addr() {
+			d.observedPrimary = obs
+			modified = true
+		} else if !isFreshDirectSTUN(d.observedAlt, now) {
+			d.observedAlt = obs
+			modified = true
+		}
+	case !isFreshDirectSTUN(d.observedPrimary, now):
+		d.observedPrimary = obs
+		if d.observedAlt.mapped.IsValid() && d.observedAlt.server.Addr() == peerAddr.Addr() {
+			d.observedAlt = stunObservation{}
+		}
+		modified = true
+	default:
+		if d.observedPrimary.server.Addr() != peerAddr.Addr() && !isFreshDirectSTUN(d.observedAlt, now) {
+			d.observedAlt = obs
+			modified = true
+		}
+	}
+
+	d.updatedAt = now
+	if modified {
+		d.reclassifyLocked(localIPs)
+	}
+}
+
+func isFreshDirectSTUN(obs stunObservation, now time.Time) bool {
+	return obs.mapped.IsValid() &&
+		!obs.fromPeer &&
+		!obs.observedAt.IsZero() &&
+		now.Sub(obs.observedAt) < publicSTUNRefreshTTL
+}
+
+func isPublicUnicast(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return ip.IsValid() &&
+		ip.IsGlobalUnicast() &&
+		!ip.IsPrivate() &&
+		!sharedIPv4Space.Contains(ip)
+}
+
+func (d *Detector) reclassifyLocked(localIPs []netip.Addr) {
 	primary, alternate := d.observedPrimary, d.observedAlt
 	d.kind, d.portStep = KindUnknown, 0
 	if !primary.mapped.IsValid() {
@@ -167,7 +502,8 @@ func (d *Detector) RecordObservation(target STUNTarget, server, mapped netip.Add
 
 func (d *Detector) MarkUDPBlockedIfNoObservation() {
 	d.mu.Lock()
-	if d.primarySTUN != "" && !d.observedPrimary.mapped.IsValid() && !d.observedAlt.mapped.IsValid() {
+	hasSTUN := d.primarySTUN != "" || (d.publicFallbackEnabled && d.publicPool != nil)
+	if hasSTUN && !d.observedPrimary.mapped.IsValid() && !d.observedAlt.mapped.IsValid() {
 		d.kind = KindUDPBlocked
 	}
 	d.mu.Unlock()

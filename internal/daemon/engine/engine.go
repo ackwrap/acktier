@@ -32,6 +32,7 @@ import (
 	"github.com/ackwrap/acktier/internal/daemon/underlay"
 	"github.com/ackwrap/acktier/internal/owner"
 	"github.com/ackwrap/acktier/internal/securehttp"
+	"github.com/ackwrap/acktier/pkg/protocol"
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
@@ -53,9 +54,11 @@ type Options struct {
 	LocalAPIAddr           string                  // Optional LocalAPI bind address protected from Gateway SSRF
 	DisableUDP             bool                    // Force disable UDP-based direct transports.
 	HoldPeerTransport      bool                    // Keep the first direct carrier chosen for outbound traffic to a peer.
-	EnableLANDiscovery     bool                    // Broadcast/listen for L2 LAN peer discovery beacons
-	EnablePortMap          bool                    // Attempt UPnP IGD / NAT-PMP automatic router port mapping
-	EnableNetMonitor       bool                    // Watch host NIC/IP changes for instant roaming notification
+	EnableLANDiscovery       bool                    // Broadcast/listen for L2 LAN peer discovery beacons
+	EnablePortMap            bool                    // Attempt UPnP IGD / NAT-PMP automatic router port mapping
+	EnableNetMonitor         bool                    // Watch host NIC/IP changes for instant roaming notification
+	EnablePublicSTUNFallback bool                    // Fall back to polite public RFC 5389 STUN pool when center STUN is absent/unreachable (auto-disabled for loopback control URLs unless PublicSTUNServers is explicitly set)
+	PublicSTUNServers        []string                // Optional override list of standard RFC 5389 STUN servers for fallback pool
 	BlackholeProbeAfter    time.Duration           // Active-tx unanswered duration before fast probe (default 2.5s)
 	BlackholeTimeout       time.Duration           // Active-tx unanswered duration before declaring direct path dead (default 4.5s)
 	NetMonitorInterval     time.Duration           // Interface change poll interval (default 1.5s)
@@ -149,6 +152,8 @@ type Engine struct {
 	enableLANDiscovery      bool
 	enablePortMap           bool
 	enableNetMonitor        bool
+	enablePublicSTUN        bool
+	publicSTUNServers       []string
 	netMonInterval          time.Duration
 	guardVerifyInterval     time.Duration
 	controlLeaseTTL         time.Duration
@@ -199,8 +204,9 @@ type Engine struct {
 	rlTokens          float64
 	rlLastRefill      time.Time
 
-	stunMu      sync.Mutex
-	pendingSTUN map[[16]byte]stunProbeEntry
+	stunMu              sync.Mutex
+	pendingSTUN         map[[16]byte]stunProbeEntry
+	pendingStandardSTUN map[protocol.STUNTransactionID]stunProbeEntry
 
 	pingMu      sync.Mutex
 	pingWaiters map[uint64]pingWaiter
@@ -319,21 +325,25 @@ func New(opts Options) (*Engine, error) {
 		localAPIAddr:       opts.LocalAPIAddr,
 		cryptoMgr:          crypto.NewManager(st.NodeKey),
 		disableUDP:         opts.DisableUDP,
-		enableLANDiscovery: opts.EnableLANDiscovery,
-		enablePortMap:      opts.EnablePortMap,
-		enableNetMonitor:   opts.EnableNetMonitor,
-		netMonInterval:     opts.NetMonitorInterval,
-		controlLeaseTTL:    leaseTTL,
-		requireOwner:       opts.RequireOwner,
-		ownerTrust:         trust,
-		peersByKey:         make(map[types.PublicKey]*peerRuntime),
-		peersByIP:          make(map[netip.Addr]*peerRuntime),
-		hbTriggerCh:        make(chan struct{}, 1),
-		meshProbeTrigger:   make(chan struct{}, 1),
-		pendingSTUN:        make(map[[16]byte]stunProbeEntry),
-		pingWaiters:        make(map[uint64]pingWaiter),
-		closedCh:           make(chan struct{}),
+		enableLANDiscovery:  opts.EnableLANDiscovery,
+		enablePortMap:       opts.EnablePortMap,
+		enableNetMonitor:    opts.EnableNetMonitor,
+		enablePublicSTUN:    opts.EnablePublicSTUNFallback,
+		publicSTUNServers:   append([]string(nil), opts.PublicSTUNServers...),
+		netMonInterval:      opts.NetMonitorInterval,
+		controlLeaseTTL:     leaseTTL,
+		requireOwner:        opts.RequireOwner,
+		ownerTrust:          trust,
+		peersByKey:          make(map[types.PublicKey]*peerRuntime),
+		peersByIP:           make(map[netip.Addr]*peerRuntime),
+		hbTriggerCh:         make(chan struct{}, 1),
+		meshProbeTrigger:    make(chan struct{}, 1),
+		pendingSTUN:         make(map[[16]byte]stunProbeEntry),
+		pendingStandardSTUN: make(map[protocol.STUNTransactionID]stunProbeEntry),
+		pingWaiters:         make(map[uint64]pingWaiter),
+		closedCh:            make(chan struct{}),
 	}
+	e.syncPublicSTUNFallback(st.ServerURL)
 	e.loadPeerTransports(st.PeerTransports)
 	e.loadPeerRelayState(st.PeerRelays, st.PeerRoutes)
 	if trust != nil {

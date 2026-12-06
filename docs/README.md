@@ -63,5 +63,6 @@
 ### 6. 架构、维护与规划
 
 - [核心架构与故障切换](guide/architecture.md)
+- [无公网 VPS 组网与中心节点抗过载架构](NO_VPS_ARCHITECTURE.md)
 - [升级与卸载](guide/upgrade-and-remove.md)
 - [路线图（Roadmap）](guide/roadmap.md)

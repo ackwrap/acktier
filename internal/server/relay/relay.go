@@ -596,12 +596,21 @@ func ServeSTUNLoop(conn net.PacketConn) {
 
 // ServeSTUNWithAlternates also supports tests from other configured sources.
 func ServeSTUNWithAlternates(conn net.PacketConn, alternates STUNAlternates) {
+	ServeSTUNWithLimiter(conn, alternates, NewSTUNRateLimiter(DefaultSTUNRateLimitConfig()))
+}
+
+// ServeSTUNWithLimiter serves RFC 5389 STUN Binding Requests and AckTier
+// native NAT probes on conn while enforcing limiter when non-nil.
+func ServeSTUNWithLimiter(conn net.PacketConn, alternates STUNAlternates, limiter *STUNRateLimiter) {
 	probeKey := newNATProbeKey()
 	buf := make([]byte, 2048)
 	for {
 		n, raddr, err := conn.ReadFrom(buf)
 		if err != nil {
 			return
+		}
+		if limiter != nil && !limiter.AllowNetAddr(raddr) {
+			continue
 		}
 		serveNATProbe(conn, alternates, probeKey, buf[:n], raddr)
 	}

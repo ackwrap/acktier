@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/ackwrap/acktier/internal/daemon/crypto"
@@ -151,6 +152,16 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 }
 
 func (e *Engine) handleIncomingWirePacketWithReturn(pkt []byte, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey, meshRet returnRoute, connID uint64) {
+	if srcMode == sourceDirect && srcEp.Proto == types.ProtoUDP {
+		if protocol.IsSTUNPacket(pkt) {
+			e.handleStandardSTUNReply(pkt, srcEp)
+			return
+		}
+		if pType, _, _, err := protocol.ParseHeader(pkt); err == nil && pType == protocol.PacketNATProbeReply {
+			e.handleNativeNATProbeReply(pkt, srcEp)
+			return
+		}
+	}
 	lease := e.controlUntil.Load()
 	if lease == nil || !time.Now().Before(*lease) {
 		if srcMode == sourceDirect && e.hasControlBootstrap() {
@@ -333,23 +344,7 @@ func (e *Engine) handleIncomingWirePacketWithReturn(pkt []byte, srcEp types.Endp
 		if srcMode != sourceDirect || srcEp.Proto != types.ProtoUDP {
 			return
 		}
-		reply, ok := protocol.DecodeNATProbeReply(pkt)
-		source, err := netip.ParseAddrPort(srcEp.Addr)
-		if !ok || err != nil || reply.FromAlternate || reply.AlternateSent {
-			return
-		}
-		source = netip.AddrPortFrom(source.Addr().Unmap(), source.Port())
-		rtt, target, ok := e.consumePendingSTUN(reply.Token, source)
-		if !ok {
-			return
-		}
-		wasRelay := e.effectiveCanRelay()
-		_, _, prevWAN, _ := e.natDetector.Snapshot()
-		e.natDetector.RecordObservation(target, source, reply.Mapped, rtt, localInterfaceIPs(), e.hub.LocalPortNums()[types.ProtoUDP])
-		_, _, newWAN, _ := e.natDetector.Snapshot()
-		if newWAN != prevWAN || (!wasRelay && e.effectiveCanRelay()) {
-			e.requestImmediateHeartbeat()
-		}
+		e.handleNativeNATProbeReply(pkt, srcEp)
 
 	case protocol.PacketPong:
 		localPub := e.cryptoMgr.LocalPublicKey()
@@ -393,8 +388,26 @@ func (e *Engine) handleIncomingWirePacketWithReturn(pkt []byte, srcEp types.Endp
 			}
 			pr.mu.Unlock()
 
+			wanChanged := false
+			if srcEp.Proto == types.ProtoUDP {
+				if peerAddr, err := netip.ParseAddrPort(srcEp.Addr); err == nil {
+					if observedLocal, ok := parseObservedPeerAddr(observation); ok {
+						wasRelay := e.effectiveCanRelay()
+						_, _, prevWAN, _ := e.natDetector.Snapshot()
+						e.natDetector.RecordPeerObservation(
+							netip.AddrPortFrom(peerAddr.Addr().Unmap(), peerAddr.Port()),
+							observedLocal,
+							localInterfaceIPs(),
+							e.hub.LocalPortNums()[types.ProtoUDP],
+						)
+						_, _, newWAN, _ := e.natDetector.Snapshot()
+						wanChanged = newWAN != prevWAN || (!wasRelay && e.effectiveCanRelay())
+					}
+				}
+			}
+
 			e.recomputeMeshRoutes()
-			if !hadBefore || prevQ.ObservedRTTMillis <= 0 {
+			if !hadBefore || prevQ.ObservedRTTMillis <= 0 || wanChanged {
 				e.requestImmediateHeartbeat()
 			}
 		} else {
@@ -468,4 +481,57 @@ func (e *Engine) handleIncomingWirePacketWithReturn(pkt []byte, srcEp types.Endp
 func handshakeMatchesRelay(pkt []byte, relaySrc types.PublicKey) bool {
 	_, sender, _, _, _, err := protocol.DecodeHandshakePacket(pkt)
 	return err == nil && sender == relaySrc
+}
+
+func (e *Engine) handleNativeNATProbeReply(pkt []byte, srcEp types.Endpoint) {
+	reply, ok := protocol.DecodeNATProbeReply(pkt)
+	source, err := netip.ParseAddrPort(srcEp.Addr)
+	if !ok || err != nil || reply.FromAlternate || reply.AlternateSent {
+		return
+	}
+	source = netip.AddrPortFrom(source.Addr().Unmap(), source.Port())
+	rtt, target, ok := e.consumePendingSTUN(reply.Token, source)
+	if !ok {
+		return
+	}
+	e.applySTUNObservation(target, source, reply.Mapped, rtt)
+}
+
+func (e *Engine) handleStandardSTUNReply(pkt []byte, srcEp types.Endpoint) {
+	txID, mapped, ok := protocol.DecodeSTUNBindingResponse(pkt)
+	if !ok {
+		return
+	}
+	source, err := netip.ParseAddrPort(srcEp.Addr)
+	if err != nil {
+		return
+	}
+	source = netip.AddrPortFrom(source.Addr().Unmap(), source.Port())
+	rtt, target, ok := e.consumePendingStandardSTUN(txID, source)
+	if !ok {
+		return
+	}
+	e.applySTUNObservation(target, source, mapped, rtt)
+}
+
+func (e *Engine) applySTUNObservation(target nat.STUNTarget, source, mapped netip.AddrPort, rtt time.Duration) {
+	wasRelay := e.effectiveCanRelay()
+	_, _, prevWAN, _ := e.natDetector.Snapshot()
+	e.natDetector.RecordObservation(target, source, mapped, rtt, localInterfaceIPs(), e.hub.LocalPortNums()[types.ProtoUDP])
+	_, _, newWAN, _ := e.natDetector.Snapshot()
+	if newWAN != prevWAN || (!wasRelay && e.effectiveCanRelay()) {
+		e.requestImmediateHeartbeat()
+	}
+}
+
+func parseObservedPeerAddr(observation string) (netip.AddrPort, bool) {
+	if observation == "" {
+		return netip.AddrPort{}, false
+	}
+	raw, _, _ := strings.Cut(observation, "|")
+	ap, err := netip.ParseAddrPort(strings.TrimSpace(raw))
+	if err != nil || !ap.IsValid() || ap.Port() == 0 {
+		return netip.AddrPort{}, false
+	}
+	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()), true
 }

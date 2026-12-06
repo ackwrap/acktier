@@ -329,8 +329,18 @@ func (e *Engine) OnTransportPacketBatch(pkts [][]byte, srcEp types.Endpoint, con
 		return
 	}
 	if lease == nil || !time.Now().Before(*lease) {
-		if e.hasControlBootstrap() {
-			for _, pkt := range pkts {
+		for _, pkt := range pkts {
+			if srcEp.Proto == types.ProtoUDP {
+				if protocol.IsSTUNPacket(pkt) {
+					e.handleStandardSTUNReply(pkt, srcEp)
+					continue
+				}
+				if pType, _, _, err := protocol.ParseHeader(pkt); err == nil && pType == protocol.PacketNATProbeReply {
+					e.handleNativeNATProbeReply(pkt, srcEp)
+					continue
+				}
+			}
+			if e.hasControlBootstrap() {
 				e.handleBootstrapWirePacket(pkt, srcEp, connID)
 			}
 		}
@@ -475,6 +485,10 @@ func (e *Engine) handleSlowInboundBatch(pkts [][]byte, srcEp types.Endpoint, con
 	}()
 
 	for _, pkt := range pkts {
+		if srcEp.Proto == types.ProtoUDP && protocol.IsSTUNPacket(pkt) {
+			e.handleStandardSTUNReply(pkt, srcEp)
+			continue
+		}
 		pType, _, _, err := protocol.ParseHeader(pkt)
 		if err != nil {
 			continue
