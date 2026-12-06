@@ -19,6 +19,13 @@ var ErrAwaitingOwner = errors.New("waiting for owner approval")
 // configureEnrollmentLocked uses trust supplied by the administrator. A newly
 // imported document stays provisional until registration in its network.
 func (e *Engine) configureEnrollmentLocked(req UpRequest) (string, string, *owner.Trust, error) {
+	centerTrust := e.ownerTrust
+	if e.isDecentralizedActive() {
+		centerTrust = nil
+		if saved := e.stateMgr.Get().Owner; saved != nil {
+			centerTrust = &saved.Trust
+		}
+	}
 	secret, trust, err := owner.SplitEnrollmentCode(req.AuthKey)
 	if err != nil {
 		return "", "", nil, err
@@ -35,7 +42,7 @@ func (e *Engine) configureEnrollmentLocked(req UpRequest) (string, string, *owne
 			fileTrust.MinimumVersion = max(fileTrust.MinimumVersion, trust.MinimumVersion)
 		}
 		trust = &fileTrust
-	} else if trust == nil && e.ownerTrust == nil && req.EnrollmentTrust != "" {
+	} else if trust == nil && centerTrust == nil && req.EnrollmentTrust != "" {
 		imported, err := owner.DecodeTrust([]byte(req.EnrollmentTrust))
 		if err != nil {
 			return "", "", nil, fmt.Errorf("invalid imported owner trust: %w", err)
@@ -46,9 +53,16 @@ func (e *Engine) configureEnrollmentLocked(req UpRequest) (string, string, *owne
 		if err := e.pinEnrollmentTrustLocked(trust); err != nil {
 			return "", "", nil, err
 		}
+		centerTrust = trust
 	}
-	if e.requireOwner && e.ownerTrust == nil && !req.TrustOnFirstUse {
+	if e.requireOwner && centerTrust == nil && !req.TrustOnFirstUse {
 		return "", "", nil, errors.New("no owner configured: enable first-use trust discovery over HTTPS")
+	}
+	if e.isDecentralizedActive() {
+		if centerTrust == nil {
+			return secret, "", nil, nil
+		}
+		return secret, centerTrust.NetworkID(), centerTrust, nil
 	}
 	return secret, e.ownerNetworkID, nil, nil
 }
@@ -58,8 +72,10 @@ func (e *Engine) pinEnrollmentTrustLocked(trust *owner.Trust) error {
 	if err != nil {
 		return err
 	}
-	e.ownerTrust = pinned
-	e.ownerNetworkID = pinned.NetworkID()
+	if !e.isDecentralizedActive() {
+		e.ownerTrust = pinned
+		e.ownerNetworkID = pinned.NetworkID()
+	}
 	return nil
 }
 

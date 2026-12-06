@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ackwrap/acktier/internal/daemon/crypto"
 	"github.com/ackwrap/acktier/internal/daemon/gossip"
 	"github.com/ackwrap/acktier/internal/daemon/nat"
 	"github.com/ackwrap/acktier/internal/daemon/rendezvous"
@@ -384,13 +385,17 @@ func TestDecentralizedDualIPv4SymmetricNATReportedInStatus(t *testing.T) {
 	defer peerProvider.Close()
 
 	// Peer joins with pure-IPv4 endpoint and Symmetric NAT.
+	code, err := crypto.NewManager(peerPriv).SealJoinCode(engA.cryptoMgr.LocalPublicKey(), engA.DecentralizedStatus().NetworkID, "sym-b", inv.JoinCode)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := peerProvider.Publish(ctx, rendezvous.Beacon{
 		Version:   1,
 		Kind:      rendezvous.BeaconJoinRequest,
 		NetworkID: engA.DecentralizedStatus().NetworkID,
 		Source:    peerPub.String(),
 		Target:    inv.AdminNodeKey,
-		JoinCode:  inv.JoinCode,
+		JoinCode:  code,
 		Hostname:  "sym-b",
 		NATKind:   nat.KindSymmetric.String(),
 		Endpoints: []rendezvous.EndpointHint{

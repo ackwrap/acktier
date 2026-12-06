@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -13,13 +12,33 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ackwrap/acktier/internal/daemon/crypto"
+	"github.com/ackwrap/acktier/internal/daemon/gossip"
 	"github.com/ackwrap/acktier/internal/daemon/nat"
 	"github.com/ackwrap/acktier/internal/daemon/rendezvous"
 	"github.com/ackwrap/acktier/internal/daemon/state"
-	"github.com/ackwrap/acktier/internal/owner"
 	"github.com/ackwrap/acktier/pkg/protocol"
 	"github.com/ackwrap/acktier/pkg/types"
 )
+
+// commitAdminLocked persists one immutable candidate before publishing it.
+// All administrative writers, including beacon callbacks, hold sessionMu.
+func (e *Engine) commitAdminLocked(rt *decentralizedRuntime, admin *gossip.LocalAdmin) error {
+	env, _ := admin.CurrentAuthorization()
+	policy := admin.Policy()
+	admissions := admin.Admissions()
+	if err := e.stateMgr.Update(func(s *state.ConfigState) {
+		s.Decentralized.Policy = &policy
+		s.Decentralized.Authorization = &env
+		s.Decentralized.Admissions = admissions
+	}); err != nil {
+		return fmt.Errorf("persist decentralized admin state: %w", err)
+	}
+	rt.mu.Lock()
+	rt.admin = admin
+	rt.mu.Unlock()
+	return nil
+}
 
 func (e *Engine) onAdminPolicyUpdated(rt *decentralizedRuntime, env types.OwnerAuthorization, joinedKey types.PublicKey, joinedEps []types.Endpoint, announceApproval bool) error {
 	_, verified, err := rt.syncer.Apply(env, e.now())
@@ -30,26 +49,7 @@ func (e *Engine) onAdminPolicyUpdated(rt *decentralizedRuntime, env types.OwnerA
 		rt.recordPeerHint(joinedKey, joinedEps, nat.KindUnknown, 0, false, e.now())
 	}
 
-	policy := rt.admin.Policy()
-	envCopy := types.OwnerAuthorization{
-		Payload:   bytes.Clone(env.Payload),
-		Signature: bytes.Clone(env.Signature),
-	}
-	if err := e.stateMgr.Update(func(s *state.ConfigState) {
-		if s.Decentralized != nil {
-			s.Decentralized.Policy = &policy
-			s.Decentralized.Authorization = &envCopy
-		}
-	}); err != nil {
-		return fmt.Errorf("persist updated decentralized policy: %w", err)
-	}
-
-	e.sessionMu.Lock()
-	if e.decentralized.Load() == rt && rt.ctx.Err() == nil {
-		err = e.applyDecentralizedNetMapLocked(rt)
-	}
-	e.sessionMu.Unlock()
-	if err != nil {
+	if err := e.applyDecentralizedNetMapLocked(rt); err != nil {
 		return err
 	}
 
@@ -57,7 +57,7 @@ func (e *Engine) onAdminPolicyUpdated(rt *decentralizedRuntime, env types.OwnerA
 		go e.publishDecentralizedBeacon(rt, rendezvous.BeaconJoinApproval, joinedKey, "")
 		if len(joinedEps) > 0 {
 			go e.punchPeerIPv6First(rt, joinedKey, joinedEps, nat.KindUnknown, 0)
-			go e.sendPolicySnapshotToEndpoints(rt, envCopy, joinedEps)
+			go e.sendPolicySnapshot(rt, env, joinedKey, joinedEps, nil)
 		}
 	}
 	go e.publishDecentralizedBeacon(rt, rendezvous.BeaconAnnounce, types.PublicKey{}, "")
@@ -112,7 +112,7 @@ func (e *Engine) decentralizedLoop(ctx context.Context, rt *decentralizedRuntime
 			rt.mu.RUnlock()
 			e.publishDecentralizedBeacon(rt, rendezvous.BeaconJoinRequest, adminKey, joinCode)
 			if len(adminHints) > 0 {
-				e.sendDigestToEndpoints(rt, adminHints)
+				e.sendDigestToEndpoints(rt, adminKey, adminHints)
 			}
 		case <-gossipTicker.C:
 			if !rt.hasPolicy() {
@@ -137,6 +137,11 @@ func (e *Engine) decentralizedLoop(ctx context.Context, rt *decentralizedRuntime
 }
 
 func (e *Engine) renewDecentralizedLease(rt *decentralizedRuntime) {
+	e.sessionMu.Lock()
+	defer e.sessionMu.Unlock()
+	if e.decentralized.Load() != rt || rt.ctx.Err() != nil {
+		return
+	}
 	_, verified, ok := rt.syncer.Current()
 	if !ok || verified == nil {
 		return
@@ -145,10 +150,16 @@ func (e *Engine) renewDecentralizedLease(rt *decentralizedRuntime) {
 	if !verified.Snapshot.ExpiresAt.After(now) || !verified.Contains(e.cryptoMgr.LocalPublicKey()) {
 		return
 	}
-	e.sessionMu.Lock()
-	defer e.sessionMu.Unlock()
-	if e.decentralized.Load() != rt || rt.ctx.Err() != nil {
-		return
+	_, online, _ := rt.snapshotPeerHints(now)
+	e.mu.RLock()
+	peers := e.netMap.Peers
+	e.mu.RUnlock()
+	for _, p := range peers {
+		_, _, direct := e.selector.BestEndpoint(p.NodeKey)
+		if p.Online != (online[p.NodeKey] || direct) {
+			_ = e.applyDecentralizedNetMapLocked(rt)
+			break
+		}
 	}
 	e.mu.Lock()
 	e.ownerExpiresAt = verified.Snapshot.ExpiresAt
@@ -197,6 +208,13 @@ func (e *Engine) publishDecentralizedBeacon(rt *decentralizedRuntime, kind rende
 	if !target.IsZero() {
 		targetStr = target.String()
 	}
+	if kind == rendezvous.BeaconJoinRequest {
+		var err error
+		joinCode, err = e.cryptoMgr.SealJoinCode(target, netID, hostname, joinCode)
+		if err != nil {
+			return
+		}
+	}
 	b := rendezvous.Beacon{
 		Version:       1,
 		Kind:          kind,
@@ -207,10 +225,16 @@ func (e *Engine) publishDecentralizedBeacon(rt *decentralizedRuntime, kind rende
 		NATKind:       localKind.String(),
 		PortStep:      localStep,
 		CanRelay:      e.effectiveCanRelay(),
+		SourceRoute:   true,
 		Endpoints:     hints,
 		JoinCode:      joinCode,
 		Hostname:      hostname,
 		Timestamp:     e.now().Unix(),
+	}
+	if kind == rendezvous.BeaconAnnounce {
+		for _, link := range e.collectDirectLinks() {
+			b.Links = append(b.Links, rendezvous.LinkHint{Target: link.Target, Proto: link.Proto, RTT: link.RTTMillis})
+		}
 	}
 	pubCtx, cancel := context.WithTimeout(rt.ctx, 5*time.Second)
 	defer cancel()
@@ -242,12 +266,12 @@ func (e *Engine) handleDecentralizedBeacon(rt *decentralizedRuntime, b rendezvou
 
 	switch b.Kind {
 	case rendezvous.BeaconJoinRequest:
-		if !rt.isAdmin || rt.admin == nil {
-			return
-		}
 		go e.handleAdminJoinRequestBeacon(rt, srcKey, b, peerEps, peerKind)
 
 	case rendezvous.BeaconJoinApproval:
+		if rt.adminNodeKey != srcKey || rt.hasPolicy() {
+			return
+		}
 		if len(peerEps) > 0 {
 			rt.recordPeerHint(srcKey, peerEps, peerKind, b.PortStep, b.CanRelay, e.now())
 		}
@@ -261,8 +285,28 @@ func (e *Engine) handleDecentralizedBeacon(rt *decentralizedRuntime, b rendezvou
 }
 
 func (e *Engine) handleAdminJoinRequestBeacon(rt *decentralizedRuntime, srcKey types.PublicKey, b rendezvous.Beacon, peerEps []types.Endpoint, peerKind nat.Kind) {
-	if rt.ctx.Err() != nil {
+	e.sessionMu.Lock()
+	defer e.sessionMu.Unlock()
+	if e.decentralized.Load() != rt || rt.ctx.Err() != nil || !rt.isAdmin {
 		return
+	}
+	code, err := e.cryptoMgr.OpenJoinCode(srcKey, rt.networkID, b.Hostname, b.JoinCode)
+	if err != nil {
+		return
+	}
+	admin := rt.admin.Fork()
+	approved, env, err := admin.HandleJoinRequest(srcKey, b.Hostname, code, e.now())
+	if err != nil {
+		return
+	}
+	_, active := rt.admin.CurrentAuthorization()
+	// Pending nodes retry frequently. Persist the first request or policy
+	// change, but do not rewrite flash just to redeliver the same approval.
+	if !(approved && active.Contains(srcKey)) && !rt.admin.SamePending(srcKey, b.Hostname, code) {
+		if err := e.commitAdminLocked(rt, admin); err != nil {
+			log.Printf("[decentralized] record join request: %v", err)
+			return
+		}
 	}
 	if len(peerEps) > 0 {
 		rt.mu.Lock()
@@ -271,11 +315,6 @@ func (e *Engine) handleAdminJoinRequestBeacon(rt *decentralizedRuntime, srcKey t
 		rt.recordPeerHint(srcKey, peerEps, peerKind, b.PortStep, b.CanRelay, e.now())
 	}
 
-	approved, env, err := rt.admin.HandleJoinRequest(srcKey, b.Hostname, b.JoinCode, e.now())
-	if err != nil {
-		log.Printf("[decentralized] reject join request from %s: %v", srcKey.ShortString(), err)
-		return
-	}
 	if !approved {
 		return
 	}
@@ -305,24 +344,34 @@ func (e *Engine) handlePeerAnnounceBeacon(rt *decentralizedRuntime, srcKey types
 	}
 
 	changed := rt.recordPeerHint(srcKey, peerEps, peerKind, b.PortStep, b.CanRelay, e.now())
+	if b.Kind == rendezvous.BeaconAnnounce {
+		rt.mu.Lock()
+		h := rt.peerHints[srcKey]
+		if h.sourceRoute != b.SourceRoute || !slices.Equal(h.links, b.Links) {
+			h.sourceRoute, h.links = b.SourceRoute, slices.Clone(b.Links)
+			changed = true
+		}
+		rt.mu.Unlock()
+	}
+	e.sessionMu.Lock()
+	env, current, ok := rt.syncer.Current()
+	if e.decentralized.Load() != rt || !ok || !current.Contains(srcKey) || !current.Contains(e.cryptoMgr.LocalPublicKey()) {
+		e.sessionMu.Unlock()
+		return
+	}
 	if len(peerEps) > 0 {
 		e.selector.SyncCandidates(srcKey, peerEps)
 	}
 	if changed {
-		e.sessionMu.Lock()
-		if e.decentralized.Load() == rt && rt.ctx.Err() == nil {
-			_ = e.applyDecentralizedNetMapLocked(rt)
-		}
-		e.sessionMu.Unlock()
+		_ = e.applyDecentralizedNetMapLocked(rt)
 	}
+	e.sessionMu.Unlock()
 
-	localVer := verified.Checkpoint.Version
+	localVer := current.Checkpoint.Version
 	if b.PolicyVersion > localVer && len(peerEps) > 0 {
-		e.sendDigestToEndpoints(rt, peerEps)
+		e.sendDigestToEndpoints(rt, srcKey, peerEps)
 	} else if b.PolicyVersion < localVer && len(peerEps) > 0 {
-		if env, _, ok := rt.syncer.Current(); ok {
-			e.sendPolicySnapshotToEndpoints(rt, env, peerEps)
-		}
+		e.sendPolicySnapshot(rt, env, srcKey, peerEps, nil)
 	}
 
 	if len(peerEps) > 0 {
@@ -358,7 +407,7 @@ func (e *Engine) punchEndpointsIPv6First(rt *decentralizedRuntime, peerKey types
 			return
 		}
 		if sendDigest || !e.isRunning() || peerKey.IsZero() || e.getPeerRuntime(peerKey) == nil {
-			e.sendDigestToEndpoints(rt, cands)
+			e.sendDigestToEndpoints(rt, peerKey, cands)
 			return
 		}
 		e.executePunchBurst(peerKey, cands, peerKind, peerStep, true)
@@ -387,12 +436,19 @@ func (e *Engine) punchEndpointsIPv6First(rt *decentralizedRuntime, peerKey types
 	fireStage(ipv4)
 }
 
-func (e *Engine) handlePolicyDigestPacket(pkt []byte, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey) {
+func (e *Engine) handlePolicyDigestPacket(pkt []byte, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey, ret returnRoute) {
 	rt := e.decentralized.Load()
 	if rt == nil || rt.ctx.Err() != nil {
 		return
 	}
-	digestPkt, err := protocol.DecodePolicyDigest(pkt)
+	if len(pkt) != protocol.PolicyDigestPacketSize+crypto.GossipOverhead {
+		return
+	}
+	frame, err := e.cryptoMgr.OpenGossip(rt.networkID, pkt)
+	if err != nil {
+		return
+	}
+	digestPkt, err := protocol.DecodePolicyDigest(frame)
 	if err != nil {
 		return
 	}
@@ -410,28 +466,27 @@ func (e *Engine) handlePolicyDigestPacket(pkt []byte, srcEp types.Endpoint, srcM
 		return
 	}
 
-	if srcMode == sourceDirect && srcEp.Addr != "" {
-		rt.recordPeerEndpoint(senderKey, srcEp, e.now())
-		e.selector.SyncCandidates(senderKey, []types.Endpoint{srcEp})
-	}
-
 	localVer := verified.Checkpoint.Version
 	switch {
 	case digestPkt.Version < localVer:
 		go func() {
 			if srcMode == sourceDirect && srcEp.Addr != "" {
-				e.sendPolicySnapshotToEndpoints(rt, env, []types.Endpoint{srcEp})
+				e.sendPolicySnapshot(rt, env, senderKey, []types.Endpoint{srcEp}, nil)
 				return
 			}
-			e.sendPolicySnapshotToPeer(rt, env, senderKey)
+			e.sendPolicySnapshot(rt, env, senderKey, nil, e.policyMeshSender(rt, senderKey, ret))
 		}()
 	case digestPkt.Version > localVer:
 		go func() {
 			if srcMode == sourceDirect && srcEp.Addr != "" {
-				e.sendDigestToEndpoints(rt, []types.Endpoint{srcEp})
+				e.sendDigestToEndpoints(rt, senderKey, []types.Endpoint{srcEp})
 				return
 			}
-			e.sendDigestToPeer(rt, senderKey)
+			if send := e.policyMeshSender(rt, senderKey, ret); send != nil {
+				if frame := e.buildLocalPolicyDigestFrame(rt, senderKey); frame != nil {
+					send(frame)
+				}
+			}
 		}()
 	}
 }
@@ -441,7 +496,11 @@ func (e *Engine) handlePolicySnapshotPacket(pkt []byte, srcEp types.Endpoint) {
 	if rt == nil || rt.ctx.Err() != nil {
 		return
 	}
-	chunk, err := protocol.DecodePolicySnapshotChunk(pkt)
+	frame, err := e.cryptoMgr.OpenGossip(rt.networkID, pkt)
+	if err != nil {
+		return
+	}
+	chunk, err := protocol.DecodePolicySnapshotChunk(frame)
 	if err != nil {
 		return
 	}
@@ -458,47 +517,32 @@ func (e *Engine) handlePolicySnapshotPacket(pkt []byte, srcEp types.Endpoint) {
 	if err := json.Unmarshal(assembled, &env); err != nil {
 		return
 	}
-	updated, verified, err := rt.syncer.Apply(env, e.now())
-	if err != nil {
-		return
-	}
-	if !updated {
-		if verified != nil && verified.Contains(senderKey) && srcEp.Addr != "" {
-			rt.recordPeerEndpoint(senderKey, srcEp, e.now())
-		}
-		return
-	}
-
-	go e.applyVerifiedDecentralizedUpdate(rt, env, verified, senderKey, srcEp)
+	go e.applyVerifiedDecentralizedUpdate(rt, env, senderKey, srcEp)
 }
 
-func (e *Engine) applyVerifiedDecentralizedUpdate(rt *decentralizedRuntime, env types.OwnerAuthorization, verified *owner.Verified, senderKey types.PublicKey, srcEp types.Endpoint) {
-	if rt.ctx.Err() != nil {
-		return
-	}
-	if !senderKey.IsZero() && srcEp.Addr != "" && verified != nil && verified.Contains(senderKey) {
-		rt.recordPeerEndpoint(senderKey, srcEp, e.now())
-	}
-
-	envCopy := types.OwnerAuthorization{
-		Payload:   bytes.Clone(env.Payload),
-		Signature: bytes.Clone(env.Signature),
-	}
-	if err := e.stateMgr.Update(func(s *state.ConfigState) {
-		if s.Decentralized != nil {
-			s.Decentralized.Authorization = &envCopy
-		}
-	}); err != nil {
-		log.Printf("[decentralized] persist verified policy v%d: %v", verified.Checkpoint.Version, err)
-	}
-
+func (e *Engine) applyVerifiedDecentralizedUpdate(rt *decentralizedRuntime, env types.OwnerAuthorization, senderKey types.PublicKey, srcEp types.Endpoint) {
 	e.sessionMu.Lock()
+	defer e.sessionMu.Unlock()
 	if e.decentralized.Load() != rt || rt.ctx.Err() != nil {
-		e.sessionMu.Unlock()
 		return
 	}
+	updated, verified, err := rt.syncer.ApplyAndPersist(env, e.now(), func() error {
+		return e.stateMgr.Update(func(s *state.ConfigState) {
+			s.Decentralized.Authorization = &env
+			s.Decentralized.PendingInvite = ""
+			// A newer independently signed policy supersedes our local signing source.
+			s.Decentralized.IsAdmin = false
+			s.Decentralized.Policy = nil
+			s.Decentralized.Admissions = gossip.Admissions{}
+		})
+	})
+	if err != nil || !updated {
+		return
+	}
+	rt.mu.Lock()
+	rt.isAdmin, rt.admin, rt.joinCode = false, nil, ""
+	rt.mu.Unlock()
 	applyErr := e.applyDecentralizedNetMapLocked(rt)
-	e.sessionMu.Unlock()
 	if applyErr != nil {
 		log.Printf("[decentralized] apply NetMap v%d: %v", verified.Checkpoint.Version, applyErr)
 		return
@@ -514,10 +558,12 @@ func (e *Engine) applyVerifiedDecentralizedUpdate(rt *decentralizedRuntime, env 
 	}
 }
 
-func (e *Engine) buildLocalPolicyDigestFrame(rt *decentralizedRuntime) []byte {
+func (e *Engine) buildLocalPolicyDigestFrame(rt *decentralizedRuntime, peer types.PublicKey) []byte {
 	d := rt.syncer.Digest()
 	pub := e.cryptoMgr.LocalPublicKey()
-	return protocol.EncodePolicyDigest([32]byte(pub), d.Version, digestStringToBytes(d.Digest))
+	frame := protocol.EncodePolicyDigest([32]byte(pub), d.Version, digestStringToBytes(d.Digest))
+	sealed, _ := e.cryptoMgr.SealGossip(peer, rt.networkID, frame)
+	return sealed
 }
 
 func (e *Engine) broadcastPolicyDigest(rt *decentralizedRuntime, exclude types.PublicKey) {
@@ -540,52 +586,91 @@ func (e *Engine) broadcastPolicyDigest(rt *decentralizedRuntime, exclude types.P
 func (e *Engine) sendDigestToPeer(rt *decentralizedRuntime, peerKey types.PublicKey) {
 	cands := mergeEndpoints(e.selector.AllCandidates(peerKey), rt.peerHintEndpoints(peerKey))
 	if len(cands) > 0 {
-		e.sendDigestToEndpoints(rt, cands)
+		e.sendDigestToEndpoints(rt, peerKey, cands)
 	}
 	if e.isRunning() {
-		_ = e.sendViaPeerMesh(peerKey, e.buildLocalPolicyDigestFrame(rt))
+		if frame := e.buildLocalPolicyDigestFrame(rt, peerKey); frame != nil {
+			_ = e.sendPeerMeshPacket(rt.ctx, peerKey, frame, 0)
+		}
 	}
 }
 
-func (e *Engine) sendDigestToEndpoints(rt *decentralizedRuntime, eps []types.Endpoint) {
+func (e *Engine) sendDigestToEndpoints(rt *decentralizedRuntime, peer types.PublicKey, eps []types.Endpoint) {
 	if rt == nil || rt.ctx.Err() != nil || len(eps) == 0 {
 		return
 	}
-	frame := e.buildLocalPolicyDigestFrame(rt)
+	frame := e.buildLocalPolicyDigestFrame(rt, peer)
+	if frame == nil {
+		return
+	}
 	for _, ep := range SortCandidatesIPv6First(eps) {
 		e.sendDecentralizedWireFrame(rt.ctx, ep, frame)
 	}
 }
 
-func (e *Engine) sendPolicySnapshotToPeer(rt *decentralizedRuntime, env types.OwnerAuthorization, peerKey types.PublicKey) {
-	cands := mergeEndpoints(e.selector.AllCandidates(peerKey), rt.peerHintEndpoints(peerKey))
-	if len(cands) > 0 {
-		e.sendPolicySnapshotToEndpoints(rt, env, cands)
+// Resolve once, while membership and the incoming return trail are available.
+func (e *Engine) policyMeshSender(rt *decentralizedRuntime, peer types.PublicKey, ret returnRoute) func([]byte) {
+	plan, ok := e.resolveReturnMeshPlan(peer, ret)
+	if !ok {
+		plan, _, ok = e.resolveOutboundMeshPlan(peer)
+	}
+	if !ok {
+		return nil
+	}
+	return func(frame []byte) {
+		ctx, cancel := context.WithTimeout(rt.ctx, 2*time.Second)
+		defer cancel()
+		_ = e.sendMeshHopWithRetry(ctx, plan.nextHop, plan.proto, plan.endpoint, e.outboundMeshFrame(plan, frame), nil)
 	}
 }
 
-func (e *Engine) sendPolicySnapshotToEndpoints(rt *decentralizedRuntime, env types.OwnerAuthorization, eps []types.Endpoint) {
-	if rt == nil || rt.ctx.Err() != nil || len(eps) == 0 {
+func (e *Engine) sendPolicySnapshot(rt *decentralizedRuntime, env types.OwnerAuthorization, peer types.PublicKey, eps []types.Endpoint, sendMesh func([]byte)) {
+	if rt == nil || rt.ctx.Err() != nil || (sendMesh == nil && len(eps) == 0) {
 		return
 	}
 	payload, err := json.Marshal(env)
 	if err != nil {
 		return
 	}
-	ver := rt.syncer.Digest().Version
+	var snapshot struct {
+		Version uint64 `json:"version"`
+	}
+	if json.Unmarshal(env.Payload, &snapshot) != nil {
+		return
+	}
+	ver := snapshot.Version
 	pub := [32]byte(e.cryptoMgr.LocalPublicKey())
 
 	udpFrames, err := protocol.EncodePolicySnapshotChunks(pub, ver, payload, protocol.MaxPolicyChunkPayload)
 	if err != nil {
 		return
 	}
+	seal := func(frames [][]byte) [][]byte {
+		for i, f := range frames {
+			sealed, err := e.cryptoMgr.SealGossip(peer, rt.networkID, f)
+			if err != nil {
+				return nil
+			}
+			frames[i] = sealed
+		}
+		return frames
+	}
+	udpFrames = seal(udpFrames)
+	if sendMesh != nil {
+		for _, f := range udpFrames {
+			if rt.ctx.Err() != nil {
+				return
+			}
+			sendMesh(f)
+		}
+	}
 	var streamFrames [][]byte
 	for _, ep := range SortCandidatesIPv6First(eps) {
 		frames := udpFrames
 		if !ep.Proto.UsesUDP() {
 			if streamFrames == nil {
-				if sf, sErr := protocol.EncodePolicySnapshotChunks(pub, ver, payload, protocol.MaxFrameSize-protocol.PolicySnapshotHeaderSize); sErr == nil {
-					streamFrames = sf
+				if sf, sErr := protocol.EncodePolicySnapshotChunks(pub, ver, payload, protocol.MaxFrameSize-protocol.PolicySnapshotHeaderSize-crypto.GossipOverhead); sErr == nil {
+					streamFrames = seal(sf)
 				} else {
 					streamFrames = udpFrames
 				}

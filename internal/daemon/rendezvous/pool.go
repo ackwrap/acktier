@@ -213,6 +213,10 @@ func (p *MQTTPoolProvider) Start(ctx context.Context) error {
 	p.mu.Lock()
 	activeCount := len(p.active)
 	closed := p.closed
+	if !closed && activeCount > 0 {
+		p.wg.Add(1)
+		go p.maintainLoop()
+	}
 	p.mu.Unlock()
 
 	if closed {
@@ -226,8 +230,6 @@ func (p *MQTTPoolProvider) Start(ctx context.Context) error {
 		return ErrNoActiveBrokers
 	}
 
-	p.wg.Add(1)
-	go p.maintainLoop()
 	return nil
 }
 
@@ -459,13 +461,9 @@ func (p *MQTTPoolProvider) refreshHourSubscriptionsIfNeeded(ctx context.Context)
 
 	newTopics := p.topicsForHour(nowHour)
 	var staleTopics []string
-	if prevHour < nowHour {
-		// Unsubscribe topics older than nowHour-1.
-		for h := prevHour - 1; h < nowHour-1; h++ {
-			staleTopics = append(staleTopics, TopicForHour(p.key, h))
-		}
-		if len(staleTopics) == 0 && prevHour-1 < nowHour-1 {
-			staleTopics = append(staleTopics, TopicForHour(p.key, prevHour-1))
+	for _, hour := range []int64{prevHour, prevHour - 1} {
+		if hour != nowHour && hour != nowHour-1 {
+			staleTopics = append(staleTopics, TopicForHour(p.key, hour))
 		}
 	}
 
@@ -504,7 +502,7 @@ func (p *MQTTPoolProvider) reconcileBrokers(ctx context.Context) error {
 	ranked := rankBrokers(p.brokers, p.seed, dayIndex)
 
 	var lastErr error
-	for _, brokerURL := range ranked {
+	for rank, brokerURL := range ranked {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -514,7 +512,7 @@ func (p *MQTTPoolProvider) reconcileBrokers(ctx context.Context) error {
 			p.mu.Unlock()
 			return ErrProviderClosed
 		}
-		if len(p.active) >= target {
+		if len(p.active) >= target && rank >= target {
 			p.mu.Unlock()
 			return nil
 		}
@@ -538,7 +536,7 @@ func (p *MQTTPoolProvider) reconcileBrokers(ctx context.Context) error {
 		}
 
 		p.mu.Lock()
-		if p.closed || len(p.active) >= target {
+		if p.closed {
 			p.mu.Unlock()
 			_ = client.Close()
 			continue
@@ -554,6 +552,24 @@ func (p *MQTTPoolProvider) reconcileBrokers(ctx context.Context) error {
 			p.mu.Unlock()
 			_ = client.Close()
 			continue
+		}
+		if len(p.active) >= target {
+			// Make before break: keep yesterday's working path until a better
+			// ranked broker is connected and subscribed.
+			var replaceURL string
+			for i := len(ranked) - 1; i > rank; i-- {
+				if p.active[ranked[i]] != nil {
+					replaceURL = ranked[i]
+					break
+				}
+			}
+			if replaceURL == "" {
+				p.mu.Unlock()
+				_ = client.Close()
+				continue
+			}
+			p.retired = append(p.retired, p.active[replaceURL])
+			delete(p.active, replaceURL)
 		}
 		p.active[brokerURL] = client
 		if br := p.breakers[brokerURL]; br != nil {

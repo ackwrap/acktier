@@ -47,7 +47,7 @@ type DecentralizedJoinRequest struct {
 // DecentralizedRecoveryImportRequest restores decentralized network admin control
 // from an encrypted owner-recovery.json bundle.
 type DecentralizedRecoveryImportRequest struct {
-	Recovery   []byte   `json:"recovery"`             // Raw owner-recovery.json bytes (or base64 JSON)
+	Recovery   []byte   `json:"recovery"` // Raw owner-recovery.json bytes (or base64 JSON)
 	Passphrase string   `json:"passphrase"`
 	Hostname   string   `json:"hostname,omitempty"`
 	AutoIPv6   bool     `json:"autoIpv6,omitempty"`
@@ -67,11 +67,13 @@ type DecentralizedStatus struct {
 }
 
 type decentralizedPeerHint struct {
-	endpoints []types.Endpoint
-	natKind   nat.Kind
-	portStep  int16
-	canRelay  bool
-	lastSeen  time.Time
+	endpoints   []types.Endpoint
+	natKind     nat.Kind
+	portStep    int16
+	canRelay    bool
+	sourceRoute bool
+	links       []rendezvous.LinkHint
+	lastSeen    time.Time
 }
 
 // decentralizedRuntime holds active zero-Center session state.
@@ -148,21 +150,6 @@ func (rt *decentralizedRuntime) recordPeerHint(key types.PublicKey, eps []types.
 	}
 	h.lastSeen = now
 	return changed
-}
-
-func (rt *decentralizedRuntime) recordPeerEndpoint(key types.PublicKey, ep types.Endpoint, now time.Time) {
-	if key.IsZero() || ep.Addr == "" {
-		return
-	}
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
-	h, ok := rt.peerHints[key]
-	if !ok {
-		h = &decentralizedPeerHint{}
-		rt.peerHints[key] = h
-	}
-	h.endpoints = mergeEndpoints(h.endpoints, []types.Endpoint{ep})
-	h.lastSeen = now
 }
 
 func (rt *decentralizedRuntime) snapshotPeerHints(now time.Time) (map[types.PublicKey][]types.Endpoint, map[types.PublicKey]bool, map[types.PublicKey]decentralizedPeerHint) {
@@ -247,7 +234,7 @@ func (e *Engine) InitDecentralized(ctx context.Context, req DecentralizedInitReq
 	pub := priv.Public().(ed25519.PublicKey)
 	rvKey := admin.RendezvousKey()
 
-	if err := e.stateMgr.Update(func(s *state.ConfigState) {
+	persist := func(s *state.ConfigState) {
 		s.Hostname = hostname
 		s.WantRunning = true
 		s.Decentralized = &state.DecentralizedState{
@@ -261,11 +248,10 @@ func (e *Engine) InitDecentralized(ctx context.Context, req DecentralizedInitReq
 			Relays:        slices.Clone(relays),
 			AutoIPv6:      req.AutoIPv6,
 		}
-	}); err != nil {
-		return DecentralizedStatus{}, fmt.Errorf("persist decentralized state: %w", err)
 	}
 
 	if err := e.startDecentralizedSessionLocked(decentralizedStartParams{
+		startCtx: ctx, persist: persist,
 		isAdmin:       true,
 		admin:         admin,
 		ownerPubKey:   pub,
@@ -281,6 +267,8 @@ func (e *Engine) InitDecentralized(ctx context.Context, req DecentralizedInitReq
 
 // CreateDecentralizedInvite generates a signed acktier-p2p://v1/... invite URI on the admin node.
 func (e *Engine) CreateDecentralizedInvite(ttl time.Duration, autoApprove bool) (string, gossip.Invite, error) {
+	e.sessionMu.Lock()
+	defer e.sessionMu.Unlock()
 	rt := e.decentralized.Load()
 	if rt == nil || !rt.isAdmin || rt.admin == nil {
 		return "", gossip.Invite{}, errors.New("node is not the admin of an active decentralized network")
@@ -294,8 +282,12 @@ func (e *Engine) CreateDecentralizedInvite(ttl time.Duration, autoApprove bool) 
 	relays := slices.Clone(rt.relays)
 	rt.mu.RUnlock()
 
-	inv, uri, err := rt.admin.CreateInvite(ttl, autoApprove, hints, relays, e.now())
+	admin := rt.admin.Fork()
+	inv, uri, err := admin.CreateInvite(ttl, autoApprove, hints, relays, e.now())
 	if err != nil {
+		return "", gossip.Invite{}, err
+	}
+	if err := e.commitAdminLocked(rt, admin); err != nil {
 		return "", gossip.Invite{}, err
 	}
 	return uri, inv, nil
@@ -327,7 +319,7 @@ func (e *Engine) JoinDecentralized(ctx context.Context, req DecentralizedJoinReq
 	}
 	relays := normalizeStrings(inv.Relays)
 
-	if err := e.stateMgr.Update(func(s *state.ConfigState) {
+	persist := func(s *state.ConfigState) {
 		s.Hostname = hostname
 		s.WantRunning = true
 		s.Decentralized = &state.DecentralizedState{
@@ -335,21 +327,16 @@ func (e *Engine) JoinDecentralized(ctx context.Context, req DecentralizedJoinReq
 			IsAdmin:       false,
 			OwnerPubKey:   bytes.Clone(inv.OwnerPubKey),
 			RendezvousKey: bytes.Clone(inv.RendezvousKey),
+			PendingInvite: req.Invite,
 			Relays:        slices.Clone(relays),
 		}
-	}); err != nil {
-		return DecentralizedStatus{}, fmt.Errorf("persist decentralized join state: %w", err)
 	}
 
-	var adminKey types.PublicKey
-	if inv.AdminNodeKey != "" {
-		if parsed, pErr := types.ParsePublicKey(inv.AdminNodeKey); pErr == nil {
-			adminKey = parsed
-		}
-	}
+	adminKey, _ := types.ParsePublicKey(inv.AdminNodeKey) // Validated by DecodeInvite.
 	adminHints := parseAdminHints(inv.AdminHints)
 
 	if err := e.startDecentralizedSessionLocked(decentralizedStartParams{
+		startCtx: ctx, persist: persist,
 		isAdmin:       false,
 		ownerPubKey:   ed25519.PublicKey(bytes.Clone(inv.OwnerPubKey)),
 		rendezvousKey: bytes.Clone(inv.RendezvousKey),
@@ -367,12 +354,18 @@ func (e *Engine) JoinDecentralized(ctx context.Context, req DecentralizedJoinReq
 // ApproveDecentralizedJoin approves a pending peer on the admin node, persists and
 // applies the new signed policy, and delivers it to both the new peer and existing peers.
 func (e *Engine) ApproveDecentralizedJoin(nodeKey types.PublicKey) error {
+	e.sessionMu.Lock()
+	defer e.sessionMu.Unlock()
 	rt := e.decentralized.Load()
 	if rt == nil || !rt.isAdmin || rt.admin == nil {
 		return errors.New("node is not the admin of an active decentralized network")
 	}
-	env, err := rt.admin.ApprovePending(nodeKey, e.now())
+	admin := rt.admin.Fork()
+	env, err := admin.ApprovePending(nodeKey, e.now())
 	if err != nil {
+		return err
+	}
+	if err := e.commitAdminLocked(rt, admin); err != nil {
 		return err
 	}
 	rt.mu.Lock()
@@ -386,30 +379,32 @@ func (e *Engine) ApproveDecentralizedJoin(nodeKey types.PublicKey) error {
 // RevokeDecentralizedMember removes nodeKey from the decentralized mesh policy,
 // applies the updated NetMap locally, and broadcasts the new signed policy to peers.
 func (e *Engine) RevokeDecentralizedMember(nodeKey types.PublicKey) error {
+	e.sessionMu.Lock()
+	defer e.sessionMu.Unlock()
 	rt := e.decentralized.Load()
 	if rt == nil || !rt.isAdmin || rt.admin == nil {
 		return errors.New("node is not the admin of an active decentralized network")
 	}
-	revokedEps := rt.peerHintEndpoints(nodeKey)
-	env, err := rt.admin.RevokeMember(nodeKey, e.now())
+	revokedEps := mergeEndpoints(rt.peerHintEndpoints(nodeKey), e.selector.AllCandidates(nodeKey))
+	sendMesh := e.policyMeshSender(rt, nodeKey, returnRoute{})
+	admin := rt.admin.Fork()
+	env, err := admin.RevokeMember(nodeKey, e.now())
 	if err != nil {
+		return err
+	}
+	if err := e.commitAdminLocked(rt, admin); err != nil {
 		return err
 	}
 	if err := e.onAdminPolicyUpdated(rt, env, types.PublicKey{}, nil, false); err != nil {
 		return err
 	}
-	if len(revokedEps) > 0 {
-		go e.sendPolicySnapshotToEndpoints(rt, env, revokedEps)
-	}
+	go e.sendPolicySnapshot(rt, env, nodeKey, revokedEps, sendMesh)
 	return nil
 }
 
 // ExportDecentralizedRecovery exports an Argon2id + AES-256-GCM encrypted backup
 // of the owner signing key and rendezvous key.
 func (e *Engine) ExportDecentralizedRecovery(passphrase string) ([]byte, error) {
-	if rt := e.decentralized.Load(); rt != nil && rt.isAdmin && rt.admin != nil {
-		return gossip.ExportRecovery(rt.admin.OwnerPrivateKey(), rt.admin.RendezvousKey(), passphrase)
-	}
 	st := e.stateMgr.Get().Decentralized
 	if st != nil && st.IsAdmin && len(st.OwnerPrivKey) == ed25519.PrivateKeySize && len(st.RendezvousKey) == gossip.RendezvousKeySize {
 		return gossip.ExportRecovery(ed25519.PrivateKey(st.OwnerPrivKey), st.RendezvousKey, passphrase)
@@ -500,7 +495,7 @@ func (e *Engine) ImportDecentralizedRecovery(ctx context.Context, req Decentrali
 	persistedPub := persistedPriv.Public().(ed25519.PublicKey)
 	persistedRV := admin.RendezvousKey()
 
-	if err := e.stateMgr.Update(func(s *state.ConfigState) {
+	persist := func(s *state.ConfigState) {
 		s.Hostname = hostname
 		s.WantRunning = true
 		s.Decentralized = &state.DecentralizedState{
@@ -514,11 +509,10 @@ func (e *Engine) ImportDecentralizedRecovery(ctx context.Context, req Decentrali
 			Relays:        slices.Clone(relays),
 			AutoIPv6:      policy.AutoIPv6,
 		}
-	}); err != nil {
-		return DecentralizedStatus{}, fmt.Errorf("persist recovered decentralized state: %w", err)
 	}
 
 	if err := e.startDecentralizedSessionLocked(decentralizedStartParams{
+		startCtx: ctx, persist: persist,
 		isAdmin:       true,
 		admin:         admin,
 		ownerPubKey:   persistedPub,
@@ -611,14 +605,13 @@ func (e *Engine) ResumeDecentralizedIfConfigured(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	e.sessionMu.Lock()
+	defer e.sessionMu.Unlock()
 	cur := e.stateMgr.Get()
 	d := cur.Decentralized
 	if d == nil || !d.Enabled || !cur.WantRunning {
 		return nil
 	}
-
-	e.sessionMu.Lock()
-	defer e.sessionMu.Unlock()
 	select {
 	case <-e.closedCh:
 		return net.ErrClosed
@@ -634,9 +627,11 @@ func (e *Engine) ResumeDecentralizedIfConfigured(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("load persisted decentralized admin: %w", err)
 		}
+		admin.RestoreAdmissions(cur.NodeKey.Public(), d.Admissions)
 		env, _ := admin.CurrentAuthorization()
 		pub := admin.OwnerPrivateKey().Public().(ed25519.PublicKey)
 		return e.startDecentralizedSessionLocked(decentralizedStartParams{
+			startCtx:      ctx,
 			isAdmin:       true,
 			admin:         admin,
 			ownerPubKey:   pub,
@@ -650,8 +645,21 @@ func (e *Engine) ResumeDecentralizedIfConfigured(ctx context.Context) error {
 	if len(d.OwnerPubKey) != ed25519.PublicKeySize || len(d.RendezvousKey) != gossip.RendezvousKeySize {
 		return errors.New("persisted decentralized member state is missing owner or rendezvous key")
 	}
+	var invite gossip.Invite
+	if d.Authorization == nil {
+		var err error
+		invite, err = gossip.DecodeInvite(d.PendingInvite, e.now())
+		if err != nil || !bytes.Equal(invite.OwnerPubKey, d.OwnerPubKey) || !bytes.Equal(invite.RendezvousKey, d.RendezvousKey) {
+			return errors.New("pending invite is missing, invalid or expired; join with a new invite")
+		}
+	}
+	adminKey, _ := types.ParsePublicKey(invite.AdminNodeKey)
 	return e.startDecentralizedSessionLocked(decentralizedStartParams{
+		startCtx:      ctx,
 		isAdmin:       false,
+		joinCode:      invite.JoinCode,
+		adminNodeKey:  adminKey,
+		adminHints:    parseAdminHints(invite.AdminHints),
 		ownerPubKey:   ed25519.PublicKey(bytes.Clone(d.OwnerPubKey)),
 		rendezvousKey: bytes.Clone(d.RendezvousKey),
 		relays:        slices.Clone(d.Relays),
@@ -661,6 +669,8 @@ func (e *Engine) ResumeDecentralizedIfConfigured(ctx context.Context) error {
 }
 
 type decentralizedStartParams struct {
+	startCtx      context.Context
+	persist       func(*state.ConfigState)
 	isAdmin       bool
 	admin         *gossip.LocalAdmin
 	ownerPubKey   ed25519.PublicKey
@@ -674,8 +684,6 @@ type decentralizedStartParams struct {
 }
 
 func (e *Engine) startDecentralizedSessionLocked(p decentralizedStartParams) error {
-	e.stopSessionLocked()
-
 	trust := owner.NewTrust(p.ownerPubKey, 1)
 	if p.admin != nil {
 		trust = p.admin.Trust()
@@ -723,9 +731,30 @@ func (e *Engine) startDecentralizedSessionLocked(p decentralizedStartParams) err
 	}
 
 	provider.Subscribe(func(b rendezvous.Beacon) {
-		e.handleDecentralizedBeacon(rt, b)
+		if e.decentralized.Load() == rt {
+			e.handleDecentralizedBeacon(rt, b)
+		}
 	})
 
+	// The request controls setup, not the lifetime of a successful session.
+	stopCancellation := func() bool { return true }
+	if p.startCtx != nil {
+		stopCancellation = context.AfterFunc(p.startCtx, cancel)
+	}
+	err = provider.Start(runCtx)
+	stopCancellation()
+	if err == nil && p.startCtx != nil {
+		err = p.startCtx.Err()
+	}
+	if err == nil && p.persist != nil {
+		err = e.stateMgr.Update(p.persist)
+	}
+	if err != nil {
+		cancel()
+		_ = provider.Close()
+		return fmt.Errorf("prepare decentralized session: %w", err)
+	}
+	e.stopSessionLocked()
 	e.selector.SetAllowLoopback(e.hasLoopbackPeerTransport())
 	e.controlCtx = runCtx
 	e.ownerTrust = &trust
@@ -741,11 +770,6 @@ func (e *Engine) startDecentralizedSessionLocked(p decentralizedStartParams) err
 			e.stopSessionLocked()
 			return err
 		}
-	}
-
-	if err := provider.Start(runCtx); err != nil {
-		e.stopSessionLocked()
-		return fmt.Errorf("start rendezvous provider: %w", err)
 	}
 
 	if e.enableLANDiscovery {
@@ -777,7 +801,10 @@ func (e *Engine) stopDecentralizedLocked() {
 	if rt.reassembler != nil {
 		rt.reassembler.Reset()
 	}
-	if e.stateMgr.Get().Owner == nil {
+	if saved := e.stateMgr.Get().Owner; saved != nil {
+		e.ownerTrust = &saved.Trust
+		e.ownerNetworkID = saved.Trust.NetworkID()
+	} else {
 		e.ownerTrust = nil
 		e.ownerNetworkID = ""
 	}
@@ -796,11 +823,9 @@ func (e *Engine) newRendezvousProvider(rvKey []byte, relays []string) (rendezvou
 	if e.rendezvousFactory != nil {
 		return e.rendezvousFactory(rvKey, relays)
 	}
-	pub := e.cryptoMgr.LocalPublicKey()
 	return rendezvous.NewMQTTPoolProvider(rendezvous.PoolConfig{
 		RendezvousKey: rvKey,
 		Brokers:       relays,
-		Seed:          pub[:],
 		DialFunc:      e.directControlDial,
 		Now:           e.now,
 	})
@@ -839,8 +864,6 @@ func (e *Engine) applyDecentralizedNetMapLocked(rt *decentralizedRuntime) error 
 		}
 		if _, _, hasDirect := e.selector.BestEndpoint(m.NodeKey); hasDirect {
 			onlineMap[m.NodeKey] = true
-		} else if len(epsMap[m.NodeKey]) > 0 && !onlineMap[m.NodeKey] {
-			onlineMap[m.NodeKey] = true
 		}
 	}
 
@@ -851,6 +874,12 @@ func (e *Engine) applyDecentralizedNetMapLocked(rt *decentralizedRuntime) error 
 	for i := range nm.Peers {
 		if hint, exists := metaMap[nm.Peers[i].NodeKey]; exists {
 			nm.Peers[i].CanRelay = hint.canRelay
+			nm.Peers[i].MeshSourceRoute = hint.sourceRoute
+			for _, link := range hint.links {
+				if verified.Contains(link.Target) && link.Proto.Valid() {
+					nm.Peers[i].Links = append(nm.Peers[i].Links, types.PeerLink{Target: link.Target, Proto: link.Proto, RTTMillis: link.RTT})
+				}
+			}
 			if hint.natKind != nat.KindUnknown {
 				nm.Peers[i].NAT = natKindToReport(hint.natKind)
 			}

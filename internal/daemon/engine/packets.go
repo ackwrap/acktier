@@ -209,7 +209,7 @@ func (e *Engine) handleIncomingWirePacketWithReturn(pkt []byte, srcEp types.Endp
 		}
 
 	case protocol.PacketPolicyDigest:
-		e.handlePolicyDigestPacket(pkt, srcEp, srcMode, relaySrc)
+		e.handlePolicyDigestPacket(pkt, srcEp, srcMode, relaySrc, meshRet)
 
 	case protocol.PacketPolicySnapshot:
 		e.handlePolicySnapshotPacket(pkt, srcEp)

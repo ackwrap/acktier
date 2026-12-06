@@ -201,6 +201,16 @@ func SealBeacon(rendezvousKey []byte, b Beacon, now time.Time) (topic string, se
 	}
 
 	plain, err := json.Marshal(b)
+	// Both lists are optional, ordered hints. Keep the enrollment fields and
+	// at least one endpoint ahead of additional topology or endpoint entries.
+	for err == nil && len(plain) > MaxBeaconPlaintextBytes && (len(b.Links) > 0 || len(b.Endpoints) > 1) {
+		if len(b.Endpoints) > 1 && len(b.Endpoints) > len(b.Links) {
+			b.Endpoints = b.Endpoints[:len(b.Endpoints)-1]
+		} else {
+			b.Links = b.Links[:len(b.Links)-1]
+		}
+		plain, err = json.Marshal(b)
+	}
 	if err != nil {
 		return "", nil, fmt.Errorf("rendezvous: marshal beacon: %w", err)
 	}

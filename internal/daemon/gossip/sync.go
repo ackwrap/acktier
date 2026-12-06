@@ -36,6 +36,11 @@ func NewPolicySyncer(trust owner.Trust) *PolicySyncer {
 // Apply verifies env against the pinned owner trust, enforces expiry and
 // monotonic anti-rollback semantics, and updates the active policy if newer.
 func (s *PolicySyncer) Apply(env types.OwnerAuthorization, now time.Time) (bool, *owner.Verified, error) {
+	return s.ApplyAndPersist(env, now, nil)
+}
+
+// ApplyAndPersist advances the checkpoint only after the new envelope is durable.
+func (s *PolicySyncer) ApplyAndPersist(env types.OwnerAuthorization, now time.Time, persist func() error) (bool, *owner.Verified, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
@@ -63,6 +68,11 @@ func (s *PolicySyncer) Apply(env types.OwnerAuthorization, now time.Time) (bool,
 		return false, s.verified, nil
 	}
 
+	if persist != nil {
+		if err := persist(); err != nil {
+			return false, nil, err
+		}
+	}
 	s.env = cloneAuthorization(env)
 	s.verified = verified
 	s.checkpoint = verified.Checkpoint

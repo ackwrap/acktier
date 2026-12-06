@@ -19,6 +19,7 @@ import (
 
 	"github.com/ackwrap/acktier/internal/owner"
 	"github.com/ackwrap/acktier/internal/secfile"
+	"github.com/ackwrap/acktier/pkg/types"
 	"golang.org/x/crypto/argon2"
 )
 
@@ -34,11 +35,11 @@ const (
 	// RendezvousKeySize is the byte length of the symmetric signaling key.
 	RendezvousKeySize = 32
 
-	recoverySaltSize  = 16
-	argon2Time        = 3
-	argon2MemoryKiB   = 64 * 1024
-	argon2Threads     = 2
-	argon2KeyLen      = 32
+	recoverySaltSize = 16
+	argon2Time       = 3
+	argon2MemoryKiB  = 64 * 1024
+	argon2Threads    = 2
+	argon2KeyLen     = 32
 )
 
 // Invite is the compact out-of-band bootstrap payload shared by a local network
@@ -75,6 +76,9 @@ func validateInviteFields(inv Invite) error {
 	}
 	if strings.TrimSpace(inv.JoinCode) == "" {
 		return errors.New("invite requires a non-empty join code")
+	}
+	if key, err := types.ParsePublicKey(inv.AdminNodeKey); err != nil || key.IsZero() {
+		return errors.New("invite requires a valid admin node key")
 	}
 	if inv.ExpiresAt <= 0 {
 		return errors.New("invite requires a positive expiry timestamp")

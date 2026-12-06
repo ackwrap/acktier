@@ -166,6 +166,10 @@ func LoadOrCreate(path string) (*Manager, error) {
 func (m *Manager) Get() ConfigState {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	return m.cloneLocked()
+}
+
+func (m *Manager) cloneLocked() ConfigState {
 	cp := m.state
 	if cp.Owner != nil {
 		owner := *cp.Owner
@@ -180,13 +184,13 @@ func (m *Manager) Get() ConfigState {
 	cp.ExitBypass = append([]netip.Prefix(nil), m.state.ExitBypass...)
 	cp.PeerTransports = maps.Clone(m.state.PeerTransports)
 	cp.PeerRelays = maps.Clone(m.state.PeerRelays)
-	if len(m.state.PeerRoutes) > 0 {
+	if m.state.PeerRoutes != nil {
 		cp.PeerRoutes = make(map[string][]types.PeerRouteHop, len(m.state.PeerRoutes))
 		for k, v := range m.state.PeerRoutes {
 			cp.PeerRoutes[k] = append([]types.PeerRouteHop(nil), v...)
 		}
 	}
-	if len(m.state.NodeTokens) > 0 {
+	if m.state.NodeTokens != nil {
 		cp.NodeTokens = make(map[string]string, len(m.state.NodeTokens))
 		for k, v := range m.state.NodeTokens {
 			cp.NodeTokens[k] = v
@@ -219,12 +223,18 @@ func (m *Manager) TokenForServer(serverURL string) string {
 func (m *Manager) Update(fn func(s *ConfigState)) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	previous := m.state
+	m.state = m.cloneLocked()
 	if m.state.NodeTokens == nil {
 		m.state.NodeTokens = make(map[string]string)
 	}
 	fn(&m.state)
 	m.state.LegacyNodeToken = ""
-	return m.saveLocked()
+	if err := m.saveLocked(); err != nil {
+		m.state = previous
+		return err
+	}
+	return nil
 }
 
 func (m *Manager) SetPeerTransports(links map[string]types.TransportProto) error {

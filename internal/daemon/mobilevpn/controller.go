@@ -202,10 +202,12 @@ func (c *Controller) Start(ctx context.Context) error {
 		return err
 	} else if d != nil && d.Enabled {
 		if !wantRunning {
-			if stMgr, stErr := state.LoadOrCreate(c.statePath); stErr == nil {
-				_ = stMgr.Update(func(s *state.ConfigState) {
-					s.WantRunning = true
-				})
+			stMgr, err := state.LoadOrCreate(c.statePath)
+			if err != nil {
+				return err
+			}
+			if err := stMgr.Update(func(s *state.ConfigState) { s.WantRunning = true }); err != nil {
+				return err
 			}
 		}
 		listeners, err := c.LoadTransportListeners()
@@ -225,12 +227,13 @@ func (c *Controller) Start(ctx context.Context) error {
 			_ = device.Close()
 			return err
 		}
-		if !d.IsAdmin && (d.Authorization == nil || len(d.Authorization.Payload) == 0) {
+		if d.PendingInvite == "" && !d.IsAdmin && (d.Authorization == nil || len(d.Authorization.Payload) == 0) {
 			if pendingReq, ok := c.loadPendingInviteLocked(d.OwnerPubKey); ok {
 				if _, err := node.JoinDecentralized(ctx, pendingReq); err != nil {
 					return errors.Join(err, node.Close())
 				}
 				c.node, c.tunnel = node, device
+				c.clearPendingInviteLocked()
 				return nil
 			}
 		} else {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"slices"
 
+	"github.com/ackwrap/acktier/internal/daemon/gossip"
 	"github.com/ackwrap/acktier/internal/owner"
 	"github.com/ackwrap/acktier/pkg/types"
 )
@@ -22,6 +23,8 @@ type DecentralizedState struct {
 	Relays        []string                  `json:"relays,omitempty"`
 	Seeds         []string                  `json:"seeds,omitempty"`
 	AutoIPv6      bool                      `json:"autoIpv6,omitempty"`
+	PendingInvite string                    `json:"pendingInvite,omitempty"`
+	Admissions    gossip.Admissions         `json:"admissions,omitempty"`
 }
 
 // Clone returns a deep copy of DecentralizedState so callers cannot mutate shared state.
@@ -35,6 +38,7 @@ func (d *DecentralizedState) Clone() *DecentralizedState {
 	cp.RendezvousKey = bytes.Clone(d.RendezvousKey)
 	cp.Relays = slices.Clone(d.Relays)
 	cp.Seeds = slices.Clone(d.Seeds)
+	cp.Admissions = d.Admissions.Clone()
 	if d.Policy != nil {
 		p := cloneOwnerPolicy(*d.Policy)
 		cp.Policy = &p

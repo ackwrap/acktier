@@ -15,7 +15,6 @@ import (
 	"github.com/ackwrap/acktier/internal/daemon/gossip"
 	"github.com/ackwrap/acktier/internal/daemon/state"
 	"github.com/ackwrap/acktier/internal/owner"
-	"github.com/ackwrap/acktier/internal/secfile"
 	"github.com/ackwrap/acktier/pkg/client"
 	"github.com/ackwrap/acktier/pkg/types"
 )
@@ -158,17 +157,13 @@ func (c *Controller) P2PJoin(ctx context.Context, req client.DecentralizedJoinRe
 			IsAdmin:       false,
 			OwnerPubKey:   bytes.Clone(inv.OwnerPubKey),
 			RendezvousKey: bytes.Clone(inv.RendezvousKey),
+			PendingInvite: req.Invite,
 			Relays:        slices.Clone(relays),
 		}
 	}); err != nil {
 		return client.DecentralizedStatus{}, fmt.Errorf("persist decentralized join state: %w", err)
 	}
-	if err := c.savePendingInviteLocked(client.DecentralizedJoinRequest{
-		Invite:   req.Invite,
-		Hostname: hostname,
-	}); err != nil {
-		return client.DecentralizedStatus{}, fmt.Errorf("persist pending decentralized invite: %w", err)
-	}
+	c.clearPendingInviteLocked()
 	return offlineDecentralizedStatus(stMgr.Get().Decentralized), nil
 }
 
@@ -396,14 +391,6 @@ func offlineDecentralizedStatus(d *state.DecentralizedState) client.Decentralize
 		PendingApproval: !d.IsAdmin && (d.Authorization == nil || len(d.Authorization.Payload) == 0),
 		Relays:          slices.Clone(d.Relays),
 	}
-}
-
-func (c *Controller) savePendingInviteLocked(req client.DecentralizedJoinRequest) error {
-	raw, err := json.Marshal(req)
-	if err != nil {
-		return err
-	}
-	return secfile.WritePrivate(c.pendingInvitePath, raw)
 }
 
 func (c *Controller) loadPendingInviteLocked(expectedOwnerPub []byte) (client.DecentralizedJoinRequest, bool) {

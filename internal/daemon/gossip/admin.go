@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
@@ -40,6 +41,59 @@ type PendingJoin struct {
 	Hostname   string          `json:"hostname"`
 	JoinCode   string          `json:"joinCode"`
 	ReceivedAt time.Time       `json:"receivedAt"`
+}
+
+// Admissions is the private, restartable state of single-use invitations.
+type Admissions struct {
+	Codes   map[string]JoinCodeEntry   `json:"codes,omitempty"`
+	UsedBy  map[string]types.PublicKey `json:"usedBy,omitempty"`
+	Pending []PendingJoin              `json:"pending,omitempty"`
+}
+
+func (s Admissions) Clone() Admissions {
+	return Admissions{maps.Clone(s.Codes), maps.Clone(s.UsedBy), slices.Clone(s.Pending)}
+}
+
+// Fork returns a private candidate for a disk-backed administrative transaction.
+func (a *LocalAdmin) Fork() *LocalAdmin {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	c := &LocalAdmin{ownerPriv: a.ownerPriv, rendezvousKey: a.rendezvousKey, adminNodeKey: a.adminNodeKey,
+		policy: a.policy, env: a.env, verified: a.verified, version: a.version, nextMemberID: a.nextMemberID,
+		policyTTL: a.policyTTL, joinCodes: make(map[string]*JoinCodeEntry, len(a.joinCodes)),
+		codeUsedBy: maps.Clone(a.codeUsedBy), pending: maps.Clone(a.pending)}
+	for k, v := range a.joinCodes {
+		entry := *v
+		c.joinCodes[k] = &entry
+	}
+	return c
+}
+
+func (a *LocalAdmin) Admissions() Admissions {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	s := Admissions{Codes: make(map[string]JoinCodeEntry, len(a.joinCodes)), UsedBy: maps.Clone(a.codeUsedBy)}
+	for k, entry := range a.joinCodes {
+		s.Codes[k] = *entry
+	}
+	for _, p := range a.pending {
+		s.Pending = append(s.Pending, p)
+	}
+	return s
+}
+
+// RestoreAdmissions runs before the restored admin is published to callers.
+func (a *LocalAdmin) RestoreAdmissions(self types.PublicKey, s Admissions) {
+	a.adminNodeKey = self
+	for k, entry := range s.Codes {
+		a.joinCodes[k] = &entry
+	}
+	for k, key := range s.UsedBy {
+		a.codeUsedBy[k] = key
+	}
+	for _, p := range s.Pending {
+		a.pending[p.NodeKey] = p
+	}
 }
 
 // LocalAdmin manages a decentralized AckTier network locally on an owner's
@@ -389,6 +443,13 @@ func (a *LocalAdmin) PendingJoins() []PendingJoin {
 	return out
 }
 
+func (a *LocalAdmin) SamePending(key types.PublicKey, hostname, code string) bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	p, ok := a.pending[key]
+	return ok && p.Hostname == types.NormalizeHostname(hostname) && p.JoinCode == code
+}
+
 // ApprovePending enrolls a pending join request, assigns a unique overlay
 // address, increments the policy version, and returns the newly signed
 // OwnerAuthorization.
@@ -407,20 +468,20 @@ func (a *LocalAdmin) ApprovePending(nodeKey types.PublicKey, now time.Time) (typ
 	if !ok {
 		return types.OwnerAuthorization{}, errors.New("no pending join request for node")
 	}
-	if entry, exists := a.joinCodes[req.JoinCode]; exists {
-		if entry.Used && a.codeUsedBy[req.JoinCode] != nodeKey {
-			return types.OwnerAuthorization{}, errors.New("join code has already been used by another node")
-		}
+	entry := a.joinCodes[req.JoinCode]
+	if entry == nil || !now.Before(entry.ExpiresAt) {
+		return types.OwnerAuthorization{}, errors.New("join code is missing or expired")
+	}
+	if entry.Used && a.codeUsedBy[req.JoinCode] != nodeKey {
+		return types.OwnerAuthorization{}, errors.New("join code has already been used by another node")
 	}
 
 	env, err := a.approveLocked(nodeKey, req.Hostname, now)
 	if err != nil {
 		return types.OwnerAuthorization{}, err
 	}
-	if entry, exists := a.joinCodes[req.JoinCode]; exists {
-		entry.Used = true
-		a.codeUsedBy[req.JoinCode] = nodeKey
-	}
+	entry.Used = true
+	a.codeUsedBy[req.JoinCode] = nodeKey
 	delete(a.pending, nodeKey)
 	return env, nil
 }

@@ -608,12 +608,12 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 	normOrigin := state.NormalizeServerOrigin(serverURL)
 	var verified *owner.Verified
 	var trustedRelay types.RelayNode
-	if e.ownerTrust != nil || importedTrust != nil {
+	if networkID != "" || importedTrust != nil {
 		trustedRelay = ownerRelayForControl(parsedURL)
 		nm, v, err := e.verifyOwnerMapLocked(regResp.NetMap, trustedRelay, importedTrust)
 		if err != nil {
 			if errors.Is(err, ErrAwaitingOwner) {
-				if v != nil {
+				if v != nil && !e.isDecentralizedActive() {
 					e.suspendAuthorizationLocked()
 				}
 				if err := e.persistPendingOwnerToken(normOrigin, serverURL, hostname, regResp.NodeToken); err != nil {
@@ -641,6 +641,9 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 			s.ControlRelays = nil
 		}
 		s.ServerURL = serverURL
+		if s.Decentralized != nil {
+			s.Decentralized.Enabled = false
+		}
 		if normOrigin != "" && regResp.NodeToken != "" {
 			s.NodeTokens[normOrigin] = regResp.NodeToken
 		}

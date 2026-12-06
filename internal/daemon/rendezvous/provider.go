@@ -1,6 +1,10 @@
 package rendezvous
 
-import "context"
+import (
+	"context"
+
+	"github.com/ackwrap/acktier/pkg/types"
+)
 
 // BeaconKind identifies the signaling purpose of a rendezvous beacon.
 type BeaconKind string
@@ -20,6 +24,13 @@ type EndpointHint struct {
 	LAN   bool   `json:"lan,omitempty"`
 }
 
+// LinkHint advertises a measured edge, never a membership grant.
+type LinkHint struct {
+	Target types.PublicKey      `json:"k"`
+	Proto  types.TransportProto `json:"p"`
+	RTT    float64              `json:"ms"`
+}
+
 // Beacon is the plaintext signaling payload sealed inside an encrypted rendezvous frame.
 type Beacon struct {
 	Version       uint8          `json:"v"`
@@ -31,6 +42,8 @@ type Beacon struct {
 	NATKind       string         `json:"natKind,omitempty"`
 	PortStep      int16          `json:"portStep,omitempty"`
 	CanRelay      bool           `json:"canRelay,omitempty"`
+	SourceRoute   bool           `json:"sr,omitempty"`
+	Links         []LinkHint     `json:"links,omitempty"`
 	Endpoints     []EndpointHint `json:"eps,omitempty"`
 	JoinCode      string         `json:"joinCode,omitempty"`
 	Hostname      string         `json:"hostname,omitempty"`

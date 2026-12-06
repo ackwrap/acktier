@@ -343,6 +343,7 @@ func (h *Hub) LocalEndpoints(excludeIfName string, extraPublic []types.Endpoint)
 			continue
 		}
 		addrs, _ := iface.Addrs()
+		var publicV6, advertised []netip.Addr
 		for _, a := range addrs {
 			ipNet, ok := a.(*net.IPNet)
 			if !ok {
@@ -356,6 +357,16 @@ func (h *Hub) LocalEndpoints(excludeIfName string, extraPublic []types.Endpoint)
 			if ip.IsLinkLocalUnicast() || ip.IsLoopback() {
 				continue
 			}
+			if isPreferredPublicIPv6(ip) {
+				publicV6 = append(publicV6, ip)
+			} else if ip.IsGlobalUnicast() {
+				advertised = append(advertised, ip)
+			}
+		}
+		if len(publicV6) > 0 {
+			advertised = append(advertised, FilterPreferredIPv6(classifyInterfaceIPv6(iface.Name, publicV6), defaultMaxPreferredIPv6)...)
+		}
+		for _, ip := range advertised {
 			for proto, bind := range wildcardPorts {
 				if !bind.families.accepts(ip) {
 					continue

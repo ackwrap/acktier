@@ -67,12 +67,18 @@ type mqttWSClient struct {
 
 	ackMu    sync.Mutex
 	nextID   uint16
-	waitAcks map[uint16]chan struct{}
+	waitAcks map[uint16]mqttAck
 
 	closing   atomic.Bool
 	closeOnce sync.Once
 	done      chan struct{}
 	wg        sync.WaitGroup
+}
+
+type mqttAck struct {
+	kind   byte
+	count  int
+	result chan error
 }
 
 func dialMQTTWS(ctx context.Context, cfg mqttWSConfig) (*mqttWSClient, error) {
@@ -209,7 +215,7 @@ func dialMQTTWS(ctx context.Context, cfg mqttWSConfig) (*mqttWSClient, error) {
 		cfg:       cfg,
 		ws:        wsConn,
 		keepAlive: keepAlive,
-		waitAcks:  make(map[uint16]chan struct{}),
+		waitAcks:  make(map[uint16]mqttAck),
 		done:      make(chan struct{}),
 	}
 
@@ -287,7 +293,7 @@ func newMQTTClientID() (string, error) {
 	return "ack-" + hex.EncodeToString(raw[:]), nil
 }
 
-func (c *mqttWSClient) allocPacketID() (uint16, chan struct{}) {
+func (c *mqttWSClient) allocPacketID(kind byte, count int) (uint16, chan error) {
 	c.ackMu.Lock()
 	defer c.ackMu.Unlock()
 	for {
@@ -296,8 +302,8 @@ func (c *mqttWSClient) allocPacketID() (uint16, chan struct{}) {
 			c.nextID = 1
 		}
 		if _, exists := c.waitAcks[c.nextID]; !exists {
-			ch := make(chan struct{})
-			c.waitAcks[c.nextID] = ch
+			ch := make(chan error, 1)
+			c.waitAcks[c.nextID] = mqttAck{kind, count, ch}
 			return c.nextID, ch
 		}
 	}
@@ -309,15 +315,30 @@ func (c *mqttWSClient) clearWaitAck(id uint16) {
 	c.ackMu.Unlock()
 }
 
-func (c *mqttWSClient) resolveAck(id uint16) {
+func (c *mqttWSClient) resolveAck(kind, flags byte, body []byte) {
+	if len(body) < 2 {
+		return
+	}
+	id := binary.BigEndian.Uint16(body)
 	c.ackMu.Lock()
-	ch, ok := c.waitAcks[id]
+	ack, ok := c.waitAcks[id]
 	if ok {
 		delete(c.waitAcks, id)
 	}
 	c.ackMu.Unlock()
 	if ok {
-		close(ch)
+		var err error
+		if flags != 0 || kind != ack.kind || len(body)-2 != ack.count {
+			err = ErrMQTTProtocol
+		} else {
+			for _, result := range body[2:] {
+				if result != 0 { // All our subscriptions request QoS 0.
+					err = fmt.Errorf("rendezvous: subscription failed (result %#x)", result)
+					break
+				}
+			}
+		}
+		ack.result <- err
 	}
 }
 
@@ -341,7 +362,7 @@ func (c *mqttWSClient) Subscribe(ctx context.Context, topics []string) error {
 	if len(topics) == 0 {
 		return nil
 	}
-	id, ackCh := c.allocPacketID()
+	id, ackCh := c.allocPacketID(mqttTypeSubAck, len(topics))
 	pkt, err := encodeMQTTSubscribe(id, topics)
 	if err != nil {
 		c.clearWaitAck(id)
@@ -356,8 +377,8 @@ func (c *mqttWSClient) Subscribe(ctx context.Context, topics []string) error {
 	defer timer.Stop()
 
 	select {
-	case <-ackCh:
-		return nil
+	case err := <-ackCh:
+		return err
 	case <-c.done:
 		c.clearWaitAck(id)
 		return ErrMQTTClosed
@@ -375,7 +396,7 @@ func (c *mqttWSClient) Unsubscribe(ctx context.Context, topics []string) error {
 	if len(topics) == 0 {
 		return nil
 	}
-	id, ackCh := c.allocPacketID()
+	id, ackCh := c.allocPacketID(mqttTypeUnsubAck, 0)
 	pkt, err := encodeMQTTUnsubscribe(id, topics)
 	if err != nil {
 		c.clearWaitAck(id)
@@ -390,8 +411,8 @@ func (c *mqttWSClient) Unsubscribe(ctx context.Context, topics []string) error {
 	defer timer.Stop()
 
 	select {
-	case <-ackCh:
-		return nil
+	case err := <-ackCh:
+		return err
 	case <-c.done:
 		c.clearWaitAck(id)
 		return ErrMQTTClosed
@@ -440,14 +461,8 @@ func (c *mqttWSClient) readLoop() {
 			if c.cfg.OnPublish != nil {
 				c.cfg.OnPublish(topic, payload)
 			}
-		case mqttTypeSubAck:
-			if len(body) >= 2 {
-				c.resolveAck(binary.BigEndian.Uint16(body[:2]))
-			}
-		case mqttTypeUnsubAck:
-			if len(body) >= 2 {
-				c.resolveAck(binary.BigEndian.Uint16(body[:2]))
-			}
+		case mqttTypeSubAck, mqttTypeUnsubAck:
+			c.resolveAck(pktType, flags, body)
 		case mqttTypePingResp:
 			// Keepalive acknowledged; read deadline refreshes on next iteration.
 		}
