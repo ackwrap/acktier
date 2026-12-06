@@ -267,6 +267,7 @@ class _MobilePeersTabState extends State<MobilePeersTab> {
                             )
                           : null,
                       palette: p,
+                      currentExit: '${widget.nodeStatus?['exitNode'] ?? ''}',
                     ),
                   ],
               ],
@@ -286,6 +287,7 @@ class _MobilePeerTile extends StatelessWidget {
     required this.pingNote,
     required this.onPing,
     required this.palette,
+    this.currentExit = '',
     this.transportControl,
     this.relayControl,
   });
@@ -295,6 +297,7 @@ class _MobilePeerTile extends StatelessWidget {
   final String? pingNote;
   final VoidCallback? onPing;
   final CockpitPalette palette;
+  final String currentExit;
   final Widget? transportControl;
   final Widget? relayControl;
 
@@ -331,6 +334,8 @@ class _MobilePeerTile extends StatelessWidget {
         : (path.startsWith('direct')
               ? PillTone.ok
               : (path == 'peer-relay' ? PillTone.info : PillTone.warn));
+
+    final rolePills = peerRolePills(context, peer, currentExit: currentExit);
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
@@ -372,6 +377,13 @@ class _MobilePeerTile extends StatelessWidget {
               ),
             ],
           ),
+          if (rolePills.isNotEmpty)
+            Wrap(
+              spacing: 4,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: rolePills,
+            ),
           Wrap(
             alignment: WrapAlignment.spaceBetween,
             crossAxisAlignment: WrapCrossAlignment.center,

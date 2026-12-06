@@ -213,6 +213,12 @@ func (e *Engine) Status() StatusResponse {
 				ps.MeshHops = formatHopNames(meshRt.Hops, namesMap)
 				ps.EffectiveCostMs = meshRt.TotalCostMs
 				ps.PathHops = e.meshPathHopsForPeer(p.NodeKey, nm.Self, meshRt.Hops, namesMap)
+				if rttMs := pr.meshRTTMillis(meshRt.Hops); rttMs > 0 {
+					ps.RTTMillis = rttMs
+				} else {
+					ps.RTTMillis = e.meshRouteRTTMillis(p.NodeKey, meshRt)
+					go e.probePeerMeshRTT(p.NodeKey)
+				}
 			case pathDecisionDirect:
 				ps.ActivePath = "direct-" + string(bestEp.Proto)
 				ps.DirectAddr = bestEp.Addr
@@ -386,13 +392,17 @@ func (e *Engine) MeshStatus() MeshStatusReport {
 		if targetName == "" {
 			targetName = rt.Destination.ShortString()
 		}
+		estRTT := e.meshRouteRTTMillis(rt.Destination, rt)
+		if estRTT <= 0 {
+			estRTT = rt.TotalCostMs
+		}
 		infos = append(infos, MeshRouteInfo{
 			TargetName:   targetName,
 			TargetIPv4:   ipByKey[rt.Destination],
 			Mode:         mode,
 			NextHopName:  nextName,
 			HopChain:     chain,
-			EstRTTMillis: rt.TotalCostMs,
+			EstRTTMillis: estRTT,
 		})
 	}
 	return MeshStatusReport{

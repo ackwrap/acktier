@@ -3,11 +3,13 @@ package engine
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/ackwrap/acktier/internal/daemon/mesh"
+	"github.com/ackwrap/acktier/internal/daemon/transport"
 	"github.com/ackwrap/acktier/pkg/protocol"
 	"github.com/ackwrap/acktier/pkg/types"
 )
@@ -219,11 +221,20 @@ func (e *Engine) SetPeerRelayPath(target, via string, specs []types.PeerRelayHop
 		return err
 	}
 	peer.resetAutoPathState()
+	peer.mu.Lock()
+	peer.lastMeshRTTUs = 0
+	peer.lastMeshHops = nil
+	peer.pendingMeshProbeID = 0
+	peer.mu.Unlock()
+	peer.lastMeshProbeNano.Store(0)
 	e.loadPeerRelayState(relays, routes)
 	if len(chain) > 0 && chain[0].Proto != "" {
 		e.probePeerProtoCandidates(chain[0].Target, chain[0].Proto)
 	}
 	e.recomputeMeshRoutes()
+	if len(chain) > 0 {
+		go e.probePeerMeshRTT(peer.nodeKey)
+	}
 	return nil
 }
 
@@ -273,6 +284,134 @@ func (e *Engine) relayEndpointUsable(next types.PublicKey, ep types.Endpoint, fo
 		return false
 	}
 	return (forcedProto == "" || ep.Proto == forcedProto) && e.selector.HasVerifiedEndpoint(next, ep)
+}
+
+const (
+	meshProbeInterval = 5 * time.Second
+	meshProbeTTL      = 15 * time.Second
+	meshRTTSampleTTL  = 45 * time.Second
+)
+
+func (pr *peerRuntime) consumeMeshProbe(probeID uint64) bool {
+	if probeID == 0 {
+		return false
+	}
+	pr.mu.Lock()
+	defer pr.mu.Unlock()
+	if pr.pendingMeshProbeID != probeID {
+		return false
+	}
+	pr.pendingMeshProbeID = 0
+	return time.Since(pr.pendingMeshProbeAt) <= meshProbeTTL
+}
+
+func (pr *peerRuntime) recordMeshRTTLocked(rtt time.Duration, hops []types.PublicKey) {
+	sampleUs := max(rtt.Microseconds(), 50)
+	if pr.lastMeshRTTUs > 0 && time.Since(pr.lastMeshRTTAt) <= meshRTTSampleTTL && slices.Equal(pr.lastMeshHops, hops) {
+		sampleUs = (pr.lastMeshRTTUs*3 + sampleUs) / 4
+	}
+	pr.lastMeshRTTUs = sampleUs
+	pr.lastMeshRTTAt = time.Now()
+	pr.lastMeshHops = slices.Clone(hops)
+}
+
+func (pr *peerRuntime) meshRTTMillis(hops []types.PublicKey) float64 {
+	pr.mu.RLock()
+	defer pr.mu.RUnlock()
+	if pr.lastMeshRTTUs <= 0 || time.Since(pr.lastMeshRTTAt) > meshRTTSampleTTL || !slices.Equal(pr.lastMeshHops, hops) {
+		return 0
+	}
+	return float64(pr.lastMeshRTTUs) / 1000.0
+}
+
+func (e *Engine) currentMeshHops(peerKey types.PublicKey) []types.PublicKey {
+	pr := e.getPeerRuntime(peerKey)
+	if pr == nil {
+		return nil
+	}
+	mode, _, rt, _ := e.peekPathDecision(pr, peerKey)
+	if mode != pathDecisionPeerMesh {
+		return nil
+	}
+	return slices.Clone(rt.Hops)
+}
+
+func (e *Engine) probePeerMeshRTT(peerKey types.PublicKey) {
+	if !e.isRunning() {
+		return
+	}
+	pr := e.getPeerRuntime(peerKey)
+	if pr == nil {
+		return
+	}
+	mode, _, _, _ := e.peekPathDecision(pr, peerKey)
+	if mode != pathDecisionPeerMesh {
+		return
+	}
+	now := time.Now()
+	nowNano := now.UnixNano()
+	prev := pr.lastMeshProbeNano.Load()
+	if prev != 0 && nowNano-prev < int64(meshProbeInterval) {
+		return
+	}
+	if !pr.lastMeshProbeNano.CompareAndSwap(prev, nowNano) {
+		return
+	}
+	if !pr.allowOutboundPeerProbe(false) {
+		return
+	}
+	probeID := cryptoRandUint64()
+	pkt, err := e.buildAuthProbe(protocol.PacketPing, peerKey, probeID, nowNano, peerDiagnosticRequest)
+	if err != nil {
+		return
+	}
+	pr.mu.Lock()
+	pr.pendingMeshProbeID = probeID
+	pr.pendingMeshProbeAt = now
+	pr.mu.Unlock()
+	_ = e.sendViaPeerMesh(peerKey, pkt)
+}
+
+func (e *Engine) meshRouteRTTMillis(dstPeer types.PublicKey, rt mesh.Route) float64 {
+	if len(rt.Hops) == 0 {
+		return 0
+	}
+	cfg := e.configuredPeerRoute(dstPeer)
+	selfKey := e.cryptoMgr.LocalPublicKey()
+	var total float64
+	for i, hop := range rt.Hops {
+		var proto types.TransportProto
+		if i < len(cfg) && cfg[i].Target == hop {
+			proto = cfg[i].Proto
+		}
+		var hopRTT float64
+		if i == 0 {
+			var q transport.PathQuality
+			var ok bool
+			if proto != "" {
+				q, ok = e.selector.BestQualityForProto(hop, proto)
+			} else {
+				q, ok = e.meshHopQuality(hop)
+			}
+			if ok {
+				if q.ObservedRTTMillis > 0 {
+					hopRTT = q.ObservedRTTMillis
+				} else if q.RTTMillis > 0 {
+					hopRTT = q.RTTMillis
+				}
+			}
+			if hopRTT <= 0 {
+				hopRTT, _ = e.meshRouter.LinkRTT(selfKey, hop, proto)
+			}
+		} else {
+			hopRTT, _ = e.meshRouter.LinkRTT(rt.Hops[i-1], hop, proto)
+		}
+		if hopRTT <= 0 {
+			return 0
+		}
+		total += hopRTT
+	}
+	return math.Round(total*10) / 10
 }
 
 type outboundMeshPlan struct {

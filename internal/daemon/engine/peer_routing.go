@@ -48,6 +48,12 @@ type peerRuntime struct {
 	lastRTTMicros        int64
 	autoPath             atomic.Pointer[autoPathState]
 	lastProtoProbeNano   atomic.Int64
+	lastMeshProbeNano    atomic.Int64
+	pendingMeshProbeID   uint64
+	pendingMeshProbeAt   time.Time
+	lastMeshRTTUs        int64
+	lastMeshRTTAt        time.Time
+	lastMeshHops         []types.PublicKey
 	lastExitProbe        time.Time
 	exitProbeMisses      int
 	hasExitV4            bool

@@ -388,12 +388,18 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 				e.requestImmediateHeartbeat()
 			}
 		} else {
-			// Relayed Pong: verify it matches an active PingPeer waiter for `sender`!
+			// Relayed Pong: verify it matches an active PingPeer waiter or background mesh probe for `sender`!
 			e.pingMu.Lock()
 			w, hasWaiter := e.pingWaiters[probeID]
 			e.pingMu.Unlock()
-			if !hasWaiter || w.peerKey != sender {
+			matchedWaiter := hasWaiter && w.peerKey == sender
+			matchedMeshProbe := srcMode == sourcePeerRelay && pr.consumeMeshProbe(probeID)
+			if !matchedWaiter && !matchedMeshProbe {
 				return
+			}
+			var meshHops []types.PublicKey
+			if srcMode == sourcePeerRelay {
+				meshHops = e.currentMeshHops(sender)
 			}
 			pr.mu.Lock()
 			pr.lastRTTMicros = rtt.Microseconds()
@@ -403,6 +409,8 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 					sampleUs = (previous*3 + sampleUs) / 4
 				}
 				pr.lastCenterRelayRTTUs.Store(sampleUs)
+			} else if srcMode == sourcePeerRelay && len(meshHops) > 0 {
+				pr.recordMeshRTTLocked(rtt, meshHops)
 			}
 			pr.mu.Unlock()
 		}

@@ -36,20 +36,46 @@ function isTransportLocked(peer) {
 
 const tableLabels = computed(() => (showTransportLockCol.value
   ? {
-      '--label-2': JSON.stringify(props.t.colOverlay),
-      '--label-3': JSON.stringify(props.t.colPath),
-      '--label-4': JSON.stringify(props.t.peerTransport),
+      '--label-2': JSON.stringify(props.t.colTags),
+      '--label-3': JSON.stringify(props.t.colOverlay),
+      '--label-4': JSON.stringify(props.t.colPath),
+      '--label-5': JSON.stringify(props.t.peerTransport),
+      '--label-6': JSON.stringify(props.t.colRtt),
+      '--label-7': JSON.stringify(props.t.colTraffic),
+      '--label-8': JSON.stringify(props.t.colActions),
+    }
+  : {
+      '--label-2': JSON.stringify(props.t.colTags),
+      '--label-3': JSON.stringify(props.t.colOverlay),
+      '--label-4': JSON.stringify(props.t.colPath),
       '--label-5': JSON.stringify(props.t.colRtt),
       '--label-6': JSON.stringify(props.t.colTraffic),
       '--label-7': JSON.stringify(props.t.colActions),
-    }
-  : {
-      '--label-2': JSON.stringify(props.t.colOverlay),
-      '--label-3': JSON.stringify(props.t.colPath),
-      '--label-4': JSON.stringify(props.t.colRtt),
-      '--label-5': JSON.stringify(props.t.colTraffic),
-      '--label-6': JSON.stringify(props.t.colActions),
     }));
+
+function isCurrentExit(peer) {
+  const exit = props.status?.exitNode;
+  return Boolean(exit) && [peer.name, peer.ipv4, peer.ipv6, peer.nodePublicKey].includes(exit);
+}
+
+function peerRoleTags(peer) {
+  const routes = Array.isArray(peer.approvedRoutes) ? peer.approvedRoutes.map(String) : [];
+  const canExit = routes.includes('0.0.0.0/0') || routes.includes('::/0');
+  const subnets = routes.filter((r) => r !== '0.0.0.0/0' && r !== '::/0');
+  const tags = [];
+  if (isCurrentExit(peer)) {
+    tags.push({ key: 'active-exit', label: props.t.tagActiveExit, tone: 'exit', title: props.t.tagActiveExitHint });
+  } else if (canExit) {
+    tags.push({ key: 'exit', label: props.t.tagExitCapable, tone: 'info', title: props.t.tagExitCapableHint });
+  }
+  if (peer.canRelay) {
+    tags.push({ key: 'relay', label: props.t.tagCanRelay, tone: 'ok', title: props.t.tagCanRelayHint });
+  }
+  if (subnets.length) {
+    tags.push({ key: 'subnet', label: props.t.tagSubnet, tone: 'neutral', title: subnets.join(', ') });
+  }
+  return tags;
+}
 
 function changePeerTransport(peer, event) {
   const protocol = event.target.value;
@@ -280,6 +306,7 @@ function rttToneClass(rtt) {
           <thead>
             <tr>
               <th scope="col">{{ t.colNode }}</th>
+              <th scope="col">{{ t.colTags }}</th>
               <th scope="col">{{ t.colOverlay }}</th>
               <th scope="col">{{ t.colPath }}</th>
               <th v-if="showTransportLockCol" scope="col" :title="t.peerTransportHint">{{ t.peerTransport }}</th>
@@ -293,23 +320,33 @@ function rttToneClass(rtt) {
               v-for="p in visiblePeers"
               :key="p.name"
               :class="{
-                'is-exit-row': status?.exitNode === p.name,
+                'is-exit-row': isCurrentExit(p),
                 'is-offline-row': !p.online,
               }"
             >
               <th scope="row">
                 <span class="node-cell">
-                  <span class="dev-ico" :class="{ active: status?.exitNode === p.name }" aria-hidden="true">
+                  <span class="dev-ico" :class="{ active: isCurrentExit(p) }" aria-hidden="true">
                     <svg v-if="deviceKind(p) === 'laptop'" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M2 20h20" /></svg>
                     <svg v-else-if="deviceKind(p) === 'home'" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V10Z" /></svg>
                     <svg v-else width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="7" rx="1.5" /><rect x="3" y="13" width="18" height="7" rx="1.5" /></svg>
                   </span>
                   <span class="node-name">{{ p.name }}</span>
                   <span v-if="p.hostname && p.hostname !== p.name" class="host-alias">({{ p.hostname }})</span>
-                  <span v-if="p.canRelay" class="inline-tag">· Relay</span>
-                  <span v-if="status?.exitNode === p.name" class="exit-pill">EXIT</span>
                 </span>
               </th>
+              <td class="tags-cell">
+                <div v-if="peerRoleTags(p).length" class="role-tags">
+                  <span
+                    v-for="tag in peerRoleTags(p)"
+                    :key="tag.key"
+                    class="role-pill"
+                    :class="`role-${tag.tone}`"
+                    :title="tag.title"
+                  >{{ tag.label }}</span>
+                </div>
+                <span v-else class="sub-line" aria-hidden="true">—</span>
+              </td>
               <td>{{ p.ipv4 }}</td>
               <td>
                 <div class="path-stack">
@@ -377,7 +414,7 @@ function rttToneClass(rtt) {
                     @click="openRelayDialog(p)"
                   >{{ t.peerPathSettings }}</button>
                   <button
-                    v-if="canSetExit && status?.exitNode !== p.name"
+                    v-if="canSetExit && !isCurrentExit(p)"
                     type="button"
                     class="act-pill"
                     :disabled="!p.online"
@@ -644,15 +681,38 @@ function rttToneClass(rtt) {
 .dev-ico.active { background: color-mix(in srgb, var(--status-ok) 14%, transparent); color: var(--status-ok); }
 .node-name { font-weight: 700; color: var(--text-main); }
 .host-alias { font-size: 0.74rem; color: var(--text-muted); font-weight: 500; }
-.inline-tag { font-size: 0.72rem; color: var(--status-ok); font-weight: 600; }
-.exit-pill {
-  padding: 1px 7px;
+.tags-cell { min-width: 84px; }
+.role-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.role-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
   border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+.role-pill.role-ok {
+  background: color-mix(in srgb, var(--status-ok) 13%, transparent);
+  border-color: color-mix(in srgb, var(--status-ok) 26%, transparent);
+  color: var(--status-ok);
+}
+.role-pill.role-exit {
   background: var(--status-ok);
   color: #ffffff;
-  font-size: 0.66rem;
-  font-weight: 800;
-  letter-spacing: 0.03em;
+  font-weight: 700;
+}
+.role-pill.role-info {
+  background: color-mix(in srgb, var(--status-mesh) 13%, transparent);
+  border-color: color-mix(in srgb, var(--status-mesh) 25%, transparent);
+  color: var(--status-mesh);
+}
+.role-pill.role-neutral {
+  background: var(--bg-subtle);
+  border-color: var(--border-hairline);
+  color: var(--text-muted);
 }
 .path-cell { display: inline-flex; align-items: center; gap: 6px; }
 .path-pill {
@@ -776,6 +836,14 @@ function rttToneClass(rtt) {
     content: var(--label-7) ": ";
     color: var(--text-muted);
     font-weight: 500;
+  }
+  .mesh-table td:nth-child(8)::before {
+    content: var(--label-8) ": ";
+    color: var(--text-muted);
+    font-weight: 500;
+  }
+  .role-tags {
+    justify-content: flex-end;
   }
   .path-stack {
     align-items: flex-end;

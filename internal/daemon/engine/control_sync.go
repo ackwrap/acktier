@@ -306,6 +306,7 @@ func (e *Engine) maintenanceLoop(ctx context.Context, serverURL, token string) {
 			e.mu.RUnlock()
 			for _, pk := range peers {
 				e.probePeerCandidates(pk, e.selector.AllCandidates(pk), true)
+				e.probePeerMeshRTT(pk)
 			}
 			if len(peers) != 0 {
 				go e.recheckDegradedPaths(ctx, peers)

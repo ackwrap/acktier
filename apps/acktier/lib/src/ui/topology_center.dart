@@ -96,5 +96,5 @@ String? _mobileCenterLatency(
       .firstOrNull;
   return report == null
       ? _centerConnectionText(context, center)
-      : _linkSummary(report);
+      : _linkSummary(context, report);
 }

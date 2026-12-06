@@ -966,7 +966,7 @@ class _DesktopTopologyCanvasState extends State<_DesktopTopologyCanvas> {
     final otherNode = nodes.where((n) => n['key'] == otherKey).firstOrNull;
     if (otherNode != null && _isCenterMember(otherNode)) return const [];
     final cable = _businessCableFor(link, bounds);
-    final summary = _linkSummary(link);
+    final summary = _linkSummary(context, link);
     if (otherNode == null || cable == null || summary.isEmpty) return const [];
     final anchorNode = nodes.where((n) => n['key'] == focusKey).firstOrNull;
     final bothOnline =

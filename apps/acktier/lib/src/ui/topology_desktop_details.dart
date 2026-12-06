@@ -1,9 +1,12 @@
 part of 'topology_preview.dart';
 
-String? _linkProtocol(Json? link) => switch (link?['proto']) {
-  final String proto when proto.isNotEmpty => proto.toUpperCase(),
-  _ => null,
-};
+String? _linkProtocol(BuildContext context, Json? link) =>
+    switch (link?['proto']) {
+      'peer-relay' => tr(context, 'Multi-hop'),
+      'relay' => tr(context, 'Relay'),
+      final String proto when proto.isNotEmpty => proto.toUpperCase(),
+      _ => null,
+    };
 
 String? _linkLatency(Json? link) => switch (link?['rttMs']) {
   final num rtt when rtt > 0 => '${rtt.toStringAsFixed(1)} ms',
@@ -15,8 +18,8 @@ String? _linkLoss(Json? link) => switch (link?['loss']) {
   _ => null,
 };
 
-String _linkSummary(Json? link) =>
-    [?_linkProtocol(link), ?_linkLatency(link)].join(' · ');
+String _linkSummary(BuildContext context, Json? link) =>
+    [?_linkProtocol(context, link), ?_linkLatency(link)].join(' · ');
 
 class _TopologyLineLegend extends StatelessWidget {
   const _TopologyLineLegend({
@@ -200,7 +203,7 @@ class _TopologyNodeTile extends StatelessWidget {
     final colors = theme.colorScheme;
     final online = node['online'] == true;
     final address = node['ip'] is String ? node['ip'] as String : '';
-    final summary = _linkSummary(report);
+    final summary = _linkSummary(context, report);
     final merged = _isCenterMember(node);
     final centerAddress = '${node['centerAddress'] ?? ''}';
     final highlighted = selected || local;
@@ -711,7 +714,7 @@ class _TopologyDetails extends StatelessWidget {
               value:
                   activePath is String && activePath.startsWith('unavailable-')
                   ? unavailablePeerTransport(context, activePath)
-                  : _linkProtocol(report) ?? '—',
+                  : _linkProtocol(context, report) ?? '—',
               compact: true,
             ),
             if (localPeer != null) ...[
@@ -848,7 +851,7 @@ class _TopologyDetails extends StatelessWidget {
           itemBuilder: (context, index) {
             final link = related[index];
             final peer = nodes[otherKey(link)];
-            final summary = _linkSummary(link);
+            final summary = _linkSummary(context, link);
             final loss = _linkLoss(link);
             final details = [
               if (summary.isNotEmpty) summary,

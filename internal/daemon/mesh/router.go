@@ -49,7 +49,13 @@ type edge struct {
 
 type linkReport struct {
 	costMs float64
+	rttMs  float64
 	proto  types.TransportProto
+}
+
+type linkProtoDirection struct {
+	from, to types.PublicKey
+	proto    types.TransportProto
 }
 
 // Router computes loop-free, hysteresis-stabilized multi-hop routes across CanRelay-enabled mesh peers.
@@ -83,6 +89,8 @@ type routeSnapshot struct {
 	pinned      map[types.PublicKey]Route
 	protocols   map[linkDirection]types.TransportProto
 	linkProtos  map[linkDirection][]types.TransportProto
+	linkRTTs    map[linkDirection]float64
+	protoRTTs   map[linkProtoDirection]float64
 	forward     forwardRouteCache
 }
 
@@ -139,6 +147,8 @@ func (r *Router) RecomputeWithRoutes(selfDirect []types.PeerLink, peers []types.
 	names := make(map[types.PublicKey]string, len(peers))
 	protocols := make(map[linkDirection]types.TransportProto)
 	linkProtos := make(map[linkDirection][]types.TransportProto)
+	linkRTTs := make(map[linkDirection]float64)
+	protoRTTs := make(map[linkProtoDirection]float64)
 
 	type peerLinkState struct {
 		online   bool
@@ -197,7 +207,13 @@ func (r *Router) RecomputeWithRoutes(selfDirect []types.PeerLink, peers []types.
 			dir := linkDirection{from: p.NodeKey, to: lk.Target}
 			if prev, ok := reported[dir]; !ok || cost < prev.costMs ||
 				(cost == prev.costMs && lk.Proto.Valid() && (!prev.proto.Valid() || lk.Proto < prev.proto)) {
-				reported[dir] = linkReport{costMs: cost, proto: lk.Proto}
+				reported[dir] = linkReport{costMs: cost, rttMs: lk.RTTMillis, proto: lk.Proto}
+			}
+			if lk.RTTMillis > 0 && lk.Proto.Valid() {
+				pk := linkProtoDirection{from: p.NodeKey, to: lk.Target, proto: lk.Proto}
+				if prev := protoRTTs[pk]; prev <= 0 || lk.RTTMillis < prev {
+					protoRTTs[pk] = lk.RTTMillis
+				}
 			}
 			for _, pr := range lk.Protos {
 				if pr.Valid() && !slices.Contains(linkProtos[dir], pr) {
@@ -218,6 +234,18 @@ func (r *Router) RecomputeWithRoutes(selfDirect []types.PeerLink, peers []types.
 				cost = max(cost, rev.costMs)
 			}
 			addDirectedEdge(r.selfKey, lk.Target, cost)
+			if lk.RTTMillis > 0 {
+				dir := linkDirection{from: r.selfKey, to: lk.Target}
+				if prev := linkRTTs[dir]; prev <= 0 || lk.RTTMillis < prev {
+					linkRTTs[dir] = lk.RTTMillis
+				}
+				if lk.Proto.Valid() {
+					pk := linkProtoDirection{from: r.selfKey, to: lk.Target, proto: lk.Proto}
+					if prev := protoRTTs[pk]; prev <= 0 || lk.RTTMillis < prev {
+						protoRTTs[pk] = lk.RTTMillis
+					}
+				}
+			}
 		}
 	}
 
@@ -228,6 +256,9 @@ func (r *Router) RecomputeWithRoutes(selfDirect []types.PeerLink, peers []types.
 		if report.proto.Valid() {
 			protocols[dir] = report.proto
 		}
+		if report.rttMs > 0 {
+			linkRTTs[dir] = report.rttMs
+		}
 		if dir.from == r.selfKey || dir.to == r.selfKey {
 			continue
 		}
@@ -235,6 +266,9 @@ func (r *Router) RecomputeWithRoutes(selfDirect []types.PeerLink, peers []types.
 		if reverse, ok := reported[linkDirection{from: dir.to, to: dir.from}]; !ok {
 			if !peerState[dir.to].reported {
 				addDirectedEdge(dir.to, dir.from, cost)
+				if report.rttMs > 0 && linkRTTs[linkDirection{from: dir.to, to: dir.from}] <= 0 {
+					linkRTTs[linkDirection{from: dir.to, to: dir.from}] = report.rttMs
+				}
 			}
 		} else if report.proto.Valid() && report.proto == reverse.proto {
 			cost = max(cost, reverse.costMs)
@@ -332,6 +366,7 @@ func (r *Router) RecomputeWithRoutes(selfDirect []types.PeerLink, peers []types.
 		routes: computed, rawRoutes: rawRoutes, relayRoutes: computedRelay,
 		adj: adj, canTransit: canTransit, sourceRoute: sourceRoute, names: names,
 		pinned: pinned, protocols: protocols, linkProtos: linkProtos,
+		linkRTTs: linkRTTs, protoRTTs: protoRTTs,
 	})
 }
 
@@ -789,6 +824,29 @@ func (r *Router) HasLinkProtocol(from, to types.PublicKey, proto types.Transport
 		return len(protos) != 0
 	}
 	return slices.Contains(protos, proto)
+}
+
+// LinkRTT returns the measured RTT in milliseconds reported for from -> to
+// (preferring an exact protocol match when proto is non-empty).
+func (r *Router) LinkRTT(from, to types.PublicKey, proto types.TransportProto) (float64, bool) {
+	snapshot := r.current.Load()
+	if snapshot == nil {
+		return 0, false
+	}
+	if proto.Valid() {
+		if rtt := snapshot.protoRTTs[linkProtoDirection{from: from, to: to, proto: proto}]; rtt > 0 {
+			return rtt, true
+		}
+	}
+	if rtt := snapshot.linkRTTs[linkDirection{from: from, to: to}]; rtt > 0 {
+		return rtt, true
+	}
+	if proto == "" {
+		if rtt := snapshot.linkRTTs[linkDirection{from: to, to: from}]; rtt > 0 {
+			return rtt, true
+		}
+	}
+	return 0, false
 }
 
 // SupportsSourceRoute reports support from an online, relay-enabled peer.

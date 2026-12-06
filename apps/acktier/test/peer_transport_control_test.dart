@@ -478,6 +478,7 @@ void main() {
                   'nodePublicKey': 'nodekey:a',
                   'ipv4': '10.77.0.2',
                   'online': true,
+                  'canRelay': true,
                   'activePath': 'direct-anytls',
                   'peerTransport': 'anytls',
                 },
@@ -501,6 +502,10 @@ void main() {
     expect(tester.widget<DropdownButton<String>>(first).value, 'anytls');
     expect(tester.widget<DropdownButton<String>>(second).value, 'udp');
     expect(tester.widget<DropdownButton<String>>(relayed).value, 'auto');
+    expect(find.text('Tags'), findsOneWidget);
+    expect(find.text('Can relay'), findsOneWidget);
+    expect(find.text('Active exit'), findsOneWidget);
+    expect(find.text('· Relay'), findsNothing);
     expect(find.text('10.77.0.4 · peer-relay'), findsOneWidget);
     expect(
       tester.getTopLeft(find.text('10.77.0.2 · direct-anytls')).dy,

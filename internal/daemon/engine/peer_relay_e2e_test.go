@@ -223,6 +223,16 @@ func TestSourceRoutedPerHopProtocolsConfiguredOnOriginOnly(t *testing.T) {
 	if relayB.Status().PeerRelayedFrames <= prevRelayed {
 		t.Fatal("expected relay-b to forward source-routed packets")
 	}
+	var edgeCRTT float64
+	for _, p := range nodeA.Status().Peers {
+		if p.Name == selfC.Name {
+			edgeCRTT = p.RTTMillis
+			break
+		}
+	}
+	if edgeCRTT <= 0 {
+		t.Fatalf("expected positive RTTMillis on source-routed peer-relay path, got %v", edgeCRTT)
+	}
 
 	// Keep the verified UDP first hop and change only B->C. C has HY2 disabled.
 	if err := nodeA.SetPeerRelayPath(selfC.Name, selfB.Name, []types.PeerRelayHopSpec{
