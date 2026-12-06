@@ -151,8 +151,10 @@ func (e *Engine) clearAuthorizationLocked() {
 	e.ctrlMu.Unlock()
 
 	e.natDetector.SetSTUNServers("", "")
+	e.natDetector.ResetObservations()
 	e.stunMu.Lock()
 	clear(e.pendingSTUN)
+	clear(e.pendingStandardSTUN)
 	e.stunMu.Unlock()
 	e.cryptoMgr.ResetSessions()
 	e.selector.Reset()

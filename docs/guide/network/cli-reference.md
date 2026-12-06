@@ -52,6 +52,8 @@
 | `-mtu` | `1380`（默认 `tun.DefaultMTU`） | 隧道内部 MTU（范围 `1280`–`65535`） |
 | `-exit-forwarding` | `auto` | 网关转发模式：`auto` \| `userspace` \| `kernel` |
 | `-udp` / `-tcp` / `-hy2` / `-anytls` | `0.0.0.0:0` | 四种数据面传输监听地址（设为空字符串如 `-tcp=` 可关闭） |
+| `-public-stun` | `true` | 中心未提供 STUN 或连续三轮探测失败时，可使用公共 STUN 发现 UDP 映射。设为 `false` 可关闭公共后备池。 |
+| `-stun-servers` | `""` | 自定义公共后备池（逗号分隔的 `主机:端口`）。默认池优先在斗鱼、B 站、小米、芒果 TV 中轮选两个不同提供商；健康地址不足时用海外地址补位。回环控制地址默认不使用公共池，显式指定地址除外。 |
 | `-upnp` | `true` | 启用 UPnP IGD 与 NAT-PMP 自动端口映射 |
 | `-lan-discovery` | `true` | 启用 L2 局域网节点发现广播（UDP `41921`） |
 | `-relay-mode` | `auto` | Peer Mesh 跳板模式：`auto` \| `on` \| `off` |

@@ -13,7 +13,7 @@
 | 职责 | 当前实现位置 | 现状与无 VPS 场景下的瓶颈 |
 | --- | --- | --- |
 | **控制面与拓扑分发** | `internal/server/control` | 单实例仅服务单一 `ownerNetworkId`；客户端必须直连一个固定 HTTPS 入口注册和拉取 NetMap（尽管已支持 `internal/daemon/ctrlproxy` 借道同网节点代理控制面）。 |
-| **NAT / 端点探测** | `internal/daemon/nat/detector.go`、`internal/daemon/engine/connectivity.go`、`internal/server/relay/nat_probe.go` | 当前仅支持 **2 个固定地址**（`STUNAddr` / `STUNAltAddr`），且底层使用 AckTier **自有二进制协议** `NATProbeRequest/Reply`（`pkg/protocol/wire.go`），**尚不兼容标准 RFC 5389/8489 公共 STUN**。若 Center 托管在纯 HTTP 隧道（如 Cloudflare Tunnel）后，将彻底丢失 UDP NAT 探测。 |
+| **NAT / 端点探测** | `internal/daemon/nat/detector.go`、`internal/daemon/engine/connectivity.go`、`internal/server/relay/nat_probe.go` | 优先探测中心提供的主备地址。中心只提供 HTTP 或其 UDP 探测连续失败时，节点可通过公共 STUN 的标准 Binding 响应获取公网映射。公共 STUN 不转发隧道流量，也不保证两端能直连。 |
 | **保底数据中继** | `internal/server/relay/relay.go` | 与控制面共用同一二进制进程；目前只有单连接缓冲上限（`relaySendQueueBytes = 4 MiB`）与全局握手并发上限（`defaultMaxRelayPreAuthConns = 128`），**尚无按节点/按网络令牌桶限速、无信令/数据优先级隔离、无多租户配额**。 |
 | **策略信任根** | `internal/owner`、`internal/server/control` | **这是 AckTier 最大的先天优势**：`Trusted-Node` 模式已将 Ed25519 策略签发权完全下沉至用户自有设备，Center 在该模式下本就是「零信任哑管道」，天然适合演进为公共多租户协调器或无 Center 同步。 |
 

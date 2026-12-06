@@ -109,8 +109,11 @@ func TestDetectorSelfHostedFailoverAndRecovery(t *testing.T) {
 		sendAt := now.Add(time.Duration(i*15) * time.Second)
 		d.RecordSTUNProbeSent(targets[0], sendAt)
 		d.RecordSTUNProbeSent(targets[1], sendAt)
-		d.RecordSTUNProbeTimeout(targets[0], sendAt.Add(5*time.Second))
-		d.RecordSTUNProbeTimeout(targets[1], sendAt.Add(5*time.Second))
+		d.RecordSTUNProbeTimeout(targets[0], sendAt, sendAt.Add(5*time.Second))
+		standard := targets[0]
+		standard.Protocol = nat.STUNProtoRFC5389
+		d.RecordSTUNProbeTimeout(standard, sendAt, sendAt.Add(5*time.Second))
+		d.RecordSTUNProbeTimeout(targets[1], sendAt, sendAt.Add(5*time.Second))
 		stillSelf := d.STUNTargets()
 		if stillSelf[0].Address != selfPrimary || stillSelf[0].Public {
 			t.Fatalf("expected self-hosted to remain active after %d misses, got %+v", i+1, stillSelf)
@@ -120,7 +123,7 @@ func TestDetectorSelfHostedFailoverAndRecovery(t *testing.T) {
 	// 3rd consecutive miss fails over seamlessly to the public RFC 5389 pool.
 	miss3At := now.Add(30 * time.Second)
 	d.RecordSTUNProbeSent(targets[0], miss3At)
-	d.RecordSTUNProbeTimeout(targets[0], miss3At.Add(5*time.Second))
+	d.RecordSTUNProbeTimeout(targets[0], miss3At, miss3At.Add(5*time.Second))
 
 	pubTargets := d.STUNTargets()
 	if !pubTargets[0].Public || pubTargets[0].Protocol != nat.STUNProtoRFC5389 || pubTargets[0].Address == "" {
@@ -288,5 +291,70 @@ func TestDetectorPeerReflectedObservation(t *testing.T) {
 	_, _, nativePub, _ := dNative.Snapshot()
 	if nativePub != "198.51.100.55:50000" {
 		t.Fatalf("expected fresh native STUN primary preserved, got %s", nativePub)
+	}
+}
+
+func TestDetectorPublicPoolChangeRejectsLateReplies(t *testing.T) {
+	d := nat.NewDetector()
+	d.SetPublicSTUNFallback(true, nil, []string{"first:3478", "second:3478"})
+	now := time.Now()
+	alt := d.ShouldProbeTargets(now)[1]
+	server := netip.MustParseAddrPort("203.0.113.1:3478")
+	mapped := netip.MustParseAddrPort("198.51.100.1:40000")
+	d.RecordObservation(alt, server, mapped, time.Millisecond, nil, 0)
+	if _, _, wan, _ := d.Snapshot(); wan != mapped.String() {
+		t.Fatalf("alternate-only WAN missing: %q", wan)
+	}
+	if s := d.FullSummary("", ""); s.PublicUDPAddr != mapped.String() || s.AltPublicUDPAddr != "" {
+		t.Fatalf("incorrect alternate-only summary: %+v", s)
+	}
+	if d.ShouldProbePublicSTUN(now.Add(time.Minute)) {
+		t.Fatal("a fresh alternate mapping did not suppress repeated probes")
+	}
+	d.SetPublicSTUNFallback(true, nil, []string{"replacement:3478"})
+	d.RecordObservation(alt, server, mapped, time.Millisecond, nil, 0)
+	target := d.ShouldProbeTargets(now)[0]
+	if _, _, wan, _ := d.Snapshot(); wan != "" || target.Address != "replacement:3478" {
+		t.Fatalf("replacement inherited old mapping or old throttle: %q, %+v", wan, target)
+	}
+	d.SetPublicSTUNFallback(false, nil, nil)
+	d.RecordObservation(target, server, mapped, time.Millisecond, nil, 0)
+	if _, _, wan, _ := d.Snapshot(); wan != "" || d.ShouldProbePublicSTUN(now) {
+		t.Fatal("disabled public STUN still provided a mapping or target")
+	}
+}
+
+func TestDetectorNetworkChangeClearsProbeHealth(t *testing.T) {
+	d := nat.NewDetector()
+	d.SetSTUNServers("center:3478", "")
+	d.SetPublicSTUNFallback(true, nil, []string{"public:3478"})
+	now := time.Now()
+	center := d.ShouldProbeTargets(now)[0]
+	d.RecordObservation(center, netip.MustParseAddrPort("203.0.113.1:3478"), netip.MustParseAddrPort("198.51.100.1:40000"), time.Millisecond, nil, 0)
+	for i := 1; i <= 3; i++ {
+		sent := now.Add(time.Duration(i) * 10 * time.Second)
+		d.RecordSTUNProbeSent(center, sent)
+		d.RecordSTUNProbeTimeout(center, sent, sent.Add(5*time.Second))
+	}
+	pub := d.ShouldProbeTargets(now.Add(time.Minute))[0]
+	if !pub.Public {
+		t.Fatal("the previous center mapping suppressed public failover")
+	}
+	for range 2 {
+		d.RecordSTUNProbeTimeout(pub, now, now)
+	}
+	if got := d.STUNTargets(); got[0].Address != "" {
+		t.Fatalf("single cooled-down server still selected: %+v", got)
+	}
+	d.ResetObservations()
+	if d.HasFreshNativeObservation(time.Now()) || d.STUNTargets()[0].Public {
+		t.Fatal("new network inherited the old network's center health")
+	}
+	center = d.STUNTargets()[0]
+	for range 3 {
+		d.RecordSTUNProbeTimeout(center, now, now)
+	}
+	if got := d.STUNTargets()[0]; got.Address != "public:3478" {
+		t.Fatalf("new network inherited old public cooldown: %+v", got)
 	}
 }

@@ -2,6 +2,7 @@ package nat
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 )
@@ -30,14 +31,18 @@ func TestSTUNPoolDeterministicAndDistinctProviders(t *testing.T) {
 		t.Fatalf("expected distinct providers, got %v (%s)", pairA, providerKey(pairA[0]))
 	}
 
-	// Verify across many seeds that Google servers are never paired together
-	// and that multiple distinct primaries are chosen across clients.
+	// Healthy domestic primaries rotate across clients and UTC days.
 	primaries := make(map[string]struct{})
 	rotatedAcrossDay := false
 	for i := range 200 {
 		seed := []byte(fmt.Sprintf("node-seed-%03d", i))
 		pool := NewSTUNPool(seed, nil)
 		pair := pool.SelectPair(day1)
+		for _, server := range pair {
+			if !slices.Contains(preferredPublicSTUNServers, server) {
+				t.Fatalf("seed %d selected a global fallback with healthy domestic servers: %v", i, pair)
+			}
+		}
 		if pair[0] == "" || pair[1] == "" {
 			t.Fatalf("seed %d returned incomplete pair %v", i, pair)
 		}
@@ -156,7 +161,35 @@ func TestSTUNPoolAllInCooldownPicksSoonestExpiring(t *testing.T) {
 	pool.RecordFailure("stun.three.example:3478", t0.Add(time.Minute))
 
 	pair := pool.SelectPair(t0.Add(70 * time.Second))
-	if pair[0] != "stun.two.example:3478" {
+	if pair != [2]string{} {
+		t.Fatalf("unexpected selection before cooldown expired: %v", pair)
+	}
+	if pair = pool.SelectPair(t0.Add(2 * time.Minute)); pair != [2]string{"stun.two.example:3478", ""} {
 		t.Fatalf("expected soonest-expiring server stun.two.example:3478, got %v", pair)
+	}
+}
+
+func TestDefaultSTUNPoolFillsVacanciesThenReturnsToDomesticServers(t *testing.T) {
+	now := time.Now()
+	pool := NewSTUNPool(nil, nil)
+	for _, addr := range preferredPublicSTUNServers[1:] {
+		pool.RecordFailure(addr, now)
+		pool.RecordFailure(addr, now)
+	}
+	pair := pool.SelectPair(now)
+	if pair[0] != preferredPublicSTUNServers[0] || pair[1] == "" || slices.Contains(preferredPublicSTUNServers, pair[1]) {
+		t.Fatalf("expected one domestic server and one global fallback, got %v", pair)
+	}
+	pool.RecordFailure(pair[0], now)
+	pool.RecordFailure(pair[0], now)
+	for _, addr := range pool.SelectPair(now) {
+		if addr == "" || slices.Contains(preferredPublicSTUNServers, addr) {
+			t.Fatalf("expected global fallback, got %q", addr)
+		}
+	}
+	for _, addr := range pool.SelectPair(now.Add(2 * time.Minute)) {
+		if !slices.Contains(preferredPublicSTUNServers, addr) {
+			t.Fatalf("did not resume domestic probes: %q", addr)
+		}
 	}
 }

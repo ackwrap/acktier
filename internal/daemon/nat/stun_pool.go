@@ -12,16 +12,15 @@ import (
 	"time"
 )
 
-// DefaultPublicSTUNServers provides a diverse multi-vendor set of verified
-// standard RFC 5389 public STUN servers (low-latency CN primaries + global
-// fallbacks) used when self-hosted STUN is unavailable or disabled.
-var DefaultPublicSTUNServers = []string{
-	// Low-latency domestic CN providers.
+var preferredPublicSTUNServers = []string{
 	"stun.douyucdn.cn:18000",
 	"stun.chat.bilibili.com:3478",
 	"stun.miwifi.com:3478",
 	"stun.hitv.com:3478",
-	// Global multi-vendor providers.
+}
+
+// DefaultPublicSTUNServers contains the domestic primaries and global fallbacks.
+var DefaultPublicSTUNServers = append(slices.Clone(preferredPublicSTUNServers),
 	"stun.cloudflare.com:3478",
 	"stun.telnyx.com:3478",
 	"global.stun.twilio.com:3478",
@@ -30,7 +29,7 @@ var DefaultPublicSTUNServers = []string{
 	"stunserver2025.stunprotocol.org:3478",
 	"stun.nextcloud.com:443",
 	"stun.sipgate.net:3478",
-}
+)
 
 const stunPoolFailureThreshold = 2
 
@@ -49,23 +48,26 @@ type stunServerHealth struct {
 // STUNPool selects deterministic multi-provider pairs of public STUN servers
 // and applies a per-server circuit breaker with exponential backoff cooldowns.
 type STUNPool struct {
-	mu      sync.Mutex
-	seed    []byte
-	servers []string
-	health  map[string]*stunServerHealth
+	mu          sync.Mutex
+	seed        []byte
+	servers     []string
+	useDefaults bool
+	health      map[string]*stunServerHealth
 }
 
 // NewSTUNPool creates a public STUN pool deterministically seeded by seed.
 // When customServers is empty (or contains only blanks), DefaultPublicSTUNServers is used.
 func NewSTUNPool(seed []byte, customServers []string) *STUNPool {
 	servers := normalizeSTUNServerList(customServers)
-	if len(servers) == 0 {
+	useDefaults := len(servers) == 0
+	if useDefaults {
 		servers = slices.Clone(DefaultPublicSTUNServers)
 	}
 	return &STUNPool{
-		seed:    slices.Clone(seed),
-		servers: servers,
-		health:  make(map[string]*stunServerHealth, len(servers)),
+		seed:        slices.Clone(seed),
+		servers:     servers,
+		useDefaults: useDefaults,
+		health:      make(map[string]*stunServerHealth, len(servers)),
 	}
 }
 
@@ -78,18 +80,17 @@ func (p *STUNPool) Servers() []string {
 
 func (p *STUNPool) sameConfig(seed []byte, customServers []string) bool {
 	want := normalizeSTUNServerList(customServers)
-	if len(want) == 0 {
-		want = DefaultPublicSTUNServers
-	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.useDefaults || len(want) == 0 {
+		return p.useDefaults && len(want) == 0 && slices.Equal(p.seed, seed)
+	}
 	return slices.Equal(p.seed, seed) && slices.Equal(p.servers, want)
 }
 
 // SelectPair deterministically selects up to 2 servers for the given UTC day,
 // preferring distinct providers/hostnames and skipping servers currently in cooldown.
-// If all servers are in cooldown, the server whose cooldown expires soonest is
-// returned as the primary target so recovery never deadlocks.
+// If all servers are in cooldown, the next call after the earliest expiry retries it.
 func (p *STUNPool) SelectPair(now time.Time) [2]string {
 	if now.IsZero() {
 		now = time.Now()
@@ -100,24 +101,13 @@ func (p *STUNPool) SelectPair(now time.Time) [2]string {
 	if len(p.servers) == 0 {
 		return [2]string{}
 	}
-	if len(p.servers) == 1 {
-		return [2]string{p.servers[0], ""}
-	}
 
 	dayIndex := now.UTC().Unix() / 86400
 	ordered := p.rankedServersLocked(dayIndex)
 
 	healthy := make([]string, 0, len(ordered))
-	type coolingEntry struct {
-		addr  string
-		until time.Time
-		rank  int
-	}
-	cooling := make([]coolingEntry, 0, len(ordered))
-
-	for i, addr := range ordered {
+	for _, addr := range ordered {
 		if st := p.health[addr]; st != nil && !st.cooldownUntil.IsZero() && now.Before(st.cooldownUntil) {
-			cooling = append(cooling, coolingEntry{addr: addr, until: st.cooldownUntil, rank: i})
 			continue
 		}
 		healthy = append(healthy, addr)
@@ -132,14 +122,13 @@ func (p *STUNPool) SelectPair(now time.Time) [2]string {
 		return [2]string{healthy[0], ""}
 	}
 
-	// All servers are in cooldown: pick the one whose cooldown expires soonest.
-	sort.Slice(cooling, func(i, j int) bool {
-		if !cooling[i].until.Equal(cooling[j].until) {
-			return cooling[i].until.Before(cooling[j].until)
-		}
-		return cooling[i].rank < cooling[j].rank
-	})
-	return [2]string{cooling[0].addr, ""}
+	return [2]string{}
+}
+
+func (p *STUNPool) resetHealth() {
+	p.mu.Lock()
+	clear(p.health)
+	p.mu.Unlock()
 }
 
 // RecordSuccess resets consecutive failures and clears any cooldown for addr.
@@ -195,8 +184,9 @@ func (p *STUNPool) InCooldown(addr string, now time.Time) bool {
 
 func (p *STUNPool) rankedServersLocked(dayIndex int64) []string {
 	type scored struct {
-		addr  string
-		score uint64
+		addr      string
+		score     uint64
+		preferred bool
 	}
 	items := make([]scored, len(p.servers))
 	var dayBuf [8]byte
@@ -212,11 +202,15 @@ func (p *STUNPool) rankedServersLocked(dayIndex int64) []string {
 		h.Write([]byte(addr))
 		sum := h.Sum(nil)
 		items[i] = scored{
-			addr:  addr,
-			score: binary.BigEndian.Uint64(sum[:8]),
+			addr:      addr,
+			preferred: p.useDefaults && slices.Contains(preferredPublicSTUNServers, addr),
+			score:     binary.BigEndian.Uint64(sum[:8]),
 		}
 	}
 	sort.Slice(items, func(i, j int) bool {
+		if items[i].preferred != items[j].preferred {
+			return items[i].preferred
+		}
 		if items[i].score != items[j].score {
 			return items[i].score < items[j].score
 		}

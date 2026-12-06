@@ -90,7 +90,6 @@ type Detector struct {
 	publicPool            *STUNPool
 	publicJitter          time.Duration
 	selfMisses            int
-	selfProbePending      bool
 	lastSelfProbe         time.Time
 	lastSelfReply         time.Time
 	lastNativeReply       time.Time
@@ -116,11 +115,6 @@ func (d *Detector) SetSTUNServers(primary, alt string) {
 	d.mu.Lock()
 	if d.primarySTUN != primary || d.altSTUN != alt {
 		d.primarySTUN, d.altSTUN = primary, alt
-		d.selfMisses = 0
-		d.selfProbePending = false
-		d.lastSelfProbe = time.Time{}
-		d.lastSelfReply = time.Time{}
-		d.lastNativeReply = time.Time{}
 		d.resetObservationsLocked()
 	}
 	d.mu.Unlock()
@@ -132,13 +126,18 @@ func (d *Detector) SetPublicSTUNFallback(enabled bool, seed []byte, customServer
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.publicFallbackEnabled = enabled
+	if d.publicPool != nil && (!enabled || !d.publicPool.sameConfig(seed, customServers)) {
+		// Invalidate both cached mappings and in-flight requests for the old pool.
+		d.publicPool = nil
+		d.resetObservationsLocked()
+	}
 	if !enabled {
 		d.publicPool = nil
 		d.publicJitter = 0
 		d.lastPublicProbe = time.Time{}
 		return
 	}
-	if d.publicPool == nil || !d.publicPool.sameConfig(seed, customServers) {
+	if d.publicPool == nil {
 		d.publicPool = NewSTUNPool(seed, customServers)
 		d.publicJitter = deterministicJitter(seed, publicSTUNMaxJitter)
 	}
@@ -160,7 +159,12 @@ func (d *Detector) resetObservationsLocked() {
 	d.updatedAt = time.Time{}
 	d.lastPublicProbe = time.Time{}
 	d.lastSelfProbe = time.Time{}
-	d.selfProbePending = false
+	d.selfMisses = 0
+	d.lastSelfReply = time.Time{}
+	d.lastNativeReply = time.Time{}
+	if d.publicPool != nil {
+		d.publicPool.resetHealth()
+	}
 	d.behavior = types.NATReport{}
 	d.behaviorAt, d.lastBehaviorTry = time.Time{}, time.Time{}
 	d.epoch++
@@ -229,10 +233,12 @@ func (d *Detector) shouldProbePublicLocked(now time.Time) bool {
 	if !d.lastPublicProbe.IsZero() && now.Sub(d.lastPublicProbe) < publicSTUNMinRetry {
 		return false
 	}
-	if !d.observedPrimary.mapped.IsValid() || d.updatedAt.IsZero() {
-		return true
+	for _, obs := range [...]stunObservation{d.observedPrimary, d.observedAlt} {
+		if (obs.publicSTUN || obs.fromPeer) && now.Sub(obs.observedAt) < publicSTUNRefreshTTL+d.publicJitter {
+			return false
+		}
 	}
-	return now.Sub(d.updatedAt) >= publicSTUNRefreshTTL+d.publicJitter
+	return true
 }
 
 // ShouldProbeTargets returns the STUN targets to probe at now. Active self-hosted
@@ -267,9 +273,7 @@ func (d *Detector) ShouldProbeTargets(now time.Time) [2]STUNTarget {
 	return d.selfTargetsLocked()
 }
 
-// RecordSTUNProbeSent records that a STUN probe was transmitted to target at now.
-// For self-hosted primary probes, sending a new probe while the previous one went
-// unanswered automatically counts as a consecutive miss.
+// RecordSTUNProbeSent starts an attempt, including its DNS lookup.
 func (d *Detector) RecordSTUNProbeSent(target STUNTarget, now time.Time) {
 	if target.Address == "" {
 		return
@@ -289,17 +293,13 @@ func (d *Detector) RecordSTUNProbeSent(target STUNTarget, now time.Time) {
 	if target.alternate {
 		return
 	}
-	if d.selfProbePending {
-		d.selfMisses++
-	}
-	d.selfProbePending = true
 	d.lastSelfProbe = now
 }
 
 // RecordSTUNProbeTimeout records that a STUN probe to target timed out at now.
 // Public targets feed their per-server circuit breaker; self-hosted primary
 // targets advance consecutive miss tracking toward automatic failover.
-func (d *Detector) RecordSTUNProbeTimeout(target STUNTarget, now time.Time) {
+func (d *Detector) RecordSTUNProbeTimeout(target STUNTarget, sentAt, now time.Time) {
 	if target.Address == "" {
 		return
 	}
@@ -317,17 +317,12 @@ func (d *Detector) RecordSTUNProbeTimeout(target STUNTarget, now time.Time) {
 		}
 		return
 	}
-	if target.alternate {
-		return
-	}
-	if !d.lastSelfReply.IsZero() && now.Sub(d.lastSelfReply) < 30*time.Second {
+	// The optional standard packet to a center shares the native attempt.
+	// A reply to either protocol since that attempt started is a success.
+	if target.alternate || target.Protocol != STUNProtoNative || !d.lastSelfReply.Before(sentAt) {
 		return
 	}
 	d.selfMisses++
-	if !d.selfProbePending {
-		d.lastSelfProbe = now
-	}
-	d.selfProbePending = false
 }
 
 // RecordObservation ignores replies from probes sent before a network change.
@@ -349,7 +344,6 @@ func (d *Detector) RecordObservation(target STUNTarget, server, mapped netip.Add
 	}
 	if !target.Public {
 		d.selfMisses = 0
-		d.selfProbePending = false
 		d.lastSelfReply = now
 		if target.Protocol == STUNProtoNative {
 			d.lastNativeReply = now
@@ -450,8 +444,8 @@ func (d *Detector) RecordPeerObservation(peerAddr, observedLocal netip.AddrPort,
 		}
 	}
 
-	d.updatedAt = now
 	if modified {
+		d.updatedAt = now
 		d.reclassifyLocked(localIPs)
 	}
 }
@@ -473,6 +467,9 @@ func isPublicUnicast(ip netip.Addr) bool {
 
 func (d *Detector) reclassifyLocked(localIPs []netip.Addr) {
 	primary, alternate := d.observedPrimary, d.observedAlt
+	if !primary.mapped.IsValid() {
+		primary, alternate = alternate, primary
+	}
 	d.kind, d.portStep = KindUnknown, 0
 	if !primary.mapped.IsValid() {
 		return
@@ -512,16 +509,25 @@ func (d *Detector) MarkUDPBlockedIfNoObservation() {
 func (d *Detector) Snapshot() (Kind, int16, string, float64) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	return d.kind, d.portStep, endpointString(d.observedPrimary.mapped), float64(d.stunRTT.Microseconds()) / 1000.0
+	wan, _ := d.wanEndpointsLocked()
+	return d.kind, d.portStep, endpointString(wan), float64(d.stunRTT.Microseconds()) / 1000.0
+}
+
+func (d *Detector) wanEndpointsLocked() (netip.AddrPort, netip.AddrPort) {
+	if !d.observedPrimary.mapped.IsValid() {
+		return d.observedAlt.mapped, netip.AddrPort{}
+	}
+	return d.observedPrimary.mapped, d.observedAlt.mapped
 }
 
 func (d *Detector) FullSummary(upnpUDP, upnpTCP string) Summary {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
+	wan, alt := d.wanEndpointsLocked()
 	return Summary{
 		NATReport:        d.reportLocked(time.Now()),
-		PublicUDPAddr:    endpointString(d.observedPrimary.mapped),
-		AltPublicUDPAddr: endpointString(d.observedAlt.mapped),
+		PublicUDPAddr:    endpointString(wan),
+		AltPublicUDPAddr: endpointString(alt),
 		PortStep:         d.portStep,
 		STUNLatencyMs:    float64(d.stunRTT.Microseconds()) / 1000.0,
 		UPnPMappedUDP:    upnpUDP,

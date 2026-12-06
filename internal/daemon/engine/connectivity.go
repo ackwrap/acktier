@@ -58,6 +58,7 @@ func (e *Engine) restartEndpointDiscovery() {
 	e.natDetector.ResetObservations()
 	e.stunMu.Lock()
 	clear(e.pendingSTUN)
+	clear(e.pendingStandardSTUN)
 	e.stunMu.Unlock()
 	e.portMapper.Reset()
 	e.selector.OnLocalNetworkChange()
@@ -376,17 +377,17 @@ func (e *Engine) syncPublicSTUNFallback(serverURL string) {
 	e.natDetector.SetPublicSTUNFallback(allow, pub[:], e.publicSTUNServers)
 }
 
-func (e *Engine) expirePendingSTUNLocked(now time.Time) []nat.STUNTarget {
-	var expired []nat.STUNTarget
+func (e *Engine) expirePendingSTUNLocked(now time.Time) []stunProbeEntry {
+	var expired []stunProbeEntry
 	for k, v := range e.pendingSTUN {
 		if now.Sub(v.sentAt) > 5*time.Second {
-			expired = append(expired, v.target)
+			expired = append(expired, v)
 			delete(e.pendingSTUN, k)
 		}
 	}
 	for k, v := range e.pendingStandardSTUN {
 		if now.Sub(v.sentAt) > 5*time.Second {
-			expired = append(expired, v.target)
+			expired = append(expired, v)
 			delete(e.pendingStandardSTUN, k)
 		}
 	}
@@ -402,7 +403,7 @@ func (e *Engine) recordPendingSTUN(token [16]byte, serverAddr netip.AddrPort, ta
 	}
 	e.stunMu.Unlock()
 	for _, t := range expired {
-		e.natDetector.RecordSTUNProbeTimeout(t, now)
+		e.natDetector.RecordSTUNProbeTimeout(t.target, t.sentAt, now)
 	}
 }
 
@@ -414,11 +415,11 @@ func (e *Engine) consumePendingSTUN(token [16]byte, fromAddr netip.AddrPort) (ti
 	if !ok || ent.serverAddr != fromAddr {
 		return 0, nat.STUNTarget{}, false
 	}
-	delete(e.pendingSTUN, token)
 	age := now.Sub(ent.sentAt)
 	if age < 0 || age > 5*time.Second {
 		return 0, nat.STUNTarget{}, false
 	}
+	delete(e.pendingSTUN, token)
 	return age, ent.target, true
 }
 
@@ -431,7 +432,7 @@ func (e *Engine) recordPendingStandardSTUN(txID protocol.STUNTransactionID, serv
 	}
 	e.stunMu.Unlock()
 	for _, t := range expired {
-		e.natDetector.RecordSTUNProbeTimeout(t, now)
+		e.natDetector.RecordSTUNProbeTimeout(t.target, t.sentAt, now)
 	}
 }
 
@@ -443,11 +444,11 @@ func (e *Engine) consumePendingStandardSTUN(txID protocol.STUNTransactionID, fro
 	if !ok || ent.serverAddr != fromAddr {
 		return 0, nat.STUNTarget{}, false
 	}
-	delete(e.pendingStandardSTUN, txID)
 	age := now.Sub(ent.sentAt)
 	if age < 0 || age > 5*time.Second {
 		return 0, nat.STUNTarget{}, false
 	}
+	delete(e.pendingStandardSTUN, txID)
 	return age, ent.target, true
 }
 
@@ -468,7 +469,7 @@ func (e *Engine) sendSTUNProbesWithMode(ctx context.Context, force bool) {
 	expired := e.expirePendingSTUNLocked(now)
 	e.stunMu.Unlock()
 	for _, t := range expired {
-		e.natDetector.RecordSTUNProbeTimeout(t, now)
+		e.natDetector.RecordSTUNProbeTimeout(t.target, t.sentAt, now)
 	}
 
 	var targets [2]nat.STUNTarget
@@ -486,13 +487,13 @@ func (e *Engine) sendSTUNProbesWithMode(ctx context.Context, force bool) {
 		if target.Address == "" || ctx.Err() != nil {
 			continue
 		}
+		e.natDetector.RecordSTUNProbeSent(target, now)
 		addr, ok := e.resolveNATProbeAddr(ctx, target.Address)
 		if !ok {
-			e.natDetector.RecordSTUNProbeTimeout(target, now)
+			e.natDetector.RecordSTUNProbeTimeout(target, now, e.now())
 			continue
 		}
 		ep := types.Endpoint{Proto: types.ProtoUDP, Addr: addr.String()}
-		e.natDetector.RecordSTUNProbeSent(target, now)
 		if target.Protocol == nat.STUNProtoRFC5389 {
 			var txID protocol.STUNTransactionID
 			rand.Read(txID[:])
