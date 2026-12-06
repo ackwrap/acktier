@@ -575,6 +575,21 @@ func TestQuickTunnelTimeout(t *testing.T) {
 	}
 }
 
+func TestQuickExitAfterServiceCancellation(t *testing.T) {
+	withdrawals := 0
+	svc := NewService(ServiceConfig{OnEndpointChange: func(bool, string, string, bool) { withdrawals++ }})
+	mgr := &Manager{quickDone: make(chan struct{})}
+	svc.mgr = mgr
+	// Close cancels the service before acquiring applyMu. Exercise the ordering
+	// in which the process exits and its watcher obtains the lock first.
+	svc.runCancel()
+	close(mgr.quickDone)
+	svc.watchQuickExit(mgr, Settings{Mode: "quick"})
+	if withdrawals != 0 || svc.Status().LastError != "" {
+		t.Fatalf("orderly shutdown reported a crash: withdrawals=%d status=%+v", withdrawals, svc.Status())
+	}
+}
+
 func TestNamedTunnelEnvOnlyAndCrashSupervision(t *testing.T) {
 	const secretToken = "cf-secret-token-do-not-leak-987654321"
 

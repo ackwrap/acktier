@@ -248,6 +248,9 @@ func (s *Service) watchQuickExit(mgr *Manager, cfg Settings) {
 	<-mgr.quickDone
 	s.applyMu.Lock()
 	defer s.applyMu.Unlock()
+	if s.runCtx.Err() != nil {
+		return // Close cancels the process before waiting for an in-progress Apply.
+	}
 	s.stateMu.RLock()
 	current := s.mgr == mgr
 	s.stateMu.RUnlock()
