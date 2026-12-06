@@ -17,7 +17,6 @@ Type=simple
 ExecStart=/opt/acktier/bin/acktierd \
   -tun os \
   -state /var/lib/acktier/node/state.json \
-  -owner-trust /var/lib/acktier/node/owner-trust.json \
   -tls-ca /var/lib/acktier/node/ca.crt \
   -server https://203.0.113.10:15662
 Restart=on-failure

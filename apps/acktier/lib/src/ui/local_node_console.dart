@@ -90,6 +90,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
   bool get _refreshing => _refreshRequest != null;
   bool _checkingApproval = false;
   bool _autoStartAfterApproval = false;
+  bool _autoStartAttempted = false;
   bool _startupApprovalChecked = false;
   bool _streamingActive = false;
   String _tab = 'Overview';
@@ -134,6 +135,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
       _enrollment = null;
       _serviceStatus = null;
       _autoStartAfterApproval = _savedAutoStart();
+      _autoStartAttempted = false;
       _startupApprovalChecked = false;
       _busy = false;
       _error = null;
@@ -240,6 +242,9 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
           _mesh = hasCenterAuthorization(st) && mesh is Json ? mesh : null;
           _error = null;
         });
+        if (hasCenterAuthorization(st) && _autoStartAfterApproval) {
+          _setAutoStartAfterApproval(false);
+        }
         _syncApprovalPolling();
       }
       return;
@@ -268,9 +273,9 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
       if (_status == null &&
           _enrollment?.ready == true &&
           _autoStartAfterApproval &&
+          !_autoStartAttempted &&
           runtime.targetsLocalDaemon) {
-        _setAutoStartAfterApproval(false);
-        unawaited(_startDaemon());
+        unawaited(_autoStartDaemon());
       } else if (_enrollment?.pending == true &&
           !hasCenterAuthorization(_status) &&
           !_startupApprovalChecked) {
@@ -321,8 +326,11 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
         setState(() => _error = null);
         showNotice(context, 'Center enrollment confirmed');
         if (_status == null && runtime.targetsLocalDaemon) {
+          if (!_autoStartAfterApproval) _setAutoStartAfterApproval(true);
+          _autoStartAttempted = false;
+          await _autoStartDaemon();
+        } else if (_autoStartAfterApproval) {
           _setAutoStartAfterApproval(false);
-          await _startDaemon();
         }
       }
     } on AppFailure {
@@ -398,6 +406,9 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
         _mesh = mesh;
         _error = null;
       });
+      if (hasCenterAuthorization(status) && _autoStartAfterApproval) {
+        _setAutoStartAfterApproval(false);
+      }
       _syncApprovalPolling();
       if (!_streamingActive && _has(NodeCapability.logs)) {
         try {
@@ -470,30 +481,46 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
     }
   }
 
-  Future<void> _startDaemon() async {
-    await _changeDaemon(DaemonAction.start);
+  Future<bool> _startDaemon() => _changeDaemon(DaemonAction.start);
+
+  Future<void> _autoStartDaemon() async {
+    if (_autoStartAttempted || _busy) return;
+    _autoStartAttempted = true;
+    final started = await _startDaemon();
+    if (started && mounted) {
+      _setAutoStartAfterApproval(false);
+    }
   }
 
-  Future<bool> _changeDaemon(DaemonAction action) => _runAction(
-    () async {
-      _stopLiveWatch();
-      try {
-        final runtime = _runtime;
-        if (runtime == null) throw const AppFailure('daemon_local_only');
-        await runtime.change(action);
-        if (mounted) setState(_clearDaemonStatus);
-      } finally {
-        await _refreshServiceStatus();
-        if (widget.autoPoll && mounted) _startLiveWatch();
-      }
-    },
-    notice: switch (action) {
-      DaemonAction.start => 'Local daemon started',
-      DaemonAction.stop => 'Local daemon stopped',
-      DaemonAction.restart => 'Local daemon restarted',
-    },
-    notifyFailure: true,
-  );
+  Future<bool> _changeDaemon(DaemonAction action) async {
+    final ok = await _runAction(
+      () async {
+        _stopLiveWatch();
+        try {
+          final runtime = _runtime;
+          if (runtime == null) throw const AppFailure('daemon_local_only');
+          await runtime.change(action);
+          if (mounted) setState(_clearDaemonStatus);
+        } finally {
+          await _refreshServiceStatus();
+          if (widget.autoPoll && mounted) _startLiveWatch();
+        }
+      },
+      notice: switch (action) {
+        DaemonAction.start => 'Local daemon started',
+        DaemonAction.stop => 'Local daemon stopped',
+        DaemonAction.restart => 'Local daemon restarted',
+      },
+      notifyFailure: true,
+    );
+    if (ok &&
+        action == DaemonAction.start &&
+        _autoStartAfterApproval &&
+        mounted) {
+      _setAutoStartAfterApproval(false);
+    }
+    return ok;
+  }
 
   Future<void> _controlOsService(String action, String notice) async {
     await _runAction(

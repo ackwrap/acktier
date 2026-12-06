@@ -8,8 +8,7 @@
 
 ```powershell
 & "C:\Program Files\AckTier\acktierd.exe" service install `
-  --server https://203.0.113.10:15662 `
-  --owner-trust C:\AckTier\trust.json
+  --server https://203.0.113.10:15662
 ```
 
 查看运行状态与日志文件路径：
@@ -32,7 +31,7 @@
    - 程序或脚本：填写可执行文件的**完整绝对路径**（例如 `C:\Program Files\AckTier\acktierd.exe`）。
    - 添加参数：填写经前台验证无误的绝对路径参数，例如：
      ```text
-     -tun os -state "C:\ProgramData\AckTier\node\private\state.json" -owner-trust "C:\AckTier\trust.json" -server https://203.0.113.10:15662
+     -tun os -state "C:\ProgramData\AckTier\node\private\state.json" -server https://203.0.113.10:15662
      ```
    - 起始于（Start in）：填写可执行文件所在目录（确保 `acktierd.exe` 能加载同目录的 `wintun.dll`）。
 5. 保存任务后，可右键 **运行** 进行验证，检查 **上次运行结果（Last Run Result）** 并执行 `acktierd status` 确认状态。

@@ -5,11 +5,11 @@
 ## 前提条件
 
 - 已完成 [部署中心服务器](../center/deploy.md) 并获取中心节点接入地址（例如 `https://203.0.113.10:15662`）。
-- 已从管理员处获得**入网申请码（Enrollment Key）**；若中心使用可信节点模式或旧版入网码，还需准备好 `trust.json`；若中心使用私有 CA，需准备好 `ca.crt`。
+- 已从管理员处获得**入网码**（可选，留空可无码申请入网）；若中心使用私有 CA，需准备好 `ca.crt`。
 
 ## 步骤一：启动节点守护进程
 
-在第一台主机上启动 `acktierd`（使用新版中心托管入网码时可省略 `-owner-trust`，系统会在提交入网时自动固定码内携带的公钥；正规公网 CA 证书可省略 `-tls-ca`）：
+在第一台主机上启动 `acktierd`（无需 `trust.json`，系统会在入网时自动获取并固定 Owner 公钥；正规公网 CA 证书可省略 `-tls-ca`）：
 
 ### Linux
 
@@ -18,7 +18,6 @@ sudo install -d -m 0700 /var/lib/acktier/node
 sudo /opt/acktier/bin/acktierd \
   -tun os \
   -state /var/lib/acktier/node/state.json \
-  -owner-trust /var/lib/acktier/node/owner-trust.json \
   -tls-ca /var/lib/acktier/node/ca.crt
 ```
 
@@ -33,7 +32,6 @@ New-Item -ItemType Directory -Force -Path $NodeData | Out-Null
 & "C:\Program Files\AckTier\acktierd.exe" `
   -tun os `
   -state (Join-Path $NodeData 'state.json') `
-  -owner-trust C:\AckTier\trust.json `
   -tls-ca C:\AckTier\ca.crt
 ```
 

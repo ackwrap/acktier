@@ -74,6 +74,7 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
 
   Future<void> _submitJoin(Json request, {required bool autoStart}) async {
     _setAutoStartAfterApproval(autoStart);
+    _autoStartAttempted = false;
     _startupApprovalChecked = true;
     final ok = await _joinCenter(request);
     if (ok &&
@@ -81,8 +82,7 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
         mounted &&
         _status == null &&
         _enrollment?.ready == true) {
-      _setAutoStartAfterApproval(false);
-      await _startDaemon();
+      await _autoStartDaemon();
     }
   }
 

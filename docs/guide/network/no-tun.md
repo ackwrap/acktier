@@ -8,8 +8,7 @@
 
 ```sh
 acktierd -tun memory -upnp=false -lan-discovery=false \
-  -state ./data/node.json \
-  -owner-trust ./trust.json
+  -state ./data/node.json
 ```
 
 配合 `acktierd up` 入网后，可以使用 `acktierd ping <对端名或虚拟IP>`、`acktierd status` 和 `acktierd mesh` 验证端到端隧道与策略规则。

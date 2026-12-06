@@ -178,7 +178,7 @@ func (c *Controller) Enroll(ctx context.Context, request JoinRequest) error {
 	opts.ServerURL, opts.AuthKey, opts.Hostname = request.ServerURL, request.AuthKey, request.Hostname
 	_, trustRaw := c.savedTrust()
 	opts.EnrollmentTrust = string(trustRaw)
-	if strings.TrimSpace(opts.EnrollmentTrust) == "" {
+	if strings.TrimSpace(opts.AuthKey) == "" && strings.TrimSpace(opts.EnrollmentTrust) == "" {
 		opts.TrustOnFirstUse = true
 	}
 	err := enrollment.Register(ctx, c.statePath, "", opts)

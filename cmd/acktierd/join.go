@@ -161,11 +161,8 @@ func enrollNode(ctx context.Context, path string, request client.UpOptions) erro
 	}
 	defer lock.Close()
 	tlsCA := strings.TrimSpace(os.Getenv("ACKTIER_TLS_CA"))
-	if fs, savedOpts := newDaemonFlagSet(); loadDesktopOptions(path, fs) == nil {
-		if savedOpts.allowInsecureHTTP {
-			request.AllowInsecureHTTP = true
-		}
-		if tlsCA == "" && strings.TrimSpace(savedOpts.tlsCAFile) != "" {
+	if tlsCA == "" {
+		if fs, savedOpts := newDaemonFlagSet(); loadDesktopOptions(path, fs) == nil {
 			tlsCA = strings.TrimSpace(savedOpts.tlsCAFile)
 		}
 	}

@@ -3,7 +3,10 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/ackwrap/acktier/pkg/client"
 )
 
 func TestForgetServiceEnrollmentIsRetryable(t *testing.T) {
@@ -64,5 +67,19 @@ func TestInvalidDesktopOptionsLeavePreviousSettingsUntouched(t *testing.T) {
 	}
 	if opts := parseDaemonOptions([]string{"-state", state}); opts.mtu != 1500 {
 		t.Fatalf("invalid desktop configuration replaced the saved MTU: %d", opts.mtu)
+	}
+}
+
+func TestEnrollNodeDoesNotElevateHTTPFromStaleDesktopOptions(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "node.json")
+	if err := writeDesktopOptions(state, `{"insecure-http":"true"}`); err != nil {
+		t.Fatal(err)
+	}
+	err := enrollNode(t.Context(), state, client.UpOptions{
+		ServerURL:         "http://192.0.2.10:15662",
+		AllowInsecureHTTP: false,
+	})
+	if err == nil || !strings.Contains(err.Error(), "refusing plaintext http://") {
+		t.Fatalf("expected stale insecure-http=true desktop option not to allow plaintext HTTP, got: %v", err)
 	}
 }

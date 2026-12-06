@@ -21,7 +21,6 @@ acktierd -tun os -relay-mode on \
   -udp :15664 -tcp :15664 \
   -hy2 :15665 -anytls :15665 \
   -state /var/lib/acktier/node/state.json \
-  -owner-trust /var/lib/acktier/node/owner-trust.json \
   -server https://203.0.113.10:15662
 ```
 

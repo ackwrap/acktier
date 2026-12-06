@@ -77,7 +77,6 @@ start_service() {
 	config_get state_path main state_path '/etc/acktier/acktierd-state.json'
 	config_get api_addr main api_addr '127.0.0.1:41920'
 	config_get auth_key main auth_key ''
-	config_get owner_trust main owner_trust '/etc/acktier/owner-trust.json'
 	config_get tun_mode main tun_mode 'auto'
 	config_get ifname main ifname 'acktier0'
 	config_get mtu main mtu '1280'
@@ -128,7 +127,6 @@ start_service() {
 
 	[ -n "$server_url" ] && procd_append_param command -server "$server_url"
 	[ -n "$auth_key" ] && procd_append_param command -auth-key "$auth_key"
-	[ -n "$owner_trust" ] && [ -f "$owner_trust" ] && procd_append_param command -owner-trust "$owner_trust"
 	[ -n "$tls_ca" ] && [ -f "$tls_ca" ] && procd_append_param command -tls-ca "$tls_ca"
 	[ "$insecure_http" = "1" ] && procd_append_param command -insecure-http=true
 

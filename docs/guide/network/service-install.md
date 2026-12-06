@@ -30,7 +30,9 @@ acktierd service uninstall   # 或 remove
 | `--state <路径>` | 系统级持久化节点状态文件路径（默认使用平台系统服务目录） |
 | `--ipc <端点>` | 内核 IPC 端点（Windows 默认为 Named Pipe，Linux/macOS 为 Unix Socket） |
 | `--server <URL>` | 中心节点控制地址，开机启动后自动重连 |
-| `--owner-trust <路径>` | Owner `trust.json` 路径 |
+| `--auth-key <KEY>` | 可选的入网码（留空则为无码入网） |
+| `--hostname <名称>` | 可选的节点主机名 |
+| `--insecure-http` | 允许非回环连接明文 HTTP 中心（仅实验环境） |
 | `--tun auto\|os\|memory` | 虚拟网卡模式（默认 `auto`） |
 | `--require-joined` | 要求目标 `--state` 必须已完成入网审批才允许安装与启动 |
 | `--import-enrollment <路径>` | 从先前在用户前台测试完成的 `state.json` 导入已入网凭据，并自动开启 `--require-joined` |

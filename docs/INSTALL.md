@@ -110,17 +110,15 @@ For a bandwidth-limited center, add `-disable-relay-data` to the `acktier-server
 
 ## Install a client
 
-Obtain the owner's authentic `trust.json`. System TUN mode creates a virtual interface named `acktier`. Use `-ifname` to set a different name when needed. Use the same operating-system account to run the daemon and enroll the node.
+No `trust.json` file is required on the client; `acktierd` acquires and pins the center's Owner public key automatically on first enrollment. System TUN mode creates a virtual interface named `acktier0` (or `utunN` on macOS). Use `-ifname` to set a different name when needed. Use the same operating-system account to run the daemon and enroll the node.
 
 ### Windows
 
-Open an elevated PowerShell. Check that `acktierd.exe` and the matching architecture's `wintun.dll` are in the same directory. Copy the trust file to the protected installation tree. The daemon creates its private state directory when it starts.
+Open an elevated PowerShell. Check that `acktierd.exe` and the matching architecture's `wintun.dll` are in the same directory. The daemon creates its private state directory when it starts.
 
 ```powershell
 $NodeData = Join-Path $env:ProgramData 'AckTier\client\private'
-$Trust = Join-Path (Split-Path -Parent $Bin) 'client-owner-trust.json'
-Copy-Item -LiteralPath .\trust.json -Destination $Trust
-& (Join-Path $Bin 'acktierd.exe') -tun os -state (Join-Path $NodeData 'state.json') -owner-trust $Trust
+& (Join-Path $Bin 'acktierd.exe') -tun os -state (Join-Path $NodeData 'state.json')
 ```
 
 Leave the daemon running and use a second elevated PowerShell under the same account to join. Substitute the actual enrollment key. Keep it out of shared terminals, screen recordings, and persistent shell history.
@@ -131,13 +129,11 @@ Leave the daemon running and use a second elevated PowerShell under the same acc
 
 ### Linux
 
-Verify that `test -c /dev/net/tun` succeeds and that `ip` is available. System TUN requires `CAP_NET_ADMIN`. The example uses `sudo`. Create the private state directory and install the trust file before starting the daemon.
+Verify that `test -c /dev/net/tun` succeeds and that `ip` is available. System TUN requires `CAP_NET_ADMIN`. The example uses `sudo`. Create the private state directory before starting the daemon.
 
 ```sh
 sudo install -d -m 0700 /var/lib/acktier/node-private
-sudo install -m 0600 ./trust.json /var/lib/acktier/node-private/owner-trust.json
-sudo "$bin/acktierd" -tun os -state /var/lib/acktier/node-private/state.json \
-  -owner-trust /var/lib/acktier/node-private/owner-trust.json
+sudo "$bin/acktierd" -tun os -state /var/lib/acktier/node-private/state.json
 ```
 
 Open a second terminal and submit the request with the same privileges and client directory.
@@ -196,7 +192,7 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
-ExecStart=/opt/acktier/acktier-client-v1.2.3-linux-amd64/acktierd -tun=os -state=/var/lib/acktier/node-private/state.json -owner-trust=/var/lib/acktier/node-private/owner-trust.json -server=https://mesh.example.com:8443
+ExecStart=/opt/acktier/acktier-client-v1.2.3-linux-amd64/acktierd -tun=os -state=/var/lib/acktier/node-private/state.json -server=https://mesh.example.com:8443
 Restart=on-failure
 RestartSec=5s
 
@@ -217,7 +213,7 @@ For the center, use the same structure in `acktier-server.service`. Set `ExecSta
 
 ## Upgrade, remove, and troubleshoot
 
-- **Upgrade.** Stop the service you intend to upgrade. Back up the center SQLite database with any companion journal files, the node state, and the owner signing directory. Verify and extract the new package, then update the executable path in the existing service or scheduled task. The unified node and CLI executable is `acktierd` (`acktierd.exe` on Windows), which replaces both the older `acktier-node` and `acktier` binaries. Keep using the exact same `-state` path (and working directory, `-owner-trust`, and options) so the node retains its existing key and authorization without re-enrolling. After restarting, check the console, node status, and service traffic. Follow the release notes for coordinated center and node upgrades when protocols change.
+- **Upgrade.** Stop the service you intend to upgrade. Back up the center SQLite database with any companion journal files, the node state, and the owner signing directory. Verify and extract the new package, then update the executable path in the existing service or scheduled task. The unified node and CLI executable is `acktierd` (`acktierd.exe` on Windows), which replaces both the older `acktier-node` and `acktier` binaries. Keep using the exact same `-state` path (and working directory and options, omitting any legacy `-owner-trust` flag) so the node retains its existing key and authorization without re-enrolling. After restarting, check the console, node status, and service traffic. Follow the release notes for coordinated center and node upgrades when protocols change.
 - **Remove.** Run `acktierd down` to disconnect a node. Stop the process, disable automatic startup, and remove the corresponding version's program directory. For a decommissioned device, publish a signed policy revoking its membership. Back up or migrate any retained data before removing the state directory.
 - **Center unreachable.** Confirm that the node uses the coordination port, which is `8443` in the example. Check DNS, the TLS certificate name, the system clock, and firewalls. For a private CA, confirm the node's `-tls-ca` path.
 - **Waiting for approval.** Verify that the active signed authorization contains the device's public key. Reuse the state file from the initial request and run `acktierd up` again.

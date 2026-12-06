@@ -64,14 +64,14 @@ go build -o bin/ ./cmd/...
 ./bin/acktier-server -listen 127.0.0.1:8080 -admin-listen 127.0.0.1:8081 -stun= -stun-alt=
 
 # 3. Open http://127.0.0.1:8081/admin/, sign in and choose the default
-#    center-managed mode. Download trust.json to the current directory.
+#    center-managed mode.
 ```
 
-Create an enrollment key in the console. In trusted-node mode, get `trust.json` and enrollment keys directly from the paired node instead.
+Create an enrollment key in the console (or omit `--auth-key` to submit a code-less join request). In trusted-node mode, manage enrollment keys directly on the paired node instead.
 
 ```bash
 # 4. Start a node in a separate terminal. Give each instance its own -state and -api.
-./bin/acktierd -owner-trust ./trust.json -state ./data/node1.json -tun memory -upnp=false -lan-discovery=false \
+./bin/acktierd -state ./data/node1.json -tun memory -upnp=false -lan-discovery=false \
   -udp 127.0.0.1:0 -tcp= -hy2= -anytls=
 
 # 5. Submit a join request and wait for the owner to approve it.

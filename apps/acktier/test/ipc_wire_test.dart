@@ -205,12 +205,19 @@ void main() {
     expect(firstWatchEvent['type'], 'snapshot');
     expect(firstWatchEvent['status'], isA<Map<String, dynamic>>());
 
-    // Verify RequireOwner still fails closed on Up when no owner trust is pinned.
+    // Verify RequireOwner still fails closed on Up when no reachable center provides verified owner trust.
     await expectLater(
       client
           .up({'serverUrl': 'http://127.0.0.1:9'})
           .timeout(const Duration(seconds: 6)),
-      throwsA(predicate<Object>((e) => '$e'.contains('no owner configured'))),
+      throwsA(
+        predicate<Object>((e) => '$e'.contains('request center owner trust')),
+      ),
     );
+    final afterFailedUp = await client.status().timeout(
+      const Duration(seconds: 6),
+    );
+    expect(afterFailedUp['state'], 'Stopped');
+    expect(afterFailedUp['networkAuthorized'], isNot(true));
   });
 }

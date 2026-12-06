@@ -16,14 +16,14 @@
    - Windows：停止对应的任务计划任务或执行 `acktierd.exe service stop`。
 2. **备份关键状态（重要）**：
    - **中心服务器**：完整备份 `server.sqlite`（包含同级的 `-wal`、`-shm`、`-journal` 文件），并在中心托管模式下同时备份 `managed-signer.json`。
-   - **节点端**：备份 `-state` 指定的 `state.json` 与 `owner-trust.json`。
+   - **节点端**：备份 `-state` 指定的 `state.json`。
    - **可信节点**：备份可信节点私钥与签名目录（`./data/trusted-node/`）。
 3. **验证并替换二进制文件**：
    - 按照 [下载与校验](./download.md) 校验新版 `SHA256SUMS.txt` 并解压。
    - **Windows 客户端注意**：请将新版包内的 `wintun.dll` 与新版 `acktierd.exe` 一并替换到同一目录。
    - （统一的新版二进制名称为 `acktierd`，取代了早期的 `acktier-node` 与 `acktier`。）
 4. **保持原有状态路径重启**：
-   - 保持原有的 `-state`、`-owner-trust`、`-data` 与启动参数不变直接启动服务。节点会自动沿用既有密钥与授权快照，**无需重新审批**。
+   - 保持原有的 `-state`、`-data` 与启动参数不变直接启动服务（升级前若启动脚本含旧版 `-owner-trust` 参数请先移除）。节点会自动沿用既有密钥与授权快照，**无需重新审批**。
 5. **升级后验证**：
    - 运行 `acktierd status` 与 `acktierd ping <对端>`，并确认业务端口及 `/admin/` 拓扑状态正常。
 
