@@ -329,8 +329,6 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
           if (!_autoStartAfterApproval) _setAutoStartAfterApproval(true);
           _autoStartAttempted = false;
           await _autoStartDaemon();
-        } else if (_autoStartAfterApproval) {
-          _setAutoStartAfterApproval(false);
         }
       }
     } on AppFailure {
@@ -481,46 +479,37 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
     }
   }
 
-  Future<bool> _startDaemon() => _changeDaemon(DaemonAction.start);
+  Future<void> _startDaemon() async {
+    await _changeDaemon(DaemonAction.start);
+  }
 
   Future<void> _autoStartDaemon() async {
     if (_autoStartAttempted || _busy) return;
     _autoStartAttempted = true;
-    final started = await _startDaemon();
-    if (started && mounted) {
-      _setAutoStartAfterApproval(false);
-    }
+    // Keep the saved intent until a status update confirms authorization.
+    await _startDaemon();
   }
 
-  Future<bool> _changeDaemon(DaemonAction action) async {
-    final ok = await _runAction(
-      () async {
-        _stopLiveWatch();
-        try {
-          final runtime = _runtime;
-          if (runtime == null) throw const AppFailure('daemon_local_only');
-          await runtime.change(action);
-          if (mounted) setState(_clearDaemonStatus);
-        } finally {
-          await _refreshServiceStatus();
-          if (widget.autoPoll && mounted) _startLiveWatch();
-        }
-      },
-      notice: switch (action) {
-        DaemonAction.start => 'Local daemon started',
-        DaemonAction.stop => 'Local daemon stopped',
-        DaemonAction.restart => 'Local daemon restarted',
-      },
-      notifyFailure: true,
-    );
-    if (ok &&
-        action == DaemonAction.start &&
-        _autoStartAfterApproval &&
-        mounted) {
-      _setAutoStartAfterApproval(false);
-    }
-    return ok;
-  }
+  Future<bool> _changeDaemon(DaemonAction action) => _runAction(
+    () async {
+      _stopLiveWatch();
+      try {
+        final runtime = _runtime;
+        if (runtime == null) throw const AppFailure('daemon_local_only');
+        await runtime.change(action);
+        if (mounted) setState(_clearDaemonStatus);
+      } finally {
+        await _refreshServiceStatus();
+        if (widget.autoPoll && mounted) _startLiveWatch();
+      }
+    },
+    notice: switch (action) {
+      DaemonAction.start => 'Local daemon started',
+      DaemonAction.stop => 'Local daemon stopped',
+      DaemonAction.restart => 'Local daemon restarted',
+    },
+    notifyFailure: true,
+  );
 
   Future<void> _controlOsService(String action, String notice) async {
     await _runAction(
