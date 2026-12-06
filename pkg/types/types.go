@@ -180,7 +180,7 @@ type PeerNode struct {
 	IPv6             netip.Addr     `json:"ipv6"`
 	TransportPorts   TransportPorts `json:"transportPorts,omitempty"`
 	Endpoints        []Endpoint     `json:"endpoints,omitempty"`
-	Links            []PeerLink     `json:"links,omitempty"`
+	Links            []PeerLink     `json:"links,omitzero"` // nil means unreported; an empty list is a known report with no links.
 	AllowedIPs       []netip.Prefix `json:"allowedIPs,omitempty"`
 	AdvertisedRoutes []netip.Prefix `json:"advertisedRoutes,omitempty"`
 	ApprovedRoutes   []netip.Prefix `json:"approvedRoutes,omitempty"`

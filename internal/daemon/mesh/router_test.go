@@ -326,6 +326,33 @@ func TestReverseProtocolDoesNotInflateOutboundLinkCost(t *testing.T) {
 	}
 }
 
+func TestWithdrawnDirectionCannotBeInferredFromReverseReport(t *testing.T) {
+	self, first, backup, target := types.PublicKey{1}, types.PublicKey{2}, types.PublicKey{3}, types.PublicKey{4}
+	router := mesh.NewRouter(self)
+	direct := []types.PeerLink{{Target: first, RTTMillis: 5}, {Target: backup, RTTMillis: 20}}
+	peers := []types.PeerNode{
+		{NodeKey: first, Online: true, CanRelay: true},
+		{NodeKey: backup, Online: true, CanRelay: true, Links: []types.PeerLink{{Target: target, RTTMillis: 20}}},
+		{NodeKey: target, Online: true, Links: []types.PeerLink{{Target: first, RTTMillis: 5}}},
+	}
+	router.Recompute(direct, peers)
+	if route, ok := router.LookupRelay(target); !ok || route.NextHop != first {
+		t.Fatalf("initial reverse hint should work while first has not reported, got %+v", route)
+	}
+
+	peers[0].Links = []types.PeerLink{{Target: target, RTTMillis: 5, Proto: types.ProtoUDP}}
+	router.Recompute(direct, peers)
+	if route, ok := router.LookupRelay(target); !ok || route.NextHop != first {
+		t.Fatalf("outbound report should keep the first route, got %+v", route)
+	}
+
+	peers[0].Links = []types.PeerLink{}
+	router.Recompute(direct, peers)
+	if route, ok := router.LookupRelay(target); !ok || route.NextHop != backup {
+		t.Fatalf("after withdrawal, want the verified backup, got %+v", route)
+	}
+}
+
 func TestLookupForwardBypassesIncumbentPointingBackToSourceOrPrevious(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	kRelayB := types.PublicKey{2}

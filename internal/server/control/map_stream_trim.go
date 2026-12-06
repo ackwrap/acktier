@@ -417,7 +417,7 @@ func trimPeersToBudget(peers []types.PeerNode, budget int) []types.PeerNode {
 			limit := essentialCount[i] + capExtra
 			if len(trimmed[i].Links) > limit {
 				if limit == 0 {
-					trimmed[i].Links = nil
+					trimmed[i].Links = []types.PeerLink{}
 				} else {
 					trimmed[i].Links = trimmed[i].Links[:limit]
 				}
@@ -438,7 +438,7 @@ func trimPeersToBudget(peers []types.PeerNode, budget int) []types.PeerNode {
 			limit := coreCount[i] + capDL
 			if len(trimmed[i].Links) > limit {
 				if limit == 0 {
-					trimmed[i].Links = nil
+					trimmed[i].Links = []types.PeerLink{}
 				} else {
 					trimmed[i].Links = trimmed[i].Links[:limit]
 				}
@@ -464,7 +464,7 @@ func trimPeersToBudget(peers []types.PeerNode, budget int) []types.PeerNode {
 		for i := range trimmed {
 			if len(trimmed[i].Links) > capLinks {
 				if capLinks == 0 {
-					trimmed[i].Links = nil
+					trimmed[i].Links = []types.PeerLink{}
 				} else {
 					trimmed[i].Links = trimmed[i].Links[:capLinks]
 				}
@@ -531,6 +531,13 @@ func restoreReachableLinksWithinBudget(fullPeers, trimmed []types.PeerNode, idxB
 	buildAdj := func(src []types.PeerNode) [][]int {
 		adj := make([][]int, n)
 		seen := make(map[[2]int]bool)
+		add := func(u, v int) {
+			k := [2]int{u, v}
+			if !seen[k] {
+				seen[k] = true
+				adj[u] = append(adj[u], v)
+			}
+		}
 		for i, p := range src {
 			if !p.Online {
 				continue
@@ -540,17 +547,10 @@ func restoreReachableLinksWithinBudget(fullPeers, trimmed []types.PeerNode, idxB
 				if !ok || j == i || !src[j].Online {
 					continue
 				}
-				u, v := i, j
-				if u > v {
-					u, v = v, u
+				add(i, j)
+				if src[j].Links == nil {
+					add(j, i)
 				}
-				k := [2]int{u, v}
-				if seen[k] {
-					continue
-				}
-				seen[k] = true
-				adj[u] = append(adj[u], v)
-				adj[v] = append(adj[v], u)
 			}
 		}
 		return adj
@@ -565,9 +565,11 @@ func restoreReachableLinksWithinBudget(fullPeers, trimmed []types.PeerNode, idxB
 				return u, lk, true
 			}
 		}
-		for _, lk := range fullPeers[v].Links {
-			if lk.Target == fullPeers[u].NodeKey {
-				return v, lk, true
+		if fullPeers[u].Links == nil {
+			for _, lk := range fullPeers[v].Links {
+				if lk.Target == fullPeers[u].NodeKey {
+					return v, lk, true
+				}
 			}
 		}
 		return 0, types.PeerLink{}, false
@@ -592,7 +594,7 @@ func restoreReachableLinksWithinBudget(fullPeers, trimmed []types.PeerNode, idxB
 		}
 		fullDist, fullParent := boundedMeshBFS(fullAdj, fullPeers, src, mesh.MaxMeshHops)
 		keptDist, _ := boundedMeshBFS(keptAdj, fullPeers, src, mesh.MaxMeshHops)
-		for dst := src + 1; dst < n && curBytes+minLinkBytes <= budget; dst++ {
+		for dst := 0; dst < n && curBytes+minLinkBytes <= budget; dst++ {
 			if fullDist[dst] <= 0 || keptDist[dst] >= 0 {
 				continue
 			}
@@ -602,7 +604,7 @@ func restoreReachableLinksWithinBudget(fullPeers, trimmed []types.PeerNode, idxB
 			type step struct {
 				owner int
 				lk    types.PeerLink
-				u, v  int
+				to    int
 				bytes int
 			}
 			var steps []step
@@ -622,7 +624,7 @@ func restoreReachableLinksWithinBudget(fullPeers, trimmed []types.PeerNode, idxB
 				}
 				// Include JSON separator + empty-slice field overhead cushion.
 				est := len(encoded) + 16
-				steps = append(steps, step{owner: owner, lk: lk, u: prev, v: cur, bytes: est})
+				steps = append(steps, step{owner: owner, lk: lk, to: idxByKey[lk.Target], bytes: est})
 				pathBytes += est
 			}
 			if len(steps) == 0 || curBytes+pathBytes > budget {
@@ -630,8 +632,10 @@ func restoreReachableLinksWithinBudget(fullPeers, trimmed []types.PeerNode, idxB
 			}
 			for _, st := range steps {
 				trimmed[st.owner].Links = append(trimmed[st.owner].Links, st.lk)
-				keptAdj[st.u] = append(keptAdj[st.u], st.v)
-				keptAdj[st.v] = append(keptAdj[st.v], st.u)
+				keptAdj[st.owner] = append(keptAdj[st.owner], st.to)
+				if trimmed[st.to].Links == nil {
+					keptAdj[st.to] = append(keptAdj[st.to], st.owner)
+				}
 				allAdded = append(allAdded, addedEntry{owner: st.owner})
 			}
 			curBytes += pathBytes

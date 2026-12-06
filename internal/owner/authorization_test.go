@@ -42,6 +42,7 @@ func TestOwnerProjectionOnlyUsesSignedPermissions(t *testing.T) {
 			{NodeKey: peer, ID: 7, Name: "renamed", IPv4: netip.MustParseAddr("100.64.0.30"),
 				ApprovedRoutes: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")},
 				Endpoints:      []types.Endpoint{{Proto: types.ProtoUDP, Addr: "192.0.2.1:51820"}},
+				Links:          []types.PeerLink{{Target: unknown}},
 				CanRelay:       true, MeshSourceRoute: true},
 		},
 		DNS:    types.DNSConfig{MagicDNSSuffix: "other.test"},
@@ -57,6 +58,9 @@ func TestOwnerProjectionOnlyUsesSignedPermissions(t *testing.T) {
 		nm.DNS.MagicDNSSuffix != "ack.internal" || nm.Relays[0].RelayAddr != "control.test:443" ||
 		len(nm.Peers[0].Endpoints) != 1 || !nm.Peers[0].CanRelay || !nm.Peers[0].MeshSourceRoute {
 		t.Fatalf("projection did not preserve the authority/hint boundary: %+v", nm)
+	}
+	if links := nm.Peers[0].Links; links == nil || len(links) != 0 {
+		t.Fatalf("projection must filter unknown link targets and retain the known empty report: %#v", links)
 	}
 
 	env.Payload[0] ^= 1

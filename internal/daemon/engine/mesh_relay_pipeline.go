@@ -282,7 +282,7 @@ func (e *Engine) flushQueuedRelayFrames(items []queuedRelayFrame, scratchBufs *[
 		}
 		ep := items[i].ep
 		nextPeer := items[i].nextPeer
-		if !e.allowSourceRouteEndpoint(nextPeer, ep, items[i].forcedProto) {
+		if !e.relayEndpointUsable(nextPeer, ep, items[i].forcedProto) {
 			e.retryRelayFrameFallback(items[i].retryFrame, lease)
 			i++
 			continue
@@ -383,6 +383,21 @@ func (e *Engine) flushQueuedRelayFrames(items []queuedRelayFrame, scratchBufs *[
 			}
 		}
 
+		// Circuit setup or re-encoding can block while probes invalidate a hop.
+		reselectIfUnavailable := func() bool {
+			if e.relayEndpointUsable(nextPeer, ep, items[runStart].forcedProto) {
+				return false
+			}
+			for _, item := range items[runStart:i] {
+				e.retryRelayFrameFallback(item.retryFrame, lease)
+			}
+			clear(g)
+			return true
+		}
+		if reselectIfUnavailable() {
+			continue
+		}
+
 		ctx := context.Background()
 		var cancel context.CancelFunc
 		circuitBounded := false
@@ -417,6 +432,9 @@ func (e *Engine) flushQueuedRelayFrames(items []queuedRelayFrame, scratchBufs *[
 		if err != nil && sent == 0 && circuitBounded && errors.Is(err, context.DeadlineExceeded) {
 			if !reencodeWithoutCircuit() {
 				clear(g)
+				continue
+			}
+			if reselectIfUnavailable() {
 				continue
 			}
 			retryCtx, retryCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -797,7 +815,7 @@ func (e *Engine) processInboundMeshFrameCached(
 	frame.TTL--
 	retryFrame := frame
 	nextPeer, ep, forcedProto := circuit.next, circuit.nextEP, circuit.forcedProto
-	if pType == protocol.PacketMeshCircuitData && e.allowSourceRouteEndpoint(nextPeer, ep, forcedProto) {
+	if pType == protocol.PacketMeshCircuitData && e.relayEndpointUsable(nextPeer, ep, forcedProto) {
 		var nextPR *peerRuntime
 		if cache != nil {
 			nextPR = cache.peer(e, nextPeer)

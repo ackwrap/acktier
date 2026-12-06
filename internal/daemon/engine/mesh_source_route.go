@@ -268,11 +268,11 @@ func (e *Engine) meshHopEndpointWithProto(key types.PublicKey, requested types.T
 	return q.Endpoint, ok
 }
 
-func (e *Engine) allowSourceRouteEndpoint(next types.PublicKey, ep types.Endpoint, forcedProto types.TransportProto) bool {
+func (e *Engine) relayEndpointUsable(next types.PublicKey, ep types.Endpoint, forcedProto types.TransportProto) bool {
 	if !e.allowPeerTransport(next, ep, sourceDirect) {
 		return false
 	}
-	return forcedProto == "" || ep.Proto == forcedProto
+	return (forcedProto == "" || ep.Proto == forcedProto) && e.selector.HasVerifiedEndpoint(next, ep)
 }
 
 type outboundMeshPlan struct {

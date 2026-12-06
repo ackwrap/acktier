@@ -150,15 +150,20 @@ func (e *Engine) allowPeerTransport(key types.PublicKey, ep types.Endpoint, sour
 }
 
 func (e *Engine) meshHopEndpoint(key types.PublicKey) (types.Endpoint, bool) {
+	q, ok := e.meshHopQuality(key)
+	return q.Endpoint, ok
+}
+
+// Mesh forwarding honors explicit protocol locks but does not inherit the
+// first-carrier preference for locally originated direct traffic.
+func (e *Engine) meshHopQuality(key types.PublicKey) (transport.PathQuality, bool) {
 	if p := e.manualPeerTransport(key); p != "" {
 		if !e.hub.HasProto(p) || (e.disableUDP && p.UsesUDP()) {
-			return types.Endpoint{}, false
+			return transport.PathQuality{}, false
 		}
-		q, ok := e.selector.BestQualityForProto(key, p)
-		return q.Endpoint, ok
+		return e.selector.BestQualityForProto(key, p)
 	}
-	ep, _, ok := e.selector.BestEndpoint(key)
-	return ep, ok
+	return e.selector.BestQuality(key)
 }
 
 // A legacy node-wide lock becomes explicit locks for the peers in the first

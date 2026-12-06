@@ -370,6 +370,8 @@ func TestMeshCircuitDataRejectsTamperedAndReplayedFramesAtRelay(t *testing.T) {
 	// Register a valid inbound circuit on relay B for A -> B -> C.
 	srcEp := types.Endpoint{Proto: types.ProtoUDP, Addr: "127.0.0.1:40001"}
 	nextEp := types.Endpoint{Proto: types.ProtoUDP, Addr: "127.0.0.1:40002"}
+	b.selector.SetAllowLoopback(true)
+	b.selector.RecordRx(cKey, nextEp, time.Millisecond)
 	cid := protocol.MeshCircuitID{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
 	b.meshCircuits.mu.Lock()
 	b.meshCircuits.in = map[protocol.MeshCircuitID]meshCircuitIn{
@@ -431,5 +433,86 @@ func TestMeshCircuitDataRejectsTamperedAndReplayedFramesAtRelay(t *testing.T) {
 	tamperedGMAC[len(tamperedGMAC)-1] ^= 0x01
 	if _, relayOK, _, _, _ := b.processInboundMeshFrameCached(tamperedGMAC, protocol.PacketMeshCircuitData, srcEp, sourceDirect, 0, nil, nil); relayOK {
 		t.Fatal("tampered GMAC-authenticated circuit frame MUST NOT enter relay queue")
+	}
+}
+
+func TestMeshCircuitReselectsStaleNextHopWithinTTL(t *testing.T) {
+	sender := newRelayTestEngine(t, &scriptedRelayDriver{})
+	driver := &scriptedRelayDriver{}
+	relay := newRelayTestEngine(t, driver)
+	source, local := sender.cryptoMgr.LocalPublicKey(), relay.cryptoMgr.LocalPublicKey()
+	target, backup := mustGenKey(t), mustGenKey(t)
+	relay.mu.Lock()
+	for _, peer := range []types.PublicKey{source, target, backup} {
+		relay.peersByKey[peer] = &peerRuntime{nodeKey: peer}
+	}
+	relay.mu.Unlock()
+	sender.cryptoMgr.SetAuthorizedPeers([]types.PublicKey{local})
+	relay.cryptoMgr.SetAuthorizedPeers([]types.PublicKey{source, target, backup})
+	lease := time.Now().Add(time.Minute)
+	relay.controlUntil.Store(&lease)
+
+	incoming := types.Endpoint{Proto: types.ProtoUDP, Addr: "192.0.2.1:41641"}
+	original := types.Endpoint{Proto: types.ProtoUDP, Addr: "192.0.2.2:41641"}
+	alternate := types.Endpoint{Proto: types.ProtoUDP, Addr: "192.0.2.3:41641"}
+	relay.selector.RecordRx(target, original, time.Millisecond)
+	relay.selector.RecordRx(backup, alternate, 10*time.Millisecond)
+	relay.meshRouter.Recompute(
+		[]types.PeerLink{{Target: backup, Proto: types.ProtoUDP, RTTMillis: 10}},
+		[]types.PeerNode{
+			{NodeKey: backup, Online: true, CanRelay: true, Links: []types.PeerLink{{Target: target, Proto: types.ProtoUDP, RTTMillis: 10}}},
+			{NodeKey: target, Online: true},
+		},
+	)
+
+	id := protocol.MeshCircuitID{1}
+	relay.meshCircuits.mu.Lock()
+	relay.meshCircuits.in = map[protocol.MeshCircuitID]meshCircuitIn{
+		id: {
+			key: meshCircuitKey{
+				peer: source, ep: incoming, route: protocol.NewMeshCircuitRoute(source, target, 3, nil),
+			},
+			next: target, nextEP: original, expires: time.Now().Add(meshCircuitLease),
+		},
+	}
+	relay.meshCircuits.mu.Unlock()
+
+	wire := func(seq uint64) []byte {
+		t.Helper()
+		packet, err := sender.encodeMeshCircuitDataFrame(nil, local, id, time.Now().Unix(), buildDummyInnerData(source, seq), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return packet
+	}
+	enqueue := func(seq uint64) queuedRelayFrame {
+		t.Helper()
+		item, ok, _, _, _ := relay.processInboundMeshFrameCached(wire(seq), protocol.PacketMeshCircuitData, incoming, sourceDirect, 0, &lease, nil)
+		if !ok {
+			t.Fatal("circuit data was dropped despite a usable route")
+		}
+		return item
+	}
+
+	queued := []queuedRelayFrame{enqueue(1)}
+	defer queued[0].release()
+	if queued[0].ep != original {
+		t.Fatalf("initial endpoint = %v, want verified endpoint %v", queued[0].ep, original)
+	}
+	relay.selector.RecordSendFailure(target, original)
+	var scratch [maxOutboundBatch][outboundWireBufSize]byte
+	relay.flushQueuedRelayFrames(queued, &scratch)
+	if old, new := driver.countData(original.Addr), driver.countData(alternate.Addr); old != 0 || new != 1 {
+		t.Fatalf("queued frame sends: old endpoint %d, backup %d; want 0 and 1", old, new)
+	}
+
+	fresh := enqueue(2)
+	defer fresh.release()
+	if fresh.ep != alternate || fresh.nextPeer != backup || fresh.frame.TTL != 2 {
+		t.Fatalf("queued circuit fallback chose %v via %v with TTL %d", fresh.nextPeer, fresh.ep, fresh.frame.TTL)
+	}
+	inline, ok := relay.processInboundMeshFrame(wire(3), protocol.PacketMeshCircuitData, incoming, sourceDirect, 0, nil)
+	if !ok || inline.ep != alternate || inline.nextPeer != backup || inline.frame.TTL != 2 {
+		t.Fatalf("inline circuit fallback = %v via %v, TTL %d, ok=%v", inline.nextPeer, inline.ep, inline.frame.TTL, ok)
 	}
 }

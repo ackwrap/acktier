@@ -181,6 +181,9 @@ func (v *Verified) Project(hints types.NetMap, self types.PublicKey, relay types
 		p.Online, p.CanRelay = hint.Online, hint.CanRelay
 		p.MeshSourceRoute = hint.MeshSourceRoute
 		p.Endpoints = hint.Endpoints
+		if hint.Links != nil {
+			p.Links = make([]types.PeerLink, 0, len(hint.Links))
+		}
 		for _, link := range hint.Links {
 			if v.Contains(link.Target) {
 				p.Links = append(p.Links, link)

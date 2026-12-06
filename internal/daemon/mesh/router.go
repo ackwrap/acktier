@@ -140,11 +140,15 @@ func (r *Router) RecomputeWithRoutes(selfDirect []types.PeerLink, peers []types.
 	protocols := make(map[linkDirection]types.TransportProto)
 	linkProtos := make(map[linkDirection][]types.TransportProto)
 
-	peerOnline := make(map[types.PublicKey]bool, len(peers))
+	type peerLinkState struct {
+		online   bool
+		reported bool
+	}
+	peerState := make(map[types.PublicKey]peerLinkState, len(peers))
 	for _, p := range peers {
 		names[p.NodeKey] = p.Name
 		if p.Online {
-			peerOnline[p.NodeKey] = true
+			peerState[p.NodeKey] = peerLinkState{online: true, reported: p.Links != nil}
 			if p.CanRelay {
 				canTransit[p.NodeKey] = true
 				if p.MeshSourceRoute {
@@ -180,7 +184,7 @@ func (r *Router) RecomputeWithRoutes(selfDirect []types.PeerLink, peers []types.
 			continue
 		}
 		for _, lk := range p.Links {
-			if lk.Target != r.selfKey && !peerOnline[lk.Target] {
+			if lk.Target != r.selfKey && !peerState[lk.Target].online {
 				continue
 			}
 			if p.NodeKey == lk.Target || p.NodeKey.IsZero() || lk.Target.IsZero() {
@@ -208,7 +212,7 @@ func (r *Router) RecomputeWithRoutes(selfDirect []types.PeerLink, peers []types.
 
 	// The local link and its reverse report can describe different carriers.
 	for _, lk := range selfDirect {
-		if peerOnline[lk.Target] {
+		if peerState[lk.Target].online {
 			cost := lk.EffectiveCostMs()
 			if rev, ok := reported[linkDirection{from: lk.Target, to: r.selfKey}]; ok && lk.Proto.Valid() && lk.Proto == rev.proto {
 				cost = max(cost, rev.costMs)
@@ -218,7 +222,8 @@ func (r *Router) RecomputeWithRoutes(selfDirect []types.PeerLink, peers []types.
 	}
 
 	// Combine directional costs only when both reports name the same protocol.
-	// A one-sided report still supplies a reverse hint until both peers report.
+	// Infer a reverse edge only when its sender has no link report. A missing
+	// direction in a known report (including an empty list) is unavailable.
 	for dir, report := range reported {
 		if report.proto.Valid() {
 			protocols[dir] = report.proto
@@ -228,7 +233,9 @@ func (r *Router) RecomputeWithRoutes(selfDirect []types.PeerLink, peers []types.
 		}
 		cost := report.costMs
 		if reverse, ok := reported[linkDirection{from: dir.to, to: dir.from}]; !ok {
-			addDirectedEdge(dir.to, dir.from, cost)
+			if !peerState[dir.to].reported {
+				addDirectedEdge(dir.to, dir.from, cost)
+			}
 		} else if report.proto.Valid() && report.proto == reverse.proto {
 			cost = max(cost, reverse.costMs)
 		}
@@ -250,7 +257,7 @@ func (r *Router) RecomputeWithRoutes(selfDirect []types.PeerLink, peers []types.
 	activePins := make(map[linkDirection]bool, len(configured))
 	byRelay := make(map[types.PublicKey]map[types.PublicKey]Route)
 	for destination, chain := range configured {
-		if len(chain) == 0 || !peerOnline[destination] {
+		if len(chain) == 0 || !peerState[destination].online {
 			continue
 		}
 		firstRelay := chain[0].Target

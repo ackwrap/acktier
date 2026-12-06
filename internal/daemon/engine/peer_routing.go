@@ -144,7 +144,7 @@ func (e *Engine) collectDirectLinks() []types.PeerLink {
 	var out []types.PeerLink
 	for _, peer := range peers {
 		k := peer.nodeKey
-		if q, ok := e.directPathQuality(peer, k); ok {
+		if q, ok := e.meshHopQuality(k); ok {
 			rttMs := q.RTTMillis
 			if q.ObservedRTTMillis <= 0 {
 				if q.Endpoint.IsLAN {

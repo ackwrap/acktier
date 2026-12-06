@@ -549,7 +549,7 @@ func linksEquivalent(oldLinks, newLinks []types.PeerLink) bool {
 	if newLinks == nil {
 		return true
 	}
-	if len(oldLinks) != len(newLinks) {
+	if oldLinks == nil || len(oldLinks) != len(newLinks) {
 		return false
 	}
 	oldMap := make(map[types.PublicKey]types.PeerLink, len(oldLinks))

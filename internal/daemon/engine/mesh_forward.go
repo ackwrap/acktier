@@ -564,7 +564,7 @@ func (e *Engine) flushRelayForwardBatch(items []queuedRelayFrame) {
 		}
 		ep := items[i].ep
 		nextPeer := items[i].nextPeer
-		if !e.allowSourceRouteEndpoint(nextPeer, ep, items[i].forcedProto) {
+		if !e.relayEndpointUsable(nextPeer, ep, items[i].forcedProto) {
 			e.retryRelayFrameFallback(items[i].retryFrame, e.controlUntil.Load())
 			items[i].wire = nil
 			continue
@@ -747,7 +747,7 @@ func (e *Engine) processInboundMeshFrame(pkt []byte, pType protocol.PacketType, 
 	frame.TTL--
 	retryFrame := frame
 	nextPeer, ep, forcedProto := circuit.next, circuit.nextEP, circuit.forcedProto
-	if pType == protocol.PacketMeshCircuitData && e.allowSourceRouteEndpoint(nextPeer, ep, forcedProto) {
+	if pType == protocol.PacketMeshCircuitData && e.relayEndpointUsable(nextPeer, ep, forcedProto) {
 		if e.getPeerRuntime(nextPeer) == nil {
 			return queuedRelayFrame{}, false
 		}
