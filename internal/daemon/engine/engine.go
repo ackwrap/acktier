@@ -36,6 +36,7 @@ import (
 
 // Options configures external transports, TLS verification, NAT helpers, and virtual NIC dependencies for Engine.
 type Options struct {
+	PersistRuntimeDefaults func(RuntimeConfigUpdate) error // Optional host-owned startup settings.
 	State                  *state.Manager
 	TUN                    tun.Device
 	Hub                    *transport.Hub          // Optional multi-transport hub (UDP/TCP/HY2/AnyTLS)
@@ -95,53 +96,54 @@ type systemDNSController interface {
 type Engine struct {
 	exitCenter exitCenterRoutes // Guarded by sessionMu.
 
-	stateMgr            *state.Manager
-	tunDev              tun.Device
-	acceptsBorrowed     bool
-	hub                 *transport.Hub
-	listeners           *listenerBackend
-	selector            *transport.Selector
-	meshRouter          *mesh.Router
-	meshRouteMu         sync.Mutex
-	natDetector         *nat.Detector
-	portMapper          *nat.PortMapper
-	pktFilter           *filter.Engine
-	dnsResolver         *dns.Resolver
-	systemDNS           systemDNSController // sessionMu
-	dnsGateway          *netstack.Gateway
-	overlay             atomic.Pointer[types.Overlay]
-	exitDNSQuery        dns.ForwardQuery
-	dnsSlots            chan struct{}
-	dnsMu               sync.Mutex
-	dnsQueries          map[uint64]*exitDNSWait
-	gateway             *netstack.Gateway
-	kernelGateway       kernelforward.Forwarder
-	forwardingMode      kernelforward.Mode
-	exitFlows           exitFlowTracker
-	returnPaths         returnPathTable
-	peerTransports      atomic.Pointer[map[types.PublicKey]types.TransportProto]
-	peerRoutes          atomic.Pointer[map[types.PublicKey][]types.PeerRouteHop]
-	holdPeerTransport   bool
-	underlay            *underlay.Network
-	unmanagedUnderlay   bool
-	httpClient          *http.Client
-	customHTTP          bool
-	customRelayDial     bool
-	rootCAs             *x509.CertPool
-	allowInsecureHTTP   bool
-	localAPIAddr        string
-	cryptoMgr           *crypto.Manager
-	relayCli            *RelayClient
-	disableUDP          bool
-	enableLANDiscovery  bool
-	enablePortMap       bool
-	enableNetMonitor    bool
-	netMonInterval      time.Duration
-	guardVerifyInterval time.Duration
-	controlLeaseTTL     time.Duration
-	requireOwner        bool
-	ownerTrust          *owner.Trust
-	ownerNetworkID      string
+	stateMgr               *state.Manager
+	tunDev                 tun.Device
+	acceptsBorrowed        bool
+	hub                    *transport.Hub
+	listeners              *listenerBackend
+	selector               *transport.Selector
+	meshRouter             *mesh.Router
+	meshRouteMu            sync.Mutex
+	natDetector            *nat.Detector
+	portMapper             *nat.PortMapper
+	pktFilter              *filter.Engine
+	dnsResolver            *dns.Resolver
+	systemDNS              systemDNSController // sessionMu
+	dnsGateway             *netstack.Gateway
+	overlay                atomic.Pointer[types.Overlay]
+	exitDNSQuery           dns.ForwardQuery
+	dnsSlots               chan struct{}
+	dnsMu                  sync.Mutex
+	dnsQueries             map[uint64]*exitDNSWait
+	gateway                *netstack.Gateway
+	kernelGateway          kernelforward.Forwarder
+	forwardingMode         kernelforward.Mode
+	exitFlows              exitFlowTracker
+	returnPaths            returnPathTable
+	peerTransports         atomic.Pointer[map[types.PublicKey]types.TransportProto]
+	peerRoutes             atomic.Pointer[map[types.PublicKey][]types.PeerRouteHop]
+	holdPeerTransport      bool
+	underlay               *underlay.Network
+	unmanagedUnderlay      bool
+	httpClient             *http.Client
+	customHTTP             bool
+	customRelayDial        bool
+	rootCAs                *x509.CertPool
+	allowInsecureHTTP      bool
+	localAPIAddr           string
+	cryptoMgr              *crypto.Manager
+	relayCli               *RelayClient
+	disableUDP             bool
+	enableLANDiscovery     bool
+	enablePortMap          bool
+	enableNetMonitor       bool
+	netMonInterval         time.Duration
+	guardVerifyInterval    time.Duration
+	controlLeaseTTL        time.Duration
+	persistRuntimeDefaults func(RuntimeConfigUpdate) error
+	requireOwner           bool
+	ownerTrust             *owner.Trust
+	ownerNetworkID         string
 
 	sessionMu          sync.Mutex // Serializes session changes and NetMap installation.
 	hostnameMu         sync.Mutex // Serializes concurrent display-name updates.
@@ -271,22 +273,23 @@ func New(opts Options) (*Engine, error) {
 	}
 
 	e := &Engine{
-		stateMgr:          opts.State,
-		tunDev:            opts.TUN,
-		acceptsBorrowed:   tun.AcceptsBorrowedPackets(opts.TUN),
-		hub:               opts.Hub,
-		selector:          transport.NewSelector(),
-		holdPeerTransport: opts.HoldPeerTransport,
-		meshRouter:        mesh.NewRouter(st.NodeKey.Public()),
-		natDetector:       nat.NewDetector(),
-		portMapper:        nat.NewPortMapper(),
-		pktFilter:         filter.New(),
-		dnsResolver:       dns.NewResolver(),
-		systemDNS:         &dns.SystemDNS{},
-		exitDNSQuery:      opts.ExitDNSQuery,
-		dnsSlots:          make(chan struct{}, 128),
-		dnsQueries:        make(map[uint64]*exitDNSWait),
-		underlay:          physical,
+		persistRuntimeDefaults: opts.PersistRuntimeDefaults,
+		stateMgr:               opts.State,
+		tunDev:                 opts.TUN,
+		acceptsBorrowed:        tun.AcceptsBorrowedPackets(opts.TUN),
+		hub:                    opts.Hub,
+		selector:               transport.NewSelector(),
+		holdPeerTransport:      opts.HoldPeerTransport,
+		meshRouter:             mesh.NewRouter(st.NodeKey.Public()),
+		natDetector:            nat.NewDetector(),
+		portMapper:             nat.NewPortMapper(),
+		pktFilter:              filter.New(),
+		dnsResolver:            dns.NewResolver(),
+		systemDNS:              &dns.SystemDNS{},
+		exitDNSQuery:           opts.ExitDNSQuery,
+		dnsSlots:               make(chan struct{}, 128),
+		dnsQueries:             make(map[uint64]*exitDNSWait),
+		underlay:               physical,
 		unmanagedUnderlay: opts.UnmanagedUnderlay || opts.UDPConn != nil || opts.HTTPClient != nil || opts.RelayDial != nil ||
 			opts.GatewayTCPDial != nil || opts.GatewayUDPDial != nil,
 		httpClient:         securehttp.NoRedirects(httpCli),

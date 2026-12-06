@@ -13,13 +13,14 @@ type listenerBackend struct {
 	defaults types.TransportListeners
 	active   types.TransportListeners
 	save     bool
+	live     bool
 	bind     func(types.TransportListeners)
 }
 
 // SetListenerBackend is called at construction, before the node or LocalAPI
 // can be used by other goroutines.
-func (e *Engine) SetListenerBackend(defaults types.TransportListeners, save bool, bind func(types.TransportListeners)) {
-	e.listeners = &listenerBackend{defaults: defaults, save: save, bind: bind}
+func (e *Engine) SetListenerBackend(defaults types.TransportListeners, save, live bool, bind func(types.TransportListeners)) {
+	e.listeners = &listenerBackend{defaults: defaults, save: save, live: live || save, bind: bind}
 	e.listeners.apply(e.desiredListeners())
 }
 
@@ -38,9 +39,11 @@ func (e *Engine) desiredListeners() types.TransportListeners {
 }
 
 func (e *Engine) SavedTransportListeners() (types.TransportListeners, bool) {
-	if e.listeners == nil || !e.listeners.save {
+	if e.listeners == nil || !e.listeners.live {
 		return types.TransportListeners{}, false
 	}
+	e.sessionMu.Lock()
+	defer e.sessionMu.Unlock()
 	return e.desiredListeners(), true
 }
 
@@ -60,7 +63,7 @@ func (e *Engine) SaveTransportListeners(listeners types.TransportListeners) erro
 // rebinds only the changed underlay transport sockets in-process without
 // restarting acktierd or tearing down the TUN device and system exit routes.
 func (e *Engine) ApplyTransportListeners(ctx context.Context, listeners types.TransportListeners) error {
-	if e.listeners == nil || !e.listeners.save {
+	if e.listeners == nil || !e.listeners.live {
 		return errors.New("the host owns the transport listener settings")
 	}
 	if err := listeners.Validate(); err != nil {
@@ -88,8 +91,12 @@ func (e *Engine) ApplyTransportListeners(ctx context.Context, listeners types.Tr
 	var applyErr error
 	if failures := e.hub.ListenErrors(); len(failures) > 0 {
 		applyErr = fmt.Errorf("bind transport listeners: %v", failures)
-	} else {
+	} else if e.listeners.save {
 		applyErr = e.stateMgr.SetTransportListeners(listeners)
+	} else {
+		// The host persists these settings (e.g. UCI). Use them on the
+		// next Up too, without creating a competing on-disk profile.
+		e.listeners.defaults = listeners
 	}
 	if applyErr != nil {
 		e.listeners.apply(previous)

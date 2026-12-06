@@ -89,6 +89,12 @@ func (e *Engine) UpdateRuntimeConfig(ctx context.Context, upd RuntimeConfigUpdat
 	default:
 	}
 
+	if e.persistRuntimeDefaults != nil {
+		if err := e.persistRuntimeDefaults(upd); err != nil {
+			e.sessionMu.Unlock()
+			return fmt.Errorf("save runtime startup defaults: %w", err)
+		}
+	}
 	if err := e.stateMgr.Update(func(s *state.ConfigState) {
 		if upd.Hostname != nil {
 			s.Hostname = normalizedHost

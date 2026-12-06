@@ -145,6 +145,7 @@ class DesktopNodeConfig {
       exitForwarding != applied.exitForwarding ||
       enableUpnp != applied.enableUpnp ||
       enableLanDiscovery != applied.enableLanDiscovery ||
+      allowInsecureHttp != applied.allowInsecureHttp ||
       tlsCaPath != applied.tlsCaPath;
 
   /// Payload for `PUT /local/v1/runtime-config` (applied in-process without

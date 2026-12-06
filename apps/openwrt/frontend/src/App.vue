@@ -365,13 +365,20 @@ async function handleSaveConfig(nextCfg, listeners) {
   if (nextCfg ? !canSaveConfig.value : !listeners || !bridge.transportListeners?.save) return false;
   savingConfig.value = true;
   try {
-    const res = nextCfg
-      ? await (listeners ? bridge.configuration.saveWithListeners(nextCfg, listeners) : bridge.configuration.save(nextCfg))
+    const saveConfig = (cfg) => listeners
+      ? bridge.configuration.saveWithListeners(cfg, listeners)
+      : bridge.configuration.save(cfg);
+    let res = nextCfg
+      ? await saveConfig(nextCfg)
       : await bridge.transportListeners.save(listeners);
+    if (res?.confirmExitRestart && nextCfg) {
+      if (!window.confirm(t.value.confirmRestartWithExit)) return false;
+      res = await saveConfig({ ...nextCfg, confirmExitRestart: true });
+    }
     if (res?.error || res?.ok === false) throw new Error(res?.error || t.value.transportListenerSaveFailed);
     if (res?.restartFailed) notify(t.value.configRestartFailed, true);
     else if (!nextCfg) notify(res?.appliedLive ? t.value.configAppliedLive : t.value.transportListenerSaved);
-    else if (res?.restarted === false) notify(t.value.configAppliedLive);
+    else if (res?.restarted === false) notify(res.daemonRunning ? t.value.configAppliedLive : t.value.configSaved);
     else notify(bridge.configuration.saveAndRestart ? t.value.toastSaved : t.value.configSaved);
     await refreshConfig();
     await refreshOverviewAfterAction();

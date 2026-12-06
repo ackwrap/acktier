@@ -173,3 +173,24 @@ func TestApplyTransportListenersHotRebindsWithoutRestart(t *testing.T) {
 		t.Fatalf("conflict did not restore previous listeners: HTTP %d, saved=%v, active=%v", w.Code, saved, status.ActiveProtocols)
 	}
 }
+
+func TestHostManagedLiveListenersDoNotPersistInNodeProfile(t *testing.T) {
+	cfg := DefaultNodeConfig(filepath.Join(t.TempDir(), "node.json"))
+	cfg.TUNMode = TUNMemory
+	cfg.UseSavedTransportListeners = false
+	cfg.AllowLiveTransportListeners = true
+	cfg.SetTransportListeners(TransportListeners{})
+	node, err := NewNode(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer node.Close()
+	wanted := TransportListeners{TCP: "127.0.0.1:0"}
+	if err := node.eng.ApplyTransportListeners(t.Context(), wanted); err != nil {
+		t.Fatal(err)
+	}
+	configured, ok := node.eng.SavedTransportListeners()
+	if !ok || configured != wanted || node.Status().ActiveProtocols[types.ProtoTCP] == "" || node.stateMgr.Get().TransportListeners != nil {
+		t.Fatal("host-managed listeners must update live without writing the node profile")
+	}
+}

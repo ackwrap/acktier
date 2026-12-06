@@ -141,7 +141,8 @@ class LocalNodeClient extends LocalNodeBackend {
   Future<void> saveTransportListeners(TransportListeners values) async {
     await _call(
       'PUT',
-      '/local/v1/transport-listeners?apply=1',
+      '/local/v1/transport-listeners',
+      query: const {'apply': '1'},
       body: values.toJson(),
     );
   }

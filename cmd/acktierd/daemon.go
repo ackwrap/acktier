@@ -56,6 +56,7 @@ type daemonFlags struct {
 	controlLeaseTTL   time.Duration
 	trustedDir        string
 	savedListeners    bool
+	liveListeners     bool
 }
 
 func newDaemonFlagSet() (*flag.FlagSet, *daemonFlags) {
@@ -92,6 +93,7 @@ func newDaemonFlagSet() (*flag.FlagSet, *daemonFlags) {
 	}
 	fs.StringVar(&opts.trustedDir, "trusted-dir", trustedDir, "Signing directory for automatic renewal (auto: trusted-node next to persistent state; empty: disabled)")
 	fs.BoolVar(&opts.savedListeners, "saved-listeners", true, "Use listener settings saved through LocalAPI; disable when the host owns listener configuration")
+	fs.BoolVar(&opts.liveListeners, "live-listeners", false, "Permit live listener changes when the host owns persistence")
 	return fs, opts
 }
 
@@ -151,13 +153,16 @@ func runDaemonLoop(ctx context.Context, args []string, asService bool) error {
 	var restartError string
 	for ctx.Err() == nil {
 		opts := parseDaemonOptions(args)
-		options, readErr := os.ReadFile(desktopOptionsPath(opts.statePath))
-		err := serveDaemonWithRestartStatus(ctx, opts, asService, restartError)
+		options := &desktopRuntimeOptions{path: opts.statePath}
+		err := serveDaemonWithRestartStatus(ctx, opts, asService, restartError, options)
 		if errors.Is(err, errDaemonRestart) {
-			previous, previousOptions, restartError = opts, options, ""
+			previous, previousOptions, restartError = opts, options.previous, ""
+			if !options.changed {
+				previous = nil
+			}
 			continue
 		}
-		if err == nil || previous == nil || readErr != nil || string(options) == string(previousOptions) {
+		if err == nil || previous == nil {
 			return err
 		}
 		// New settings prevented startup. Restore the last running configuration
@@ -198,10 +203,10 @@ func resolveDaemonIPC(opts *daemonFlags) (bindIPC bool, target string, strict bo
 }
 
 func serveDaemon(runCtx context.Context, opts *daemonFlags, asService bool) error {
-	return serveDaemonWithRestartStatus(runCtx, opts, asService, "")
+	return serveDaemonWithRestartStatus(runCtx, opts, asService, "", &desktopRuntimeOptions{path: opts.statePath})
 }
 
-func serveDaemonWithRestartStatus(runCtx context.Context, opts *daemonFlags, asService bool, restartError string) error {
+func serveDaemonWithRestartStatus(runCtx context.Context, opts *daemonFlags, asService bool, restartError string, options *desktopRuntimeOptions) error {
 	if opts.requireJoined {
 		if err := requireSavedEnrollment(opts.statePath); err != nil {
 			return err
@@ -227,6 +232,8 @@ func serveDaemonWithRestartStatus(runCtx context.Context, opts *daemonFlags, asS
 	cfg.HY2ListenAddr = opts.hy2Addr
 	cfg.AnyTLSListenAddr = opts.anyTLSAddr
 	cfg.UseSavedTransportListeners = opts.savedListeners
+	cfg.PersistRuntimeDefaults = options.saveLive
+	cfg.AllowLiveTransportListeners = opts.liveListeners
 	cfg.EnableUPnP = opts.enableUPnP
 	cfg.EnableLANDiscovery = opts.enableLANDis
 	cfg.TLSCAFile = opts.tlsCAFile
@@ -404,7 +411,7 @@ func serveDaemonWithRestartStatus(runCtx context.Context, opts *daemonFlags, asS
 
 	handler := wrapLocalAPIHandler(node.LocalAPIHandler(), node.LocalAPIToken(), stopAutoUp)
 	lifecycleRequests := make(chan bool, 1)
-	handler = withDaemonLifecycle(handler, node.LocalAPIToken(), lifecycleRequests, asService, opts.statePath, restartError)
+	handler = withDaemonLifecycle(handler, node.LocalAPIToken(), lifecycleRequests, asService, options, restartError)
 	serveErrCh := make(chan error, 2)
 
 	var ipcSrv *http.Server

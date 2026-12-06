@@ -67,6 +67,8 @@ type Event struct {
 
 // NodeConfig configures an embedded AckTier client node.
 type NodeConfig struct {
+	// PersistRuntimeDefaults synchronizes validated live changes to host-owned startup settings.
+	PersistRuntimeDefaults func(RuntimeConfigUpdate) error
 	// StatePath persists MachineKey, NodeKey, and session token. Leave empty for ephemeral in-memory identity.
 	StatePath string
 	Hostname  string
@@ -84,6 +86,9 @@ type NodeConfig struct {
 	// UseSavedTransportListeners allows authenticated LocalAPI users to persist
 	// changes for the next Up. Embedded hosts normally own these settings.
 	UseSavedTransportListeners bool
+	// AllowLiveTransportListeners lets a host that owns persistence rebind
+	// listeners through LocalAPI without writing them to the node profile.
+	AllowLiveTransportListeners bool
 
 	// Optional socket hooks for direct peer transports. Each nil hook keeps
 	// the default socket behavior. The node closes the sockets returned by
@@ -223,6 +228,7 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 		listenPacket = cfg.ListenPacket
 	}
 	eng, err := engine.New(engine.Options{
+		PersistRuntimeDefaults: cfg.PersistRuntimeDefaults,
 		State:                  stMgr,
 		TUN:                    tunDev,
 		Hub:                    hub,
@@ -261,7 +267,7 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 	}
 	eng.SetListenerBackend(TransportListeners{
 		UDP: cfg.UDPListenAddr, HY2: cfg.HY2ListenAddr, AnyTLS: cfg.AnyTLSListenAddr, TCP: cfg.TCPListenAddr,
-	}, cfg.UseSavedTransportListeners, binder.apply)
+	}, cfg.UseSavedTransportListeners, cfg.AllowLiveTransportListeners, binder.apply)
 
 	return &Node{
 		eng:         eng,

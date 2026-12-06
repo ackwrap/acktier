@@ -111,6 +111,7 @@ start_service() {
 		-api "$api_addr" \
 		-trusted-dir= \
 		-saved-listeners=false \
+		-live-listeners \
 		-tun "$tun_mode" \
 		-ifname "$ifname" \
 		-mtu "$mtu" \

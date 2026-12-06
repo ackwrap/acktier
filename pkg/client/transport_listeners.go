@@ -14,6 +14,9 @@ import (
 // TransportListeners is the host-owned configuration for direct listeners.
 type TransportListeners = types.TransportListeners
 
+// RuntimeConfigUpdate contains settings that can change while a node is running.
+type RuntimeConfigUpdate = engine.RuntimeConfigUpdate
+
 // DefaultTransportListeners preserves the standalone node defaults.
 func DefaultTransportListeners() TransportListeners {
 	const automatic = "0.0.0.0:0"

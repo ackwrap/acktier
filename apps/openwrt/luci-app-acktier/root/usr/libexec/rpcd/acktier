@@ -5,6 +5,7 @@
 # while keeping browser Origin/Sec-Fetch-Site isolation intact.
 
 . /usr/share/libubox/jshn.sh
+. /usr/share/acktier/runtime-config.sh
 
 UCI_PKG="acktier"
 TOKEN_ROOT="/var/run/acktier/acktier"
@@ -93,10 +94,10 @@ localapi_call() {
 		return 0
 	fi
 
-	if [ "$method" = "POST" ]; then
+	if [ "$method" = "POST" ] || [ "$method" = "PUT" ]; then
 		[ -n "$body" ] || body='{}'
 		resp="$(curl -sS --max-time 16 -w '\n%{http_code}' \
-			-X POST \
+			-X "$method" \
 			-H "Authorization: Bearer ${token}" \
 			-H "Content-Type: application/json" \
 			--data "$body" \
@@ -156,6 +157,7 @@ json_list_methods() {
 	"service": { "action": "str" },
 	"get_config": {},
 	"set_config": {
+		"confirmExitRestart": false,
 		"enabled": true,
 		"server_url": "str",
 		"auth_key": "str",
@@ -269,7 +271,7 @@ commit_config_options() (
 )
 
 handle_set_transport_listeners() {
-	local protocol value
+	local protocol value payload="$1" applied_live=0
 	json_load "$1" || { rpc_error "invalid listener settings"; return; }
 	set --
 	for protocol in udp hy2 anytls tcp; do
@@ -284,16 +286,17 @@ handle_set_transport_listeners() {
 		fi
 		set -- "$@" "${UCI_PKG}.main.${protocol}_addr=${value:-off}"
 	done
+	if is_daemon_running; then
+		apply_local_json "/local/v1/transport-listeners?apply=1" "$payload" || return 0
+		applied_live=1
+	fi
 	json_init
 	if commit_config_options "$@"; then
-		local applied_live=0
-		if is_daemon_running; then
-			localapi_call PUT "/local/v1/transport-listeners?apply=1" "$1" >/dev/null 2>&1 && applied_live=1
-		fi
 		json_add_boolean "ok" 1
 		json_add_boolean "appliedLive" "$applied_live"
 		json_add_boolean "restarted" 0
 	else
+		[ "$applied_live" = 0 ] || apply_hot_options '{}' 1 0 >/dev/null
 		json_add_boolean "ok" 0
 		json_add_string "error" "could not save transport listeners"
 	fi
@@ -417,7 +420,7 @@ handle_delete_enrollment() {
 }
 
 handle_set_config() {
-	local k value prev restart=0 restart_failed=0 hot_runtime=0 hot_listeners=0 payload
+	local requested="$1" k value prev restart=0 restart_failed=0 hot_runtime=0 hot_listeners=0
 	json_load "$1" || { rpc_error "invalid settings"; return; }
 	set --
 
@@ -428,7 +431,7 @@ handle_set_config() {
 				rpc_error "$k: invalid listen address or port"
 				return
 			fi
-			prev="$(uci_get "$k")"
+			prev="$(configured_option "$k")"
 			[ "$value" != "$prev" ] && hot_listeners=1
 			set -- "$@" "${UCI_PKG}.main.${k}=${value}"
 		fi
@@ -436,29 +439,23 @@ handle_set_config() {
 	for k in enabled upnp lan_discovery allow_lan_access insecure_http firewall_masquerade; do
 		if json_is_a "$k" boolean; then
 			json_get_var value "$k"
-			prev="$(uci_get "$k")"
+			prev="$(configured_option "$k")"
 			set -- "$@" "${UCI_PKG}.main.${k}=${value}"
 			if [ "$k" = enabled ] && [ "$value" = 0 ]; then
 				set -- "$@" "${UCI_PKG}.main.trusted_join_pending=0"
 			fi
-			if [ "$value" != "$prev" ]; then
-				case "$k" in
-					insecure_http|allow_lan_access) ;;
-					*) restart=1 ;;
-				esac
-			fi
+			[ "$value" != "$prev" ] && restart=1
 		fi
 	done
 
 	for k in server_url auth_key hostname owner_trust tls_ca tun_mode ifname exit_forwarding relay_mode relay_max_mbps exit_node advertised_routes control_lease_ttl; do
 		if json_is_a "$k" string || json_is_a "$k" int || json_is_a "$k" double; then
 			json_get_var value "$k"
-			prev="$(uci_get "$k")"
+			prev="$(configured_option "$k")"
 			set -- "$@" "${UCI_PKG}.main.${k}=${value}"
 			if [ "$value" != "$prev" ]; then
 				case "$k" in
 					hostname|advertised_routes|relay_mode|relay_max_mbps|control_lease_ttl) hot_runtime=1 ;;
-					exit_node) ;;
 					*) restart=1 ;;
 				esac
 			fi
@@ -467,42 +464,38 @@ handle_set_config() {
 
 	if json_is_a mtu int; then
 		json_get_var value mtu
-		prev="$(uci_get mtu)"
+		prev="$(configured_option mtu)"
 		set -- "$@" "${UCI_PKG}.main.mtu=${value}"
 		[ "$value" != "$prev" ] && restart=1
 	fi
 
-	if ! commit_config_options "$@"; then
-		rpc_error "could not save settings"
-		return
-	fi
 	if [ "$restart" -eq 1 ]; then
+		local confirmed active
+		json_get_var confirmed confirmExitRestart
+		if [ "$confirmed" != 1 ] && is_daemon_running; then
+			active="$(localapi_call GET /local/v1/status | jsonfilter -e '@.exitNode')"
+			if [ -n "$active" ]; then
+				printf '{"confirmExitRestart":true}'
+				return
+			fi
+		fi
+		commit_config_options "$@" || { rpc_error "could not save settings"; return; }
 		if ! /etc/init.d/acktier restart >/dev/null 2>&1; then
 			restart_failed=1
 		fi
-	elif is_daemon_running; then
-		if [ "$hot_runtime" -eq 1 ]; then
-			local h rm mm ttl ar item
-			h="$(uci_get hostname)"; rm="$(uci_get relay_mode)"; mm="$(uci_get relay_max_mbps)"; ttl="$(uci_get control_lease_ttl)"; ar="$(uci_get advertised_routes)"
-			json_init
-			[ -n "$h" ] && json_add_string "hostname" "$h"
-			[ -n "$rm" ] && json_add_string "relayMode" "$rm"
-			[ -n "$mm" ] && json_add_double "maxRelayMbps" "$mm"
-			[ -n "$ttl" ] && json_add_string "controlLeaseTTL" "$ttl"
-			json_add_array "advertisedRoutes"
-			for item in $(printf '%s' "$ar" | tr ',;' '  '); do [ -n "$item" ] && json_add_string "" "$item"; done
-			json_close_array
-			payload="$(json_dump)"
-			localapi_call PUT "/local/v1/runtime-config" "$payload" >/dev/null 2>&1 || true
+	else
+		local live=0
+		if is_daemon_running && { [ "$hot_listeners" = 1 ] || [ "$hot_runtime" = 1 ]; }; then
+			live=1
+			if ! apply_hot_options "$requested" "$hot_listeners" "$hot_runtime"; then
+				apply_hot_options '{}' "$hot_listeners" "$hot_runtime" >/dev/null
+				return 0
+			fi
 		fi
-		if [ "$hot_listeners" -eq 1 ]; then
-			local u hy at tc
-			u="$(uci_get udp_addr)"; hy="$(uci_get hy2_addr)"; at="$(uci_get anytls_addr)"; tc="$(uci_get tcp_addr)"
-			[ "$u" = off ] && u=""; [ "$hy" = off ] && hy=""; [ "$at" = off ] && at=""; [ "$tc" = off ] && tc=""
-			json_init
-			json_add_string "udp" "$u"; json_add_string "hy2" "$hy"; json_add_string "anytls" "$at"; json_add_string "tcp" "$tc"
-			payload="$(json_dump)"
-			localapi_call PUT "/local/v1/transport-listeners?apply=1" "$payload" >/dev/null 2>&1 || true
+		if ! commit_config_options "$@"; then
+			[ "$live" = 0 ] || apply_hot_options '{}' "$hot_listeners" "$hot_runtime" >/dev/null
+			rpc_error "could not save settings"
+			return
 		fi
 	fi
 

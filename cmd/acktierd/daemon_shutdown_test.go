@@ -40,7 +40,7 @@ func TestDaemonLifecycleRequiresLocalAuthentication(t *testing.T) {
 				}
 				requests := make(chan bool, 1)
 				rec := httptest.NewRecorder()
-				withDaemonLifecycle(http.NotFoundHandler(), "local-token", requests, false, "", "").ServeHTTP(rec, req)
+				withDaemonLifecycle(http.NotFoundHandler(), "local-token", requests, false, &desktopRuntimeOptions{}, "").ServeHTTP(rec, req)
 				if rec.Code != tt.want {
 					t.Fatalf("HTTP %d; want %d", rec.Code, tt.want)
 				}
@@ -61,7 +61,7 @@ func TestDaemonLifecycleRequiresLocalAuthentication(t *testing.T) {
 
 func TestServiceRestartValidatesCredentialAndOptionsBeforeStopping(t *testing.T) {
 	requests := make(chan bool, 1)
-	handler := withDaemonLifecycle(http.NotFoundHandler(), "local-token", requests, true, filepath.Join(t.TempDir(), "state"), "")
+	handler := withDaemonLifecycle(http.NotFoundHandler(), "local-token", requests, true, &desktopRuntimeOptions{path: filepath.Join(t.TempDir(), "state")}, "")
 	get := httptest.NewRequest(http.MethodGet, "/local/v1/daemon", nil)
 	get = get.WithContext(localapi.WithIPCTrustedConn(get.Context()))
 	rec := httptest.NewRecorder()
@@ -99,7 +99,7 @@ func TestDaemonLifecycleRejectsAnInstanceChangeDuringHandoff(t *testing.T) {
 	get := httptest.NewRequest(http.MethodGet, "/local/v1/daemon", nil)
 	get = get.WithContext(localapi.WithIPCTrustedConn(get.Context()))
 	old := httptest.NewRecorder()
-	withDaemonLifecycle(http.NotFoundHandler(), "local-token", make(chan bool, 1), false, "", "").ServeHTTP(old, get)
+	withDaemonLifecycle(http.NotFoundHandler(), "local-token", make(chan bool, 1), false, &desktopRuntimeOptions{}, "").ServeHTTP(old, get)
 	var instance struct {
 		ID string `json:"instanceId"`
 	}
@@ -110,7 +110,7 @@ func TestDaemonLifecycleRejectsAnInstanceChangeDuringHandoff(t *testing.T) {
 	shutdown := httptest.NewRequest(http.MethodPost, "/local/v1/shutdown?instance="+instance.ID, nil)
 	shutdown = shutdown.WithContext(localapi.WithIPCTrustedConn(shutdown.Context()))
 	rec := httptest.NewRecorder()
-	withDaemonLifecycle(http.NotFoundHandler(), "local-token", requests, false, "", "").ServeHTTP(rec, shutdown)
+	withDaemonLifecycle(http.NotFoundHandler(), "local-token", requests, false, &desktopRuntimeOptions{}, "").ServeHTTP(rec, shutdown)
 	if rec.Code != http.StatusConflict || len(requests) != 0 {
 		t.Fatalf("changed instance: HTTP %d, queued shutdowns %d", rec.Code, len(requests))
 	}

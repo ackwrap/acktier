@@ -257,13 +257,7 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
     }
     if (_status != null) {
       final hotOk = await _runAction(
-        () async {
-          try {
-            await _client.updateRuntimeConfig(cfg.toRuntimeConfigUpdate());
-          } on UnsupportedError {
-            // Host backend does not expose runtime config hot-reload.
-          }
-        },
+        () => _client.updateRuntimeConfig(cfg.toRuntimeConfigUpdate()),
         notifyFailure: true,
       );
       if (!hotOk || !mounted) return null;

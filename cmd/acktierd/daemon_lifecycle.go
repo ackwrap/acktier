@@ -12,7 +12,7 @@ import (
 	"github.com/ackwrap/acktier/internal/daemon/localapi"
 )
 
-func withDaemonLifecycle(next http.Handler, token string, requests chan<- bool, asService bool, statePath, restartError string) http.Handler {
+func withDaemonLifecycle(next http.Handler, token string, requests chan<- bool, asService bool, options *desktopRuntimeOptions, restartError string) http.Handler {
 	mux := http.NewServeMux()
 	instanceID := rand.Text()
 	var pending atomic.Bool
@@ -63,7 +63,7 @@ func withDaemonLifecycle(next http.Handler, token string, requests chan<- bool, 
 						return
 					}
 				}
-				if err := writeDesktopOptions(statePath, req.Options); err != nil {
+				if err := options.prepareRestart(req.Options); err != nil {
 					pending.Store(false)
 					http.Error(w, err.Error(), http.StatusBadRequest)
 					return

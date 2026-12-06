@@ -137,6 +137,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
     _stopLiveWatch();
     _refreshRequest = null;
     if (backendChanged) {
+      _appliedStartupConfig = _nodeConfig;
       _clearDaemonStatus();
       _telemetry.clearLogs();
       _enrollment = null;
