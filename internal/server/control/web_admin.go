@@ -215,6 +215,10 @@ func (a *webAdmin) info(session *webSession) sessionInfo {
 
 func (a *webAdmin) session(w http.ResponseWriter, r *http.Request) {
 	if s, ok := a.currentSession(r); ok {
+		if !s.isSuperAdmin() && len(s.tenantIDs) == 0 && requestedAdminTenantID(r) == "" {
+			writeJSON(w, http.StatusOK, a.infoFor(r, &s, nil))
+			return
+		}
 		rt, ok := a.resolveAdminTenant(w, r, s)
 		if !ok {
 			return
@@ -257,8 +261,12 @@ func (a *webAdmin) login(w http.ResponseWriter, r *http.Request) {
 	username := strings.TrimSpace(req.Username)
 
 	if a.server.platform != nil {
-		users, listErr := a.server.platform.ListUsers(ctx)
-		if listErr == nil && len(users) > 0 {
+		hasUsers, listErr := a.server.platform.HasUsers(ctx)
+		if listErr != nil {
+			apiError(w, http.StatusServiceUnavailable, "storage", "读取平台账号失败。")
+			return
+		}
+		if hasUsers {
 			if username == "" {
 				username = "admin"
 			}
@@ -273,18 +281,20 @@ func (a *webAdmin) login(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if err != nil {
+				if !errors.Is(err, store.ErrUserAuth) {
+					apiError(w, http.StatusServiceUnavailable, "storage", "读取平台账号失败。")
+					return
+				}
 				a.server.audit(username+"@"+clientKey(r.RemoteAddr), "login", "", "failure", "")
 				apiError(w, http.StatusUnauthorized, "bad_password", "用户名或密码不正确。")
 				return
 			}
+			rt, ok := a.userSessionTenant(w, user)
+			if !ok {
+				return
+			}
 			session := a.startUserSession(w, r, user)
 			a.server.audit(actor(session), "login", "", "success", "")
-			rt := a.server.tenantRuntime
-			if !session.canAccessTenant(rt.tenantID) && len(session.tenantIDs) > 0 {
-				if firstRT, err := a.server.tenantRuntimeFor(session.tenantIDs[0]); err == nil {
-					rt = firstRT
-				}
-			}
 			writeJSON(w, http.StatusOK, a.infoFor(r, &session, rt))
 			return
 		}
@@ -319,12 +329,9 @@ func (a *webAdmin) login(w http.ResponseWriter, r *http.Request) {
 			a.server.audit(actor(session), "login", "", "success", "")
 			writeJSON(w, http.StatusOK, a.infoFor(r, &session, a.server.tenantRuntime))
 			return
-		} else if existing, gerr := a.server.platform.GetUserByUsername(ctx, "admin"); gerr == nil {
-			session := a.startUserSession(w, r, existing)
-			a.server.audit(actor(session), "login", "", "success", "")
-			writeJSON(w, http.StatusOK, a.infoFor(r, &session, a.server.tenantRuntime))
-			return
 		}
+		apiError(w, http.StatusServiceUnavailable, "storage", "无法初始化平台账号，请重试。")
+		return
 	}
 	session := a.startSession(w, r, passwordAt)
 	a.server.audit(actor(session), "login", "", "success", "")
@@ -356,6 +363,14 @@ func (a *webAdmin) changePassword(w http.ResponseWriter, r *http.Request, s webS
 
 	if a.server.platform != nil && s.userID != "" {
 		ctx := r.Context()
+		var rt *tenantRuntime
+		if s.isSuperAdmin() || len(s.tenantIDs) > 0 || requestedAdminTenantID(r) != "" {
+			var ok bool
+			rt, ok = a.resolveAdminTenant(w, r, s)
+			if !ok {
+				return
+			}
+		}
 		if _, err := a.server.platform.AuthenticateUser(ctx, s.username, req.Current); err != nil {
 			a.server.audit(actor(s), "password.change", s.username, "failure", "当前密码错误")
 			apiError(w, http.StatusForbidden, "bad_password", "当前密码不正确。")
@@ -378,12 +393,6 @@ func (a *webAdmin) changePassword(w http.ResponseWriter, r *http.Request, s webS
 			a.server.audit(actor(s), "password.change", s.username, "success", "已撤销其他会话")
 		}
 		session := a.startUserSession(w, r, updated)
-		rt := a.server.tenantRuntime
-		if !session.canAccessTenant(rt.tenantID) && len(session.tenantIDs) > 0 {
-			if firstRT, err := a.server.tenantRuntimeFor(session.tenantIDs[0]); err == nil {
-				rt = firstRT
-			}
-		}
 		writeJSON(w, http.StatusOK, a.infoFor(r, &session, rt))
 		return
 	}

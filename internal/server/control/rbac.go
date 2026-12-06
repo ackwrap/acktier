@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -47,12 +48,8 @@ func (a *webAdmin) currentSession(r *http.Request) (webSession, bool) {
 		return webSession{}, false
 	}
 	if session.userID == "" {
-		// Legacy password-only session on a platform store before bootstrap user creation.
-		if !session.passwordAt.Equal(a.server.store.AdminPasswordUpdatedAt()) {
-			a.sessions.revoke(id)
-			return webSession{}, false
-		}
-		return session, true
+		a.sessions.revoke(id)
+		return webSession{}, false
 	}
 	user, err := a.server.platform.GetUser(r.Context(), session.userID)
 	if err != nil || user.Disabled || user.PasswordGen != session.passwordGen {
@@ -80,6 +77,21 @@ func requestedAdminTenantID(r *http.Request) string {
 		return tid
 	}
 	return strings.TrimSpace(r.URL.Query().Get("tenantId"))
+}
+
+func (a *webAdmin) userSessionTenant(w http.ResponseWriter, user store.UserRecord) (*tenantRuntime, bool) {
+	if user.Role == store.RoleSuperAdmin || slices.Contains(user.TenantIDs, a.server.defaultTenantID()) {
+		return a.server.tenantRuntime, true
+	}
+	if len(user.TenantIDs) == 0 {
+		return nil, true
+	}
+	rt, err := a.server.tenantRuntimeFor(user.TenantIDs[0])
+	if err != nil {
+		apiError(w, http.StatusServiceUnavailable, "storage", "加载租户失败。")
+		return nil, false
+	}
+	return rt, true
 }
 
 // resolveAdminTenant resolves the target tenant for an authenticated Web console
@@ -212,29 +224,27 @@ func (a *webAdmin) passwordConfigured(ctx context.Context) bool {
 		return true
 	}
 	if a.server.platform != nil {
-		users, err := a.server.platform.ListUsers(ctx)
-		return err == nil && len(users) > 0
+		exists, err := a.server.platform.HasUsers(ctx)
+		return err == nil && exists
 	}
 	return false
 }
 
 func (a *webAdmin) infoFor(r *http.Request, session *webSession, rt *tenantRuntime) sessionInfo {
-	if rt == nil {
-		rt = a.server.tenantRuntime
-	}
 	ctx := context.Background()
 	if r != nil {
 		ctx = r.Context()
 	}
-	mode := rt.OwnerMode()
 	out := sessionInfo{
-		SetupPending:       mode == "unbound" || mode == "trusted-node-waiting",
-		OwnerMode:          mode,
 		PasswordConfigured: a.passwordConfigured(ctx),
-		MultiTenant:        a.server.platform != nil,
+		MultiTenant:        a.server.cfg.MultiTenant,
 		StorageDriver:      a.storageDriverName(),
-		ActiveTenantID:     rt.tenantID,
 		DefaultTenantID:    a.server.defaultTenantID(),
+	}
+	if rt != nil {
+		out.ActiveTenantID = rt.tenantID
+		out.OwnerMode = rt.OwnerMode()
+		out.SetupPending = out.OwnerMode == "unbound" || out.OwnerMode == "trusted-node-waiting"
 	}
 	if session != nil {
 		out.Authenticated, out.CSRF = true, session.csrf
@@ -253,6 +263,7 @@ func (a *webAdmin) infoFor(r *http.Request, session *webSession, rt *tenantRunti
 			Role:     role,
 		}
 		out.Tenants = a.accessibleTenantSummaries(ctx, *session)
+		out.MultiTenant = out.MultiTenant || len(out.Tenants) > 1 || (rt != nil && rt.tenantID != out.DefaultTenantID)
 		eff := a.server.effectiveEndpoints()
 		if addr := eff.RelayAddr; out.SetupPending && addr != "" {
 			scheme := "http"
@@ -262,10 +273,9 @@ func (a *webAdmin) infoFor(r *http.Request, session *webSession, rt *tenantRunti
 			host := addr
 			if a.server.platform != nil && strings.TrimSpace(a.server.cfg.BaseDomain) != "" && rt.tenantID != a.server.defaultTenantID() {
 				if rec, err := a.server.platform.GetTenant(ctx, rt.tenantID); err == nil && rec.Slug != "" {
-					if _, port, err := strings.Cut(addr, ":"); err && port != "" {
-						host = rec.Slug + "." + strings.TrimSpace(a.server.cfg.BaseDomain) + ":" + port
-					} else {
-						host = rec.Slug + "." + strings.TrimSpace(a.server.cfg.BaseDomain)
+					host = rec.Slug + "." + strings.TrimSpace(a.server.cfg.BaseDomain)
+					if _, port, err := net.SplitHostPort(addr); err == nil && port != "" {
+						host = net.JoinHostPort(host, port)
 					}
 				}
 			}

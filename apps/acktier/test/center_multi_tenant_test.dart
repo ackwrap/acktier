@@ -43,7 +43,7 @@ class _FakeCenterServer {
       'ownerMode': 'managed',
       'setupPending': false,
       'nodeCount': 2,
-      'onlineCount': 1,
+      'onlineNodes': 1,
       'maxNodes': 0,
       'maxRelayMbps': 0,
     },
@@ -56,7 +56,7 @@ class _FakeCenterServer {
       'ownerMode': 'managed',
       'setupPending': false,
       'nodeCount': 5,
-      'onlineCount': 4,
+      'onlineNodes': 4,
       'maxNodes': 20,
       'maxRelayMbps': 250.5,
     },
@@ -177,6 +177,12 @@ class _FakeCenterServer {
     }
 
     if (req.method == 'GET' && path == '/admin/api/session') {
+      if (tenantHeader != null && !tenants.containsKey(tenantHeader)) {
+        await sendJson(404, {
+          'error': {'code': 'tenant_not_found'},
+        });
+        return;
+      }
       await sendJson(
         200,
         _sessionPayload(tenantHeader, username: _lastUsername),
@@ -228,7 +234,7 @@ class _FakeCenterServer {
         'ownerMode': 'unbound',
         'setupPending': true,
         'nodeCount': 0,
-        'onlineCount': 0,
+        'onlineNodes': 0,
         'maxNodes': map['maxNodes'] ?? 0,
         'maxRelayMbps': map['maxRelayMbps'] ?? 0,
       };
@@ -366,8 +372,7 @@ void main() {
       () async {
         await client.login('secret-pass', username: 'admin');
 
-        client.activeTenantId = 'acme';
-        final switched = await client.session();
+        final switched = await client.session(tenantId: 'acme');
         expect(switched.activeTenantId, 'acme');
         expect(switched.activeTenant?.name, 'Acme Corp');
         expect(
@@ -375,6 +380,11 @@ void main() {
           'acme',
         );
 
+        await expectLater(
+          client.session(tenantId: 'removed'),
+          throwsA(isA<AppFailure>()),
+        );
+        expect(client.activeTenantId, 'acme');
         final nodes = rows(await client.call('GET', '/nodes'));
         expect(
           server.requests.last.headers['x-acktier-tenant-id'],

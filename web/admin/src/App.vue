@@ -50,6 +50,7 @@ const pendingRequestsCount = ref(0);
 const viewDirty = ref(false);
 const viewSeq = ref(0);
 const switchingTenant = ref(false);
+let sessionRequest = 0;
 
 const currentUser = computed(() => session.value?.user || null);
 const isSuperAdmin = computed(() => currentUser.value?.role === 'super_admin');
@@ -155,7 +156,7 @@ function tenantOptionLabel(item) {
   const slug = item.slug && item.slug !== name ? ` (${item.slug})` : '';
   let tag = '';
   if (item.status === 'suspended') tag = ` · ${t('Suspended')}`;
-  else if (item.setupPending) tag = ` · ${t('Setup pending')}`;
+  else if (item.ownerMode === 'unbound' || item.ownerMode === 'trusted-node-waiting') tag = ` · ${t('Setup pending')}`;
   else if (item.ownerMode === 'trusted-node') tag = ` · ${t('Trusted node')}`;
   return `${name}${slug}${tag}`;
 }
@@ -178,6 +179,7 @@ function navTo(target) {
 }
 
 function applySession(next) {
+  sessionRequest++;
   session.value = next || { authenticated: false, setupPending: true };
   setSessionCSRF(session.value.csrf || '');
   if (session.value.authenticated) {
@@ -185,9 +187,7 @@ function applySession(next) {
     const resolvedTenant = session.value.activeTenantId
       || (Array.isArray(session.value.tenants) && session.value.tenants[0]?.id)
       || '';
-    if (resolvedTenant) {
-      setActiveTenantId(resolvedTenant);
-    }
+    setActiveTenantId(resolvedTenant);
   } else {
     setActiveTenantId('');
     pendingRequestsCount.value = 0;
@@ -200,16 +200,18 @@ async function loadSessionSafe() {
   } catch (err) {
     // If a stale stored tenantId caused 403/404, clear it and retry once.
     if (activeTenantId.value && (err.status === 403 || err.status === 404)) {
-      setActiveTenantId('');
-      return await api('session');
+      return await api('session', { tenantId: '' });
     }
     throw err;
   }
 }
 
 async function reloadSession() {
+  if (switchingTenant.value) return;
+  const request = ++sessionRequest;
   try {
-    applySession(await loadSessionSafe());
+    const next = await loadSessionSafe();
+    if (request === sessionRequest) applySession(next);
   } catch {
     // 401 handled by session listener
   }
@@ -217,19 +219,20 @@ async function reloadSession() {
 
 async function handleSwitchTenant(nextId, targetRoute = null) {
   const targetId = String(nextId || '').trim();
-  if (!targetId) return;
+  if (!targetId || switchingTenant.value) return;
   if (targetId === activeTenantId.value) {
     if (targetRoute) navTo(targetRoute);
     return;
   }
   if (!canLeave()) return;
-  viewDirty.value = false;
   switchingTenant.value = true;
-  const prevId = activeTenantId.value;
+  const request = ++sessionRequest;
   try {
-    setActiveTenantId(targetId);
     const next = await api('session', { tenantId: targetId });
+    if (request !== sessionRequest) return;
+    viewDirty.value = false;
     applySession(next);
+    if (!next.authenticated) return;
     pendingRequestsCount.value = 0;
     viewSeq.value += 1;
     const picked = (next?.tenants || []).find((item) => item.id === next?.activeTenantId);
@@ -245,7 +248,6 @@ async function handleSwitchTenant(nextId, targetRoute = null) {
       refreshGlobalChrome();
     }
   } catch (err) {
-    setActiveTenantId(prevId);
     toast(err.message, true);
   } finally {
     switchingTenant.value = false;
@@ -254,16 +256,13 @@ async function handleSwitchTenant(nextId, targetRoute = null) {
 
 function onTenantSelectChange(ev) {
   const nextId = ev.target.value;
-  if (nextId === activeTenantId.value) return;
-  if (!canLeave()) {
-    ev.target.value = activeTenantId.value;
-    return;
-  }
+  ev.target.value = activeTenantId.value;
   handleSwitchTenant(nextId);
 }
 
 function updateTopChrome(overviewData) {
-  if (!overviewData) return;
+  if (!overviewData || !session.value.authenticated ||
+      (overviewData.tenantId && overviewData.tenantId !== activeTenantId.value)) return;
   if (overviewData.ownerMode) {
     session.value = { ...session.value, ownerMode: overviewData.ownerMode };
   }
@@ -449,7 +448,7 @@ onBeforeUnmount(() => {
           </div>
         </header>
 
-        <main class="workspace">
+        <main class="workspace" :inert="switchingTenant">
           <!-- Super-Admin Platform Views (never blocked by a single tenant's setupPending or readOnly) -->
           <TenantsView
             v-if="activeView === 'tenants'"
@@ -475,7 +474,7 @@ onBeforeUnmount(() => {
           />
 
           <!-- Tenant-Admin with zero assigned tenants -->
-          <div v-else-if="!isSuperAdmin && tenants.length === 0" class="callout-banner warn">
+          <div v-else-if="currentUser?.role === 'tenant_admin' && tenants.length === 0" class="callout-banner warn">
             {{ t('No tenants assigned to this account.') }}
           </div>
 

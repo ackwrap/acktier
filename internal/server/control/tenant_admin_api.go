@@ -69,10 +69,14 @@ func (a *webAdmin) listTenants(w http.ResponseWriter, r *http.Request, s webSess
 	for _, rec := range all {
 		items = append(items, a.buildTenantSummary(rec))
 	}
+	stats := a.server.relay.GlobalStats()
+	endpoints := a.server.effectiveEndpoints()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"tenants":         items,
 		"defaultTenantId": a.server.defaultTenantID(),
 		"storageDriver":   a.storageDriverName(),
+		"relay":           map[string]any{"clients": stats.ActiveSessions, "frames": stats.ForwardedFrames, "bytes": stats.ForwardedBytes, "signalingOnly": a.server.cfg.DisableRelayData},
+		"center":          map[string]any{"relayAddr": endpoints.RelayAddr, "stunAddr": endpoints.STUNAddr, "stunAltAddr": endpoints.STUNAltAddr, "useTLS": endpoints.UseTLS},
 	})
 }
 
@@ -270,20 +274,19 @@ func (a *webAdmin) updateUser(w http.ResponseWriter, r *http.Request, s webSessi
 		apiError(w, http.StatusForbidden, "cannot_lock_self", "不能禁用或降级当前登录的超级管理员账号。")
 		return
 	}
-	ctx := r.Context()
-	var updated store.UserRecord
-	var err error
-	if req.Role != nil || req.TenantIDs != nil || req.Disabled != nil {
-		updated, err = a.server.platform.UpdateUser(ctx, id, store.UpdateUserRequest{
-			Role:      req.Role,
-			TenantIDs: req.TenantIDs,
-			Disabled:  req.Disabled,
-		})
-	} else {
-		updated, err = a.server.platform.GetUser(ctx, id)
+	update := store.UpdateUserRequest{Role: req.Role, TenantIDs: req.TenantIDs, Disabled: req.Disabled}
+	if req.Password != "" {
+		if !a.reservePasswordWork(w, r) {
+			return
+		}
+		defer a.logins.release()
+		update.Password = &req.Password
 	}
+	updated, err := a.server.platform.UpdateUser(r.Context(), id, update)
 	if err != nil {
 		switch {
+		case errors.Is(err, store.ErrWeakPassword):
+			apiError(w, http.StatusBadRequest, "weak_password", "密码至少 12 个字符，最多 256 字节。")
 		case errors.Is(err, store.ErrUserNotFound):
 			apiError(w, http.StatusNotFound, "user_not_found", "找不到该用户。")
 		case errors.Is(err, store.ErrInvalidRole):
@@ -294,21 +297,6 @@ func (a *webAdmin) updateUser(w http.ResponseWriter, r *http.Request, s webSessi
 			apiError(w, http.StatusInternalServerError, "storage", "更新用户失败。")
 		}
 		return
-	}
-	if req.Password != "" {
-		if !a.reservePasswordWork(w, r) {
-			return
-		}
-		updated, err = a.server.platform.SetUserPassword(ctx, id, req.Password)
-		a.logins.release()
-		if err != nil {
-			if errors.Is(err, store.ErrWeakPassword) {
-				apiError(w, http.StatusBadRequest, "weak_password", "密码至少 12 个字符，最多 256 字节。")
-				return
-			}
-			apiError(w, http.StatusInternalServerError, "storage", "更新用户密码失败。")
-			return
-		}
 	}
 	a.server.tenantRuntime.audit(actor(s), "user.update", updated.Username, "success", updated.Role)
 	writeJSON(w, http.StatusOK, map[string]any{"user": userSummaryOf(updated)})

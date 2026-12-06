@@ -63,7 +63,7 @@ const summary = computed(() => {
   for (const item of list) {
     if (item.status !== 'suspended') active += 1;
     totalNodes += Number(item.nodeCount || 0);
-    onlineNodes += Number(item.onlineCount || 0);
+    onlineNodes += Number(item.onlineNodes || 0);
   }
   return { total: list.length, active, totalNodes, onlineNodes };
 });
@@ -91,8 +91,9 @@ function slugify(input) {
     .toLowerCase()
     .trim()
     .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 48);
+    .replace(/^-+/, '')
+    .slice(0, 63)
+    .replace(/-+$/, '');
 }
 
 function onNameInput() {
@@ -219,12 +220,7 @@ async function toggleSuspend(item) {
   try {
     await api(`tenants/${encodeURIComponent(item.id)}`, {
       method: 'PATCH',
-      body: {
-        name: item.name,
-        status: nextStatus,
-        maxNodes: Number(item.maxNodes || 0),
-        maxRelayMbps: Number(item.maxRelayMbps || 0),
-      },
+      body: { status: nextStatus },
     });
     toast(isSuspended ? t('Tenant {0} activated', item.name || item.slug) : t('Tenant {0} suspended', item.name || item.slug));
     await loadTenants();
@@ -361,7 +357,7 @@ onBeforeUnmount(() => abortCtrl?.abort());
                 <span v-else class="dim-val">—</span>
               </td>
               <td>
-                <strong>{{ item.onlineCount || 0 }}</strong> / {{ item.nodeCount || 0 }}
+                <strong>{{ item.onlineNodes || 0 }}</strong> / {{ item.nodeCount || 0 }}
               </td>
               <td>
                 <div class="quota-cell">
@@ -432,8 +428,8 @@ onBeforeUnmount(() => abortCtrl?.abort());
             v-model="createForm.slug"
             type="text"
             class="field-input mono"
-            pattern="[a-z0-9][a-z0-9-]{0,47}"
-            maxlength="48"
+            pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?"
+            maxlength="63"
             required
             :placeholder="t('For example, acme')"
             @input="createForm.slugTouched = true"
@@ -448,7 +444,7 @@ onBeforeUnmount(() => abortCtrl?.abort());
           </div>
           <div class="field-group">
             <label class="field-label" for="ct-max-relay">{{ t('Max relay bandwidth in Mbps (0 = unlimited)') }}</label>
-            <input id="ct-max-relay" v-model.number="createForm.maxRelayMbps" type="number" min="0" max="100000" class="field-input num" />
+            <input id="ct-max-relay" v-model.number="createForm.maxRelayMbps" type="number" min="0" max="100000" step="any" class="field-input num" />
           </div>
         </div>
 
@@ -492,7 +488,7 @@ onBeforeUnmount(() => abortCtrl?.abort());
           </div>
           <div class="field-group">
             <label class="field-label" for="et-max-relay">{{ t('Max relay bandwidth in Mbps (0 = unlimited)') }}</label>
-            <input id="et-max-relay" v-model.number="editForm.maxRelayMbps" type="number" min="0" max="100000" class="field-input num" />
+            <input id="et-max-relay" v-model.number="editForm.maxRelayMbps" type="number" min="0" max="100000" step="any" class="field-input num" />
           </div>
         </div>
 

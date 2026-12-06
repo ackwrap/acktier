@@ -133,8 +133,10 @@ func provisionPlatformAdminPassword(ctx context.Context, ps *store.PlatformStore
 	}
 	hasUsers := false
 	if ps != nil {
-		if users, uerr := ps.ListUsers(ctx); uerr == nil && len(users) > 0 {
-			hasUsers = true
+		var err error
+		hasUsers, err = ps.HasUsers(ctx)
+		if err != nil {
+			return "", false, err
 		}
 	}
 	if (st.HasAdminPassword() || hasUsers) && !forceReset {

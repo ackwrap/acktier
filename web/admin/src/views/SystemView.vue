@@ -15,7 +15,6 @@ const tenantsMeta = ref({
   defaultTenantId: props.session?.defaultTenantId || 'default',
   storageDriver: props.session?.storageDriver || 'sqlite',
 });
-const overview = ref(null);
 const loading = ref(true);
 const loadErr = ref('');
 
@@ -37,13 +36,13 @@ const tenantStats = computed(() => {
   for (const item of list) {
     if (item.status !== 'suspended') active += 1;
     totalNodes += Number(item.nodeCount || 0);
-    onlineNodes += Number(item.onlineCount || 0);
+    onlineNodes += Number(item.onlineNodes || 0);
   }
   return { total: list.length, active, totalNodes, onlineNodes };
 });
 
-const center = computed(() => overview.value?.center || null);
-const relay = computed(() => overview.value?.relay || null);
+const center = computed(() => tenantsMeta.value.center);
+const relay = computed(() => tenantsMeta.value.relay);
 
 async function loadSystem() {
   abortCtrl?.abort();
@@ -52,19 +51,7 @@ async function loadSystem() {
   loading.value = true;
   loadErr.value = '';
   try {
-    const tasks = [api('tenants', { signal: ctrl.signal })];
-    if (!props.session?.setupPending) {
-      tasks.push(api('overview', { signal: ctrl.signal }).catch(() => null));
-    }
-    const [tRes, ovRes] = await Promise.all(tasks);
-    if (tRes) {
-      tenantsMeta.value = {
-        tenants: Array.isArray(tRes.tenants) ? tRes.tenants : [],
-        defaultTenantId: tRes.defaultTenantId || props.session?.defaultTenantId || 'default',
-        storageDriver: tRes.storageDriver || props.session?.storageDriver || 'sqlite',
-      };
-    }
-    overview.value = ovRes || null;
+    tenantsMeta.value = await api('tenants', { signal: ctrl.signal });
   } catch (err) {
     if (!ctrl.signal.aborted) loadErr.value = err.message;
   } finally {
@@ -118,9 +105,6 @@ onBeforeUnmount(() => abortCtrl?.abort());
 
     <section class="sheet pane-block">
       <h3 class="sub-heading">{{ t('Center listeners & relay') }}</h3>
-      <div v-if="!center && session.setupPending" class="callout-banner info sys-note">
-        {{ t('Current tenant is awaiting setup; listener details will appear after initialization or when switching to an active tenant.') }}
-      </div>
       <dl class="kv-list num">
         <div v-if="session.nodeControlUrl" class="kv-row">
           <dt class="kv-key">{{ t('Node control URL') }}</dt>

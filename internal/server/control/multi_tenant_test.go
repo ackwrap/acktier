@@ -497,6 +497,12 @@ func TestMultiTenantRBACAndSuperAdminGuard(t *testing.T) {
 	}
 
 	// Login as alice.
+	resp, raw = super.do(http.MethodPatch, "/admin/api/users/"+createdUser.User.ID, "", map[string]any{
+		"disabled": true, "tenantIds": []string{}, "password": "short",
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid combined account edit: %d %s", resp.StatusCode, raw)
+	}
 	alice := newAdminTestClient(t, adminTS.URL)
 	aliceSess := alice.login("alice", "alice-tenant-admin-pw-123")
 	if aliceSess.User == nil || aliceSess.User.Role != store.RoleTenantAdmin || len(aliceSess.Tenants) != 1 || aliceSess.Tenants[0].ID != "acme" {
@@ -562,6 +568,29 @@ func TestMultiTenantRBACAndSuperAdminGuard(t *testing.T) {
 	if r, _ := super.do(http.MethodDelete, "/admin/api/users/"+superSess.User.ID, "", nil); r.StatusCode != http.StatusForbidden {
 		t.Fatalf("super_admin delete self got %d, want 403", r.StatusCode)
 	}
+}
+
+func TestUnassignedUserSession(t *testing.T) {
+	ps, _, _, _, adminTS := newMultiTenantTestEnv(t, "")
+	const password = "unassigned-admin-test-password"
+	if _, err := ps.CreateUser(t.Context(), "unassigned", password, store.RoleTenantAdmin, nil); err != nil {
+		t.Fatal(err)
+	}
+	client := newAdminTestClient(t, adminTS.URL)
+	info := client.login("unassigned", password)
+	check := func(info sessionInfo) {
+		t.Helper()
+		if !info.Authenticated || len(info.Tenants) != 0 || info.ActiveTenantID != "" || info.OwnerMode != "" || info.NodeControlURL != "" {
+			t.Fatalf("unexpected unassigned session: %+v", info)
+		}
+	}
+	check(info)
+	resp, raw := client.do(http.MethodGet, "/admin/api/session", "", nil)
+	var refreshed sessionInfo
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(raw, &refreshed) != nil {
+		t.Fatalf("refresh unassigned session: %d %s", resp.StatusCode, raw)
+	}
+	check(refreshed)
 }
 
 func TestMultiTenantQuotaSuspensionAndDeletion(t *testing.T) {

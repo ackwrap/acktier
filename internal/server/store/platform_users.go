@@ -26,6 +26,7 @@ type UserRecord struct {
 
 // UpdateUserRequest updates mutable fields on a platform user.
 type UpdateUserRequest struct {
+	Password  *string   `json:"-"`
 	Role      *string   `json:"role,omitempty"`
 	TenantIDs *[]string `json:"tenantIds,omitempty"`
 	Disabled  *bool     `json:"disabled,omitempty"`
@@ -170,6 +171,18 @@ func (ps *PlatformStore) GetUserByUsername(ctx context.Context, username string)
 	return su.Record, nil
 }
 
+// HasUsers checks whether platform authentication has been provisioned.
+func (ps *PlatformStore) HasUsers(ctx context.Context) (bool, error) {
+	if ps.driver == "memory" {
+		ps.mu.RLock()
+		defer ps.mu.RUnlock()
+		return len(ps.memUsers) != 0, nil
+	}
+	var exists bool
+	err := ps.readDB.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM users)").Scan(&exists)
+	return exists, err
+}
+
 // ListUsers returns all users ordered by creation time then ID.
 func (ps *PlatformStore) ListUsers(ctx context.Context) ([]UserRecord, error) {
 	if ctx == nil {
@@ -252,6 +265,14 @@ func (ps *PlatformStore) UpdateUser(ctx context.Context, id string, req UpdateUs
 	if req.Role != nil && !validUserRole(*req.Role) {
 		return UserRecord{}, ErrInvalidRole
 	}
+	var password *PasswordHash
+	if req.Password != nil {
+		if !validPassword(*req.Password) {
+			return UserRecord{}, ErrWeakPassword
+		}
+		hash := hashPassword(*req.Password)
+		password = &hash
+	}
 	var cleanTenants []string
 	if req.TenantIDs != nil {
 		cleanTenants = normalizeTenantIDList(*req.TenantIDs)
@@ -278,39 +299,26 @@ func (ps *PlatformStore) UpdateUser(ctx context.Context, id string, req UpdateUs
 			su.Record.Disabled = *req.Disabled
 		}
 		su.Record.UpdatedAt = nextMonotonicTime(su.Record.UpdatedAt, time.Now())
+		if password != nil {
+			su.replacePassword(*password)
+		}
 		ps.memUsers[id] = su
 		return cloneUserRecord(su.Record), nil
 	}
-	return ps.sqlUpdateUser(ctx, id, req, cleanTenants)
+	return ps.sqlUpdateUser(ctx, id, req, cleanTenants, password)
+}
+
+func (su *storedUser) replacePassword(hash PasswordHash) {
+	hash.UpdatedAt = su.Record.UpdatedAt
+	hash.Revision = su.Password.Revision + 1
+	su.Password = hash
+	su.Record.PasswordGen++
 }
 
 // SetUserPassword replaces the user's password hash and increments PasswordGen
 // so all existing sessions for that user are immediately invalidated.
 func (ps *PlatformStore) SetUserPassword(ctx context.Context, id, newPassword string) (UserRecord, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if !validPassword(newPassword) {
-		return UserRecord{}, ErrWeakPassword
-	}
-	hash := hashPassword(newPassword)
-	if ps.driver == "memory" {
-		ps.mu.Lock()
-		defer ps.mu.Unlock()
-		su, ok := ps.memUsers[id]
-		if !ok {
-			return UserRecord{}, ErrUserNotFound
-		}
-		now := nextMonotonicTime(su.Record.UpdatedAt, time.Now())
-		hash.UpdatedAt = now
-		hash.Revision = su.Password.Revision + 1
-		su.Password = hash
-		su.Record.PasswordGen++
-		su.Record.UpdatedAt = now
-		ps.memUsers[id] = su
-		return cloneUserRecord(su.Record), nil
-	}
-	return ps.sqlSetUserPassword(ctx, id, hash)
+	return ps.UpdateUser(ctx, id, UpdateUserRequest{Password: &newPassword})
 }
 
 // DeleteUser removes a platform user and its tenant bindings.
@@ -591,7 +599,7 @@ FROM users ORDER BY created_at ASC, id ASC`)
 	return users, bindRows.Err()
 }
 
-func (ps *PlatformStore) sqlUpdateUser(ctx context.Context, id string, req UpdateUserRequest, cleanTenants []string) (UserRecord, error) {
+func (ps *PlatformStore) sqlUpdateUser(ctx context.Context, id string, req UpdateUserRequest, cleanTenants []string, password *PasswordHash) (UserRecord, error) {
 	tx, err := ps.dialect.BeginWriteTx(ctx, ps.writeDB, "")
 	if err != nil {
 		return UserRecord{}, err
@@ -629,53 +637,21 @@ func (ps *PlatformStore) sqlUpdateUser(ctx context.Context, id string, req Updat
 		}
 	}
 	su.Record.UpdatedAt = nextMonotonicTime(su.Record.UpdatedAt, time.Now())
-
-	qUpd := ps.dialect.Rebind("UPDATE users SET role = ?, disabled = ?, updated_at = ? WHERE id = ?")
-	if _, err := tx.ExecContext(ctx, qUpd, su.Record.Role, su.Record.Disabled, ps.dialect.EncodeTime(su.Record.UpdatedAt), id); err != nil {
+	if password != nil {
+		su.replacePassword(*password)
+	}
+	rawHash, err := json.Marshal(su.Password)
+	if err != nil {
+		return UserRecord{}, err
+	}
+	qUpd := ps.dialect.Rebind("UPDATE users SET role = ?, disabled = ?, updated_at = ?, password_hash_json = ?, password_gen = ? WHERE id = ?")
+	if _, err := tx.ExecContext(ctx, qUpd, su.Record.Role, su.Record.Disabled, ps.dialect.EncodeTime(su.Record.UpdatedAt), rawHash, int64(su.Record.PasswordGen), id); err != nil {
 		return UserRecord{}, err
 	}
 	if req.TenantIDs != nil || req.Role != nil {
 		if err := ps.sqlReplaceUserTenantsTx(ctx, tx, id, su.Record.Role, su.Record.TenantIDs); err != nil {
 			return UserRecord{}, err
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return UserRecord{}, err
-	}
-	return cloneUserRecord(su.Record), nil
-}
-
-func (ps *PlatformStore) sqlSetUserPassword(ctx context.Context, id string, hash PasswordHash) (UserRecord, error) {
-	tx, err := ps.dialect.BeginWriteTx(ctx, ps.writeDB, "")
-	if err != nil {
-		return UserRecord{}, err
-	}
-	defer tx.Rollback()
-
-	su, err := ps.readUserForUpdate(ctx, tx, id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return UserRecord{}, ErrUserNotFound
-	}
-	if err != nil {
-		return UserRecord{}, err
-	}
-	su.Record.TenantIDs, err = ps.sqlLoadUserTenants(ctx, tx, id)
-	if err != nil {
-		return UserRecord{}, err
-	}
-	now := nextMonotonicTime(su.Record.UpdatedAt, time.Now())
-	hash.UpdatedAt = now
-	hash.Revision = su.Password.Revision + 1
-	rawHash, err := json.Marshal(hash)
-	if err != nil {
-		return UserRecord{}, err
-	}
-	su.Record.PasswordGen++
-	su.Record.UpdatedAt = now
-
-	qUpd := ps.dialect.Rebind("UPDATE users SET password_hash_json = ?, password_gen = ?, updated_at = ? WHERE id = ?")
-	if _, err := tx.ExecContext(ctx, qUpd, rawHash, int64(su.Record.PasswordGen), ps.dialect.EncodeTime(now), id); err != nil {
-		return UserRecord{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return UserRecord{}, err

@@ -6,12 +6,11 @@ import 'cockpit_widgets.dart';
 import 'shared.dart';
 import 'theme.dart';
 
-typedef CenterClientFactory =
-    CenterClient Function(
-      Uri origin, {
-      required String language,
-      void Function()? onSessionExpired,
-    });
+typedef CenterClientFactory = CenterClient Function(
+  Uri origin, {
+  required String language,
+  void Function()? onSessionExpired,
+});
 
 /// Multi-tenant compatible Center administration console.
 ///
@@ -52,7 +51,6 @@ class _CenterAdminConsoleState extends State<CenterAdminConsole> {
   List<CenterTenantSummary> _tenants = const [];
   List<Json> _nodes = const [];
   List<Json> _keys = const [];
-  Json? _overview;
   Object? _error;
   bool _busy = false;
   bool _obscurePassword = true;
@@ -100,7 +98,6 @@ class _CenterAdminConsoleState extends State<CenterAdminConsole> {
       _tenants = const [];
       _nodes = const [];
       _keys = const [];
-      _overview = null;
       _error = const AppFailure('unauthenticated');
     });
     widget.onSessionChanged?.call(null);
@@ -148,35 +145,29 @@ class _CenterAdminConsoleState extends State<CenterAdminConsole> {
         // Keep session-provided tenants if /tenants is unavailable.
       }
     }
-    Json? overview;
     List<Json> nodes = const [];
     List<Json> keys = const [];
-    if (!session.needsSetup) {
-      try {
-        final rawOverview = await client.call('GET', '/overview');
-        if (rawOverview is Json) overview = rawOverview;
-      } on Object {
-        // Older or restricted centers may omit /overview.
-      }
+    Object? loadError;
+    if (!session.needsSetup &&
+        !(session.user?.isTenantAdmin == true && session.tenants.isEmpty)) {
       try {
         nodes = rows(await client.call('GET', '/nodes'));
-      } on Object {
-        nodes = const [];
-      }
-      try {
         keys = rows(await client.call('GET', '/keys'));
-      } on Object {
-        keys = const [];
+      } on Object catch (error) {
+        loadError = error;
       }
     }
     if (!mounted) return;
+    if (!client.authenticated) {
+      _handleSessionExpired();
+      return;
+    }
     setState(() {
       _session = session;
       _tenants = tenants;
-      _overview = overview;
       _nodes = nodes;
       _keys = keys;
-      _error = null;
+      _error = loadError;
     });
     widget.onSessionChanged?.call(session);
   }
@@ -212,8 +203,7 @@ class _CenterAdminConsoleState extends State<CenterAdminConsole> {
       _error = null;
     });
     try {
-      client.activeTenantId = tenantId;
-      final session = await client.session();
+      final session = await client.session(tenantId: tenantId);
       if (!mounted) return;
       if (!session.authenticated) {
         _handleSessionExpired();
@@ -247,7 +237,6 @@ class _CenterAdminConsoleState extends State<CenterAdminConsole> {
           _tenants = const [];
           _nodes = const [];
           _keys = const [];
-          _overview = null;
         });
         widget.onSessionChanged?.call(null);
       }
@@ -263,8 +252,7 @@ class _CenterAdminConsoleState extends State<CenterAdminConsole> {
     );
     if (created == null || !mounted) return;
     showNotice(context, tr(context, 'Tenant created'));
-    client.activeTenantId = created.id;
-    await _refresh();
+    await _switchTenant(created.id);
   }
 
   String? get _selectedTenantId {
@@ -490,7 +478,8 @@ class _CenterAdminConsoleState extends State<CenterAdminConsole> {
               icon: const Icon(Icons.refresh_rounded, size: 16),
               label: Text(tr(context, 'Reload session')),
             ),
-            if (session.isSuperAdmin && session.multiTenant)
+            if (session.isSuperAdmin &&
+                (session.multiTenant || user!.id.isNotEmpty))
               CockpitActionButton(
                 label: tr(context, 'Create tenant'),
                 icon: Icons.add_business_outlined,
@@ -512,16 +501,13 @@ class _CenterAdminConsoleState extends State<CenterAdminConsole> {
         ? '${tenant.displayLabel} (${tenant.slug})'
         : tenant.displayLabel;
     final counts = '${tenant.onlineCount}/${tenant.nodeCount}';
-    final status = tenant.isSuspended
-        ? ' · ${tr(context, 'Suspended')}'
-        : '';
+    final status = tenant.isSuspended ? ' · ${tr(context, 'Suspended')}' : '';
     return '$base · $counts$status';
   }
 
   Widget _buildWorkspaceCards(BuildContext context, CenterSession session) {
     final p = CockpitPalette.of(context);
-    final totalNodes =
-        (_overview?['nodeCount'] as num?)?.toInt() ?? _nodes.length;
+    final totalNodes = _nodes.length;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: 12,
@@ -537,9 +523,8 @@ class _CenterAdminConsoleState extends State<CenterAdminConsole> {
             if (_nodes.isEmpty)
               Text(
                 tr(context, 'No nodes in this tenant'),
-                style: Theme.of(
-                  context,
-                ).textTheme.bodySmall?.copyWith(color: p.muted),
+                style: Theme.of(context).textTheme.bodySmall
+                    ?.copyWith(color: p.muted),
               )
             else
               for (final node in _nodes)
@@ -580,9 +565,8 @@ class _CenterAdminConsoleState extends State<CenterAdminConsole> {
             if (_keys.isEmpty)
               Text(
                 tr(context, 'No enrollment keys in this tenant'),
-                style: Theme.of(
-                  context,
-                ).textTheme.bodySmall?.copyWith(color: p.muted),
+                style: Theme.of(context).textTheme.bodySmall
+                    ?.copyWith(color: p.muted),
               )
             else
               for (final key in _keys)
@@ -625,7 +609,8 @@ class _CenterAdminConsoleState extends State<CenterAdminConsole> {
           _buildLogin(context)
         else ...[
           _buildSessionHeader(context, session),
-          _buildWorkspaceCards(context, session),
+          if (session.user?.isTenantAdmin != true || _tenants.isNotEmpty)
+            _buildWorkspaceCards(context, session),
         ],
       ],
     );
@@ -708,7 +693,8 @@ class _CreateTenantDialogState extends State<_CreateTenantDialog> {
               hint: tr(context, 'e.g. acme'),
               validator: (value) {
                 final text = value?.trim() ?? '';
-                if (!RegExp(r'^[a-z0-9][a-z0-9-]{0,62}$').hasMatch(text)) {
+                if (!RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$')
+                    .hasMatch(text)) {
                   return tr(
                     context,
                     'Enter a valid tenant slug (lowercase letters, digits, hyphens).',

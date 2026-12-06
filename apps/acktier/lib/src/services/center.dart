@@ -105,9 +105,12 @@ class CenterTenantSummary {
     networkId: (json['networkId'] as String?) ?? '',
     status: (json['status'] as String?) ?? 'active',
     ownerMode: (json['ownerMode'] as String?) ?? '',
-    setupPending: json['setupPending'] == true,
+    setupPending:
+        json['setupPending'] == true ||
+        json['ownerMode'] == 'unbound' ||
+        json['ownerMode'] == 'trusted-node-waiting',
     nodeCount: (json['nodeCount'] as num?)?.toInt() ?? 0,
-    onlineCount: (json['onlineCount'] as num?)?.toInt() ?? 0,
+    onlineCount: (json['onlineNodes'] as num?)?.toInt() ?? 0,
     maxNodes: (json['maxNodes'] as num?)?.toInt() ?? 0,
     maxRelayMbps: (json['maxRelayMbps'] as num?)?.toDouble() ?? 0,
   );
@@ -138,7 +141,7 @@ class CenterTenantSummary {
     'ownerMode': ownerMode,
     'setupPending': setupPending,
     'nodeCount': nodeCount,
-    'onlineCount': onlineCount,
+    'onlineNodes': onlineCount,
     'maxNodes': maxNodes,
     'maxRelayMbps': maxRelayMbps,
   };
@@ -220,6 +223,8 @@ class CenterClient {
   String? _csrf;
   String? _activeTenantId;
 
+  bool get authenticated => _cookie != null;
+
   String? get activeTenantId => _activeTenantId;
   set activeTenantId(String? value) {
     final trimmed = value?.trim();
@@ -237,8 +242,16 @@ class CenterClient {
     );
   }
 
-  Future<CenterSession> session() async =>
-      _session(await call('GET', '/session'));
+  Future<CenterSession> session({String? tenantId}) async {
+    final result = await call('GET', '/session', tenantId: tenantId);
+    if (tenantId != null &&
+        result is Json &&
+        result['authenticated'] == true &&
+        result['activeTenantId'] != tenantId) {
+      throw const AppFailure('invalid_response');
+    }
+    return _session(result);
+  }
 
   CenterSession _session(Object? result) {
     final json = result as Json;
@@ -247,17 +260,20 @@ class CenterClient {
     if (!session.authenticated) {
       _cookie = null;
       _activeTenantId = null;
-    } else if (session.activeTenantId.isNotEmpty) {
-      _activeTenantId = session.activeTenantId;
+    } else {
+      activeTenantId = session.activeTenantId;
     }
     return session;
   }
 
   Future<void> logout() async {
-    await call('POST', '/logout', includeTenant: false);
-    _cookie = null;
-    _csrf = null;
-    _activeTenantId = null;
+    try {
+      await call('POST', '/logout', includeTenant: false);
+    } finally {
+      _cookie = null;
+      _csrf = null;
+      _activeTenantId = null;
+    }
   }
 
   Future<List<CenterTenantSummary>> listTenants() async {
@@ -279,19 +295,17 @@ class CenterClient {
     int maxNodes = 0,
     double maxRelayMbps = 0,
   }) async {
-    final result =
-        await call(
-              'POST',
-              '/tenants',
-              includeTenant: false,
-              body: {
-                'slug': slug.trim(),
-                'name': name.trim(),
-                if (maxNodes > 0) 'maxNodes': maxNodes,
-                if (maxRelayMbps > 0) 'maxRelayMbps': maxRelayMbps,
-              },
-            )
-            as Json;
+    final result = await call(
+      'POST',
+      '/tenants',
+      includeTenant: false,
+      body: {
+        'slug': slug.trim(),
+        'name': name.trim(),
+        if (maxNodes > 0) 'maxNodes': maxNodes,
+        if (maxRelayMbps > 0) 'maxRelayMbps': maxRelayMbps,
+      },
+    ) as Json;
     final raw = result['tenant'] is Json ? result['tenant'] as Json : result;
     return CenterTenantSummary.fromJson(raw);
   }
@@ -303,19 +317,17 @@ class CenterClient {
     int? maxNodes,
     double? maxRelayMbps,
   }) async {
-    final result =
-        await call(
-              'PATCH',
-              '/tenants/${Uri.encodeComponent(id)}',
-              includeTenant: false,
-              body: {
-                if (name != null) 'name': name.trim(),
-                if (status != null) 'status': status.trim(),
-                'maxNodes': ?maxNodes,
-                'maxRelayMbps': ?maxRelayMbps,
-              },
-            )
-            as Json;
+    final result = await call(
+      'PATCH',
+      '/tenants/${Uri.encodeComponent(id)}',
+      includeTenant: false,
+      body: {
+        if (name != null) 'name': name.trim(),
+        if (status != null) 'status': status.trim(),
+        'maxNodes': ?maxNodes,
+        'maxRelayMbps': ?maxRelayMbps,
+      },
+    ) as Json;
     final raw = result['tenant'] is Json ? result['tenant'] as Json : result;
     return CenterTenantSummary.fromJson(raw);
   }
@@ -346,7 +358,9 @@ class CenterClient {
     Json? body,
     Map<String, String>? query,
     bool? includeTenant,
+    String? tenantId,
   }) async {
+    final targetTenant = tenantId ?? _activeTenantId;
     final target = origin.replace(
       path: '/admin/api$path',
       queryParameters: query,
@@ -358,8 +372,8 @@ class CenterClient {
     if (_cookie case final cookie?) request.cookies.add(cookie);
     if (_csrf case final csrf?) request.headers.set('X-CSRF-Token', csrf);
     if (_shouldIncludeTenant(path, includeTenant)) {
-      if (_activeTenantId case final tenantId? when tenantId.isNotEmpty) {
-        request.headers.set(tenantHeader, tenantId);
+      if (targetTenant != null && targetTenant.isNotEmpty) {
+        request.headers.set(tenantHeader, targetTenant);
       }
     }
     if (body != null) {

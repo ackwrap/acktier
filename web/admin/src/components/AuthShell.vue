@@ -31,7 +31,9 @@ async function submitLogin() {
   try {
     const next = await api('login', {
       method: 'POST',
-      body: { username: username.value.trim(), password: password.value },
+      body: username.value.trim()
+        ? { username: username.value.trim(), password: password.value }
+        : { password: password.value },
     });
     password.value = '';
     emit('authenticated', next);
