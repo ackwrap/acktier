@@ -339,6 +339,7 @@ func (s *Server) scheduleNodeOfflineLocked(id types.NodeID, nodeKey types.Public
 		err := s.store.UpdateAuthenticatedNode(nodeKey, bearer, func(node *types.PeerNode) bool {
 			wentOffline = node.Online
 			node.Online = false
+			node.ControlViaRelay = ""
 			node.LastSeen = time.Now().UTC()
 			return wentOffline
 		})
@@ -597,6 +598,7 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 				err := s.store.UpdateAuthenticatedNode(nodeKey, bearer, func(node *types.PeerNode) bool {
 					wentOffline = node.Online
 					node.Online = false
+					node.ControlViaRelay = ""
 					node.LastSeen = time.Now().UTC()
 					return wentOffline
 				})

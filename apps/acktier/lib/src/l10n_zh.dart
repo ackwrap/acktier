@@ -968,4 +968,6 @@ const _zh = {
   'Disconnect anyway': '仍然断开',
   'Uninstall service while exit node is active?': '全局出口运行中，确认卸载系统服务？',
   'Uninstall anyway': '仍然卸载',
+  'Control via': '控制通道借道',
+  'Via': '借道',
 };

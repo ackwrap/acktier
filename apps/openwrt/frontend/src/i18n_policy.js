@@ -78,6 +78,8 @@ export const policyMessages = {
     peerRelayRouteHops: '中继路线（第 1–3 跳）',
     peerRelayDirectDest: '直达终点（不经此跳）',
     peerRelayNeedPrevHop: '需先选择第 {0} 跳中继',
+    controlViaRelay: '借道 {0}',
+    controlPlaneVia: '控制通道：借道 {0}',
   },
   en: {
     keySubtitle: 'An enrollment key permits a join request. Approving signs and distributes data-plane access immediately.',
@@ -158,5 +160,7 @@ export const policyMessages = {
     peerRelayRouteHops: 'Relay route (Hops 1–3)',
     peerRelayDirectDest: 'Direct to destination',
     peerRelayNeedPrevHop: 'Select Hop {0} first',
+    controlViaRelay: 'Via {0}',
+    controlPlaneVia: 'Control via {0}',
   },
 };

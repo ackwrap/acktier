@@ -66,6 +66,7 @@ export interface NodeStatus extends Details {
   relayConnected?: boolean;
   centerRelaySignalingOnly?: boolean;
   centerRelayRttMs?: number;
+  controlViaRelay?: string;
   activeProtocols?: Partial<Record<Transport, string>>;
   transportListenErrors?: Partial<Record<Transport, string>>;
   nat?: NatStatus;

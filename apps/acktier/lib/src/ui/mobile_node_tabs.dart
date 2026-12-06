@@ -531,6 +531,7 @@ class _MobileDiagnosticsTabState extends State<MobileDiagnosticsTab> {
     final natLabel = natTypeLabel(context, natMap);
     final relayRtt = (st?['centerRelayRttMs'] as num?)?.toDouble();
     final relayConnected = st?['relayConnected'] == true;
+    final controlViaRelay = '${st?['controlViaRelay'] ?? ''}'.trim();
 
     return AppPage(
       children: [
@@ -552,6 +553,9 @@ class _MobileDiagnosticsTabState extends State<MobileDiagnosticsTab> {
               tone: widget.authorized && relayConnected
                   ? PillTone.ok
                   : PillTone.neutral,
+              subtitle: controlViaRelay.isNotEmpty
+                  ? '${tr(context, 'Control via')} $controlViaRelay'
+                  : null,
             ),
             CockpitKpiCard(
               icon: Icons.shield_outlined,

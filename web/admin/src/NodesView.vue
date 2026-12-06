@@ -399,6 +399,7 @@ function handleRefresh() {
                 <span class="hb-row">
                   <span class="dot" :class="node.online ? 'ok' : ''"></span>
                   <span>{{ node.online ? t('Online') : t('Offline') }}</span>
+                  <span v-if="node.online && node.controlViaRelay" class="state-pill warn">{{ t('Control via {0}', node.controlViaRelay) }}</span>
                   <span v-if="node.lastSeen" class="sec-desc">· {{ fmtRelative(node.lastSeen) }}</span>
                 </span>
               </td>

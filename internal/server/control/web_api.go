@@ -175,9 +175,10 @@ type nodeRow struct {
 	IPv6           string               `json:"ipv6,omitempty"`
 	Tags           []string             `json:"tags,omitempty"`
 	Hostname       string               `json:"hostname,omitempty"`
-	OS             string               `json:"os,omitempty"`
-	Online         bool                 `json:"online"`
-	Reported       bool                 `json:"reported"`
+	OS              string               `json:"os,omitempty"`
+	Online          bool                 `json:"online"`
+	ControlViaRelay string               `json:"controlViaRelay,omitempty"`
+	Reported        bool                 `json:"reported"`
 	LastSeen       time.Time            `json:"lastSeen,omitzero"`
 	TransportPorts types.TransportPorts `json:"transportPorts,omitempty"`
 	Transports     []string             `json:"transports"`
@@ -222,6 +223,9 @@ func (a *webAdmin) nodeRows() []nodeRow {
 	}
 	fill := func(row *nodeRow, n types.PeerNode) {
 		row.Reported, row.Hostname, row.OS, row.Online = true, n.Hostname, n.OS, n.Online
+		if n.Online {
+			row.ControlViaRelay = n.ControlViaRelay
+		}
 		row.LastSeen, row.TransportPorts = n.LastSeen, n.TransportPorts
 		row.Transports, row.Endpoints = transportsOf(n.Endpoints, n.TransportPorts), len(n.Endpoints)
 		row.Routes = prefixStrings(n.AdvertisedRoutes)
@@ -388,6 +392,7 @@ type reportedView struct {
 	Hostname         string               `json:"hostname"`
 	OS               string               `json:"os"`
 	Online           bool                 `json:"online"`
+	ControlViaRelay  string               `json:"controlViaRelay,omitempty"`
 	KeyRevoked       bool                 `json:"keyRevoked"`
 	LastSeen         time.Time            `json:"lastSeen,omitzero"`
 	CreatedAt        time.Time            `json:"createdAt,omitzero"`
@@ -447,6 +452,9 @@ func (a *webAdmin) nodeDetail(w http.ResponseWriter, r *http.Request, s webSessi
 			NAT:       n.NAT,
 			Endpoints: n.Endpoints, Transports: transportsOf(n.Endpoints, n.TransportPorts),
 			AdvertisedRoutes: prefixStrings(n.AdvertisedRoutes), Links: []linkView{},
+		}
+		if n.Online {
+			rv.ControlViaRelay = n.ControlViaRelay
 		}
 		if rv.Endpoints == nil {
 			rv.Endpoints = []types.Endpoint{}

@@ -137,6 +137,7 @@ class _LocalNodeDiagnosticsTabState extends State<LocalNodeDiagnosticsTab> {
     final relayState =
         widget.status?['relayConnected'] ?? _netcheck?['relayConnected'];
     final relayConnected = authorized && relayState is bool ? relayState : null;
+    final controlViaRelay = '${widget.status?['controlViaRelay'] ?? ''}'.trim();
     final candidates = (_netcheck?['candidates'] as List? ?? const [])
         .whereType<Json>()
         .toList();
@@ -179,7 +180,16 @@ class _LocalNodeDiagnosticsTabState extends State<LocalNodeDiagnosticsTab> {
                 null => 'Unknown',
               }),
               tone: relayTone,
-              subtitle: authorized
+              badge: controlViaRelay.isNotEmpty
+                  ? CockpitStatusPill(
+                      label: '${tr(context, 'Via')} $controlViaRelay',
+                      tone: PillTone.warn,
+                      compact: true,
+                    )
+                  : null,
+              subtitle: controlViaRelay.isNotEmpty
+                  ? '${tr(context, 'Control via')} $controlViaRelay'
+                  : authorized
                   ? '${online.length} / ${peers.length} ${tr(context, 'Online')}'
                   : null,
             ),

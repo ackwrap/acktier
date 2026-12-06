@@ -366,6 +366,9 @@ func (e *Engine) markControlDirectSuccess() {
 	e.ctrlMu.Unlock()
 	if prev != "" {
 		log.Printf("[engine] control connection recovered to direct (previously via %s)", prev)
+		if e.isRunning() {
+			e.requestImmediateHeartbeat()
+		}
 	}
 }
 
@@ -467,6 +470,9 @@ func (e *Engine) dialControlViaRelay(ctx context.Context) (net.Conn, error) {
 			e.ctrlMu.Unlock()
 			if prev != label {
 				log.Printf("[engine] control plane failed over via relay peer %s", label)
+				if e.isRunning() {
+					e.requestImmediateHeartbeat()
+				}
 			}
 			return conn, nil
 		}

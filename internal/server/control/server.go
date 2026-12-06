@@ -492,6 +492,7 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 	if req.NAT != (types.NATReport{}) {
 		natReport = types.ClassifyNAT(req.NAT.Mapping, req.NAT.Filtering)
 	}
+	ctrlRelay := sanitizeControlViaRelay(req.ControlViaRelay)
 
 	var nodeID types.NodeID
 	var changed bool
@@ -517,8 +518,9 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 		node.PreferredRelayID = req.PreferredRelayID
 		node.Online = true
 		node.LastSeen = now
-		persisted = changed || persistLastSeen || node.NAT != natReport
+		persisted = changed || persistLastSeen || node.NAT != natReport || node.ControlViaRelay != ctrlRelay
 		node.NAT = natReport
+		node.ControlViaRelay = ctrlRelay
 		return persisted
 	})
 	if err != nil {
@@ -907,6 +909,24 @@ func (s *Server) handleAdminPutDNS(w http.ResponseWriter, r *http.Request) {
 	}
 	s.broadcastTopologyChange()
 	writeJSON(w, http.StatusOK, cfg)
+}
+
+func sanitizeControlViaRelay(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		if b.Len()+len(string(r)) > 64 {
+			break
+		}
+		b.WriteRune(r)
+	}
+	return strings.TrimSpace(b.String())
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

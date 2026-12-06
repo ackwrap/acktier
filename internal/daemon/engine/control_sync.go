@@ -264,6 +264,7 @@ func (e *Engine) sendHeartbeatOnce(ctx context.Context, serverURL, token string)
 		AdvertisedRoutes: st.AdvertisedRoutes,
 		CanRelay:         e.effectiveCanRelay(),
 		MeshSourceRoute:  true,
+		ControlViaRelay:  e.controlViaRelayName(),
 		OwnerNetworkID:   e.ownerNetworkID,
 		NAT:              e.natDetector.Report(),
 	}

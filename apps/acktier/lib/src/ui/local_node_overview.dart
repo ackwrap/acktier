@@ -190,6 +190,7 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
     final nat = authorizedStatus?['nat'] as Map?;
     final relayConnected = authorizedStatus?['relayConnected'] == true;
     final hasRelayRtt = relayConnected && rtt > 0;
+    final controlViaRelay = '${status?['controlViaRelay'] ?? ''}'.trim();
     final running = status?['state'] == 'Running';
     final aclRules = status?['aclActiveRules'] as int?;
     final droppedIn = status?['aclDroppedIn'] as int?;
@@ -249,14 +250,22 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
         value: hasRelayRtt ? '${rtt.toStringAsFixed(1)} ms' : '—',
         tone: relayConnected ? PillTone.info : PillTone.neutral,
         accentColor: p.indigo,
-        badge: hasRelayRtt && rtt < 80
+        badge: controlViaRelay.isNotEmpty
+            ? CockpitStatusPill(
+                label: '${tr(context, 'Via')} $controlViaRelay',
+                tone: PillTone.warn,
+                compact: true,
+              )
+            : hasRelayRtt && rtt < 80
             ? CockpitStatusPill(
                 label: tr(context, 'Low latency'),
                 tone: PillTone.ok,
                 compact: true,
               )
             : null,
-        subtitle: nat == null
+        subtitle: controlViaRelay.isNotEmpty
+            ? '${tr(context, 'Control via')} $controlViaRelay'
+            : nat == null
             ? null
             : '${tr(context, 'Local IPv4 NAT')}: ${natTypeLabel(context, nat)}',
         subtitleMaxLines: 3,
@@ -371,6 +380,13 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
                                   TransportListenerStatus(
                                     status: status,
                                     inline: true,
+                                  ),
+                                if (controlViaRelay.isNotEmpty)
+                                  CockpitStatusPill(
+                                    label:
+                                        '${tr(context, 'Control via')} $controlViaRelay',
+                                    tone: PillTone.warn,
+                                    compact: true,
                                   ),
                                 CockpitStatusPill(
                                   label: tr(context, nodeState),

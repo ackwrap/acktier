@@ -187,6 +187,7 @@ type PeerNode struct {
 	CanRelay         bool           `json:"canRelay,omitempty"`
 	MeshSourceRoute  bool           `json:"meshSourceRoute,omitempty"`
 	PreferredRelayID string         `json:"preferredRelayId,omitempty"`
+	ControlViaRelay  string         `json:"controlViaRelay,omitempty"`
 	Tags             []string       `json:"tags,omitempty"`
 	Online           bool           `json:"online"`
 	KeyRevoked       bool           `json:"keyRevoked,omitempty"` // Admin view: excluded from NetMaps until recovery with a new key.
@@ -358,6 +359,7 @@ type HeartbeatRequest struct {
 	CanRelay         bool           `json:"canRelay,omitempty"`
 	MeshSourceRoute  bool           `json:"meshSourceRoute,omitempty"`
 	PreferredRelayID string         `json:"preferredRelayId,omitempty"`
+	ControlViaRelay  string         `json:"controlViaRelay,omitempty"`
 	OwnerNetworkID   string         `json:"ownerNetworkId,omitempty"`
 	NAT              NATReport      `json:"nat,omitzero"`
 }

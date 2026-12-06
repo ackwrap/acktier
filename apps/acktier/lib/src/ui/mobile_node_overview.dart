@@ -69,6 +69,7 @@ class MobileNodeOverview extends StatelessWidget {
     final onlinePeers = peers.where((peer) => peer['online'] == true).length;
     final relayRtt = (node?['centerRelayRttMs'] as num?)?.toDouble() ?? 0;
     final relayConnected = node?['relayConnected'] == true;
+    final controlViaRelay = '${node?['controlViaRelay'] ?? ''}'.trim();
     final nat = node?['nat'] as Map?;
     var totalBytes = (node?['peerRelayedBytes'] as num?)?.toInt();
     for (final peer in peers) {
@@ -121,6 +122,12 @@ class MobileNodeOverview extends StatelessWidget {
                     Text(
                       '${tr(context, 'Enrollment')}: ${tr(context, status == null ? 'Unknown' : enrollmentState)}',
                     ),
+                    if (controlViaRelay.isNotEmpty)
+                      CockpitStatusPill(
+                        label: '${tr(context, 'Control via')} $controlViaRelay',
+                        tone: PillTone.warn,
+                        compact: true,
+                      ),
                   ],
                 ),
                 Text('${tr(context, 'Saved center URL')}: $server'),
@@ -217,7 +224,16 @@ class MobileNodeOverview extends StatelessWidget {
                   value: relayConnected && relayRtt > 0
                       ? '${relayRtt.toStringAsFixed(1)} ms'
                       : '—',
-                  subtitle: nat == null
+                  badge: controlViaRelay.isNotEmpty
+                      ? CockpitStatusPill(
+                          label: '${tr(context, 'Via')} $controlViaRelay',
+                          tone: PillTone.warn,
+                          compact: true,
+                        )
+                      : null,
+                  subtitle: controlViaRelay.isNotEmpty
+                      ? '${tr(context, 'Control via')} $controlViaRelay'
+                      : nat == null
                       ? null
                       : '${tr(context, 'Local IPv4 NAT')}: ${natTypeLabel(context, nat)}',
                   subtitleMaxLines: 3,
