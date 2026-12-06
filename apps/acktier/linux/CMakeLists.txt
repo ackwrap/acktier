@@ -82,6 +82,11 @@ set(BUILD_BUNDLE_DIR "${PROJECT_BINARY_DIR}/bundle")
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
   set(CMAKE_INSTALL_PREFIX "${BUILD_BUNDLE_DIR}" CACHE PATH "..." FORCE)
 endif()
+if(NOT TARGET file_selector_linux_plugin)
+  message(FATAL_ERROR
+    "file_selector_linux is missing; config import/export requires its native plugin. "
+    "Repair the Pub cache (dart pub cache repair), then run flutter pub get.")
+endif()
 
 # Start with a clean build bundle directory every time.
 install(CODE "

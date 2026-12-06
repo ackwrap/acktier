@@ -75,4 +75,9 @@ runs:
     - name: Resolve Flutter packages
       shell: bash
       working-directory: apps/acktier
-      run: flutter pub get
+      run: |
+        flutter pub get
+        # Pub can succeed with a damaged cache and silently drop desktop plugins.
+        git diff --exit-code HEAD -- \
+          linux/flutter/generated_plugin_registrant.cc linux/flutter/generated_plugins.cmake \
+          windows/flutter/generated_plugin_registrant.cc windows/flutter/generated_plugins.cmake

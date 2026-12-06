@@ -68,6 +68,11 @@ set(CMAKE_VS_INCLUDE_INSTALL_TO_DEFAULT_BUILD 1)
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
   set(CMAKE_INSTALL_PREFIX "${BUILD_BUNDLE_DIR}" CACHE PATH "..." FORCE)
 endif()
+if(NOT TARGET file_selector_windows_plugin)
+  message(FATAL_ERROR
+    "file_selector_windows is missing; config import/export requires its native plugin. "
+    "Repair the Pub cache (dart pub cache repair), then run flutter pub get.")
+endif()
 
 set(INSTALL_BUNDLE_DATA_DIR "${CMAKE_INSTALL_PREFIX}/data")
 set(INSTALL_BUNDLE_LIB_DIR "${CMAKE_INSTALL_PREFIX}")
