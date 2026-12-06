@@ -171,7 +171,12 @@ func main() {
 		runResetPasswordCLI(os.Args[2:])
 		return
 	}
+	if err := runServer(); err != nil {
+		log.Fatal(err)
+	}
+}
 
+func runServer() error {
 	var (
 		listenAddr         = flag.String("listen", "127.0.0.1:8080", "Node control & relay listen address (non-loopback requires -tls-cert/-tls-key)")
 		adminListenAddr    = flag.String("admin-listen", defaultAdminListenAddr, "Separate Web console & management API listen address (empty disables; non-loopback always requires TLS)")
@@ -201,12 +206,18 @@ func main() {
 		printCreds         = flag.Bool("print-credentials", false, "Print generated bootstrap AuthKey to stdout (local debugging only; passwords are never printed)")
 		managedOwner       = flag.Bool("managed-owner", false, "Initialize center-managed signing without using Web setup")
 		managedSigner      = flag.String("managed-signer", "", "Optional owner-only path for the center-managed signing key (default: managed-signer.json next to -data)")
-		cfTunnelToken      = flag.String("cf-tunnel-token", os.Getenv("ACKTIER_CF_TUNNEL_TOKEN"), "Optional Cloudflare Named Tunnel token (managed cloudflared subprocess; overrides ACKTIER_CF_TUNNEL_TOKEN)")
+		cfTunnelToken      = flag.String("cf-tunnel-token", "", "Cloudflare Named Tunnel token (defaults to ACKTIER_CF_TUNNEL_TOKEN; requires -public-host)")
 		cfQuickTunnel      = flag.Bool("cf-quick-tunnel", false, "Start an ephemeral Cloudflare Quick Tunnel (https://*.trycloudflare.com) to the node listener without needing a VPS or domain")
 		cfBinary           = flag.String("cf-cloudflared-bin", "", "Optional path to cloudflared executable (empty searches PATH and <data-dir>/bin)")
 		cfAutoDownload     = flag.Bool("cf-auto-download", true, "Automatically download official cloudflared into <data-dir>/bin when CF Tunnel is enabled and cloudflared is not installed")
 	)
 	flag.Parse()
+	cliCFToken := strings.TrimSpace(os.Getenv("ACKTIER_CF_TUNNEL_TOKEN"))
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "cf-tunnel-token" {
+			cliCFToken = strings.TrimSpace(*cfTunnelToken)
+		}
+	})
 
 	tlsSetup, err := setupServerTLS(tlsOptions{
 		certFile:      *tlsCert,
@@ -282,17 +293,26 @@ func main() {
 		log.Fatalf("failed to configure Web admin password: %v", err)
 	}
 
-	rootCtx, stopRoot := context.WithCancel(context.Background())
+	rootCtx, stopRoot := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stopRoot()
 
-	_, httpPort, _ := net.SplitHostPort(*listenAddr)
-	if httpPort == "" {
-		httpPort = "8080"
+	nodeListener, err := net.Listen("tcp", *listenAddr)
+	if err != nil {
+		log.Fatalf("node server listen error: %v", err)
 	}
+	defer nodeListener.Close()
+	var adminListener net.Listener
+	if *adminListenAddr != "" {
+		adminListener, err = net.Listen("tcp", *adminListenAddr)
+		if err != nil {
+			log.Fatalf("admin server listen error: %v", err)
+		}
+		defer adminListener.Close()
+	}
+	originHost, httpPort, _ := net.SplitHostPort(nodeListener.Addr().String())
 	advPublicHost := *publicHost
 	advRelayAddr := net.JoinHostPort(advPublicHost, httpPort)
 	relayUseTLS := useTLS
-	cliCFToken := strings.TrimSpace(*cfTunnelToken)
 	cliCFControlled := cliCFToken != "" || *cfQuickTunnel
 	if cliCFToken != "" && *cfQuickTunnel {
 		log.Fatalf("Cloudflare Tunnel configuration error: -cf-tunnel-token and -cf-quick-tunnel are mutually exclusive")
@@ -302,14 +322,12 @@ func main() {
 	if useTLS {
 		originScheme = "https"
 	}
-	originHost, originPort, err := net.SplitHostPort(*listenAddr)
-	if err != nil || originPort == "" {
-		originHost, originPort = "127.0.0.1", httpPort
-	}
-	if originHost == "" || originHost == "0.0.0.0" || originHost == "::" {
+	if originHost == "::" {
+		originHost = "::1"
+	} else if originHost == "0.0.0.0" {
 		originHost = "127.0.0.1"
 	}
-	cfOriginURL := fmt.Sprintf("%s://%s", originScheme, net.JoinHostPort(originHost, originPort))
+	cfOriginURL := fmt.Sprintf("%s://%s", originScheme, net.JoinHostPort(originHost, httpPort))
 	cfDownloadDir := filepath.Join(filepath.Dir(defaultCenterDB), "bin")
 	if *dataPath != "" {
 		cfDownloadDir = filepath.Join(filepath.Dir(*dataPath), "bin")
@@ -354,6 +372,7 @@ func main() {
 	}, st)
 	cfSvc := cftunnel.NewService(cftunnel.ServiceConfig{
 		TargetURL:        cfOriginURL,
+		Binary:           *cfBinary,
 		DownloadDir:      cfDownloadDir,
 		CLIControlled:    cliCFControlled,
 		OnEndpointChange: ctrl.SetCFTunnelEndpoint,
@@ -361,33 +380,6 @@ func main() {
 	defer func() { _ = cfSvc.Close() }()
 	ctrl.SetCFTunnelController(cfSvc)
 
-	if cliCFControlled {
-		cliSettings := cftunnel.Settings{
-			Mode:         "named",
-			Token:        cliCFToken,
-			AutoDownload: *cfAutoDownload,
-			Binary:       *cfBinary,
-		}
-		if *cfQuickTunnel {
-			cliSettings.Mode = "quick"
-		} else if advPublicHost != "127.0.0.1" && advPublicHost != "localhost" {
-			cliSettings.PublicHost = advPublicHost
-		}
-		if _, err := cfSvc.Apply(rootCtx, cliSettings); err != nil {
-			log.Fatalf("failed to start Cloudflare Tunnel: %v", err)
-		}
-	} else if savedCF := st.CFTunnel(); savedCF.Mode != "off" {
-		if _, err := cfSvc.Apply(rootCtx, cftunnel.Settings{
-			Mode:         savedCF.Mode,
-			Token:        savedCF.Token,
-			PublicHost:   savedCF.PublicHost,
-			AutoDownload: savedCF.AutoDownload,
-			Binary:       savedCF.Binary,
-			UpdatedAt:    savedCF.UpdatedAt,
-		}); err != nil {
-			log.Printf("[cftunnel] warning: failed to restore saved Cloudflare Tunnel (%s): %v", savedCF.Mode, err)
-		}
-	}
 	if err := ctrl.LoadManagedSigner(); err != nil {
 		log.Fatalf("failed to load managed signer: %v", err)
 	}
@@ -451,6 +443,22 @@ func main() {
 	if useTLS {
 		scheme = "https"
 	}
+	if cliCFControlled {
+		settings := cftunnel.Settings{Mode: "named", Token: cliCFToken, PublicHost: advPublicHost, AutoDownload: *cfAutoDownload}
+		if *cfQuickTunnel {
+			settings.Mode = "quick"
+		}
+		if _, err := cfSvc.Apply(rootCtx, settings); err != nil {
+			return fmt.Errorf("failed to start Cloudflare Tunnel: %w", err)
+		}
+	} else if saved := st.CFTunnel(); saved.Mode != "off" {
+		if _, err := cfSvc.Apply(rootCtx, cftunnel.Settings{
+			Mode: saved.Mode, Token: saved.Token, PublicHost: saved.PublicHost,
+			AutoDownload: saved.AutoDownload, UpdatedAt: saved.UpdatedAt,
+		}); err != nil {
+			log.Printf("[cftunnel] failed to restore saved %s tunnel: %v", saved.Mode, err)
+		}
+	}
 	cfStatus := cfSvc.Status()
 	bannerRelayAddr := advRelayAddr
 	bannerUseTLS := relayUseTLS
@@ -512,20 +520,21 @@ func main() {
 	}
 	fmt.Println("============================================================")
 
-	serve := func(name string, srv *http.Server) {
+	serveErrs := make(chan error, 2)
+	serve := func(name string, srv *http.Server, listener net.Listener) {
 		var serveErr error
 		if useTLS {
-			serveErr = srv.ListenAndServeTLS("", "")
+			serveErr = srv.ServeTLS(listener, "", "")
 		} else {
-			serveErr = srv.ListenAndServe()
+			serveErr = srv.Serve(listener)
 		}
 		if serveErr != nil && serveErr != http.ErrServerClosed {
-			log.Fatalf("%s listen error: %v", name, serveErr)
+			serveErrs <- fmt.Errorf("%s: %w", name, serveErr)
 		}
 	}
-	go serve("node server", nodeSrv)
+	go serve("node server", nodeSrv, nodeListener)
 	if adminSrv != nil {
-		go serve("admin server", adminSrv)
+		go serve("admin server", adminSrv, adminListener)
 	}
 	tlsSetup.startBackground(rootCtx)
 	ctrl.StartManagedRenewalLoop(rootCtx)
@@ -540,9 +549,11 @@ func main() {
 		}()
 	}
 
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	<-sigCh
+	var serverErr error
+	select {
+	case <-rootCtx.Done():
+	case serverErr = <-serveErrs:
+	}
 	log.Println("shutting down acktier-server...")
 	stopRoot()
 	_ = cfSvc.Close()
@@ -559,6 +570,7 @@ func main() {
 		_ = adminSrv.Close()
 	}
 	_ = nodeSrv.Close()
+	return serverErr
 }
 
 func configureDelegation(st *store.FileStore, path string) error {

@@ -20,7 +20,6 @@ type Settings struct {
 	Token        string    `json:"token,omitempty"`
 	PublicHost   string    `json:"publicHost,omitempty"`
 	AutoDownload bool      `json:"autoDownload"`
-	Binary       string    `json:"binary,omitempty"`
 	UpdatedAt    time.Time `json:"updatedAt,omitzero"`
 }
 
@@ -33,7 +32,6 @@ type Status struct {
 	PublicHost      string    `json:"publicHost"`
 	TokenConfigured bool      `json:"tokenConfigured"`
 	AutoDownload    bool      `json:"autoDownload"`
-	Binary          string    `json:"binary,omitempty"`
 	CLIControlled   bool      `json:"cliControlled"`
 	LastError       string    `json:"lastError,omitempty"`
 	UpdatedAt       time.Time `json:"updatedAt,omitzero"`
@@ -41,6 +39,7 @@ type Status struct {
 
 // ServiceConfig configures a hot-reconfigurable Cloudflare Tunnel Service.
 type ServiceConfig struct {
+	Binary           string // Trusted local operator setting; never supplied by the admin API.
 	TargetURL        string
 	DownloadDir      string
 	CLIControlled    bool
@@ -117,6 +116,24 @@ func NormalizePublicHost(raw string) string {
 	return strings.ToLower(host)
 }
 
+// ValidNamedHost requires a DNS hostname suitable for the public HTTPS entry.
+func ValidNamedHost(host string) bool {
+	if len(host) > 253 || !strings.Contains(host, ".") || strings.HasSuffix(host, ".localhost") || net.ParseIP(host) != nil {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, c := range label {
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // RedactToken replaces any occurrence of token in msg with "[REDACTED]".
 func RedactToken(msg, token string) string {
 	if token == "" || msg == "" {
@@ -140,7 +157,9 @@ func (s *Service) Apply(ctx context.Context, cfg Settings) (Status, error) {
 	}
 	cfg.Token = strings.TrimSpace(cfg.Token)
 	cfg.PublicHost = NormalizePublicHost(cfg.PublicHost)
-	cfg.Binary = strings.TrimSpace(cfg.Binary)
+	if cfg.Mode == "named" && (!ValidNamedHost(cfg.PublicHost) || cfg.Token == "") {
+		return s.Status(), errors.New("cftunnel: named mode requires a token and a public DNS hostname (-public-host)")
+	}
 
 	s.applyMu.Lock()
 	defer s.applyMu.Unlock()
@@ -163,7 +182,7 @@ func (s *Service) Apply(ctx context.Context, cfg Settings) (Status, error) {
 	}
 
 	mgrCfg := Config{
-		Binary:       cfg.Binary,
+		Binary:       s.sc.Binary,
 		DownloadDir:  s.sc.DownloadDir,
 		AutoDownload: cfg.AutoDownload,
 		TargetURL:    s.sc.TargetURL,
@@ -219,7 +238,23 @@ func (s *Service) Apply(ctx context.Context, cfg Settings) (Status, error) {
 	} else {
 		s.notifyEndpoint(false, "", "", false)
 	}
+	if cfg.Mode == "quick" {
+		go s.watchQuickExit(mgr, cfg)
+	}
 	return s.Status(), nil
+}
+
+func (s *Service) watchQuickExit(mgr *Manager, cfg Settings) {
+	<-mgr.quickDone
+	s.applyMu.Lock()
+	defer s.applyMu.Unlock()
+	s.stateMu.RLock()
+	current := s.mgr == mgr
+	s.stateMu.RUnlock()
+	if current {
+		s.recordFailure(cfg, errors.New("cftunnel: quick tunnel exited; reapply settings to obtain a new URL"))
+		s.notifyEndpoint(false, "", "", false)
+	}
 }
 
 func (s *Service) startManager(ctx context.Context, mgr *Manager) (string, error) {
@@ -301,7 +336,6 @@ func (s *Service) Status() Status {
 		PublicHost:      s.publicHost,
 		TokenConfigured: s.cfg.Token != "",
 		AutoDownload:    s.cfg.AutoDownload,
-		Binary:          s.cfg.Binary,
 		CLIControlled:   s.sc.CLIControlled,
 		LastError:       s.lastError,
 		UpdatedAt:       s.cfg.UpdatedAt,

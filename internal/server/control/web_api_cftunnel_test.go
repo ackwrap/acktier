@@ -53,7 +53,6 @@ func (f *fakeCFTunnelController) Apply(_ context.Context, cfg cftunnel.Settings)
 			Running:         false,
 			TokenConfigured: cfg.Token != "",
 			AutoDownload:    cfg.AutoDownload,
-			Binary:          cfg.Binary,
 			CLIControlled:   f.status.CLIControlled,
 			LastError:       err.Error(),
 			UpdatedAt:       cfg.UpdatedAt,
@@ -73,7 +72,6 @@ func (f *fakeCFTunnelController) Apply(_ context.Context, cfg cftunnel.Settings)
 			Running:         false,
 			TokenConfigured: cfg.Token != "",
 			AutoDownload:    cfg.AutoDownload,
-			Binary:          cfg.Binary,
 			CLIControlled:   f.status.CLIControlled,
 			UpdatedAt:       cfg.UpdatedAt,
 		}
@@ -93,7 +91,6 @@ func (f *fakeCFTunnelController) Apply(_ context.Context, cfg cftunnel.Settings)
 			PublicHost:      host,
 			TokenConfigured: cfg.Token != "",
 			AutoDownload:    cfg.AutoDownload,
-			Binary:          cfg.Binary,
 			CLIControlled:   f.status.CLIControlled,
 			UpdatedAt:       cfg.UpdatedAt,
 		}
@@ -117,7 +114,6 @@ func (f *fakeCFTunnelController) Apply(_ context.Context, cfg cftunnel.Settings)
 			PublicHost:      host,
 			TokenConfigured: cfg.Token != "",
 			AutoDownload:    cfg.AutoDownload,
-			Binary:          cfg.Binary,
 			CLIControlled:   f.status.CLIControlled,
 			UpdatedAt:       cfg.UpdatedAt,
 		}
@@ -194,20 +190,25 @@ func TestWebAdminCFTunnelDefaultNamedPersistenceAndTokenLifecycle(t *testing.T) 
 
 	// 3. Save named mode with URL-formatted publicHost and secret token.
 	const secretToken = "eyJhIjoiMTIzNDU2Nzg5MCIsInQiOiJzZWNyZXQtdG9rZW4tYWJjIn0="
+	admin.doJSON(http.MethodPut, "/admin/api/cftunnel", map[string]any{
+		"mode": "quick", "binary": "/old/config/path",
+	}, http.StatusBadRequest, nil)
+	admin.doJSON(http.MethodPut, "/admin/api/cftunnel", map[string]any{
+		"mode": "named", "token": secretToken, "publicHost": "127.0.0.1",
+	}, http.StatusBadRequest, nil)
 	autoDL := false
 	putRec := admin.doJSON(http.MethodPut, "/admin/api/cftunnel", map[string]any{
 		"mode":         "named",
 		"token":        secretToken,
 		"publicHost":   "https://ACK.Example.com/",
 		"autoDownload": autoDL,
-		"binary":       "/usr/local/bin/cloudflared",
 	}, http.StatusOK, &got)
 	if strings.Contains(putRec.Body.String(), secretToken) {
 		t.Fatal("PUT response leaked raw tunnel token")
 	}
 	if got.Mode != "named" || !got.Running || !got.TokenConfigured || got.AutoDownload ||
 		got.PublicHost != "ack.example.com" || got.PublicURL != "https://ack.example.com" ||
-		got.Binary != "/usr/local/bin/cloudflared" || got.UpdatedAt.IsZero() {
+		got.UpdatedAt.IsZero() {
 		t.Fatalf("unexpected named mode status: %+v", got)
 	}
 
@@ -229,7 +230,6 @@ func TestWebAdminCFTunnelDefaultNamedPersistenceAndTokenLifecycle(t *testing.T) 
 	admin.doJSON(http.MethodPut, "/admin/api/cftunnel", map[string]any{
 		"mode":       "named",
 		"publicHost": "https://relay2.example.com/path",
-		"binary":     "/usr/local/bin/cloudflared",
 	}, http.StatusOK, &got)
 	if !got.TokenConfigured || got.PublicHost != "relay2.example.com" || got.PublicURL != "https://relay2.example.com" {
 		t.Fatalf("expected preserved token and updated host, got: %+v", got)
@@ -249,7 +249,7 @@ func TestWebAdminCFTunnelDefaultNamedPersistenceAndTokenLifecycle(t *testing.T) 
 	defer reopened.Close()
 	persisted := reopened.CFTunnel()
 	if persisted.Mode != "named" || persisted.Token != secretToken || persisted.PublicHost != "relay2.example.com" ||
-		persisted.AutoDownload != false || persisted.Binary != "/usr/local/bin/cloudflared" || persisted.UpdatedAt.IsZero() {
+		persisted.AutoDownload || persisted.UpdatedAt.IsZero() {
 		t.Fatalf("reopened sqlite did not preserve CFTunnelConfig: %+v", persisted)
 	}
 

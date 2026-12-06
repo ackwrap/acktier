@@ -30,7 +30,6 @@ export const extraChineseMessages = {
   "Paste Cloudflare Tunnel token": "粘贴 Cloudflare Tunnel Token",
   "Clear saved token": "清除已保存的 Token",
   "Auto-download official cloudflared binary if missing": "缺少 cloudflared 时自动下载官方二进制文件",
-  "Custom cloudflared path (optional)": "自定义 cloudflared 路径（可选）",
   "Cloudflare Tunnel settings applied": "Cloudflare Tunnel 配置已应用",
   "Updated": "更新时间",
 };

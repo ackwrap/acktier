@@ -297,7 +297,7 @@ func (s *Server) ServeConnWithPreAuth(conn net.Conn, releasePreAuth func()) {
 
 	// Use a small 4 KiB buffer prior to token authentication to limit pre-auth memory use.
 	preAuthBR := bufio.NewReaderSize(conn, relayPreAuthBufSize)
-	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
 	bindPkt, err := protocol.ReadFrame(preAuthBR)
 	if err != nil {
 		_ = conn.Close()

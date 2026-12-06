@@ -118,7 +118,6 @@ func cftunnelSettingsFromStore(cfg store.CFTunnelConfig) cftunnel.Settings {
 		Token:        cfg.Token,
 		PublicHost:   cfg.PublicHost,
 		AutoDownload: cfg.AutoDownload,
-		Binary:       cfg.Binary,
 		UpdatedAt:    cfg.UpdatedAt,
 	}
 }
@@ -134,7 +133,6 @@ func cftunnelStatusFromStore(cfg store.CFTunnelConfig) cftunnel.Status {
 		PublicHost:      cfg.PublicHost,
 		TokenConfigured: cfg.Token != "",
 		AutoDownload:    cfg.AutoDownload,
-		Binary:          cfg.Binary,
 		UpdatedAt:       cfg.UpdatedAt,
 	}
 	if mode == "named" && cfg.PublicHost != "" {
@@ -189,7 +187,6 @@ type putCFTunnelRequest struct {
 	ClearToken   bool   `json:"clearToken"`
 	PublicHost   string `json:"publicHost"`
 	AutoDownload *bool  `json:"autoDownload"`
-	Binary       string `json:"binary"`
 }
 
 func (a *webAdmin) putCFTunnel(w http.ResponseWriter, r *http.Request, s webSession) {
@@ -222,7 +219,16 @@ func (a *webAdmin) putCFTunnel(w http.ResponseWriter, r *http.Request, s webSess
 		apiError(w, http.StatusBadRequest, "invalid_public_host", "invalid public hostname")
 		return
 	}
+	if mode == "named" && !cftunnel.ValidNamedHost(publicHost) {
+		apiError(w, http.StatusBadRequest, "public_host_required", "named tunnel mode requires a public DNS hostname")
+		return
+	}
 
+	a.server.cfUpdateMu.Lock()
+	defer a.server.cfUpdateMu.Unlock()
+	if r.Context().Err() != nil {
+		return
+	}
 	existing := a.server.store.CFTunnel()
 	token := strings.TrimSpace(req.Token)
 	if req.ClearToken {
@@ -246,7 +252,6 @@ func (a *webAdmin) putCFTunnel(w http.ResponseWriter, r *http.Request, s webSess
 		Token:        token,
 		PublicHost:   publicHost,
 		AutoDownload: autoDownload,
-		Binary:       strings.TrimSpace(req.Binary),
 	}
 
 	detail := fmt.Sprintf("mode=%s", nextCfg.Mode)

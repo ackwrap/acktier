@@ -97,6 +97,7 @@ type Server struct {
 	managedMu sync.Mutex
 	managed   *managedOwnerSigner
 
+	cfUpdateMu sync.Mutex // serialize read/merge/persist/apply of admin updates
 	cfMu       sync.RWMutex
 	cfOverride *cfEndpointOverride
 	cfTunnel   CFTunnelController

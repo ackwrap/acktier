@@ -11,7 +11,6 @@ const hostId = `${uid}-cf-host`;
 const tokenId = `${uid}-cf-token`;
 const clearTokenId = `${uid}-cf-clear`;
 const autoDownloadId = `${uid}-cf-auto`;
-const binaryId = `${uid}-cf-bin`;
 
 const status = ref(null);
 const loading = ref(true);
@@ -25,11 +24,10 @@ const form = reactive({
   clearToken: false,
   publicHost: '',
   autoDownload: true,
-  binary: '',
 });
 
 const cliControlled = computed(() => Boolean(status.value?.cliControlled));
-const controlsDisabled = computed(() => loading.value || saving.value || cliControlled.value);
+const controlsDisabled = computed(() => !status.value || loading.value || saving.value || cliControlled.value);
 
 const statusPill = computed(() => {
   if (cliControlled.value) return { label: t('Managed by CLI'), tone: 'warn' };
@@ -58,9 +56,8 @@ function applyStatus(data, { syncForm = true } = {}) {
   status.value = data || null;
   if (!syncForm || !data) return;
   form.mode = data.mode || 'off';
-  form.publicHost = data.publicHost || '';
+  form.publicHost = data.mode === 'named' ? data.publicHost || '' : '';
   form.autoDownload = data.autoDownload ?? true;
-  form.binary = data.binary || '';
   form.token = '';
   form.clearToken = false;
 }
@@ -107,9 +104,8 @@ async function saveSettings() {
         mode: form.mode,
         token: form.token.trim(),
         clearToken: Boolean(form.clearToken),
-        publicHost: form.publicHost.trim(),
+        publicHost: form.mode === 'named' ? form.publicHost.trim() : '',
         autoDownload: Boolean(form.autoDownload),
-        binary: form.binary.trim(),
       },
     });
     applyStatus(res, { syncForm: true });
@@ -218,7 +214,8 @@ onMounted(() => loadStatus());
               v-model="form.publicHost"
               type="text"
               class="field-input"
-              placeholder="ack.example.com"
+               placeholder="ack.example.com"
+               required
               :disabled="controlsDisabled"
             />
           </div>
@@ -251,7 +248,7 @@ onMounted(() => loadStatus());
         </div>
 
         <div v-if="form.mode !== 'off'" class="cf-options">
-          <label class="check-line cf-check-line" :for="autoDownloadId">
+          <label class="check-line" :for="autoDownloadId">
             <span>{{ t('Auto-download official cloudflared binary if missing') }}</span>
             <input
               :id="autoDownloadId"
@@ -262,17 +259,6 @@ onMounted(() => loadStatus());
             />
           </label>
 
-          <div class="field-group cf-binary-field">
-            <label class="field-label" :for="binaryId">{{ t('Custom cloudflared path (optional)') }}</label>
-            <input
-              :id="binaryId"
-              v-model="form.binary"
-              type="text"
-              class="field-input mono"
-              placeholder="/usr/local/bin/cloudflared"
-              :disabled="controlsDisabled"
-            />
-          </div>
         </div>
 
         <div v-if="hasUpdatedAt" class="cf-meta num">
@@ -413,15 +399,6 @@ onMounted(() => loadStatus());
   border-radius: 10px;
   background: var(--bg-panel-alt);
   border: 1px solid var(--border-hairline);
-}
-
-.cf-check-line {
-  padding: 2px 0 10px;
-  border-bottom: 1px solid var(--border-hairline);
-}
-
-.cf-binary-field {
-  margin-bottom: 0;
 }
 
 .cf-panel :deep(.field-input:disabled) {

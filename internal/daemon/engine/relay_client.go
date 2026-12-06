@@ -256,14 +256,24 @@ func performRelayUpgrade(conn net.Conn, addr string, useWebSocket bool) (net.Con
 		return nil, nil, 0, err
 	}
 	br := bufio.NewReaderSize(conn, 256*1024)
-	statusLine, err := br.ReadString('\n')
+	const maxUpgradeHeaders = 64 << 10
+	remaining := maxUpgradeHeaders
+	readLine := func() (string, error) {
+		line, err := br.ReadSlice('\n')
+		remaining -= len(line)
+		if remaining < 0 || err == bufio.ErrBufferFull {
+			return "", fmt.Errorf("relay upgrade headers exceed %d bytes", maxUpgradeHeaders)
+		}
+		return string(line), err
+	}
+	statusLine, err := readLine()
 	if err != nil {
 		return nil, nil, 0, err
 	}
 	statusCode := parseHTTPStatusCode(statusLine)
 	var gotAccept, gotUpgrade string
 	for {
-		line, err := br.ReadString('\n')
+		line, err := readLine()
 		if err != nil {
 			return nil, nil, statusCode, err
 		}
@@ -283,11 +293,14 @@ func performRelayUpgrade(conn net.Conn, addr string, useWebSocket bool) (net.Con
 		return nil, nil, statusCode, fmt.Errorf("relay upgrade rejected: %s", strings.TrimSpace(statusLine))
 	}
 	if useWebSocket && !strings.EqualFold(gotUpgrade, "acktier-relay") {
-		if gotAccept != expectedAccept {
+		if !strings.EqualFold(gotUpgrade, "websocket") || gotAccept != expectedAccept {
 			return nil, nil, statusCode, fmt.Errorf("relay websocket invalid Sec-WebSocket-Accept")
 		}
 		wsConn := protocol.NewWebSocketConn(conn, br, true)
 		return wsConn, bufio.NewReaderSize(wsConn, 256*1024), statusCode, nil
+	}
+	if !strings.EqualFold(gotUpgrade, "acktier-relay") {
+		return nil, nil, statusCode, fmt.Errorf("unexpected relay upgrade protocol %q", gotUpgrade)
 	}
 	return conn, br, statusCode, nil
 }
@@ -324,7 +337,6 @@ func (rc *RelayClient) connectAndServe(ctx context.Context, addr, token string, 
 		_ = rawConn.Close()
 		if useWS && (statusCode == 426 || statusCode == 400 || statusCode == 501) {
 			// Legacy acktier-server only understands Upgrade: acktier-relay; retry immediately.
-			rc.setLegacyUpgrade(addr, true)
 			rawConn, stopClose, err = rc.dialRelayStream(ctx, addr, tlsOpts)
 			if err != nil {
 				return err
@@ -335,6 +347,7 @@ func (rc *RelayClient) connectAndServe(ctx context.Context, addr, token string, 
 				_ = rawConn.Close()
 				return err
 			}
+			rc.setLegacyUpgrade(addr, true)
 		} else {
 			if !useWS && statusCode != 0 && statusCode != 101 {
 				rc.setLegacyUpgrade(addr, false)

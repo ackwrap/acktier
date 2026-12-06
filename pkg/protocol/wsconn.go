@@ -344,6 +344,7 @@ func unmaskInPlace(b []byte, key [4]byte, pos int) int {
 }
 
 func (c *wsConn) Close() error                       { return c.conn.Close() }
+func (c *wsConn) NetConn() net.Conn                  { return c.conn }
 func (c *wsConn) LocalAddr() net.Addr                { return c.conn.LocalAddr() }
 func (c *wsConn) RemoteAddr() net.Addr               { return c.conn.RemoteAddr() }
 func (c *wsConn) SetDeadline(t time.Time) error      { return c.conn.SetDeadline(t) }

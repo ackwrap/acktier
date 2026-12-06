@@ -95,8 +95,9 @@ type Manager struct {
 	publicURL string
 	cancel    context.CancelFunc
 
-	running atomic.Bool
-	wg      sync.WaitGroup
+	running   atomic.Bool
+	quickDone chan struct{}
+	wg        sync.WaitGroup
 }
 
 // New validates cfg and returns a new Manager.
@@ -135,7 +136,7 @@ func New(cfg Config) (*Manager, error) {
 		cfg.ExtraArgs = slices.Clone(cfg.ExtraArgs)
 	}
 
-	return &Manager{cfg: cfg}, nil
+	return &Manager{cfg: cfg, quickDone: make(chan struct{})}, nil
 }
 
 // Start resolves (and if enabled downloads) cloudflared, launches the tunnel
@@ -231,6 +232,7 @@ func (m *Manager) startQuickTunnel(runCtx context.Context, cancel context.Cancel
 	go func() {
 		defer func() {
 			m.running.Store(false)
+			close(m.quickDone)
 			m.wg.Done()
 		}()
 

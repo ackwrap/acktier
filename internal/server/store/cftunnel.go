@@ -15,7 +15,6 @@ type CFTunnelConfig struct {
 	Token        string    `json:"token,omitempty"`
 	PublicHost   string    `json:"publicHost,omitempty"`
 	AutoDownload bool      `json:"autoDownload"`
-	Binary       string    `json:"binary,omitempty"`
 	UpdatedAt    time.Time `json:"updatedAt,omitzero"`
 }
 
@@ -45,7 +44,6 @@ func normalizeCFTunnelConfig(cfg CFTunnelConfig) (CFTunnelConfig, error) {
 	}
 	cfg.Token = strings.TrimSpace(cfg.Token)
 	cfg.PublicHost = strings.TrimSpace(cfg.PublicHost)
-	cfg.Binary = strings.TrimSpace(cfg.Binary)
 	return cfg, nil
 }
 

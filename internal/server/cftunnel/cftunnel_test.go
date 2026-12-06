@@ -517,6 +517,40 @@ func TestQuickTunnelPrematureExit(t *testing.T) {
 	}
 }
 
+func TestServiceWithdrawsQuickEndpointOnExit(t *testing.T) {
+	const target = "http://127.0.0.1:8080"
+	t.Setenv("CFTUNNEL_HELPER_TARGET", target)
+	cfg := helperConfig(t, "quick-ok")
+	events := make(chan bool, 2)
+	var mgr *Manager
+	svc := NewService(ServiceConfig{
+		TargetURL: target,
+		NewManager: func(c Config) (*Manager, error) {
+			c.Binary, c.ExtraArgs, c.Logger = cfg.Binary, cfg.ExtraArgs, cfg.Logger
+			var err error
+			mgr, err = New(c)
+			return mgr, err
+		},
+		OnEndpointChange: func(active bool, _, _ string, _ bool) { events <- active },
+	})
+	defer svc.Close()
+	if _, err := svc.Apply(t.Context(), Settings{Mode: "quick"}); err != nil {
+		t.Fatal(err)
+	}
+	if !<-events {
+		t.Fatal("quick tunnel endpoint not advertised")
+	}
+	mgr.Close()
+	select {
+	case active := <-events:
+		if st := svc.Status(); active || st.Running || st.PublicURL != "" || st.LastError == "" {
+			t.Fatalf("exited quick tunnel still advertised: %+v", st)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no endpoint withdrawal on process exit")
+	}
+}
+
 func TestQuickTunnelTimeout(t *testing.T) {
 	cfg := helperConfig(t, "quick-hang")
 	cfg.QuickTunnel = true
