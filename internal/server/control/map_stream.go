@@ -168,16 +168,8 @@ func (s *Server) captureTopologyWave(revision uint64) *topologyWave {
 	}
 	w.legacyRules = staticRules
 	w.legacyDNS = dnsCfg
-	if s.cfg.RelayAddr != "" {
-		w.relays = []types.RelayNode{{
-			ID:          "default",
-			Region:      "primary",
-			Host:        s.cfg.PublicHost,
-			RelayAddr:   s.cfg.RelayAddr,
-			STUNAddr:    s.cfg.STUNAddr,
-			STUNAltAddr: s.cfg.STUNAltAddr,
-			UseTLS:      s.cfg.UseTLS,
-		}}
+	if rn, ok := s.effectiveRelayNode(); ok {
+		w.relays = []types.RelayNode{rn}
 	}
 	fixed := estimateFixedNetMapBytes(types.NetMap{
 		Revision:     w.revision,

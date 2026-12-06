@@ -213,9 +213,10 @@ func (a *webAdmin) info(session *webSession) sessionInfo {
 	if session != nil {
 		out.Authenticated, out.CSRF = true, session.csrf
 		out.ExpiresAt = session.expires.UTC().Format(time.RFC3339)
-		if addr := a.server.cfg.RelayAddr; out.SetupPending && addr != "" {
+		eff := a.server.effectiveEndpoints()
+		if addr := eff.RelayAddr; out.SetupPending && addr != "" {
 			scheme := "http"
-			if a.server.cfg.UseTLS {
+			if eff.UseTLS {
 				scheme = "https"
 			}
 			out.NodeControlURL = (&url.URL{Scheme: scheme, Host: addr}).String()

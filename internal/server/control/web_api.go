@@ -32,6 +32,8 @@ func (a *webAdmin) mountConsoleAPI(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /admin/api/delegation", a.pinned(a.putDelegation))
 	mux.HandleFunc("DELETE /admin/api/delegation", a.pinned(a.deleteDelegation))
 	mux.HandleFunc("GET /admin/api/audit", a.auth(a.auditLog))
+	mux.HandleFunc("GET /admin/api/cftunnel", a.auth(a.getCFTunnel))
+	mux.HandleFunc("PUT /admin/api/cftunnel", a.auth(a.putCFTunnel))
 	mux.HandleFunc("POST /admin/api/policy/preview-access", a.pinned(a.previewAccess))
 	mux.HandleFunc("POST /admin/api/drafts/{id}/preview-access", a.pinned(a.previewAccess))
 }
@@ -132,10 +134,11 @@ func (a *webAdmin) overview(w http.ResponseWriter, r *http.Request, s webSession
 		}
 	}
 	relayClients, frames, bytes := a.server.relay.Stats()
+	eff := a.server.effectiveEndpoints()
 	topology := map[string]any{"nodes": nodes, "links": links}
 	if key := a.server.cfg.CenterNodeKey; inTopo[key] {
 		topology["centerNodeKey"] = key.String()
-		topology["centerAddress"] = a.server.cfg.RelayAddr
+		topology["centerAddress"] = eff.RelayAddr
 	}
 	audit := st.Audit()
 	if len(audit) > 6 {
@@ -152,11 +155,11 @@ func (a *webAdmin) overview(w http.ResponseWriter, r *http.Request, s webSession
 		},
 		"relay": map[string]any{"clients": relayClients, "frames": frames, "bytes": bytes, "signalingOnly": a.server.cfg.DisableRelayData},
 		"center": map[string]any{
-			"publicHost":       a.server.cfg.PublicHost,
-			"relayAddr":        a.server.cfg.RelayAddr,
-			"stunAddr":         a.server.cfg.STUNAddr,
-			"stunAltAddr":      a.server.cfg.STUNAltAddr,
-			"useTLS":           a.server.cfg.UseTLS,
+			"publicHost":       eff.PublicHost,
+			"relayAddr":        eff.RelayAddr,
+			"stunAddr":         eff.STUNAddr,
+			"stunAltAddr":      eff.STUNAltAddr,
+			"useTLS":           eff.UseTLS,
 			"disableRelayData": a.server.cfg.DisableRelayData,
 		},
 		"revision":    a.server.revision.Load(),

@@ -59,6 +59,9 @@ func (s *FileStore) validatePersistentState() error {
 			return errors.New("invalid controller delegation record")
 		}
 	}
+	if d.CFTunnel != nil && !validCFTunnelMode(d.CFTunnel.Mode) {
+		return errors.New("invalid cloudflare tunnel setting")
+	}
 	if err := s.restoreOwner(); err != nil {
 		return fmt.Errorf("restore owner authorization: %w", err)
 	}

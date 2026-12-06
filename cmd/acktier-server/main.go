@@ -21,6 +21,7 @@ import (
 
 	"github.com/ackwrap/acktier/internal/owner"
 	"github.com/ackwrap/acktier/internal/secfile"
+	"github.com/ackwrap/acktier/internal/server/cftunnel"
 	"github.com/ackwrap/acktier/internal/server/control"
 	"github.com/ackwrap/acktier/internal/server/store"
 	"github.com/ackwrap/acktier/pkg/client"
@@ -200,6 +201,10 @@ func main() {
 		printCreds         = flag.Bool("print-credentials", false, "Print generated bootstrap AuthKey to stdout (local debugging only; passwords are never printed)")
 		managedOwner       = flag.Bool("managed-owner", false, "Initialize center-managed signing without using Web setup")
 		managedSigner      = flag.String("managed-signer", "", "Optional owner-only path for the center-managed signing key (default: managed-signer.json next to -data)")
+		cfTunnelToken      = flag.String("cf-tunnel-token", os.Getenv("ACKTIER_CF_TUNNEL_TOKEN"), "Optional Cloudflare Named Tunnel token (managed cloudflared subprocess; overrides ACKTIER_CF_TUNNEL_TOKEN)")
+		cfQuickTunnel      = flag.Bool("cf-quick-tunnel", false, "Start an ephemeral Cloudflare Quick Tunnel (https://*.trycloudflare.com) to the node listener without needing a VPS or domain")
+		cfBinary           = flag.String("cf-cloudflared-bin", "", "Optional path to cloudflared executable (empty searches PATH and <data-dir>/bin)")
+		cfAutoDownload     = flag.Bool("cf-auto-download", true, "Automatically download official cloudflared into <data-dir>/bin when CF Tunnel is enabled and cloudflared is not installed")
 	)
 	flag.Parse()
 
@@ -277,49 +282,112 @@ func main() {
 		log.Fatalf("failed to configure Web admin password: %v", err)
 	}
 
+	rootCtx, stopRoot := context.WithCancel(context.Background())
+	defer stopRoot()
+
 	_, httpPort, _ := net.SplitHostPort(*listenAddr)
 	if httpPort == "" {
 		httpPort = "8080"
 	}
-	advRelayAddr := net.JoinHostPort(*publicHost, httpPort)
+	advPublicHost := *publicHost
+	advRelayAddr := net.JoinHostPort(advPublicHost, httpPort)
+	relayUseTLS := useTLS
+	cliCFToken := strings.TrimSpace(*cfTunnelToken)
+	cliCFControlled := cliCFToken != "" || *cfQuickTunnel
+	if cliCFToken != "" && *cfQuickTunnel {
+		log.Fatalf("Cloudflare Tunnel configuration error: -cf-tunnel-token and -cf-quick-tunnel are mutually exclusive")
+	}
+
+	originScheme := "http"
+	if useTLS {
+		originScheme = "https"
+	}
+	originHost, originPort, err := net.SplitHostPort(*listenAddr)
+	if err != nil || originPort == "" {
+		originHost, originPort = "127.0.0.1", httpPort
+	}
+	if originHost == "" || originHost == "0.0.0.0" || originHost == "::" {
+		originHost = "127.0.0.1"
+	}
+	cfOriginURL := fmt.Sprintf("%s://%s", originScheme, net.JoinHostPort(originHost, originPort))
+	cfDownloadDir := filepath.Join(filepath.Dir(defaultCenterDB), "bin")
+	if *dataPath != "" {
+		cfDownloadDir = filepath.Join(filepath.Dir(*dataPath), "bin")
+	}
 
 	var advSTUNAddr, advSTUNAltAddr string
 	var stunConn, stunAltConn net.PacketConn
-	if *stunAddr != "" {
+	if !cliCFControlled && *stunAddr != "" {
 		uConn, err := net.ListenPacket("udp", *stunAddr)
 		if err != nil {
 			log.Fatalf("failed to bind primary STUN UDP %s: %v", *stunAddr, err)
 		}
 		stunConn = uConn
 		_, sPort, _ := net.SplitHostPort(uConn.LocalAddr().String())
-		advSTUNAddr = net.JoinHostPort(*publicHost, sPort)
+		advSTUNAddr = net.JoinHostPort(advPublicHost, sPort)
 	}
-	if *stunAltAddr != "" {
+	if !cliCFControlled && *stunAltAddr != "" {
 		uAlt, err := net.ListenPacket("udp", *stunAltAddr)
 		if err == nil {
 			stunAltConn = uAlt
 			_, sAltPort, _ := net.SplitHostPort(uAlt.LocalAddr().String())
 			altHost := *stunAltPublicHost
 			if altHost == "" {
-				altHost = *publicHost
+				altHost = advPublicHost
 			}
 			advSTUNAltAddr = net.JoinHostPort(altHost, sAltPort)
 		}
 	}
-	startSTUNLoops(stunConn, stunAltConn, *stunAltPublicHost != "" && *stunAltPublicHost != *publicHost)
+	startSTUNLoops(stunConn, stunAltConn, *stunAltPublicHost != "" && *stunAltPublicHost != advPublicHost)
 
 	ctrl := control.NewServer(control.Config{
-		PublicHost:         *publicHost,
+		PublicHost:         advPublicHost,
 		RelayAddr:          advRelayAddr,
 		STUNAddr:           advSTUNAddr,
 		STUNAltAddr:        advSTUNAltAddr,
-		UseTLS:             useTLS,
+		UseTLS:             relayUseTLS,
 		RequireOwner:       true,
 		CenterNodeKey:      centerNodeKey,
 		DisableKeylessJoin: !*allowKeylessJoin,
 		DisableRelayData:   *disableRelayData,
 		ManagedSignerPath:  targetManagedSigner,
 	}, st)
+	cfSvc := cftunnel.NewService(cftunnel.ServiceConfig{
+		TargetURL:        cfOriginURL,
+		DownloadDir:      cfDownloadDir,
+		CLIControlled:    cliCFControlled,
+		OnEndpointChange: ctrl.SetCFTunnelEndpoint,
+	})
+	defer func() { _ = cfSvc.Close() }()
+	ctrl.SetCFTunnelController(cfSvc)
+
+	if cliCFControlled {
+		cliSettings := cftunnel.Settings{
+			Mode:         "named",
+			Token:        cliCFToken,
+			AutoDownload: *cfAutoDownload,
+			Binary:       *cfBinary,
+		}
+		if *cfQuickTunnel {
+			cliSettings.Mode = "quick"
+		} else if advPublicHost != "127.0.0.1" && advPublicHost != "localhost" {
+			cliSettings.PublicHost = advPublicHost
+		}
+		if _, err := cfSvc.Apply(rootCtx, cliSettings); err != nil {
+			log.Fatalf("failed to start Cloudflare Tunnel: %v", err)
+		}
+	} else if savedCF := st.CFTunnel(); savedCF.Mode != "off" {
+		if _, err := cfSvc.Apply(rootCtx, cftunnel.Settings{
+			Mode:         savedCF.Mode,
+			Token:        savedCF.Token,
+			PublicHost:   savedCF.PublicHost,
+			AutoDownload: savedCF.AutoDownload,
+			Binary:       savedCF.Binary,
+			UpdatedAt:    savedCF.UpdatedAt,
+		}); err != nil {
+			log.Printf("[cftunnel] warning: failed to restore saved Cloudflare Tunnel (%s): %v", savedCF.Mode, err)
+		}
+	}
 	if err := ctrl.LoadManagedSigner(); err != nil {
 		log.Fatalf("failed to load managed signer: %v", err)
 	}
@@ -383,9 +451,27 @@ func main() {
 	if useTLS {
 		scheme = "https"
 	}
+	cfStatus := cfSvc.Status()
+	bannerRelayAddr := advRelayAddr
+	bannerUseTLS := relayUseTLS
+	bannerSTUNAddr := advSTUNAddr
+	bannerSTUNAltAddr := advSTUNAltAddr
+	if cfStatus.Running && cfStatus.PublicHost != "" {
+		bannerRelayAddr = net.JoinHostPort(cfStatus.PublicHost, "443")
+		bannerUseTLS = true
+		bannerSTUNAddr = ""
+		bannerSTUNAltAddr = ""
+	}
 	fmt.Println("============================================================")
 	fmt.Printf(" AckTier Control & Relay Server\n")
-	fmt.Printf(" Node %s/Relay  : %s (advertised: %s, tls=%v)\n", strings.ToUpper(scheme), *listenAddr, advRelayAddr, useTLS)
+	fmt.Printf(" Node %s/Relay  : %s (advertised: %s, tls=%v)\n", strings.ToUpper(scheme), *listenAddr, bannerRelayAddr, bannerUseTLS)
+	if cfStatus.Running {
+		if cfStatus.Mode == "quick" && cfStatus.PublicURL != "" {
+			fmt.Printf(" Cloudflare Tunnel : %s (Quick Tunnel, clients auto-use public STUN)\n", cfStatus.PublicURL)
+		} else {
+			fmt.Printf(" Cloudflare Tunnel : Named Tunnel active (advertised relay: %s, clients auto-use public STUN)\n", bannerRelayAddr)
+		}
+	}
 	if tlsSetup.summary != "" {
 		fmt.Printf(" TLS Mode          : %s\n", tlsSetup.summary)
 	}
@@ -411,8 +497,8 @@ func main() {
 	} else {
 		fmt.Println(" Owner Network     : awaiting Web setup (node admission is paused)")
 	}
-	if advSTUNAddr != "" {
-		fmt.Printf(" Listen UDP STUN   : %s / alt %s\n", advSTUNAddr, advSTUNAltAddr)
+	if bannerSTUNAddr != "" {
+		fmt.Printf(" Listen UDP STUN   : %s / alt %s\n", bannerSTUNAddr, bannerSTUNAltAddr)
 	}
 	if bootstrapKey != "" {
 		if *printCreds {
@@ -425,9 +511,6 @@ func main() {
 		fmt.Printf(" Credentials File  : %s (owner-only permissions)\n", savedCredsPath)
 	}
 	fmt.Println("============================================================")
-
-	rootCtx, stopRoot := context.WithCancel(context.Background())
-	defer stopRoot()
 
 	serve := func(name string, srv *http.Server) {
 		var serveErr error
@@ -462,6 +545,7 @@ func main() {
 	<-sigCh
 	log.Println("shutting down acktier-server...")
 	stopRoot()
+	_ = cfSvc.Close()
 	if nodeDone != nil {
 		<-nodeDone
 	}

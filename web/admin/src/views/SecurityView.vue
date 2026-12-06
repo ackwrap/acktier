@@ -1,6 +1,7 @@
 <script setup>
 import { onMounted, reactive, ref } from 'vue';
 import CopyPill from '../components/CopyPill.vue';
+import CloudflareTunnelPanel from '../components/CloudflareTunnelPanel.vue';
 import EnrollmentKeysPanel from '../components/EnrollmentKeysPanel.vue';
 import { api, confirmAction, downloadFile, fmtTime, setSessionCSRF, toast } from '../lib/api.js';
 import { readPublicArtifact } from '../lib/artifacts.js';
@@ -129,6 +130,8 @@ onMounted(loadDelegation);
     </section>
 
     <EnrollmentKeysPanel :is-managed="session.ownerMode === 'managed'" @changed="refreshGlobal" />
+
+    <CloudflareTunnelPanel @changed="refreshGlobal" />
 
     <!-- Bottom Equal-Height Split Row -->
     <div class="sec-bottom-grid">

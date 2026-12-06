@@ -106,6 +106,7 @@ func (b *sqliteState) save(data *snapshot, c stateChange) error {
 			{c.unsignedPolicy, "unsignedPolicy", unsignedPolicyOf(data)},
 			{c.password, "adminPassword", data.AdminPassword},
 			{c.delegation, "delegation", data.Delegation},
+			{c.cfTunnel, "cfTunnel", data.CFTunnel},
 		} {
 			if row.write {
 				if err := sqliteRecord(tx, "settings", row.name, row.value); err != nil {
@@ -172,7 +173,7 @@ func initSQLiteSettings(tx *sql.Tx, data *snapshot) error {
 		value any
 	}{
 		{"nextNodeId", data.NextNodeID}, {"owner", data.Owner}, {"unsignedPolicy", unsignedPolicyOf(data)},
-		{"adminPassword", data.AdminPassword}, {"delegation", data.Delegation},
+		{"adminPassword", data.AdminPassword}, {"delegation", data.Delegation}, {"cfTunnel", data.CFTunnel},
 	} {
 		if err := sqliteRecord(tx, "settings", row.name, row.value); err != nil {
 			return err
@@ -200,6 +201,15 @@ func readSQLite(tx *sql.Tx, st *FileStore) error {
 		}
 	}
 	data.ACLPolicy, data.FilterRules, data.DNS = unsigned.ACLPolicy, unsigned.FilterRules, unsigned.DNS
+
+	var cfRaw []byte
+	if err := tx.QueryRow("SELECT record FROM settings WHERE name=?", "cfTunnel").Scan(&cfRaw); err == nil {
+		if err := json.Unmarshal(cfRaw, &data.CFTunnel); err != nil {
+			return errors.New("invalid center setting cfTunnel")
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("read center setting cfTunnel: %w", err)
+	}
 
 	nodes, err := readMap[StoredNode](tx, "nodes")
 	if err != nil {

@@ -51,12 +51,13 @@ type RelayClient struct {
 	onRecv      func(src types.PublicKey, inner []byte)
 	onRecvBatch func(srcs []types.PublicKey, inners [][]byte)
 
-	mu         sync.RWMutex
-	run        context.Context
-	conn       *relayConnection
-	mode       atomic.Uint32
-	rttMicros  atomic.Int64
-	lastPingID atomic.Uint64
+	mu            sync.RWMutex
+	run           context.Context
+	conn          *relayConnection
+	legacyUpgrade map[string]bool
+	mode          atomic.Uint32
+	rttMicros     atomic.Int64
+	lastPingID    atomic.Uint64
 }
 
 // SetBatchHandler attaches an optional batch receive callback for center-relayed bursts.
@@ -182,44 +183,166 @@ func (rc *RelayClient) Run(ctx context.Context, relayAddr, nodeToken string, tls
 	}
 }
 
+func (rc *RelayClient) prefersLegacyUpgrade(addr string) bool {
+	rc.mu.RLock()
+	defer rc.mu.RUnlock()
+	return rc.legacyUpgrade[addr]
+}
+
+func (rc *RelayClient) setLegacyUpgrade(addr string, legacy bool) {
+	rc.mu.Lock()
+	if rc.legacyUpgrade == nil {
+		rc.legacyUpgrade = make(map[string]bool)
+	}
+	if legacy {
+		rc.legacyUpgrade[addr] = true
+	} else {
+		delete(rc.legacyUpgrade, addr)
+	}
+	rc.mu.Unlock()
+}
+
+func (rc *RelayClient) dialRelayStream(ctx context.Context, addr string, tlsOpts RelayTLSConfig) (net.Conn, func() bool, error) {
+	dialCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	rawConn, err := rc.dial(dialCtx, "tcp", addr)
+	if err != nil {
+		return nil, nil, err
+	}
+	stopClose := context.AfterFunc(ctx, func() { _ = rawConn.Close() })
+	if !tlsOpts.UseTLS {
+		return rawConn, stopClose, nil
+	}
+	sni := strings.TrimSpace(tlsOpts.ServerName)
+	if sni == "" {
+		if h, _, sErr := net.SplitHostPort(addr); sErr == nil && h != "" {
+			sni = h
+		} else {
+			sni = addr
+		}
+	}
+	tCfg := &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		ServerName: sni,
+		RootCAs:    tlsOpts.RootCAs,
+	}
+	tlsConn := tls.Client(rawConn, tCfg)
+	if err := tlsConn.HandshakeContext(dialCtx); err != nil {
+		stopClose()
+		_ = rawConn.Close()
+		return nil, nil, fmt.Errorf("relay TLS certificate verification failed: %w", err)
+	}
+	return tlsConn, stopClose, nil
+}
+
+func performRelayUpgrade(conn net.Conn, addr string, useWebSocket bool) (net.Conn, *bufio.Reader, int, error) {
+	_ = conn.SetDeadline(time.Now().Add(8 * time.Second))
+	var expectedAccept string
+	var reqStr string
+	if useWebSocket {
+		wsKey, err := protocol.NewWebSocketKey()
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		expectedAccept = protocol.ComputeWebSocketAccept(wsKey)
+		reqStr = fmt.Sprintf(
+			"GET /relay HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: %s\r\n\r\n",
+			addr, wsKey,
+		)
+	} else {
+		reqStr = fmt.Sprintf("GET /relay HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: acktier-relay\r\n\r\n", addr)
+	}
+	if _, err := conn.Write([]byte(reqStr)); err != nil {
+		return nil, nil, 0, err
+	}
+	br := bufio.NewReaderSize(conn, 256*1024)
+	statusLine, err := br.ReadString('\n')
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	statusCode := parseHTTPStatusCode(statusLine)
+	var gotAccept, gotUpgrade string
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			return nil, nil, statusCode, err
+		}
+		if line == "\r\n" || line == "\n" {
+			break
+		}
+		if k, v, ok := strings.Cut(line, ":"); ok {
+			key := strings.TrimSpace(k)
+			if strings.EqualFold(key, "Sec-WebSocket-Accept") {
+				gotAccept = strings.TrimSpace(v)
+			} else if strings.EqualFold(key, "Upgrade") {
+				gotUpgrade = strings.TrimSpace(v)
+			}
+		}
+	}
+	if statusCode != 101 {
+		return nil, nil, statusCode, fmt.Errorf("relay upgrade rejected: %s", strings.TrimSpace(statusLine))
+	}
+	if useWebSocket && !strings.EqualFold(gotUpgrade, "acktier-relay") {
+		if gotAccept != expectedAccept {
+			return nil, nil, statusCode, fmt.Errorf("relay websocket invalid Sec-WebSocket-Accept")
+		}
+		wsConn := protocol.NewWebSocketConn(conn, br, true)
+		return wsConn, bufio.NewReaderSize(wsConn, 256*1024), statusCode, nil
+	}
+	return conn, br, statusCode, nil
+}
+
+func parseHTTPStatusCode(statusLine string) int {
+	fields := strings.Fields(statusLine)
+	if len(fields) < 2 {
+		return 0
+	}
+	var code int
+	for i := 0; i < len(fields[1]); i++ {
+		c := fields[1][i]
+		if c < '0' || c > '9' {
+			return 0
+		}
+		code = code*10 + int(c-'0')
+	}
+	return code
+}
+
 func (rc *RelayClient) connectAndServe(ctx context.Context, addr, token string, tlsOpts RelayTLSConfig) error {
 	if !tlsOpts.UseTLS && tlsOpts.EnforceNonLoopTLS && !isLoopbackHostPort(addr) {
 		return fmt.Errorf("refusing to transmit relay token in cleartext to non-loopback %s; enable HTTPS/TLS on acktier-server", addr)
 	}
 
-	dialCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	rawConn, err := rc.dial(dialCtx, "tcp", addr)
+	useWS := !rc.prefersLegacyUpgrade(addr)
+	rawConn, stopClose, err := rc.dialRelayStream(ctx, addr, tlsOpts)
 	if err != nil {
-		cancel()
 		return err
 	}
-	stopClose := context.AfterFunc(ctx, func() { _ = rawConn.Close() })
-	defer stopClose()
-
-	conn := rawConn
-	if tlsOpts.UseTLS {
-		sni := strings.TrimSpace(tlsOpts.ServerName)
-		if sni == "" {
-			if h, _, sErr := net.SplitHostPort(addr); sErr == nil && h != "" {
-				sni = h
-			} else {
-				sni = addr
+	conn, br, statusCode, err := performRelayUpgrade(rawConn, addr, useWS)
+	if err != nil {
+		stopClose()
+		_ = rawConn.Close()
+		if useWS && (statusCode == 426 || statusCode == 400 || statusCode == 501) {
+			// Legacy acktier-server only understands Upgrade: acktier-relay; retry immediately.
+			rc.setLegacyUpgrade(addr, true)
+			rawConn, stopClose, err = rc.dialRelayStream(ctx, addr, tlsOpts)
+			if err != nil {
+				return err
 			}
+			conn, br, _, err = performRelayUpgrade(rawConn, addr, false)
+			if err != nil {
+				stopClose()
+				_ = rawConn.Close()
+				return err
+			}
+		} else {
+			if !useWS && statusCode != 0 && statusCode != 101 {
+				rc.setLegacyUpgrade(addr, false)
+			}
+			return err
 		}
-		tCfg := &tls.Config{
-			MinVersion: tls.VersionTLS12,
-			ServerName: sni,
-			RootCAs:    tlsOpts.RootCAs,
-		}
-		tlsConn := tls.Client(rawConn, tCfg)
-		if err := tlsConn.HandshakeContext(dialCtx); err != nil {
-			cancel()
-			_ = rawConn.Close()
-			return fmt.Errorf("relay TLS certificate verification failed: %w", err)
-		}
-		conn = tlsConn
 	}
-	cancel()
+	defer stopClose()
 
 	relay := &relayConnection{Conn: conn}
 	defer func() {
@@ -231,30 +354,6 @@ func (rc *RelayClient) connectAndServe(ctx context.Context, addr, token string, 
 		rc.mu.Unlock()
 		_ = conn.Close()
 	}()
-
-	reqStr := fmt.Sprintf("GET /relay HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: acktier-relay\r\n\r\n", addr)
-	_ = conn.SetDeadline(time.Now().Add(8 * time.Second))
-	if _, err := conn.Write([]byte(reqStr)); err != nil {
-		return err
-	}
-
-	br := bufio.NewReaderSize(conn, 256*1024)
-	statusLine, err := br.ReadString('\n')
-	if err != nil {
-		return err
-	}
-	if !strings.Contains(statusLine, "101") {
-		return fmt.Errorf("relay upgrade rejected: %s", strings.TrimSpace(statusLine))
-	}
-	for {
-		line, err := br.ReadString('\n')
-		if err != nil {
-			return err
-		}
-		if line == "\r\n" || line == "\n" {
-			break
-		}
-	}
 
 	if err := protocol.WriteFrame(conn, protocol.EncodeRelayBind(rc.nodeKey, token)); err != nil {
 		return err

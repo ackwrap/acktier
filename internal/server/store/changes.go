@@ -13,7 +13,7 @@ type stateChange struct {
 	node                                                types.NodeID
 	completedInvites                                    []types.NodeID
 	key, retiredKey, draft, inventory                   string
-	nextID, unsignedPolicy, owner, password, delegation bool
+	nextID, unsignedPolicy, owner, password, delegation, cfTunnel bool
 	publication                                         *PublicationRecord
 	prunedVersion                                       uint64
 	audit                                               []AuditEntry

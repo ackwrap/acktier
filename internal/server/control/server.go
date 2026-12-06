@@ -21,6 +21,7 @@ import (
 	"github.com/ackwrap/acktier/internal/server/ipam"
 	"github.com/ackwrap/acktier/internal/server/relay"
 	"github.com/ackwrap/acktier/internal/server/store"
+	"github.com/ackwrap/acktier/pkg/protocol"
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
@@ -95,6 +96,10 @@ type Server struct {
 
 	managedMu sync.Mutex
 	managed   *managedOwnerSigner
+
+	cfMu       sync.RWMutex
+	cfOverride *cfEndpointOverride
+	cfTunnel   CFTunnelController
 
 	broadcastMu        sync.Mutex
 	broadcastSchedMu   sync.Mutex
@@ -594,8 +599,18 @@ func linksEquivalent(oldLinks, newLinks []types.PeerLink) bool {
 }
 
 func (s *Server) handleRelayUpgrade(w http.ResponseWriter, r *http.Request) {
-	if !strings.EqualFold(r.Header.Get("Upgrade"), "acktier-relay") {
-		writeError(w, http.StatusUpgradeRequired, "expected Upgrade: acktier-relay")
+	upgrade := strings.TrimSpace(r.Header.Get("Upgrade"))
+	useWebSocket := strings.EqualFold(upgrade, "websocket")
+	var wsAccept string
+	if useWebSocket {
+		wsKey := strings.TrimSpace(r.Header.Get("Sec-WebSocket-Key"))
+		if wsKey == "" {
+			writeError(w, http.StatusBadRequest, "missing Sec-WebSocket-Key")
+			return
+		}
+		wsAccept = protocol.ComputeWebSocketAccept(wsKey)
+	} else if !strings.EqualFold(upgrade, "acktier-relay") {
+		writeError(w, http.StatusUpgradeRequired, "expected Upgrade: websocket or acktier-relay")
 		return
 	}
 	releasePreAuth, ok := s.relay.AcquirePreAuth()
@@ -615,7 +630,13 @@ func (s *Server) handleRelayUpgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	if _, err := rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: acktier-relay\r\nConnection: Upgrade\r\n\r\n"); err != nil {
+	var resp string
+	if useWebSocket {
+		resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + wsAccept + "\r\n\r\n"
+	} else {
+		resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: acktier-relay\r\nConnection: Upgrade\r\n\r\n"
+	}
+	if _, err := rw.WriteString(resp); err != nil {
 		_ = conn.Close()
 		releasePreAuth()
 		return
@@ -627,6 +648,10 @@ func (s *Server) handleRelayUpgrade(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = conn.SetWriteDeadline(time.Time{})
 
+	if useWebSocket {
+		s.relay.ServeConnWithPreAuth(protocol.NewWebSocketConn(conn, rw.Reader, false), releasePreAuth)
+		return
+	}
 	if rw.Reader.Buffered() > 0 {
 		s.relay.ServeConnWithPreAuth(&bufferedConn{Conn: conn, r: rw.Reader}, releasePreAuth)
 		return

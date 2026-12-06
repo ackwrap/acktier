@@ -61,6 +61,7 @@ type snapshot struct {
 
 	AdminPassword *PasswordHash
 	Delegation    *ControllerDelegation
+	CFTunnel      *CFTunnelConfig
 	Drafts        map[string]Draft
 	Publications  []PublicationRecord
 	Audit         []AuditEntry
