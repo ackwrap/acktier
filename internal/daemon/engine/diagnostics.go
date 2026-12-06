@@ -90,7 +90,8 @@ type StatusResponse struct {
 	Revision              uint64                          `json:"revision"`
 	Peers                 []PeerStatus                    `json:"peers"`
 
-	CenterRelaySignalingOnly bool `json:"centerRelaySignalingOnly,omitempty"`
+	CenterRelaySignalingOnly bool   `json:"centerRelaySignalingOnly,omitempty"`
+	ControlViaRelay          string `json:"controlViaRelay,omitempty"`
 }
 
 // MeshRouteInfo describes a single entry in the computed Smart Mesh routing table.
@@ -338,6 +339,7 @@ func (e *Engine) Status() StatusResponse {
 		Peers:                 peers,
 	}
 	res.CenterRelaySignalingOnly = authorized && centerMode == centerRelaySignalingOnly
+	res.ControlViaRelay = e.controlViaRelayName()
 	if authorized && !nm.CenterNodeKey.IsZero() {
 		res.CenterNodeKey = nm.CenterNodeKey.String()
 	}

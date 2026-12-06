@@ -256,6 +256,9 @@ func runStatus(apiBase string, args []string) {
 	if st.CenterRelaySignalingOnly {
 		fmt.Println("Center relay: signaling only")
 	}
+	if st.ControlViaRelay != "" {
+		fmt.Printf("Control plane: via relay peer %s\n", st.ControlViaRelay)
+	}
 	if st.ExitNode != "" {
 		fmt.Printf("Exit node: %s | %s | System routes: %t | LAN access: %t\n",
 			st.ExitNode, st.ExitNodeState, st.ExitSystemRoutes, st.AllowLANAccess)

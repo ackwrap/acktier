@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/ackwrap/acktier/internal/daemon/crypto"
+	"github.com/ackwrap/acktier/internal/daemon/ctrlproxy"
 	"github.com/ackwrap/acktier/internal/daemon/dns"
 	"github.com/ackwrap/acktier/internal/daemon/filter"
 	"github.com/ackwrap/acktier/internal/daemon/kernelforward"
@@ -39,9 +40,10 @@ type Options struct {
 	PersistRuntimeDefaults func(RuntimeConfigUpdate) error // Optional host-owned startup settings.
 	State                  *state.Manager
 	TUN                    tun.Device
-	Hub                    *transport.Hub          // Optional multi-transport hub (UDP/TCP/HY2/AnyTLS)
-	UDPConn                net.PacketConn          // Optional single UDP socket (auto-registered in Hub if Hub is nil)
-	HTTPClient             *http.Client            // Optional HTTP client for Control Plane
+	Hub                    *transport.Hub // Optional multi-transport hub (UDP/TCP/HY2/AnyTLS)
+	UDPConn                net.PacketConn // Optional single UDP socket (auto-registered in Hub if Hub is nil)
+	HTTPClient             *http.Client   // Optional HTTP client for Control Plane
+	ControlDial            func(ctx context.Context, network, addr string) (net.Conn, error)
 	RelayDial              DialFunc                // Optional stream dialer for Relay Plane
 	GatewayTCPDial         netstack.DialStreamFunc // Optional outbound TCP dialer for Subnet Router / Exit Node
 	GatewayUDPDial         netstack.DialPacketFunc // Optional outbound UDP dialer for Subnet Router / Exit Node
@@ -96,54 +98,64 @@ type systemDNSController interface {
 type Engine struct {
 	exitCenter exitCenterRoutes // Guarded by sessionMu.
 
-	stateMgr               *state.Manager
-	tunDev                 tun.Device
-	acceptsBorrowed        bool
-	hub                    *transport.Hub
-	listeners              *listenerBackend
-	selector               *transport.Selector
-	meshRouter             *mesh.Router
-	meshRouteMu            sync.Mutex
-	natDetector            *nat.Detector
-	portMapper             *nat.PortMapper
-	pktFilter              *filter.Engine
-	dnsResolver            *dns.Resolver
-	systemDNS              systemDNSController // sessionMu
-	dnsGateway             *netstack.Gateway
-	overlay                atomic.Pointer[types.Overlay]
-	exitDNSQuery           dns.ForwardQuery
-	dnsSlots               chan struct{}
-	dnsMu                  sync.Mutex
-	dnsQueries             map[uint64]*exitDNSWait
-	gateway                *netstack.Gateway
-	kernelGateway          kernelforward.Forwarder
-	forwardingMode         kernelforward.Mode
-	exitFlows              exitFlowTracker
-	returnPaths            returnPathTable
-	peerTransports         atomic.Pointer[map[types.PublicKey]types.TransportProto]
-	peerRoutes             atomic.Pointer[map[types.PublicKey][]types.PeerRouteHop]
-	holdPeerTransport      bool
-	underlay               *underlay.Network
-	unmanagedUnderlay      bool
-	httpClient             *http.Client
-	customHTTP             bool
-	customRelayDial        bool
-	rootCAs                *x509.CertPool
-	allowInsecureHTTP      bool
-	localAPIAddr           string
-	cryptoMgr              *crypto.Manager
-	relayCli               *RelayClient
-	disableUDP             bool
-	enableLANDiscovery     bool
-	enablePortMap          bool
-	enableNetMonitor       bool
-	netMonInterval         time.Duration
-	guardVerifyInterval    time.Duration
-	controlLeaseTTL        time.Duration
-	persistRuntimeDefaults func(RuntimeConfigUpdate) error
-	requireOwner           bool
-	ownerTrust             *owner.Trust
-	ownerNetworkID         string
+	stateMgr                *state.Manager
+	tunDev                  tun.Device
+	acceptsBorrowed         bool
+	hub                     *transport.Hub
+	listeners               *listenerBackend
+	selector                *transport.Selector
+	meshRouter              *mesh.Router
+	meshRouteMu             sync.Mutex
+	natDetector             *nat.Detector
+	portMapper              *nat.PortMapper
+	pktFilter               *filter.Engine
+	dnsResolver             *dns.Resolver
+	systemDNS               systemDNSController // sessionMu
+	dnsGateway              *netstack.Gateway
+	overlay                 atomic.Pointer[types.Overlay]
+	exitDNSQuery            dns.ForwardQuery
+	dnsSlots                chan struct{}
+	dnsMu                   sync.Mutex
+	dnsQueries              map[uint64]*exitDNSWait
+	gateway                 *netstack.Gateway
+	kernelGateway           kernelforward.Forwarder
+	forwardingMode          kernelforward.Mode
+	exitFlows               exitFlowTracker
+	returnPaths             returnPathTable
+	peerTransports          atomic.Pointer[map[types.PublicKey]types.TransportProto]
+	peerRoutes              atomic.Pointer[map[types.PublicKey][]types.PeerRouteHop]
+	holdPeerTransport       bool
+	underlay                *underlay.Network
+	unmanagedUnderlay       bool
+	httpClient              *http.Client
+	directControlDial       func(ctx context.Context, network, addr string) (net.Conn, error)
+	customHTTP              bool
+	customRelayDial         bool
+	ctrlProxy               *ctrlproxy.Manager
+	ctrlMu                  sync.Mutex
+	directControlFails      int
+	preferControlRelayUntil time.Time
+	controlViaRelay         string
+	ctrlProxyReplyEp        map[types.PublicKey]types.Endpoint
+	bootstrapRelays         map[types.PublicKey]state.ControlRelayEntry
+	bootstrapLastHS         map[types.PublicKey]time.Time
+	bootstrapActive         atomic.Bool
+	rootCAs                 *x509.CertPool
+	allowInsecureHTTP       bool
+	localAPIAddr            string
+	cryptoMgr               *crypto.Manager
+	relayCli                *RelayClient
+	disableUDP              bool
+	enableLANDiscovery      bool
+	enablePortMap           bool
+	enableNetMonitor        bool
+	netMonInterval          time.Duration
+	guardVerifyInterval     time.Duration
+	controlLeaseTTL         time.Duration
+	persistRuntimeDefaults  func(RuntimeConfigUpdate) error
+	requireOwner            bool
+	ownerTrust              *owner.Trust
+	ownerNetworkID          string
 
 	sessionMu          sync.Mutex // Serializes session changes and NetMap installation.
 	hostnameMu         sync.Mutex // Serializes concurrent display-name updates.
@@ -166,6 +178,7 @@ type Engine struct {
 	controlUntil       atomic.Pointer[time.Time] // Published under sessionMu; nil means the data plane is stopped.
 	ownerExpiresAt     time.Time
 	activeControlHost  string
+	activeControlAddr  string
 	netMap             types.NetMap
 	peersByKey         map[types.PublicKey]*peerRuntime
 	peersByIP          map[netip.Addr]*peerRuntime
@@ -257,20 +270,24 @@ func New(opts Options) (*Engine, error) {
 		dial = physical.DialContext
 	}
 	httpCli := opts.HTTPClient
+	directControlDial := dial
+	if opts.ControlDial != nil {
+		directControlDial = opts.ControlDial
+	}
 	customHTTP := httpCli != nil
+	var defaultControlTransport *http.Transport
 	if httpCli == nil {
-		httpCli = &http.Client{
-			Transport: &http.Transport{
-				DialContext:           dial,
-				TLSHandshakeTimeout:   10 * time.Second,
-				ResponseHeaderTimeout: 15 * time.Second,
-				IdleConnTimeout:       90 * time.Second,
-				TLSClientConfig: &tls.Config{
-					MinVersion: tls.VersionTLS12,
-					RootCAs:    rootPool,
-				},
+		defaultControlTransport = &http.Transport{
+			DialContext:           directControlDial,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ResponseHeaderTimeout: 15 * time.Second,
+			IdleConnTimeout:       90 * time.Second,
+			TLSClientConfig: &tls.Config{
+				MinVersion: tls.VersionTLS12,
+				RootCAs:    rootPool,
 			},
 		}
+		httpCli = &http.Client{Transport: defaultControlTransport}
 	}
 
 	e := &Engine{
@@ -294,6 +311,7 @@ func New(opts Options) (*Engine, error) {
 		unmanagedUnderlay: opts.UnmanagedUnderlay || opts.UDPConn != nil || opts.HTTPClient != nil || opts.RelayDial != nil ||
 			opts.GatewayTCPDial != nil || opts.GatewayUDPDial != nil,
 		httpClient:         securehttp.NoRedirects(httpCli),
+		directControlDial:  directControlDial,
 		customHTTP:         customHTTP,
 		customRelayDial:    opts.RelayDial != nil,
 		rootCAs:            rootPool,
@@ -334,6 +352,10 @@ func New(opts Options) (*Engine, error) {
 		e.hub = transport.NewHub()
 	}
 	e.initMeshSeq()
+	e.initCtrlProxy()
+	if defaultControlTransport != nil {
+		defaultControlTransport.DialContext = e.dialControlContext
+	}
 	e.hub.SetBatchHandler(e.OnTransportPacketBatch)
 	if opts.UDPConn != nil && !opts.DisableUDP && !e.hub.HasProto(types.ProtoUDP) {
 		e.RegisterUDPConn(opts.UDPConn)
@@ -546,6 +568,9 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 		regReq.InviteRecovery = inviteRecovery(cur.MachineKey, authKey)
 	}
 
+	defer e.clearControlBootstrap()
+	e.selector.SetAllowLoopback(isLoopbackCtrl && hasLoopTransport)
+
 	regResp, err := e.registerNode(ctx, serverURL, regReq, originToken, cur)
 	if err != nil {
 		return nil, err
@@ -626,7 +651,9 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 	e.running = true
 	e.runCancel = cancel
 	e.activeControlHost = parsedURL.Hostname()
+	e.activeControlAddr = controlHostPort(parsedURL)
 	e.mu.Unlock()
+	e.clearControlBootstrap()
 
 	if verified != nil {
 		e.ownerRelay = trustedRelay
@@ -684,6 +711,7 @@ func (e *Engine) Down() error {
 	defer e.sessionMu.Unlock()
 	e.sessionEpoch++
 	e.stopSessionLocked()
+	e.clearControlRelayStatus()
 	networkErr := e.clearSystemNetworkLocked()
 	stateErr := e.stateMgr.Update(func(s *state.ConfigState) {
 		s.WantRunning = false
@@ -703,6 +731,7 @@ func (e *Engine) stopSessionLocked() {
 	e.runCancel = nil
 	e.running = false
 	e.activeControlHost = ""
+	e.activeControlAddr = ""
 	e.mu.Unlock()
 
 	if cancel != nil {
@@ -720,6 +749,7 @@ func (e *Engine) Close() error {
 		close(e.closedCh)
 		e.sessionEpoch++
 		e.stopSessionLocked()
+		e.clearControlRelayStatus()
 		closeErr = e.clearSystemNetworkLocked()
 		if e.kernelGateway != nil {
 			closeErr = errors.Join(closeErr, e.kernelGateway.Sync(nil, nil, netip.Addr{}, types.Overlay{}))
@@ -731,6 +761,9 @@ func (e *Engine) Close() error {
 			<-e.tunWriteDone
 		}
 		e.relayQueues.close()
+		if e.ctrlProxy != nil {
+			e.ctrlProxy.Close()
+		}
 		closeErr = errors.Join(closeErr, e.tunDev.Close())
 	})
 	return closeErr

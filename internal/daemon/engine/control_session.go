@@ -137,6 +137,17 @@ func (e *Engine) clearAuthorizationLocked() {
 	e.meshCircuits.reset()
 	e.relayQueues.reset()
 	e.mu.Unlock()
+	if e.ctrlProxy != nil {
+		e.ctrlProxy.Reset()
+	}
+	e.ctrlMu.Lock()
+	clear(e.ctrlProxyReplyEp)
+	e.ctrlMu.Unlock()
+
+	e.ctrlMu.Lock()
+	clear(e.ctrlProxyReplyEp)
+	clear(e.bootstrapLastHS)
+	e.ctrlMu.Unlock()
 
 	e.natDetector.SetSTUNServers("", "")
 	e.stunMu.Lock()

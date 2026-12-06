@@ -324,7 +324,15 @@ var inboundOpenScratchPool = sync.Pool{
 // It can coalesce validated local data and batch mesh sends by next hop.
 func (e *Engine) OnTransportPacketBatch(pkts [][]byte, srcEp types.Endpoint, connID uint64) {
 	lease := e.controlUntil.Load()
-	if len(pkts) == 0 || (e.disableUDP && srcEp.Proto.UsesUDP()) || lease == nil || !time.Now().Before(*lease) {
+	if len(pkts) == 0 || (e.disableUDP && srcEp.Proto.UsesUDP()) {
+		return
+	}
+	if lease == nil || !time.Now().Before(*lease) {
+		if e.hasControlBootstrap() {
+			for _, pkt := range pkts {
+				e.handleBootstrapWirePacket(pkt, srcEp, connID)
+			}
+		}
 		return
 	}
 	if len(pkts) == 1 {

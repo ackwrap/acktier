@@ -127,7 +127,20 @@ func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) error {
 	e.mu.Unlock()
 
 	for _, revoked := range revokedPeers {
+		if e.ctrlProxy != nil {
+			e.ctrlProxy.RemovePeer(revoked)
+		}
+		e.ctrlMu.Lock()
+		delete(e.ctrlProxyReplyEp, revoked)
+		e.ctrlMu.Unlock()
 		e.hub.DisconnectBoundPeer(revoked)
+	}
+	if len(revokedPeers) > 0 {
+		e.ctrlMu.Lock()
+		for _, revoked := range revokedPeers {
+			delete(e.ctrlProxyReplyEp, revoked)
+		}
+		e.ctrlMu.Unlock()
 	}
 
 	if previousExit != selectedExit {
@@ -154,6 +167,9 @@ func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) error {
 		go e.probePeerCalibrationBurst(p.NodeKey, p.Endpoints)
 	}
 
+	if nm.Self.ID != 0 {
+		e.cacheControlRelays(nm)
+	}
 	if err := e.syncNetworkLocked(nm, extraRoutes); err != nil {
 		log.Printf("[engine] configure TUN %s: %v", e.tunDev.Name(), err)
 		return err

@@ -153,6 +153,9 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 func (e *Engine) handleIncomingWirePacketWithReturn(pkt []byte, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey, meshRet returnRoute, connID uint64) {
 	lease := e.controlUntil.Load()
 	if lease == nil || !time.Now().Before(*lease) {
+		if srcMode == sourceDirect && e.hasControlBootstrap() {
+			e.handleBootstrapWirePacket(pkt, srcEp, connID)
+		}
 		return
 	}
 	pType, _, _, err := protocol.ParseHeader(pkt)

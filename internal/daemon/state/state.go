@@ -49,6 +49,15 @@ func generateLocalAPIToken() string {
 	return "lapi_" + hex.EncodeToString(b)
 }
 
+// ControlRelayEntry caches an online CanRelay peer learned from a signed NetMap
+// so the node can bootstrap back to its Control Server through that peer if direct
+// access to the Control Server is blocked across a restart.
+type ControlRelayEntry struct {
+	NodeKey   types.PublicKey  `json:"nodeKey"`
+	Name      string           `json:"name,omitempty"`
+	Endpoints []types.Endpoint `json:"endpoints,omitempty"`
+}
+
 // ConfigState persists daemon identity keys and per-origin control server credentials on disk.
 type ConfigState struct {
 	MachineKey         types.PrivateKey                `json:"machineKey"`
@@ -73,6 +82,7 @@ type ConfigState struct {
 	WantRunning        bool                            `json:"wantRunning,omitempty"`
 	TransportListeners *types.TransportListeners       `json:"transportListeners,omitempty"`
 	Owner              *OwnerState                     `json:"owner,omitempty"`
+	ControlRelays      []ControlRelayEntry             `json:"controlRelays,omitempty"`
 }
 
 type Manager struct {
@@ -176,6 +186,16 @@ func (m *Manager) Get() ConfigState {
 		cp.NodeTokens = make(map[string]string, len(m.state.NodeTokens))
 		for k, v := range m.state.NodeTokens {
 			cp.NodeTokens[k] = v
+		}
+	}
+	if len(m.state.ControlRelays) > 0 {
+		cp.ControlRelays = make([]ControlRelayEntry, len(m.state.ControlRelays))
+		for i, r := range m.state.ControlRelays {
+			cp.ControlRelays[i] = ControlRelayEntry{
+				NodeKey:   r.NodeKey,
+				Name:      r.Name,
+				Endpoints: append([]types.Endpoint(nil), r.Endpoints...),
+			}
 		}
 	}
 	return cp
