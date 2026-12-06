@@ -220,8 +220,11 @@ Future<void> installLocalDaemonService(
   if (running != null) {
     final instance = await client.daemonInstance();
     if (instance == null) throw const AppFailure('daemon_shutdown_unsupported');
-    if (instance.systemService || !_matchesEnrollment(running, enrollment)) {
+    if (!_matchesEnrollment(running, enrollment)) {
       throw const AppFailure('daemon_service_profile_mismatch');
+    }
+    if (instance.systemService) {
+      throw const AppFailure('daemon_shutdown_unsupported');
     }
     await client.shutdown();
     await _waitForDaemon(DaemonAction.stop, () async {

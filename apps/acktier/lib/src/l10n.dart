@@ -994,4 +994,6 @@ const _zh = {
       '将停止本机 AckTier 服务，并移除本机保存的入网状态与可信节点签名文件。',
   'Confirm delete': '确认删除',
   'Local mesh config deleted': '已删除本机组网配置',
+  'Exit node is selected, but acktierd is running in memory TUN mode and cannot route system traffic. Install and start the system service in Config.':
+      '已选择出口节点，但当前处于内存 TUN 模式，无法接管系统流量；请前往「配置」安装并启动系统服务。',
 };

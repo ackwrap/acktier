@@ -576,6 +576,11 @@ Future<void> launchLocalDaemon(
   String ipcAddr = 'auto',
   String tunMode = 'auto',
 }) async {
+  final childEnv = Map<String, String>.of(Platform.environment)
+    ..remove('INVOCATION_ID')
+    ..remove('JOURNAL_STREAM')
+    ..remove('NOTIFY_SOCKET')
+    ..remove('ACKTIER_SYSTEM_SERVICE');
   try {
     await Process.start(
       executable.trim(),
@@ -591,6 +596,8 @@ Future<void> launchLocalDaemon(
         '-tun',
         tunMode,
       ],
+      environment: childEnv,
+      includeParentEnvironment: false,
       mode: ProcessStartMode.detached,
       runInShell: false,
     );

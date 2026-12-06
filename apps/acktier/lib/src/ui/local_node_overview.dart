@@ -702,6 +702,18 @@ class _ExitOrStartCard {
       compact: true,
       onPressed: busy ? null : onApplyExit,
     );
+    final activeExit = '${transportStatus?['exitNode'] ?? ''}'.trim();
+    final exitWarning = '${transportStatus?['exitNodeWarning'] ?? ''}'.trim();
+    final missingSystemRoutes =
+        activeExit.isNotEmpty && transportStatus?['exitSystemRoutes'] == false;
+    final routeNotice = exitWarning.isNotEmpty
+        ? exitWarning
+        : missingSystemRoutes
+        ? tr(
+            context,
+            'Exit node is selected, but acktierd is running in memory TUN mode and cannot route system traffic. Install and start the system service in Config.',
+          )
+        : '';
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(14),
@@ -731,6 +743,8 @@ class _ExitOrStartCard {
                 ),
               ],
             ),
+            if (routeNotice.isNotEmpty)
+              CockpitNoticeBanner(tone: PillTone.warn, message: routeNotice),
             if (onApplyExit != null) ...[
               if (twoCol)
                 Row(

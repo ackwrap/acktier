@@ -21,9 +21,26 @@ const systemdUnitPath = "/etc/systemd/system/" + LinuxUnitName
 
 var systemdCommandArg = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|[^"\s]+`)
 
-// IsServiceProcess reports whether acktierd was started under systemd supervision.
+// IsServiceProcess reports whether acktierd was started under system-level
+// systemd supervision (PID 1), excluding desktop user-session processes
+// launched under systemd --user that also inherit INVOCATION_ID.
 func IsServiceProcess() bool {
-	return os.Getenv("INVOCATION_ID") != ""
+	return isLinuxServiceProcess(
+		os.Geteuid(),
+		os.Getppid(),
+		os.Getenv("ACKTIER_SYSTEM_SERVICE"),
+		os.Getenv("INVOCATION_ID"),
+	)
+}
+
+func isLinuxServiceProcess(euid, ppid int, marker, invocationID string) bool {
+	if euid != 0 {
+		return false
+	}
+	if marker == "1" {
+		return true
+	}
+	return invocationID != "" && ppid == 1
 }
 
 func HasAdministratorAccess() bool { return os.Geteuid() == 0 }
@@ -50,6 +67,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+Environment=ACKTIER_SYSTEM_SERVICE=1
 ExecStart=%s
 RuntimeDirectory=acktier
 RuntimeDirectoryMode=0755
