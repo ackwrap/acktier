@@ -164,25 +164,26 @@ Future<bool> showSystemServiceRequiredDialog(BuildContext context) async {
   return retry == true;
 }
 
-/// Confirms a daemon restart when a global exit node is active so the operator
-/// does not accidentally trigger a brief TUN teardown and direct-traffic leak.
-Future<bool> showActiveExitRestartDialog(
+/// Confirms a daemon disruption (restart, stop, disconnect, or uninstall) when
+/// a global exit node is active so the operator does not accidentally leak
+/// direct traffic outside the exit tunnel.
+Future<bool> showActiveExitDisruptionDialog(
   BuildContext context,
-  String exitNode,
-) async {
+  String exitNode, {
+  required String title,
+  required String confirmLabel,
+  IconData icon = Icons.warning_amber_rounded,
+}) async {
   final p = CockpitPalette.of(context);
   final confirmed = await showDialog<bool>(
     context: context,
     builder: (dialogContext) => AlertDialog(
-      title: const CockpitPanelHeader(
-        icon: Icons.warning_amber_rounded,
-        title: 'Restart while exit node is active?',
-      ),
+      title: CockpitPanelHeader(icon: icon, title: title),
       content: SizedBox(
         width: 440,
         child: Text(
           '${tr(dialogContext, 'Global exit node is currently active')} ($exitNode). '
-          '${tr(dialogContext, 'Restarting acktierd briefly tears down the TUN virtual adapter and system exit routes, which may leak direct traffic. Continue restarting?')}',
+          '${tr(dialogContext, 'This action removes system exit routes and may leak direct traffic outside the tunnel. Continue?')}',
         ),
       ),
       actions: [
@@ -196,11 +197,23 @@ Future<bool> showActiveExitRestartDialog(
             backgroundColor: p.warn,
             foregroundColor: Colors.white,
           ),
-          icon: const Icon(Icons.restart_alt_rounded, size: 15),
-          label: Text(tr(dialogContext, 'Restart anyway')),
+          icon: Icon(icon, size: 15),
+          label: Text(tr(dialogContext, confirmLabel)),
         ),
       ],
     ),
   );
   return confirmed == true;
 }
+
+/// Confirms a daemon restart when a global exit node is active.
+Future<bool> showActiveExitRestartDialog(
+  BuildContext context,
+  String exitNode,
+) => showActiveExitDisruptionDialog(
+  context,
+  exitNode,
+  title: 'Restart while exit node is active?',
+  confirmLabel: 'Restart anyway',
+  icon: Icons.restart_alt_rounded,
+);

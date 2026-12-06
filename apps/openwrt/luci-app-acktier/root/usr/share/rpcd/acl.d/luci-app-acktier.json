@@ -39,7 +39,8 @@
 					"trusted_prepare_member",
 					"trusted_renew",
 					"trusted_key_create",
-					"trusted_key_revoke"
+					"trusted_key_revoke",
+					"trusted_request_reject"
 				]
 			},
 			"uci": [ "acktier" ]

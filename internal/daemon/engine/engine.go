@@ -149,6 +149,7 @@ type Engine struct {
 	hostnameMu         sync.Mutex // Serializes concurrent display-name updates.
 	sessionEpoch       uint64
 	controlCtx         context.Context
+	lanCancel          context.CancelFunc
 	configuredV4       netip.Prefix    // sessionMu
 	configuredV6       netip.Prefix    // sessionMu
 	configuredSubnets  []netip.Prefix  // sessionMu, legacy custom device
@@ -498,7 +499,7 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 		maxMbps = cur.MaxRelayMbps
 	}
 
-	if e.enablePortMap {
+	if e.isPortMapEnabled() {
 		e.refreshPortMappings(ctx)
 	}
 
@@ -652,17 +653,7 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 		}
 	}
 	if e.enableLANDiscovery {
-		ld := nat.NewLANDiscovery(cur.NodeKey.Public(), e.hub.LocalPorts, func(peerKey types.PublicKey, eps []types.Endpoint) {
-			if e.getPeerRuntime(peerKey) != nil {
-				e.selector.SetCandidates(peerKey, eps)
-				e.probePeerCandidates(peerKey, eps, false)
-			}
-		})
-		if e.underlay != nil {
-			go ld.RunWithListener(runCtx, e.underlay.ListenPacket)
-		} else {
-			go ld.Run(runCtx)
-		}
+		e.startLANDiscoveryLocked(runCtx, cur.NodeKey.Public())
 	}
 	if e.underlay != nil {
 		go e.watchSystemNetwork(runCtx)
@@ -703,6 +694,10 @@ func (e *Engine) Down() error {
 func (e *Engine) stopSessionLocked() {
 	e.controlUntil.Store(nil)
 	e.controlCtx = nil
+	if e.lanCancel != nil {
+		e.lanCancel()
+		e.lanCancel = nil
+	}
 	e.mu.Lock()
 	cancel := e.runCancel
 	e.runCancel = nil

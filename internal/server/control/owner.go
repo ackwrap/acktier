@@ -3,6 +3,7 @@ package control
 import (
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/ackwrap/acktier/internal/owner"
@@ -108,6 +109,35 @@ func (s *Server) handleOwnerRequests(w http.ResponseWriter, r *http.Request) {
 	}
 	_, verified, nodes := s.store.OwnerTopology()
 	writeJSON(w, http.StatusOK, ownerRequests(verified, nodes))
+}
+
+func (s *Server) handleRejectOwnerRequest(w http.ResponseWriter, r *http.Request) {
+	if _, locked := s.store.OwnerTrust(); !locked {
+		writeError(w, http.StatusConflict, "owner mode is not configured")
+		return
+	}
+	nodeKey, err := types.ParsePublicKey(strings.TrimSpace(r.PathValue("key")))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid node key")
+		return
+	}
+	_, verified, _ := s.store.OwnerTopology()
+	if verified != nil && verified.Contains(nodeKey) {
+		writeError(w, http.StatusConflict, "cannot reject an authorized member; remove them from the policy instead")
+		return
+	}
+	if err := s.store.RevokeNodeKey(nodeKey, store.AuditEntry{
+		Actor: s.controllerActor(), Action: "request.reject", Target: nodeKey.String(), Result: "success",
+	}); errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "join request not found")
+		return
+	} else if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not reject join request")
+		return
+	}
+	s.disconnectNodeSessions(nodeKey)
+	s.broadcastTopologyChange()
+	writeJSON(w, http.StatusOK, map[string]string{"rejected": nodeKey.String()})
 }
 
 func ownerRequests(verified *owner.Verified, nodes []store.StoredNode) []types.OwnerJoinRequest {

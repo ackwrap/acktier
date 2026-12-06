@@ -951,4 +951,17 @@ const _zh = {
   'Restarting acktierd briefly tears down the TUN virtual adapter and system exit routes, which may leak direct traffic. Continue restarting?':
       '重启 acktierd 会短暂断开 TUN 虚拟网卡并撤销系统出口路由，期间可能产生直连流量泄漏。确认继续重启吗？',
   'Restart anyway': '仍然重启',
+  'Reject': '拒绝',
+  'Reject join request': '拒绝入网申请',
+  'Reject and block this device public key so it cannot submit further join requests?':
+      '确定拒绝并屏蔽该设备公钥吗？拒绝后该设备将无法再次提交入网申请。',
+  'Join request rejected': '已拒绝入网申请',
+  'This action removes system exit routes and may leak direct traffic outside the tunnel. Continue?':
+      '该操作会移除系统出口路由，期间可能产生未经隧道的直连流量泄漏。确认继续吗？',
+  'Stop daemon while exit node is active?': '全局出口运行中，确认停止服务？',
+  'Stop anyway': '仍然停止',
+  'Disconnect while exit node is active?': '全局出口运行中，确认断开连接？',
+  'Disconnect anyway': '仍然断开',
+  'Uninstall service while exit node is active?': '全局出口运行中，确认卸载系统服务？',
+  'Uninstall anyway': '仍然卸载',
 };

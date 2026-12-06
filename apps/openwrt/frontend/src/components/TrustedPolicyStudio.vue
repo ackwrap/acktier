@@ -54,6 +54,7 @@ const jsonError = ref('');
 const publishedBaseline = ref(null);
 const immediateDisabled = computed(() => policyBusy.value || !hasSignedVersion.value || !publishedBaseline.value || dirty.value);
 const preparingApproval = ref(false);
+const rejectingKey = ref('');
 const memberModalsRef = ref(null);
 const exitDialogRef = ref(null);
 
@@ -428,6 +429,24 @@ async function openApproveModal(req, quick = false) {
   }
 }
 
+async function handleRejectRequest(req) {
+  if (!req?.nodeKey || rejectingKey.value || typeof props.bridge.trustedRequestReject !== 'function') return;
+  const label = req.hostname || String(req.nodeKey).slice(0, 18);
+  const prompt = (props.t.memRejectConfirm || 'Reject and block {0}?').replace('{0}', label);
+  if (!window.confirm(prompt)) return;
+  rejectingKey.value = req.nodeKey;
+  try {
+    const res = await props.bridge.trustedRequestReject(req.nodeKey, pairServer.value || props.serverUrl);
+    if (!res?.ok) throw new Error(res?.error || props.t.memRejectFailed || 'Reject failed');
+    emit('notify', { text: props.t.memRejectedToast || 'Join request rejected' });
+    await loadRequests();
+  } catch (err) {
+    emit('notify', { text: String(err?.message || err), err: true });
+  } finally {
+    rejectingKey.value = '';
+  }
+}
+
 function applyApprovedMember({ id, req, name, ipv4, ipv6, tags, routes }) {
   if (immediateDisabled.value || policy.members.some((member) => member.nodeKey === req.nodeKey)) return;
   policy.members.push({
@@ -704,8 +723,9 @@ onMounted(loadTrustedState);
                 <code v-for="route in req.advertisedRoutes" :key="route" class="mini-chip">{{ route }}</code>
               </div>
               <div class="request-actions">
-                <button type="button" class="btn btn-primary btn-sm" :disabled="immediateDisabled || preparingApproval" @click="openApproveModal(req, true)">{{ t.memQuickApprove || t.memReviewBtn }}</button>
-                <button type="button" class="btn btn-sm" :disabled="immediateDisabled || preparingApproval" @click="openApproveModal(req)">{{ t.memCustomizeBtn || t.tnEdit }}</button>
+                <button type="button" class="btn btn-primary btn-sm" :disabled="immediateDisabled || preparingApproval || rejectingKey === req.nodeKey" @click="openApproveModal(req, true)">{{ t.memQuickApprove || t.memReviewBtn }}</button>
+                <button type="button" class="btn btn-sm" :disabled="immediateDisabled || preparingApproval || rejectingKey === req.nodeKey" @click="openApproveModal(req)">{{ t.memCustomizeBtn || t.tnEdit }}</button>
+                <button v-if="typeof bridge.trustedRequestReject === 'function'" type="button" class="btn btn-sm btn-danger" :disabled="preparingApproval || rejectingKey === req.nodeKey" @click="handleRejectRequest(req)">{{ t.memRejectBtn || 'Reject' }}</button>
               </div>
             </li>
           </ul>

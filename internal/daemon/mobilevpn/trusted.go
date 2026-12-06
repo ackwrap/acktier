@@ -19,6 +19,7 @@ type TrustedRequest struct {
 	Reusable        bool   `json:"reusable"`
 	Hours           int    `json:"hours"`
 	KeyID           string `json:"keyId"`
+	NodeKey         string `json:"nodeKey"`
 	Policy          string `json:"policy"`
 	MemberInput     string `json:"memberInput"`
 	ExpectedVersion uint64 `json:"expectedVersion"`
@@ -155,6 +156,22 @@ func (c *Controller) TrustedRevokeKey(ctx context.Context, req TrustedRequest) e
 		return err
 	}
 	return cc.RevokeKey(ctx, id)
+}
+
+func (c *Controller) TrustedRejectRequest(ctx context.Context, req TrustedRequest) error {
+	server, err := c.resolveTrustedServer(req.ServerURL)
+	if err != nil {
+		return err
+	}
+	nodeKey := strings.TrimSpace(req.NodeKey)
+	if nodeKey == "" {
+		return errors.New("nodeKey is required")
+	}
+	cc, _, _, err := trustednode.Client(c.trustedDir, server, "")
+	if err != nil {
+		return err
+	}
+	return cc.RejectOwnerJoinRequest(ctx, nodeKey)
 }
 
 func (c *Controller) TrustedPrepareMember(ctx context.Context, req TrustedRequest) (any, error) {

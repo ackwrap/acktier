@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ackwrap/acktier/internal/daemon/nat"
 	"github.com/ackwrap/acktier/internal/daemon/state"
 	"github.com/ackwrap/acktier/internal/daemon/tun"
 	"github.com/ackwrap/acktier/pkg/types"
@@ -23,12 +24,43 @@ import (
 // RuntimeConfigUpdate contains daemon settings that can be applied live via
 // LocalAPI without restarting acktierd or tearing down the system TUN device.
 type RuntimeConfigUpdate struct {
-	Hostname         *string          `json:"hostname,omitempty"`
-	AdvertisedRoutes *[]netip.Prefix  `json:"advertisedRoutes,omitempty"`
-	RelayMode        *types.RelayMode `json:"relayMode,omitempty"`
-	CanRelay         *bool            `json:"canRelay,omitempty"`
-	MaxRelayMbps     *float64         `json:"maxRelayMbps,omitempty"`
-	ControlLeaseTTL  *string          `json:"controlLeaseTTL,omitempty"`
+	Hostname           *string          `json:"hostname,omitempty"`
+	AdvertisedRoutes   *[]netip.Prefix  `json:"advertisedRoutes,omitempty"`
+	RelayMode          *types.RelayMode `json:"relayMode,omitempty"`
+	CanRelay           *bool            `json:"canRelay,omitempty"`
+	MaxRelayMbps       *float64         `json:"maxRelayMbps,omitempty"`
+	ControlLeaseTTL    *string          `json:"controlLeaseTTL,omitempty"`
+	EnableUPnP         *bool            `json:"enableUpnp,omitempty"`
+	EnableLANDiscovery *bool            `json:"enableLanDiscovery,omitempty"`
+}
+
+func (e *Engine) isPortMapEnabled() bool {
+	e.mu.RLock()
+	enabled := e.enablePortMap
+	e.mu.RUnlock()
+	return enabled
+}
+
+// startLANDiscoveryLocked launches the L2 LAN discovery beacon under a child
+// context of runCtx so it can be hot-stopped without restarting the daemon.
+// Caller must hold e.sessionMu.
+func (e *Engine) startLANDiscoveryLocked(runCtx context.Context, selfKey types.PublicKey) {
+	if e.lanCancel != nil {
+		e.lanCancel()
+	}
+	lanCtx, lanCancel := context.WithCancel(runCtx)
+	e.lanCancel = lanCancel
+	ld := nat.NewLANDiscovery(selfKey, e.hub.LocalPorts, func(peerKey types.PublicKey, eps []types.Endpoint) {
+		if e.getPeerRuntime(peerKey) != nil {
+			e.selector.SetCandidates(peerKey, eps)
+			e.probePeerCandidates(peerKey, eps, false)
+		}
+	})
+	if e.underlay != nil {
+		go ld.RunWithListener(lanCtx, e.underlay.ListenPacket)
+	} else {
+		go ld.Run(lanCtx)
+	}
 }
 
 // UpdateRuntimeConfig validates, persists, and hot-applies runtime settings
@@ -125,15 +157,36 @@ func (e *Engine) UpdateRuntimeConfig(ctx context.Context, upd RuntimeConfigUpdat
 		return fmt.Errorf("persist runtime config: %w", err)
 	}
 
-	if parsedTTL > 0 {
+	var refreshUPnPCtx context.Context
+	if parsedTTL > 0 || upd.EnableUPnP != nil {
 		e.mu.Lock()
-		e.controlLeaseTTL = parsedTTL
-		if current := e.controlUntil.Load(); current != nil {
-			if limit := e.controlDeadlineLocked(time.Now()); limit.Before(*current) {
-				e.controlUntil.Store(&limit)
+		if parsedTTL > 0 {
+			e.controlLeaseTTL = parsedTTL
+			if current := e.controlUntil.Load(); current != nil {
+				if limit := e.controlDeadlineLocked(time.Now()); limit.Before(*current) {
+					e.controlUntil.Store(&limit)
+				}
+			}
+		}
+		if upd.EnableUPnP != nil {
+			e.enablePortMap = *upd.EnableUPnP
+			if *upd.EnableUPnP && e.controlCtx != nil {
+				refreshUPnPCtx = e.controlCtx
 			}
 		}
 		e.mu.Unlock()
+	}
+
+	if upd.EnableLANDiscovery != nil {
+		e.enableLANDiscovery = *upd.EnableLANDiscovery
+		if !*upd.EnableLANDiscovery {
+			if e.lanCancel != nil {
+				e.lanCancel()
+				e.lanCancel = nil
+			}
+		} else if e.lanCancel == nil && e.controlCtx != nil {
+			e.startLANDiscoveryLocked(e.controlCtx, e.stateMgr.Get().NodeKey.Public())
+		}
 	}
 
 	needsSync := upd.Hostname != nil || upd.AdvertisedRoutes != nil || upd.RelayMode != nil || upd.CanRelay != nil
@@ -144,6 +197,9 @@ func (e *Engine) UpdateRuntimeConfig(ctx context.Context, upd RuntimeConfigUpdat
 		req, session, err = e.metadataRegisterRequestLocked(ctx)
 	}
 	e.sessionMu.Unlock()
+	if refreshUPnPCtx != nil {
+		go e.refreshPortMappings(refreshUPnPCtx)
+	}
 	if err != nil || req == nil {
 		return err
 	}

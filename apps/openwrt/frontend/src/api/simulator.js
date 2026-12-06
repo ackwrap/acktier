@@ -773,6 +773,12 @@ export function createSimulatorBridge() {
     async trustedRequests() {
       return { ok: true, items: pendingRequests.map((r) => ({ ...r })) };
     },
+    async trustedRequestReject(nodeKey) {
+      const idx = pendingRequests.findIndex((r) => r.nodeKey === nodeKey);
+      if (idx < 0) return { ok: false, error: 'join request not found' };
+      pendingRequests.splice(idx, 1);
+      return { ok: true };
+    },
     async trustedKeys() {
       return { ok: true, items: enrollmentKeys.map((k) => ({ ...k })) };
     },

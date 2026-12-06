@@ -37,7 +37,8 @@ const rpcCall = {
 	trustedRequests: rpc.declare({ object: 'acktier', method: 'trusted_requests', params: ['serverUrl'] }),
 	trustedKeys: rpc.declare({ object: 'acktier', method: 'trusted_keys', params: ['serverUrl'] }),
 	trustedKeyCreate: rpc.declare({ object: 'acktier', method: 'trusted_key_create', params: ['label', 'reusable', 'ttlHours', 'serverUrl'] }),
-	trustedKeyRevoke: rpc.declare({ object: 'acktier', method: 'trusted_key_revoke', params: ['id', 'serverUrl'] })
+	trustedKeyRevoke: rpc.declare({ object: 'acktier', method: 'trusted_key_revoke', params: ['id', 'serverUrl'] }),
+	trustedRequestReject: rpc.declare({ object: 'acktier', method: 'trusted_request_reject', params: ['nodeKey', 'serverUrl'] })
 };
 
 function luciAppearance(host) {
@@ -176,7 +177,8 @@ return view.extend({
 			trustedRequests: (serverUrl) => rpcCall.trustedRequests(serverUrl || ''),
 			trustedKeys: (serverUrl) => rpcCall.trustedKeys(serverUrl || ''),
 			trustedKeyCreate: (label, reusable, ttlHours, serverUrl) => rpcCall.trustedKeyCreate(label || 'device', Boolean(reusable), Number(ttlHours || 24), serverUrl || ''),
-			trustedKeyRevoke: (id, serverUrl) => rpcCall.trustedKeyRevoke(id || '', serverUrl || '')
+			trustedKeyRevoke: (id, serverUrl) => rpcCall.trustedKeyRevoke(id || '', serverUrl || ''),
+			trustedRequestReject: (nodeKey, serverUrl) => rpcCall.trustedRequestReject(nodeKey || '', serverUrl || '')
 		};
 
 		mountApp(shadow, mountEl, bridge).catch((error) => {

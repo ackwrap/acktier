@@ -94,6 +94,32 @@ func TestTrustedSDKPrepareMember(t *testing.T) {
 	if _, err := prepare(); err == nil || !strings.Contains(err.Error(), "already a signed member") {
 		t.Fatalf("prepared an already signed member: %v", err)
 	}
+	if err := cc.RejectOwnerJoinRequest(ctx, req.NodeKey.String()); err == nil {
+		t.Fatal("rejecting an already authorized member must fail")
+	}
+
+	// Register a second pending device and reject it via trusted-node API.
+	key2, err := cc.CreateKey(ctx, "spurious", false, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spurious := invitationRequest(trust, key2.Key, 21)
+	spurious.InviteRecovery = ""
+	spurious.Hostname = "spurious-node"
+	if rec := registerInvite(nodeHandler, spurious, ""); rec.Code != http.StatusOK {
+		t.Fatalf("register spurious pending device: HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	pending, err = cc.OwnerJoinRequests(ctx)
+	if err != nil || len(pending) != 1 || pending[0].NodeKey != spurious.NodeKey {
+		t.Fatalf("expected spurious pending request, got %+v (err=%v)", pending, err)
+	}
+	if err := cc.RejectOwnerJoinRequest(ctx, spurious.NodeKey.String()); err != nil {
+		t.Fatalf("reject pending request: %v", err)
+	}
+	pending, err = cc.OwnerJoinRequests(ctx)
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("rejected request should be removed from pending queue, got %+v (err=%v)", pending, err)
+	}
 }
 
 func TestTrustedRenamePreservesActivePolicy(t *testing.T) {

@@ -37,7 +37,7 @@ apply_local_json() (
 )
 
 apply_hot_options() (
-	local protocol addr host mode limit ttl routes item
+	local protocol addr host mode limit ttl routes upnp lan item
 	if [ "$2" = 1 ]; then
 		json_init
 		for protocol in udp hy2 anytls tcp; do
@@ -54,11 +54,15 @@ apply_hot_options() (
 		limit="$(requested_option relay_max_mbps)"
 		ttl="$(requested_option control_lease_ttl)"
 		routes="$(requested_option advertised_routes)"
+		upnp="$(requested_option upnp)"
+		lan="$(requested_option lan_discovery)"
 		json_init
 		[ -z "$host" ] || json_add_string hostname "$host"
 		json_add_string relayMode "${mode:-auto}"
 		json_add_double maxRelayMbps "${limit:-0}"
 		json_add_string controlLeaseTTL "${ttl:-4h}"
+		[ -z "$upnp" ] || json_add_boolean enableUpnp "$upnp"
+		[ -z "$lan" ] || json_add_boolean enableLanDiscovery "$lan"
 		json_add_array advertisedRoutes
 		set -f
 		for item in $(printf '%s' "$routes" | tr ',;' '  '); do json_add_string '' "$item"; done

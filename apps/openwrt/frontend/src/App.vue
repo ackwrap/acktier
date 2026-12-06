@@ -365,12 +365,8 @@ async function handleSaveConfig(nextCfg, listeners) {
   if (nextCfg ? !canSaveConfig.value : !listeners || !bridge.transportListeners?.save) return false;
   savingConfig.value = true;
   try {
-    const saveConfig = (cfg) => listeners
-      ? bridge.configuration.saveWithListeners(cfg, listeners)
-      : bridge.configuration.save(cfg);
-    let res = nextCfg
-      ? await saveConfig(nextCfg)
-      : await bridge.transportListeners.save(listeners);
+    const saveConfig = (cfg) => (listeners ? bridge.configuration.saveWithListeners(cfg, listeners) : bridge.configuration.save(cfg));
+    let res = nextCfg ? await saveConfig(nextCfg) : await bridge.transportListeners.save(listeners);
     if (res?.confirmExitRestart && nextCfg) {
       if (!window.confirm(t.value.confirmRestartWithExit)) return false;
       res = await saveConfig({ ...nextCfg, confirmExitRestart: true });
@@ -620,13 +616,7 @@ onBeforeUnmount(() => {
     <!-- Immediate live workspace -->
     <main class="workspace">
       <template v-if="activeTab === 'radar'">
-        <OverviewKpiRow
-          :t="t"
-          :status="status"
-          :peer-metrics="peerMetrics"
-          :rx-series="rxSeries"
-          :rtt-series="rttSeries"
-        >
+        <OverviewKpiRow :t="t" :status="status" :peer-metrics="peerMetrics" :rx-series="rxSeries" :rtt-series="rttSeries">
           <section class="command-slot num">
             <div class="command-bar">
               <div v-if="supports('setExitNode')" class="cmd-exit">

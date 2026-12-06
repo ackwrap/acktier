@@ -42,7 +42,7 @@ func runNodeKey(args []string) {
 
 func runTrustedNode(args []string) {
 	if len(args) == 0 {
-		fatalf("usage: acktierd trusted-node status|pair|connect|join-local|requests|nodes|prepare-member|apply|renew|watch|key-create|key-list|key-revoke [flags]")
+		fatalf("usage: acktierd trusted-node status|pair|connect|join-local|requests|request-reject|nodes|prepare-member|apply|renew|watch|key-create|key-list|key-revoke [flags]")
 	}
 	command := args[0]
 	fs := flag.NewFlagSet("trusted-node "+command, flag.ExitOnError)
@@ -77,6 +77,8 @@ func runTrustedNode(args []string) {
 		hours = fs.Int("ttl-hours", 24, "Key lifetime in hours")
 	case "key-revoke":
 		id = fs.String("id", "", "Enrollment key ID")
+	case "request-reject":
+		id = fs.String("node-key", "", "Pending device NodeKey to reject")
 	default:
 		fatalf("unknown trusted-node subcommand %q", command)
 	}
@@ -152,6 +154,11 @@ func executeTrustedNode(command, dir, server, tlsCA string, insecureHTTP bool, t
 		fmt.Printf("Published signed policy v%d.\n", version)
 	case "requests":
 		return printTrustedResult(cc.OwnerJoinRequests(ctx))
+	case "request-reject":
+		if *id == "" {
+			return errors.New("--node-key is required")
+		}
+		return cc.RejectOwnerJoinRequest(ctx, *id)
 	case "nodes":
 		return printTrustedResult(cc.Nodes(ctx))
 	case "prepare-member":

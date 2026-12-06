@@ -46,6 +46,7 @@ abstract interface class TrustedNodeDriver {
   Future<List<Json>> list(String name);
   Future<Json> createKey(String label, int hours, bool reusable);
   Future<void> revokeKey(String id);
+  Future<void> rejectRequest(String nodeKey);
   Future<Json> prepareMember(Json draft, String nodeKey, String name);
   Future<String> apply(String source, {int? expectedVersion});
   Future<String> renew();
@@ -166,6 +167,11 @@ class MobileTrustedNode implements TrustedNodeValidityDriver {
   @override
   Future<void> revokeKey(String id) async {
     await bridge.rpc('trustedKeyRevoke', _base({'keyId': id}));
+  }
+
+  @override
+  Future<void> rejectRequest(String nodeKey) async {
+    await bridge.rpc('trustedRequestReject', _base({'nodeKey': nodeKey}));
   }
 
   @override

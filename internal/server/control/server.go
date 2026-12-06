@@ -211,6 +211,7 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("PUT /api/v1/admin/acl", s.requireAdmin(s.legacyPolicyOnly(s.handleAdminPutACL)))
 		mux.HandleFunc("PUT /api/v1/admin/dns", s.requireAdmin(s.legacyPolicyOnly(s.handleAdminPutDNS)))
 		mux.HandleFunc("GET /api/v1/admin/owner/requests", s.requireAdmin(s.handleOwnerRequests))
+		mux.HandleFunc("DELETE /api/v1/admin/owner/requests/{key}", s.requireAdmin(s.handleRejectOwnerRequest))
 		mux.HandleFunc("PUT /api/v1/admin/owner/authorization", s.requireAdmin(s.handleOwnerPublication))
 		mux.HandleFunc("GET /api/v1/admin/owner/authorization", s.requireAdmin(s.handleGetOwnerPublication))
 	}

@@ -294,6 +294,10 @@ func (c *ControllerClient) OwnerJoinRequests(ctx context.Context) ([]types.Owner
 	return out, err
 }
 
+func (c *ControllerClient) RejectOwnerJoinRequest(ctx context.Context, nodeKey string) error {
+	return c.doSigned(ctx, http.MethodDelete, "/api/v1/admin/owner/requests/"+url.PathEscape(strings.TrimSpace(nodeKey)), nil, nil)
+}
+
 func (c *ControllerClient) Nodes(ctx context.Context) ([]types.PeerNode, error) {
 	var out []types.PeerNode
 	err := c.doSigned(ctx, http.MethodGet, "/api/v1/admin/nodes", nil, &out)

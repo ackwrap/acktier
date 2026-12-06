@@ -37,6 +37,7 @@ class _TrustedDeviceRecordsState extends State<TrustedDeviceRecords> {
   ({List<Json> requests, List<Json> devices})? _records;
   Timer? _poll;
   bool _loading = false;
+  String? _rejectingKey;
   Object? _error;
 
   @override
@@ -95,6 +96,55 @@ class _TrustedDeviceRecordsState extends State<TrustedDeviceRecords> {
     }
   }
 
+  Future<void> _rejectRequest(Json request) async {
+    final nodeKey = '${request['nodeKey'] ?? ''}'.trim();
+    if (nodeKey.isEmpty || _rejectingKey != null) return;
+    final label = '${request['hostname'] ?? shortKeyFingerprint(nodeKey)}';
+    final p = CockpitPalette.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const CockpitPanelHeader(
+          icon: Icons.block_rounded,
+          title: 'Reject join request',
+        ),
+        content: Text(
+          '$label\n\n${tr(dialogContext, 'Reject and block this device public key so it cannot submit further join requests?')}',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(tr(dialogContext, 'Cancel')),
+          ),
+          FilledButton.icon(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            style: FilledButton.styleFrom(
+              backgroundColor: p.danger,
+              foregroundColor: Colors.white,
+            ),
+            icon: const Icon(Icons.block_rounded, size: 15),
+            label: Text(tr(dialogContext, 'Reject')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      _rejectingKey = nodeKey;
+      _error = null;
+    });
+    try {
+      await widget.node.rejectRequest(nodeKey);
+      if (!mounted) return;
+      showNotice(context, 'Join request rejected');
+      await _refresh();
+    } catch (error) {
+      if (mounted) setState(() => _error = error);
+    } finally {
+      if (mounted) setState(() => _rejectingKey = null);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final data = _records;
@@ -134,13 +184,37 @@ class _TrustedDeviceRecordsState extends State<TrustedDeviceRecords> {
                           tone: PillTone.info,
                           compact: true,
                         )
-                      : FilledButton.tonalIcon(
-                          onPressed: _error != null || widget.onApprove == null
-                              ? null
-                              : () => widget.onApprove!(request),
-                          style: compactCockpitButtonStyle(context),
-                          icon: const Icon(Icons.how_to_reg_outlined, size: 16),
-                          label: Text(tr(context, 'Approve device')),
+                      : Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            FilledButton.tonalIcon(
+                              onPressed: _error != null ||
+                                      widget.onApprove == null ||
+                                      _rejectingKey == request['nodeKey']
+                                  ? null
+                                  : () => widget.onApprove!(request),
+                              style: compactCockpitButtonStyle(context),
+                              icon: const Icon(
+                                Icons.how_to_reg_outlined,
+                                size: 16,
+                              ),
+                              label: Text(tr(context, 'Approve device')),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: _rejectingKey == request['nodeKey']
+                                  ? null
+                                  : () => unawaited(_rejectRequest(request)),
+                              style: compactCockpitButtonStyle(context)
+                                  .copyWith(
+                                    foregroundColor: WidgetStatePropertyAll(
+                                      CockpitPalette.of(context).danger,
+                                    ),
+                                  ),
+                              icon: const Icon(Icons.block_rounded, size: 15),
+                              label: Text(tr(context, 'Reject')),
+                            ),
+                          ],
                         ),
                   record: request,
                 ),

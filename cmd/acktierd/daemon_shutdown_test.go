@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/ackwrap/acktier/internal/daemon/localapi"
+	"github.com/ackwrap/acktier/pkg/client"
 )
 
 func TestDaemonLifecycleRequiresLocalAuthentication(t *testing.T) {
@@ -113,5 +115,32 @@ func TestDaemonLifecycleRejectsAnInstanceChangeDuringHandoff(t *testing.T) {
 	withDaemonLifecycle(http.NotFoundHandler(), "local-token", requests, false, &desktopRuntimeOptions{}, "").ServeHTTP(rec, shutdown)
 	if rec.Code != http.StatusConflict || len(requests) != 0 {
 		t.Fatalf("changed instance: HTTP %d, queued shutdowns %d", rec.Code, len(requests))
+	}
+}
+
+func TestDesktopRuntimeOptionsSaveLivePersistsUPnPAndLANDiscovery(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	if err := writeDesktopOptions(statePath, `{"upnp":"true","lan-discovery":"true"}`); err != nil {
+		t.Fatalf("seed desktop options: %v", err)
+	}
+	opts := &desktopRuntimeOptions{path: statePath}
+	upnpOff := false
+	lanOff := false
+	if err := opts.saveLive(client.RuntimeConfigUpdate{
+		EnableUPnP:         &upnpOff,
+		EnableLANDiscovery: &lanOff,
+	}); err != nil {
+		t.Fatalf("saveLive: %v", err)
+	}
+	raw, err := os.ReadFile(desktopOptionsPath(statePath))
+	if err != nil {
+		t.Fatalf("read saved desktop options: %v", err)
+	}
+	var got map[string]string
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("decode saved desktop options: %v", err)
+	}
+	if got["upnp"] != "false" || got["lan-discovery"] != "false" {
+		t.Fatalf("got upnp=%q lan-discovery=%q; want false/false", got["upnp"], got["lan-discovery"])
 	}
 }

@@ -66,16 +66,39 @@ func TestUpdateRuntimeConfigAppliesLiveAndSyncsMetadata(t *testing.T) {
 	mode := types.RelayModeOn
 	mbps := 42.5
 	ttl := "6h"
+	upnpOff := false
+	lanOn := true
 	routes := []netip.Prefix{netip.MustParsePrefix("192.168.10.0/24")}
 
 	if err := eng.UpdateRuntimeConfig(t.Context(), RuntimeConfigUpdate{
-		Hostname:         &host,
-		AdvertisedRoutes: &routes,
-		RelayMode:        &mode,
-		MaxRelayMbps:     &mbps,
-		ControlLeaseTTL:  &ttl,
+		Hostname:           &host,
+		AdvertisedRoutes:   &routes,
+		RelayMode:          &mode,
+		MaxRelayMbps:       &mbps,
+		ControlLeaseTTL:    &ttl,
+		EnableUPnP:         &upnpOff,
+		EnableLANDiscovery: &lanOn,
 	}); err != nil {
 		t.Fatalf("UpdateRuntimeConfig failed: %v", err)
+	}
+	if eng.isPortMapEnabled() {
+		t.Fatal("expected UPnP port map to be disabled live")
+	}
+	eng.sessionMu.Lock()
+	lanRunning := eng.lanCancel != nil
+	eng.sessionMu.Unlock()
+	if !lanRunning {
+		t.Fatal("expected LAN discovery goroutine to start live")
+	}
+	lanOff := false
+	if err := eng.UpdateRuntimeConfig(t.Context(), RuntimeConfigUpdate{EnableLANDiscovery: &lanOff}); err != nil {
+		t.Fatalf("disable LAN discovery live: %v", err)
+	}
+	eng.sessionMu.Lock()
+	lanStopped := eng.lanCancel == nil
+	eng.sessionMu.Unlock()
+	if !lanStopped {
+		t.Fatal("expected LAN discovery goroutine to stop live")
 	}
 
 	got := st.Get()

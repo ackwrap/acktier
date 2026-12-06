@@ -17,7 +17,10 @@ import '../services/local_node_runtime.dart';
 import '../services/node_backend.dart';
 import 'desktop_pages.dart';
 import 'local_node_config_dialogs.dart'
-    show showActiveExitRestartDialog, showSystemServiceRequiredDialog;
+    show
+        showActiveExitDisruptionDialog,
+        showActiveExitRestartDialog,
+        showSystemServiceRequiredDialog;
 import 'local_node_enrollment.dart';
 import 'local_node_lab_view.dart';
 import 'local_node_overview.dart';
@@ -906,10 +909,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
                 ? _joinFromConfig
                 : null,
             onDisconnect: _status?['wantRunning'] == true || authorized
-                ? () => _runAction(() async {
-                    await _client.down();
-                    await _refreshServiceStatus();
-                  }, notice: 'Node disconnected')
+                ? () => unawaited(_disconnectWithExitGuard())
                 : null,
             onOpenTrustedNode: (url) => unawaited(_openTrustedNode(url)),
             onOpenTrustedPolicy: _openTrustedPolicy,
@@ -969,7 +969,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
           onAction: (action) => switch (action) {
             DaemonAction.start => _startDaemon(),
             DaemonAction.restart => _restartDaemonWithExitGuard(),
-            DaemonAction.stop => _changeDaemon(action),
+            DaemonAction.stop => _stopDaemonWithExitGuard(),
           },
         )) ??
         content;

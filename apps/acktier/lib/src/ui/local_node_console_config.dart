@@ -278,7 +278,53 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
     return _changeDaemon(DaemonAction.restart);
   }
 
+  Future<bool> _stopDaemonWithExitGuard() async {
+    final activeExit = '${_status?['exitNode'] ?? ''}'.trim();
+    if (activeExit.isNotEmpty) {
+      final confirmed = await showActiveExitDisruptionDialog(
+        context,
+        activeExit,
+        title: 'Stop daemon while exit node is active?',
+        confirmLabel: 'Stop anyway',
+        icon: Icons.stop_circle_outlined,
+      );
+      if (!confirmed || !mounted) return false;
+    }
+    return _changeDaemon(DaemonAction.stop);
+  }
+
+  Future<void> _disconnectWithExitGuard() async {
+    final activeExit = '${_status?['exitNode'] ?? ''}'.trim();
+    if (activeExit.isNotEmpty) {
+      final confirmed = await showActiveExitDisruptionDialog(
+        context,
+        activeExit,
+        title: 'Disconnect while exit node is active?',
+        confirmLabel: 'Disconnect anyway',
+        icon: Icons.power_settings_new_rounded,
+      );
+      if (!confirmed || !mounted) return;
+    }
+    await _runAction(() async {
+      await _client.down();
+      await _refreshServiceStatus();
+    }, notice: 'Node disconnected');
+  }
+
   Future<void> _controlOsServiceInner(String action, String notice) async {
+    if (action == 'uninstall') {
+      final activeExit = '${_status?['exitNode'] ?? ''}'.trim();
+      if (activeExit.isNotEmpty) {
+        final confirmed = await showActiveExitDisruptionDialog(
+          context,
+          activeExit,
+          title: 'Uninstall service while exit node is active?',
+          confirmLabel: 'Uninstall anyway',
+          icon: Icons.delete_outline_rounded,
+        );
+        if (!confirmed || !mounted) return;
+      }
+    }
     await _runAction(
       () async {
         _stopLiveWatch();

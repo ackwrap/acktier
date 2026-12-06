@@ -193,6 +193,7 @@ json_list_methods() {
 	"trusted_prepare_member": { "approvalJson": "str", "serverUrl": "str" },
 	"trusted_renew": { "validFor": "str", "serverUrl": "str" },
 	"trusted_requests": { "serverUrl": "str" },
+	"trusted_request_reject": { "nodeKey": "str", "serverUrl": "str" },
 	"trusted_keys": { "serverUrl": "str" },
 	"trusted_key_create": { "label": "str", "reusable": false, "ttlHours": 24, "serverUrl": "str" },
 	"trusted_key_revoke": { "id": "str", "serverUrl": "str" }
@@ -444,7 +445,12 @@ handle_set_config() {
 			if [ "$k" = enabled ] && [ "$value" = 0 ]; then
 				set -- "$@" "${UCI_PKG}.main.trusted_join_pending=0"
 			fi
-			[ "$value" != "$prev" ] && restart=1
+			if [ "$value" != "$prev" ]; then
+				case "$k" in
+					upnp|lan_discovery) hot_runtime=1 ;;
+					*) restart=1 ;;
+				esac
+			fi
 		fi
 	done
 
@@ -902,6 +908,18 @@ handle_trusted_key_create() {
 	fi
 }
 
+handle_trusted_request_reject() {
+	local input="$1" nk srv out
+	json_load "$input"; json_get_var nk nodeKey; json_get_var srv serverUrl
+	srv="$(get_server_for_trusted "$srv")"
+	[ -z "$nk" ] && { printf '{"ok":false,"error":"nodeKey is required"}'; return 0; }
+	if out="$(run_trusted_cli request-reject "$srv" --node-key "$nk" 2>&1)"; then
+		printf '{"ok":true}'
+	else
+		json_init; json_add_boolean "ok" 0; json_add_string "error" "$out"; json_dump
+	fi
+}
+
 handle_trusted_key_revoke() {
 	local input="$1" kid srv out
 	json_load "$input"
@@ -929,7 +947,7 @@ case "$1" in
 	call)
 		read -r input
 		case "$2" in
-			up|down|delete_enrollment|service|set_config|set_transport_listeners|save_trust|trusted_pair|trusted_join_local|trusted_apply|trusted_renew|trusted_key_create|trusted_key_revoke)
+			up|down|delete_enrollment|service|set_config|set_transport_listeners|save_trust|trusted_pair|trusted_join_local|trusted_apply|trusted_renew|trusted_request_reject|trusted_key_create|trusted_key_revoke)
 				exec 9>/var/lock/acktier-rpcd.lock
 				if ! flock -n 9; then
 					rpc_error "another AckTier configuration change is running; retry shortly"
@@ -968,6 +986,7 @@ case "$1" in
 			trusted_prepare_member) handle_trusted_prepare_member "$input" ;;
 			trusted_renew) handle_trusted_renew "$input" ;;
 			trusted_requests) handle_trusted_json_query requests "$input" ;;
+			trusted_request_reject) handle_trusted_request_reject "$input" ;;
 			trusted_keys) handle_trusted_json_query key-list "$input" ;;
 			trusted_key_create) handle_trusted_key_create "$input" ;;
 			trusted_key_revoke) handle_trusted_key_revoke "$input" ;;

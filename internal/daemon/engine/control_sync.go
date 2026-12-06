@@ -291,7 +291,7 @@ func (e *Engine) maintenanceLoop(ctx context.Context, serverURL, token string) {
 		case <-ticker.C:
 			e.sendSTUNProbes(ctx)
 			go e.refreshNATBehavior(ctx, false)
-			if e.enablePortMap {
+			if e.isPortMapEnabled() {
 				e.refreshPortMappings(ctx)
 			}
 			e.mu.RLock()

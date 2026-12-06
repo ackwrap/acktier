@@ -137,6 +137,7 @@ func (s *Server) mountTrustedNodeAPI(mux *http.ServeMux) {
 		return s.requireSignedController(handler, true)
 	}
 	mux.HandleFunc("GET "+path+"/owner/requests", protect(s.handleOwnerRequests))
+	mux.HandleFunc("DELETE "+path+"/owner/requests/{key}", protect(s.handleRejectOwnerRequest))
 	mux.HandleFunc("GET "+path+"/owner/authorization", protect(s.handleGetOwnerPublication))
 	mux.HandleFunc("PUT "+path+"/owner/authorization", protect(s.handleControllerPublication))
 	mux.HandleFunc("GET "+path+"/nodes", protect(s.handleAdminListNodes))

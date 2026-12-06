@@ -123,6 +123,11 @@ class TrustedNode implements TrustedNodeValidityDriver {
   }
 
   @override
+  Future<void> rejectRequest(String nodeKey) async {
+    await command('request-reject', flags: ['--node-key=$nodeKey']);
+  }
+
+  @override
   Future<Json> prepareMember(Json draft, String nodeKey, String name) async =>
       jsonDecode(
         await command(

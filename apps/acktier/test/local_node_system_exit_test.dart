@@ -190,6 +190,12 @@ void main() {
       await tester.ensureVisible(uninstall);
       await tester.tap(uninstall);
       await tester.pumpAndSettle();
+      expect(
+        find.text('Uninstall service while exit node is active?'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Uninstall anyway'));
+      await tester.pumpAndSettle();
 
       expect(runtime.events, ['uninstall']);
       expect(runtime.serviceInstalled, isFalse);
@@ -235,7 +241,10 @@ void main() {
       await tester.tap(find.text('Config'));
       await tester.pumpAndSettle();
 
-      // Without startup-option changes, Save hot-applies without restarting acktierd.
+      // Without startup-option changes (including UPnP hot-toggle), Save
+      // hot-applies without restarting acktierd.
+      await tester.tap(find.text('Enable UPnP / NAT-PMP mapping'));
+      await tester.pumpAndSettle();
       final saveApply = find.text('Save & apply');
       expect(saveApply, findsOneWidget);
       await tester.ensureVisible(saveApply);

@@ -53,6 +53,11 @@ class _FakeTrustedDriver implements TrustedNodeDriver {
   Future<void> revokeKey(String id) async {}
 
   @override
+  Future<void> rejectRequest(String nodeKey) async {
+    pending.removeWhere((r) => r['nodeKey'] == nodeKey);
+  }
+
+  @override
   Future<Json> prepareMember(Json draft, String nodeKey, String name) async => {
     'id': 2,
     'nodeKey': nodeKey,

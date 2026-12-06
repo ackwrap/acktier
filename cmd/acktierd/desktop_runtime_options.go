@@ -45,7 +45,7 @@ func (o *desktopRuntimeOptions) saveLive(u client.RuntimeConfigUpdate) error {
 	if o.restarting {
 		return errors.New("daemon restart in progress")
 	}
-	if u.RelayMode == nil && u.CanRelay == nil && u.MaxRelayMbps == nil && u.ControlLeaseTTL == nil {
+	if u.RelayMode == nil && u.CanRelay == nil && u.MaxRelayMbps == nil && u.ControlLeaseTTL == nil && u.EnableUPnP == nil && u.EnableLANDiscovery == nil {
 		return nil
 	}
 	raw, err := os.ReadFile(desktopOptionsPath(o.path))
@@ -85,6 +85,12 @@ func (o *desktopRuntimeOptions) saveLive(u client.RuntimeConfigUpdate) error {
 			ttl = client.DefaultControlLeaseTTL.String()
 		}
 		values["control-lease-ttl"] = ttl
+	}
+	if u.EnableUPnP != nil {
+		values["upnp"] = strconv.FormatBool(*u.EnableUPnP)
+	}
+	if u.EnableLANDiscovery != nil {
+		values["lan-discovery"] = strconv.FormatBool(*u.EnableLANDiscovery)
 	}
 	updated, err := json.Marshal(values)
 	if err != nil {

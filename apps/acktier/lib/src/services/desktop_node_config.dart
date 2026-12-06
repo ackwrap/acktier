@@ -143,8 +143,6 @@ class DesktopNodeConfig {
       ifName != applied.ifName ||
       mtu != applied.mtu ||
       exitForwarding != applied.exitForwarding ||
-      enableUpnp != applied.enableUpnp ||
-      enableLanDiscovery != applied.enableLanDiscovery ||
       allowInsecureHttp != applied.allowInsecureHttp ||
       tlsCaPath != applied.tlsCaPath;
 
@@ -162,6 +160,8 @@ class DesktopNodeConfig {
       'relayMode': relayMode,
       'canRelay': canRelay,
       'maxRelayMbps': maxRelayMbps,
+      'enableUpnp': enableUpnp,
+      'enableLanDiscovery': enableLanDiscovery,
       if (controlLeaseTtl.trim().isNotEmpty)
         'controlLeaseTTL': controlLeaseTtl.trim(),
     };

@@ -96,6 +96,7 @@ func (s *Server) mountDelegatedControllerAPI(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/admin/status", s.requireDelegatedController(s.handleAdminStatus))
 	mux.HandleFunc("GET /api/v1/admin/nodes", s.requireDelegatedController(s.handleAdminListNodes))
 	mux.HandleFunc("GET /api/v1/admin/owner/requests", s.requireDelegatedController(s.handleOwnerRequests))
+	mux.HandleFunc("DELETE /api/v1/admin/owner/requests/{key}", s.requireDelegatedController(s.handleRejectOwnerRequest))
 	mux.HandleFunc("GET /api/v1/admin/owner/authorization", s.requireDelegatedController(s.handleGetOwnerPublication))
 	mux.HandleFunc("PUT /api/v1/admin/owner/authorization", s.requireDelegatedController(s.handleControllerPublication))
 	mux.HandleFunc("GET /api/v1/admin/keys", s.requireDelegatedController(s.handleAdminListKeys))

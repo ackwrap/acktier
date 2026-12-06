@@ -167,6 +167,8 @@ func run(cmd command) reply {
 		data, err = core.TrustedCreateKey(ctx, cmd.Trusted)
 	case "trustedKeyRevoke":
 		err = core.TrustedRevokeKey(ctx, cmd.Trusted)
+	case "trustedRequestReject":
+		err = core.TrustedRejectRequest(ctx, cmd.Trusted)
 	case "trustedPrepareMember":
 		data, err = core.TrustedPrepareMember(ctx, cmd.Trusted)
 	case "trustedApply":
