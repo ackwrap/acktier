@@ -63,7 +63,7 @@ func (e *Engine) restartEndpointDiscovery() {
 	e.stunMu.Unlock()
 	e.portMapper.Reset()
 	e.selector.OnLocalNetworkChange()
-	e.sendSTUNProbes(context.Background())
+	e.sendSTUNProbes(context.Background(), false)
 	go e.refreshNATBehavior(context.Background(), false)
 	e.relayCli.SendServerPing()
 
@@ -323,9 +323,10 @@ func (e *Engine) sendBoundPeerBatch(ctx context.Context, ep types.Endpoint, conn
 func (e *Engine) collectLocalEndpoints() []types.Endpoint {
 	var extra []types.Endpoint
 	if !e.disableUDP {
-		_, _, stunPub, _ := e.natDetector.Snapshot()
-		if stunPub != "" {
-			extra = append(extra, types.Endpoint{Proto: types.ProtoUDP, Addr: stunPub})
+		for _, mapped := range e.natDetector.MappedEndpoints() {
+			if mapped.IsValid() {
+				extra = append(extra, types.Endpoint{Proto: types.ProtoUDP, Addr: mapped.String()})
+			}
 		}
 	}
 	extra = append(extra, e.portMapper.MappedEndpoints()...)
@@ -453,7 +454,7 @@ func (e *Engine) consumePendingStandardSTUN(txID protocol.STUNTransactionID, fro
 	return age, ent.target, true
 }
 
-func (e *Engine) sendSTUNProbes(ctx context.Context) {
+func (e *Engine) sendSTUNProbes(ctx context.Context, manual bool) {
 	if ctx.Err() != nil || !e.isRunning() || e.disableUDP || !e.hub.HasProto(types.ProtoUDP) {
 		return
 	}
@@ -465,7 +466,7 @@ func (e *Engine) sendSTUNProbes(ctx context.Context) {
 		e.natDetector.RecordSTUNProbeTimeout(t.target, t.sentAt, now)
 	}
 
-	targets := e.natDetector.BeginSTUNRound(now)
+	targets := e.natDetector.BeginSTUNRound(now, manual)
 	if targets[0].Address == "" && targets[1].Address == "" {
 		return
 	}
@@ -482,35 +483,41 @@ func (e *Engine) sendSTUNProbes(ctx context.Context) {
 }
 
 func (e *Engine) sendSTUNTarget(ctx context.Context, target nat.STUNTarget, now time.Time, sendStandard bool) {
-	addr, ok := e.resolveSTUNBindingAddr(ctx, target.Address)
-	if !ok {
+	v4, v6 := e.hub.ListenerFamilies(types.ProtoUDP)
+	sent := trySTUNBinding(ctx, target.Address, v4, v6, e.underlay.LookupNetIP, func(addr netip.AddrPort) bool {
+		return e.sendSTUNBinding(ctx, target, addr, sendStandard)
+	})
+	if !sent && !errors.Is(ctx.Err(), context.Canceled) {
 		e.natDetector.RecordSTUNProbeTimeout(target, now, e.now())
-		return
 	}
+}
+
+func (e *Engine) sendSTUNBinding(ctx context.Context, target nat.STUNTarget, addr netip.AddrPort, sendStandard bool) bool {
 	ep := types.Endpoint{Proto: types.ProtoUDP, Addr: addr.String()}
-	if target.Protocol == nat.STUNProtoRFC5389 {
-		var txID protocol.STUNTransactionID
-		rand.Read(txID[:])
-		e.recordPendingStandardSTUN(txID, addr, target)
-		_ = e.hub.Send(ctx, ep, protocol.EncodeSTUNBindingRequest(txID))
-		return
+	sent := false
+	if target.Protocol != nat.STUNProtoRFC5389 {
+		var req protocol.NATProbeRequest
+		rand.Read(req.Token[:])
+		e.recordPendingSTUN(req.Token, addr, target)
+		if err := e.hub.Send(ctx, ep, protocol.EncodeNATProbeRequest(req)); err == nil {
+			sent = true
+		} else {
+			e.consumePendingSTUN(req.Token, addr)
+		}
+		if !sendStandard {
+			return sent
+		}
 	}
-	var req protocol.NATProbeRequest
-	rand.Read(req.Token[:])
-	e.recordPendingSTUN(req.Token, addr, target)
-	_ = e.hub.Send(ctx, ep, protocol.EncodeNATProbeRequest(req))
-	// Also probe standard RFC 5389 STUN when the user points Center's STUNAddr
-	// at a third-party standard STUN server (e.g. stun.cloudflare.com:3478)
-	// before native observations are established. Self-hosted acktier-server
-	// replies to native NATProbe and keeps full RFC 5780 behavior diagnosis.
-	if sendStandard {
-		var txID protocol.STUNTransactionID
-		rand.Read(txID[:])
-		stdTarget := target
-		stdTarget.Protocol = nat.STUNProtoRFC5389
-		e.recordPendingStandardSTUN(txID, addr, stdTarget)
-		_ = e.hub.Send(ctx, ep, protocol.EncodeSTUNBindingRequest(txID))
+	// A center-configured target may also be a standard RFC 5389 server.
+	var txID protocol.STUNTransactionID
+	rand.Read(txID[:])
+	target.Protocol = nat.STUNProtoRFC5389
+	e.recordPendingStandardSTUN(txID, addr, target)
+	if err := e.hub.Send(ctx, ep, protocol.EncodeSTUNBindingRequest(txID)); err != nil {
+		e.consumePendingStandardSTUN(txID, addr)
+		return sent
 	}
+	return true
 }
 
 func (e *Engine) refreshPortMappings(ctx context.Context) {

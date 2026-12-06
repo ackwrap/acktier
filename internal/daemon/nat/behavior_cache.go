@@ -58,7 +58,8 @@ func (d *Detector) reportLocked(now time.Time) types.NATReport {
 		return d.behavior
 	}
 	var mapping string
-	primary, alternate := d.observedPrimary, d.observedAlt
+	pair := d.preferredPairLocked()
+	primary, alternate := pair.primary, pair.alternate
 	switch {
 	case primary.untranslated || alternate.untranslated:
 		mapping = types.NATMappingPublic
@@ -66,7 +67,7 @@ func (d *Detector) reportLocked(now time.Time) types.NATReport {
 		mapping = types.NATMappingDependent
 	case d.kind == KindCone && primary.mapped.Addr().Is4():
 		mapping = types.NATMappingUnchanged
-		if d.observedPrimary.server.Addr() == d.observedAlt.server.Addr() {
+		if primary.server.Addr() == alternate.server.Addr() {
 			mapping = types.NATMappingSameAddress
 		}
 	case d.kind == KindUDPBlocked:

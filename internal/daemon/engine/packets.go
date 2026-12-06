@@ -393,15 +393,14 @@ func (e *Engine) handleIncomingWirePacketWithReturn(pkt []byte, srcEp types.Endp
 				if peerAddr, err := netip.ParseAddrPort(srcEp.Addr); err == nil {
 					if observedLocal, ok := parseObservedPeerAddr(observation); ok {
 						wasRelay := e.effectiveCanRelay()
-						_, _, prevWAN, _ := e.natDetector.Snapshot()
+						prevWAN := e.natDetector.MappedEndpoints()
 						e.natDetector.RecordPeerObservation(
 							netip.AddrPortFrom(peerAddr.Addr().Unmap(), peerAddr.Port()),
 							observedLocal,
 							localInterfaceIPs(),
 							e.hub.LocalPortNums()[types.ProtoUDP],
 						)
-						_, _, newWAN, _ := e.natDetector.Snapshot()
-						wanChanged = newWAN != prevWAN || (!wasRelay && e.effectiveCanRelay())
+						wanChanged = e.natDetector.MappedEndpoints() != prevWAN || (!wasRelay && e.effectiveCanRelay())
 					}
 				}
 			}
@@ -516,10 +515,9 @@ func (e *Engine) handleStandardSTUNReply(pkt []byte, srcEp types.Endpoint) {
 
 func (e *Engine) applySTUNObservation(target nat.STUNTarget, source, mapped netip.AddrPort, rtt time.Duration) {
 	wasRelay := e.effectiveCanRelay()
-	_, _, prevWAN, _ := e.natDetector.Snapshot()
+	prevWAN := e.natDetector.MappedEndpoints()
 	e.natDetector.RecordObservation(target, source, mapped, rtt, localInterfaceIPs(), e.hub.LocalPortNums()[types.ProtoUDP])
-	_, _, newWAN, _ := e.natDetector.Snapshot()
-	if newWAN != prevWAN || (!wasRelay && e.effectiveCanRelay()) {
+	if e.natDetector.MappedEndpoints() != prevWAN || (!wasRelay && e.effectiveCanRelay()) {
 		e.requestImmediateHeartbeat()
 	}
 }

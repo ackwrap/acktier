@@ -87,45 +87,40 @@ func (e *Engine) resolveNATProbeAddr(ctx context.Context, address string) (netip
 }
 
 // Binding requests travel on the actual data socket, which can be v4, v6 or dual-stack.
-func (e *Engine) resolveSTUNBindingAddr(ctx context.Context, address string) (netip.AddrPort, bool) {
-	v4, v6 := e.hub.ListenerFamilies(types.ProtoUDP)
-	if !v4 && !v6 {
-		return netip.AddrPort{}, false
-	}
+func trySTUNBinding(ctx context.Context, address string, v4, v6 bool,
+	lookup func(context.Context, string, string) ([]netip.Addr, error), send func(netip.AddrPort) bool) bool {
 	host, port, err := net.SplitHostPort(address)
-	if err != nil {
-		return netip.AddrPort{}, false
+	if err != nil || ctx.Err() != nil {
+		return false
 	}
 	p, err := strconv.ParseUint(port, 10, 16)
 	if err != nil || p == 0 {
-		return netip.AddrPort{}, false
+		return false
 	}
 	if ip, err := netip.ParseAddr(host); err == nil {
 		ip = ip.Unmap()
-		return netip.AddrPortFrom(ip, uint16(p)), !ip.IsUnspecified() && (v4 && ip.Is4() || v6 && ip.Is6())
+		return !ip.IsUnspecified() && (v4 && ip.Is4() || v6 && ip.Is6()) && send(netip.AddrPortFrom(ip, uint16(p)))
 	}
-	network := "ip"
-	if !v6 {
-		network = "ip4"
-	} else if !v4 {
-		network = "ip6"
-	}
-	addrs, err := e.underlay.LookupNetIP(ctx, network, host)
-	if err != nil || len(addrs) == 0 {
-		return netip.AddrPort{}, false
-	}
-	// Preserve the resolver's preferred family, but don't pin a provider with
-	// multiple A/AAAA records to the first backend on every retry.
-	var choices []netip.Addr
-	for _, ip := range addrs {
-		ip = ip.Unmap()
-		if !ip.IsUnspecified() && (v4 && ip.Is4() || v6 && ip.Is6()) &&
-			(len(choices) == 0 || ip.Is4() == choices[0].Is4()) {
-			choices = append(choices, ip)
+	// IPv4 NAT needs a reflected address. A dual-stack listener may still
+	// lack an IPv4 route, so try IPv6 if no IPv4 request could be sent.
+	for _, network := range [...]string{"ip4", "ip6"} {
+		if (network == "ip4" && !v4) || (network == "ip6" && !v6) || ctx.Err() != nil {
+			continue
+		}
+		addrs, err := lookup(ctx, network, host)
+		if err != nil {
+			continue
+		}
+		var choices []netip.Addr
+		for _, ip := range addrs {
+			ip = ip.Unmap()
+			if ip.IsValid() && !ip.IsUnspecified() && ip.Is4() == (network == "ip4") {
+				choices = append(choices, ip)
+			}
+		}
+		if len(choices) != 0 && send(netip.AddrPortFrom(choices[rand.IntN(len(choices))], uint16(p))) {
+			return true
 		}
 	}
-	if len(choices) == 0 {
-		return netip.AddrPort{}, false
-	}
-	return netip.AddrPortFrom(choices[rand.IntN(len(choices))], uint16(p)), true
+	return false
 }

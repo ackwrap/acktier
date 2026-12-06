@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/ackwrap/acktier/internal/daemon/tun"
 	"github.com/ackwrap/acktier/internal/server/relay"
 	"github.com/ackwrap/acktier/pkg/protocol"
+	"github.com/ackwrap/acktier/pkg/types"
 )
 
 // startRFC5389OnlySTUNServer starts a UDP server that ONLY speaks standard
@@ -109,8 +111,87 @@ func TestStandardSTUNIPv6OnlySocketResolvesHostname(t *testing.T) {
 	}
 	go relay.ServeSTUNLoop(srv)
 	eng, local := newSTUNTestEngineOn(t, true, []string{net.JoinHostPort(host, port)}, "udp6", "[::1]:0")
-	eng.sendSTUNProbes(context.Background())
+	eng.sendSTUNProbes(context.Background(), false)
 	waitForSTUNWAN(t, eng, local.LocalAddr().String(), nat.KindUnknown)
+}
+
+func TestSTUNDualStackBindingPrefersIPv4(t *testing.T) {
+	stun, _ := startRFC5389OnlySTUNServer(t, netip.MustParseAddrPort("198.51.100.42:51000"))
+	_, port, _ := net.SplitHostPort(stun)
+	eng, _ := newSTUNTestEngineOn(t, false, nil, "udp", ":0")
+	if v4, v6 := eng.hub.ListenerFamilies(types.ProtoUDP); !v4 || !v6 {
+		t.Skip("requires a dual-stack socket")
+	}
+	addrs, err := eng.underlay.LookupNetIP(t.Context(), "ip", "localhost")
+	if err != nil || !slices.Contains(addrs, netip.IPv6Loopback()) || !slices.ContainsFunc(addrs, func(ip netip.Addr) bool { return ip.Unmap().Is4() }) {
+		t.Skipf("localhost is not dual-stack: %v (%v)", addrs, err)
+	}
+	host := net.JoinHostPort("localhost", port)
+	eng.natDetector.SetSTUNServers(host, "")
+	eng.sendSTUNProbes(t.Context(), false)
+	waitForSTUNWAN(t, eng, "198.51.100.42:51000", nat.KindUnknown)
+}
+
+func TestSTUNBindingHostnameLookupFamilies(t *testing.T) {
+	v4 := netip.MustParseAddr("192.0.2.1")
+	v6 := netip.MustParseAddr("2001:db8::1")
+	for _, tc := range []struct {
+		name             string
+		socket4, socket6 bool
+		hasA, canSend4   bool
+		want             netip.Addr
+		queries          []string
+	}{
+		{"dual-stack", true, true, true, true, v4, []string{"ip4"}},
+		{"AAAA-only server", true, true, false, true, v6, []string{"ip4", "ip6"}},
+		{"no IPv4 route", true, true, true, false, v6, []string{"ip4", "ip6"}},
+		{"IPv6-only socket", false, true, true, false, v6, []string{"ip6"}},
+		{"IPv4-only socket without A", true, false, false, true, netip.Addr{}, []string{"ip4"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var queries []string
+			lookup := func(_ context.Context, network, _ string) ([]netip.Addr, error) {
+				queries = append(queries, network)
+				switch network {
+				case "ip6":
+					return []netip.Addr{v6}, nil
+				case "ip4":
+					if tc.hasA {
+						return []netip.Addr{v4}, nil
+					}
+				}
+				return nil, &net.DNSError{IsNotFound: true}
+			}
+			var ip netip.Addr
+			ok := trySTUNBinding(t.Context(), "stun.test:3478", tc.socket4, tc.socket6, lookup, func(addr netip.AddrPort) bool {
+				if addr.Addr().Is4() && !tc.canSend4 {
+					return false
+				}
+				ip = addr.Addr()
+				return true
+			})
+			if ok != tc.want.IsValid() || ip != tc.want || !slices.Equal(queries, tc.queries) {
+				t.Fatalf("selected %v via %v; want %v via %v", ip, queries, tc.want, tc.queries)
+			}
+		})
+	}
+}
+
+func TestSTUNFailedWritesLeaveNoPendingProbes(t *testing.T) {
+	eng, conn := newSTUNTestEngine(t, false, nil)
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	addr := netip.MustParseAddrPort("127.0.0.1:3478")
+	target := nat.STUNTarget{Address: addr.String(), Protocol: nat.STUNProtoNative}
+	if eng.sendSTUNBinding(t.Context(), target, addr, true) {
+		t.Fatal("reported a successful write on a closed socket")
+	}
+	eng.stunMu.Lock()
+	defer eng.stunMu.Unlock()
+	if len(eng.pendingStandardSTUN) != 0 || len(eng.pendingSTUN) != 0 {
+		t.Fatalf("failed writes left pending STUN probes: standard=%d native=%d", len(eng.pendingStandardSTUN), len(eng.pendingSTUN))
+	}
 }
 
 func waitForSTUNWAN(t *testing.T, eng *Engine, wantAddr string, wantKind nat.Kind) {
@@ -138,7 +219,7 @@ func TestEnginePublicStandardSTUNFallbackWithoutCenterSTUN(t *testing.T) {
 	eng, _ := newSTUNTestEngine(t, true, []string{stun1, stun2})
 	// Center advertises no STUN servers.
 	eng.natDetector.SetSTUNServers("", "")
-	eng.sendSTUNProbes(context.Background())
+	eng.sendSTUNProbes(context.Background(), false)
 
 	waitForSTUNWAN(t, eng, mapped.String(), nat.KindCone)
 	if hits1.Load() == 0 || hits2.Load() == 0 {
@@ -156,12 +237,31 @@ func TestEngineCenterConfiguredExternalRFC5389STUN(t *testing.T) {
 
 	eng, _ := newSTUNTestEngine(t, false, nil)
 	eng.natDetector.SetSTUNServers(stun1, stun2)
-	eng.sendSTUNProbes(context.Background())
+	eng.sendSTUNProbes(context.Background(), false)
 
 	waitForSTUNWAN(t, eng, mapped1.String(), nat.KindSymmetric)
 	_, step, _, _ := eng.natDetector.Snapshot()
 	if step != 4 {
 		t.Fatalf("expected symmetric port step +4, got %d", step)
+	}
+}
+
+func TestNetCheckRefreshesPublicBindingWithinTTL(t *testing.T) {
+	mapped := netip.MustParseAddrPort("198.51.100.7:42000")
+	stun, hits := startRFC5389OnlySTUNServer(t, mapped)
+	eng, _ := newSTUNTestEngine(t, true, []string{stun})
+	d := eng.natDetector
+	target := d.STUNTargets()[0]
+	d.RecordSTUNProbeSent(target, time.Now().Add(-time.Minute))
+	d.RecordObservation(target, netip.MustParseAddrPort(stun), netip.MustParseAddrPort("198.51.100.7:41900"), time.Millisecond, nil, 0)
+	eng.sendSTUNProbes(t.Context(), false)
+	rep := eng.NetCheck(t.Context())
+	if hits.Load() != 1 || rep.NAT.PublicUDPAddr != mapped.String() {
+		t.Fatalf("manual refresh: requests=%d WAN=%q, want one request and %q", hits.Load(), rep.NAT.PublicUDPAddr, mapped)
+	}
+	eng.NetCheck(t.Context())
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("repeated NetCheck ignored minimum retry interval: %d requests", got)
 	}
 }
 
@@ -177,7 +277,7 @@ func TestEngineSelfHostedAckTierSTUNRemainsCompatible(t *testing.T) {
 
 	eng, udpConn := newSTUNTestEngine(t, false, nil)
 	eng.natDetector.SetSTUNServers(srvConn.LocalAddr().String(), "")
-	eng.sendSTUNProbes(context.Background())
+	eng.sendSTUNProbes(context.Background(), false)
 
 	waitForSTUNWAN(t, eng, udpConn.LocalAddr().String(), nat.KindUnknown)
 	if !eng.natDetector.HasFreshNativeObservation(time.Now()) {

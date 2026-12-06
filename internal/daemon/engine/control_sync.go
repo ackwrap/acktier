@@ -349,7 +349,7 @@ func (e *Engine) maintenanceLoop(ctx context.Context, serverURL, token string) {
 	go e.probeBusyPaths(ctx)
 	go e.meshRTTProbeLoop(ctx)
 
-	e.sendSTUNProbes(ctx)
+	e.sendSTUNProbes(ctx, false)
 	go e.refreshNATBehavior(ctx, false)
 	for {
 		select {
@@ -368,7 +368,7 @@ func (e *Engine) maintenanceLoop(ctx context.Context, serverURL, token string) {
 			e.sendHeartbeatOnce(ctx, serverURL, token)
 
 		case <-ticker.C:
-			e.sendSTUNProbes(ctx)
+			e.sendSTUNProbes(ctx, false)
 			go e.refreshNATBehavior(ctx, false)
 			if e.isPortMapEnabled() {
 				e.refreshPortMappings(ctx)

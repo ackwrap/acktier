@@ -81,6 +81,19 @@ type stunObservation struct {
 	observedAt     time.Time
 }
 
+// Keep each address family's two measurements independent even when a
+// provider changes address family or a peer reflects another family.
+type stunPair struct {
+	primary, alternate stunObservation
+}
+
+func (p stunPair) ordered() stunPair {
+	if !p.primary.mapped.IsValid() {
+		return stunPair{primary: p.alternate}
+	}
+	return p
+}
+
 // Detector tracks endpoints for routing and measurements for diagnostics.
 type Detector struct {
 	mu                    sync.RWMutex
@@ -94,8 +107,7 @@ type Detector struct {
 	lastSelfReply         time.Time
 	lastNativeReply       time.Time
 	lastPublicProbe       time.Time
-	observedPrimary       stunObservation
-	observedAlt           stunObservation
+	v4, v6                stunPair
 	stunRTT               time.Duration
 	kind                  Kind
 	portStep              int16
@@ -151,8 +163,7 @@ func (d *Detector) ResetObservations() {
 }
 
 func (d *Detector) resetObservationsLocked() {
-	d.observedPrimary = stunObservation{}
-	d.observedAlt = stunObservation{}
+	d.v4, d.v6 = stunPair{}, stunPair{}
 	d.kind = KindUnknown
 	d.portStep = 0
 	d.stunRTT = 0
@@ -220,10 +231,10 @@ func (d *Detector) STUNTargets() [2]STUNTarget {
 func (d *Detector) ShouldProbePublicSTUN(now time.Time) bool {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	return d.shouldProbePublicLocked(now)
+	return d.shouldProbePublicLocked(now, false)
 }
 
-func (d *Detector) shouldProbePublicLocked(now time.Time) bool {
+func (d *Detector) shouldProbePublicLocked(now time.Time, manual bool) bool {
 	if !d.publicFallbackEnabled || d.publicPool == nil {
 		return false
 	}
@@ -233,7 +244,10 @@ func (d *Detector) shouldProbePublicLocked(now time.Time) bool {
 	if !d.lastPublicProbe.IsZero() && now.Sub(d.lastPublicProbe) < publicSTUNMinRetry {
 		return false
 	}
-	for _, obs := range [...]stunObservation{d.observedPrimary, d.observedAlt} {
+	if manual {
+		return true // Skip the steady-state TTL only, never the shared retry budget.
+	}
+	for _, obs := range [...]stunObservation{d.v4.primary, d.v4.alternate, d.v6.primary, d.v6.alternate} {
 		if (obs.publicSTUN || obs.fromPeer) && now.Sub(obs.observedAt) < publicSTUNRefreshTTL+d.publicJitter {
 			return false
 		}
@@ -251,22 +265,25 @@ func (d *Detector) ShouldProbeTargets(now time.Time) [2]STUNTarget {
 	}
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	return d.shouldProbeTargetsLocked(now)
+	return d.shouldProbeTargetsLocked(now, false)
 }
 
 // BeginSTUNRound atomically reserves the scheduled probes so concurrent netchecks
 // and maintenance share the same public-provider retry budget.
-func (d *Detector) BeginSTUNRound(now time.Time) [2]STUNTarget {
+func (d *Detector) BeginSTUNRound(now time.Time, manual bool) [2]STUNTarget {
+	if now.IsZero() {
+		now = time.Now()
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	targets := d.shouldProbeTargetsLocked(now)
+	targets := d.shouldProbeTargetsLocked(now, manual)
 	for _, target := range targets {
 		d.recordSTUNProbeSentLocked(target, now)
 	}
 	return targets
 }
 
-func (d *Detector) shouldProbeTargetsLocked(now time.Time) [2]STUNTarget {
+func (d *Detector) shouldProbeTargetsLocked(now time.Time, manual bool) [2]STUNTarget {
 	if d.primarySTUN != "" {
 		if !d.isFailedOverLocked() {
 			return d.selfTargetsLocked()
@@ -274,13 +291,13 @@ func (d *Detector) shouldProbeTargetsLocked(now time.Time) [2]STUNTarget {
 		if d.lastSelfProbe.IsZero() || now.Sub(d.lastSelfProbe) >= selfHostedRecoveryInterval {
 			return d.selfTargetsLocked()
 		}
-		if d.shouldProbePublicLocked(now) {
+		if d.shouldProbePublicLocked(now, manual) {
 			return d.publicTargetsLocked(now)
 		}
 		return [2]STUNTarget{}
 	}
 	if d.publicFallbackEnabled && d.publicPool != nil {
-		if d.shouldProbePublicLocked(now) {
+		if d.shouldProbePublicLocked(now, manual) {
 			return d.publicTargetsLocked(now)
 		}
 		return [2]STUNTarget{}
@@ -379,16 +396,14 @@ func (d *Detector) RecordObservation(target STUNTarget, server, mapped netip.Add
 		publicSTUN:   target.Public,
 		observedAt:   now,
 	}
+	pair := d.familyLocked(mapped.Addr())
+	slot, other := &pair.primary, &pair.alternate
 	if target.alternate {
-		d.observedAlt = observation
-		if d.observedPrimary.mapped.IsValid() && !d.observedPrimary.fromPeer && d.observedPrimary.publicSTUN != target.Public {
-			d.observedPrimary = stunObservation{}
-		}
-	} else {
-		d.observedPrimary = observation
-		if d.observedAlt.mapped.IsValid() && !d.observedAlt.fromPeer && d.observedAlt.publicSTUN != target.Public {
-			d.observedAlt = stunObservation{}
-		}
+		slot, other = other, slot
+	}
+	*slot = observation
+	if other.mapped.IsValid() && !other.fromPeer && other.publicSTUN != target.Public {
+		*other = stunObservation{}
 	}
 
 	d.reclassifyLocked(localIPs)
@@ -430,7 +445,7 @@ func (d *Detector) RecordPeerObservation(peerAddr, observedLocal netip.AddrPort,
 	defer d.mu.Unlock()
 
 	now := time.Now()
-	d.discardStaleObservationsLocked(now)
+	expired := d.discardStaleObservationsLocked(now)
 	obs := stunObservation{
 		server:       peerAddr,
 		mapped:       observedLocal,
@@ -440,38 +455,42 @@ func (d *Detector) RecordPeerObservation(peerAddr, observedLocal netip.AddrPort,
 	}
 
 	modified := false
+	pair := d.familyLocked(observedLocal.Addr())
 	switch {
-	case !d.observedPrimary.mapped.IsValid():
-		d.observedPrimary = obs
+	case !pair.primary.mapped.IsValid():
+		pair.primary = obs
 		modified = true
-	case d.observedPrimary.fromPeer:
-		if d.observedPrimary.server.Addr() == peerAddr.Addr() {
-			d.observedPrimary = obs
+	case pair.primary.fromPeer:
+		if pair.primary.server.Addr() == peerAddr.Addr() {
+			pair.primary = obs
 			modified = true
-		} else if !isFreshDirectSTUN(d.observedAlt, now) {
-			d.observedAlt = obs
+		} else if !isFreshDirectSTUN(pair.alternate, now) {
+			pair.alternate = obs
 			modified = true
 		}
 	default:
-		if d.observedPrimary.server.Addr() != peerAddr.Addr() && !isFreshDirectSTUN(d.observedAlt, now) {
-			d.observedAlt = obs
+		if pair.primary.server.Addr() != peerAddr.Addr() && !isFreshDirectSTUN(pair.alternate, now) {
+			pair.alternate = obs
 			modified = true
 		}
 	}
 
-	if modified {
+	if modified || expired {
 		d.updatedAt = now
 		d.reclassifyLocked(localIPs)
 	}
 }
 
 // Never combine a new measurement with a mapping from a previous refresh period.
-func (d *Detector) discardStaleObservationsLocked(now time.Time) {
-	for _, obs := range []*stunObservation{&d.observedPrimary, &d.observedAlt} {
-		if now.Sub(obs.observedAt) >= publicSTUNRefreshTTL {
+func (d *Detector) discardStaleObservationsLocked(now time.Time) bool {
+	expired := false
+	for _, obs := range []*stunObservation{&d.v4.primary, &d.v4.alternate, &d.v6.primary, &d.v6.alternate} {
+		if obs.mapped.IsValid() && now.Sub(obs.observedAt) >= publicSTUNRefreshTTL {
 			*obs = stunObservation{}
+			expired = true
 		}
 	}
+	return expired
 }
 
 func isFreshDirectSTUN(obs stunObservation, now time.Time) bool {
@@ -489,11 +508,23 @@ func isPublicUnicast(ip netip.Addr) bool {
 		!sharedIPv4Space.Contains(ip)
 }
 
-func (d *Detector) reclassifyLocked(localIPs []netip.Addr) {
-	primary, alternate := d.observedPrimary, d.observedAlt
-	if !primary.mapped.IsValid() {
-		primary, alternate = alternate, primary
+func (d *Detector) familyLocked(ip netip.Addr) *stunPair {
+	if ip.Is4() {
+		return &d.v4
 	}
+	return &d.v6
+}
+
+func (d *Detector) preferredPairLocked() stunPair {
+	if v4 := d.v4.ordered(); v4.primary.mapped.IsValid() {
+		return v4
+	}
+	return d.v6.ordered()
+}
+
+func (d *Detector) reclassifyLocked(localIPs []netip.Addr) {
+	pair := d.preferredPairLocked()
+	primary, alternate := pair.primary, pair.alternate
 	d.kind, d.portStep = KindUnknown, 0
 	if !primary.mapped.IsValid() {
 		return
@@ -502,8 +533,7 @@ func (d *Detector) reclassifyLocked(localIPs []netip.Addr) {
 		d.kind = KindPublic
 		return
 	}
-	if !alternate.mapped.IsValid() || primary.server == alternate.server ||
-		primary.mapped.Addr().BitLen() != alternate.mapped.Addr().BitLen() {
+	if !alternate.mapped.IsValid() || primary.server == alternate.server {
 		return
 	}
 	if primary.mapped == alternate.mapped {
@@ -524,7 +554,7 @@ func (d *Detector) reclassifyLocked(localIPs []netip.Addr) {
 func (d *Detector) MarkUDPBlockedIfNoObservation() {
 	d.mu.Lock()
 	hasSTUN := d.primarySTUN != "" || (d.publicFallbackEnabled && d.publicPool != nil)
-	if hasSTUN && !d.observedPrimary.mapped.IsValid() && !d.observedAlt.mapped.IsValid() {
+	if hasSTUN && !d.preferredPairLocked().primary.mapped.IsValid() {
 		d.kind = KindUDPBlocked
 	}
 	d.mu.Unlock()
@@ -533,24 +563,27 @@ func (d *Detector) MarkUDPBlockedIfNoObservation() {
 func (d *Detector) Snapshot() (Kind, int16, string, float64) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	wan, _ := d.wanEndpointsLocked()
-	return d.kind, d.portStep, endpointString(wan), float64(d.stunRTT.Microseconds()) / 1000.0
+	return d.kind, d.portStep, endpointString(d.preferredPairLocked().primary.mapped), float64(d.stunRTT.Microseconds()) / 1000.0
 }
 
-func (d *Detector) wanEndpointsLocked() (netip.AddrPort, netip.AddrPort) {
-	if !d.observedPrimary.mapped.IsValid() {
-		return d.observedAlt.mapped, netip.AddrPort{}
-	}
-	return d.observedPrimary.mapped, d.observedAlt.mapped
+// MappedEndpoints returns one candidate per observed address family, IPv4 first.
+func (d *Detector) MappedEndpoints() [2]netip.AddrPort {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return [2]netip.AddrPort{d.v4.ordered().primary.mapped, d.v6.ordered().primary.mapped}
 }
 
 func (d *Detector) FullSummary(upnpUDP, upnpTCP string) Summary {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	wan, alt := d.wanEndpointsLocked()
+	pair := d.preferredPairLocked()
+	alt := pair.alternate.mapped
+	if !alt.IsValid() && pair.primary.mapped.Addr().Is4() {
+		alt = d.v6.ordered().primary.mapped
+	}
 	return Summary{
 		NATReport:        d.reportLocked(time.Now()),
-		PublicUDPAddr:    endpointString(wan),
+		PublicUDPAddr:    endpointString(pair.primary.mapped),
 		AltPublicUDPAddr: endpointString(alt),
 		PortStep:         d.portStep,
 		STUNLatencyMs:    float64(d.stunRTT.Microseconds()) / 1000.0,

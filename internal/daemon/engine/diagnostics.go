@@ -454,7 +454,7 @@ func (e *Engine) NetCheck(ctx context.Context) NetCheckReport {
 	if !e.isRunning() {
 		return NetCheckReport{}
 	}
-	e.sendSTUNProbes(ctx)
+	e.sendSTUNProbes(ctx, true)
 	e.relayCli.SendServerPing()
 	wait := time.NewTimer(250 * time.Millisecond)
 	defer wait.Stop()

@@ -91,7 +91,7 @@ flowchart TB
 
 当前实现由 `acktier-server` 启动独立的 `cloudflared` 子进程。Named Tunnel 需要令牌和公网域名（CLI 使用 `-public-host`）；自定义可执行文件路径只能通过中心启动参数 `-cf-cloudflared-bin` 指定。Quick Tunnel 的临时入口在进程退出后失效，重新应用配置会申请新的 URL。
 
-节点按实际监听套接字的地址族公布本地候选。标准 STUN Binding 可通过 IPv4 或 IPv6 运行；IPv4 专用的 NAT 行为诊断仍使用 IPv4。出现 IPv6 候选表示该传输支持这一地址族，是否能跨公网直连还要由同伴探测确认。`acknet.Server` 和独立节点均支持公共 STUN 回退；SDK 可设置 `DisablePublicSTUNFallback` 关闭，或通过 `PublicSTUNServers` 替换默认池。
+节点按实际监听套接字的地址族公布本地候选。双栈 UDP 套接字优先使用 STUN 域名的 A 记录获取 IPv4 映射；无可用 A 记录或 IPv4 写入立即失败（例如没有路由）时，再尝试 AAAA。IPv6-only 套接字直接使用 AAAA。两族映射分别保存并通告，NAT 分类和端口步长不会混用两个地址族的观测。出现 IPv6 候选不代表公网直连已验证。`acknet.Server` 和独立节点均支持公共 STUN 回退；SDK 可设置 `DisablePublicSTUNFallback` 关闭，或通过 `PublicSTUNServers` 替换默认池。
 
 原生公网 IPv6 不需要地址转换，但光猫或路由器仍可能拦截未经请求的入站 UDP。两端可通过中心信令交换 IPv6 端点，再从各自的数据套接字向对方发起 UDP 探测。若防火墙允许匹配出站会话的回包，就有机会建立直连；只有收到与协调探测匹配的认证 Pong，节点才将打洞标记为 `verified`。若策略连匹配回包也拦截，仍需中继。
 
@@ -115,7 +115,7 @@ flowchart TB
      1. 守护进程冷启动；
      2. `internal/daemon/nat/netmon.go` 监测到物理网卡/默认网关/本地 IP 变更（漫游）；
      3. 本地 UDP 监听端口重建或连续打洞失败且上次观测距今 > 60s；
-     4. 稳态后台刷新周期拉长至 **5 分钟 + [0, 90s] 随机抖动**（仅在无有效 Peer 反射观测时触发）。
+     4. 稳态后台刷新周期为 **5 分钟 + [0, 90s] 抖动**。手动 NetCheck 可跳过稳态缓存，但与后台共享公共 STUN 的 **15 秒最短重试间隔**和各服务器的失败冷却。
    - **单次探测预算硬上限**：每次 NAT 刷新最多发出 **2 个探测包**（主/备各 1 个），超时 800ms 最多重试 1 次（切换至池中下一节点，绝不原地狂刷同一公共 STUN）。
    - **NAT 映射保活严禁使用公共 STUN**：UDP NAT 映射表续期（通常 20–30s 一次）只走**已直连 Peer 的心跳包**或**己方控制/中继心跳**，绝对不向第三方公共 STUN 发 keepalive。
 
