@@ -229,35 +229,56 @@ func (s *e2eStreamSwitch) DialFrom(host string) transport.StreamDialFunc {
 
 func TestPhase2StatefulNATHolePunchAndAnyTLS(t *testing.T) {
 	t.Run("default", func(t *testing.T) {
-		testPhase2StatefulNATHolePunchAndAnyTLS(t, false)
+		testPhase2StatefulNATHolePunchAndAnyTLS(t, false, "ipv4")
 	})
 	t.Run("signaling-only", func(t *testing.T) {
-		testPhase2StatefulNATHolePunchAndAnyTLS(t, true)
+		testPhase2StatefulNATHolePunchAndAnyTLS(t, true, "ipv4")
+	})
+	t.Run("ipv6-signaling-only", func(t *testing.T) {
+		testPhase2StatefulNATHolePunchAndAnyTLS(t, true, "nat66")
+	})
+	t.Run("native-ipv6-ingress-firewall", func(t *testing.T) {
+		testPhase2StatefulNATHolePunchAndAnyTLS(t, true, "firewall6")
 	})
 }
 
-func testPhase2StatefulNATHolePunchAndAnyTLS(t *testing.T, disableRelayData bool) {
+func testPhase2StatefulNATHolePunchAndAnyTLS(t *testing.T, disableRelayData bool, underlay string) {
 	t.Helper()
 	tmp := t.TempDir()
 	st, _ := store.NewFileStore("")
 	pak, _ := st.CreatePreAuthKey("p2", true, false, nil, time.Hour)
 
 	inet := newNATInternet()
-	stun1 := inet.BindPublicServer("203.0.113.1:3478")
+	stunHost := "203.0.113.1"
+	lanA, wanA := "10.1.0.2:51820", "198.51.100.10:61001"
+	lanB, wanB := "10.2.0.2:51820", "192.0.2.20:62002"
+	if underlay != "ipv4" {
+		stunHost = "2001:db8:1::1"
+		lanA, wanA = "[fd01::2]:51820", "[2001:db8:a::10]:61001"
+		lanB, wanB = "[fd02::2]:51820", "[2001:db8:b::20]:62002"
+	}
+	if underlay == "firewall6" {
+		lanA, lanB = wanA, wanB // unchanged GUA and port; only unsolicited ingress is dropped.
+	}
+	stun1 := inet.BindPublicServer(net.JoinHostPort(stunHost, "3478"))
 	defer stun1.Close()
-	stun2 := inet.BindPublicServer("203.0.113.1:3479")
+	stun2 := inet.BindPublicServer(net.JoinHostPort(stunHost, "3479"))
 	defer stun2.Close()
 	go relay.ServeSTUNLoop(stun1)
 	go relay.ServeSTUNLoop(stun2)
 
-	ctrlSrv := control.NewServer(control.Config{
+	config := control.Config{
 		AdminToken:       "adm",
 		PublicHost:       "203.0.113.1",
 		RelayAddr:        "203.0.113.1:8080",
-		STUNAddr:         "203.0.113.1:3478",
-		STUNAltAddr:      "203.0.113.1:3479",
+		STUNAddr:         stun1.LocalAddr().String(),
+		STUNAltAddr:      stun2.LocalAddr().String(),
 		DisableRelayData: disableRelayData,
-	}, st)
+	}
+	if underlay == "firewall6" {
+		config.STUNAddr, config.STUNAltAddr = "", ""
+	}
+	ctrlSrv := control.NewServer(config, st)
 
 	controlHandler := ctrlSrv.Handler()
 	handler := controlHandler
@@ -265,6 +286,21 @@ func testPhase2StatefulNATHolePunchAndAnyTLS(t *testing.T, disableRelayData bool
 		// Withhold WAN candidates from the NetMap so that ordinary discovery
 		// cannot complete before the authenticated PunchCoord exchange.
 		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if underlay == "firewall6" && r.URL.Path == "/api/v1/node/register" {
+				var body types.RegisterRequest
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				body.Endpoints = nil
+				payload, err := json.Marshal(body)
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
+				r.Body = io.NopCloser(bytes.NewReader(payload))
+				r.ContentLength = int64(len(payload))
+			}
 			if r.URL.Path == "/api/v1/node/heartbeat" {
 				var body types.HeartbeatRequest
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -297,7 +333,7 @@ func testPhase2StatefulNATHolePunchAndAnyTLS(t *testing.T, disableRelayData bool
 	engA, _ := engine.New(engine.Options{
 		State:      stA,
 		TUN:        tunA,
-		UDPConn:    inet.BindBehindConeNAT("10.1.0.2:51820", "198.51.100.10:61001"),
+		UDPConn:    inet.BindBehindConeNAT(lanA, wanA),
 		HTTPClient: httpCli,
 		RelayDial:  relayDial,
 	})
@@ -308,7 +344,7 @@ func testPhase2StatefulNATHolePunchAndAnyTLS(t *testing.T, disableRelayData bool
 	engB, _ := engine.New(engine.Options{
 		State:      stB,
 		TUN:        tunB,
-		UDPConn:    inet.BindBehindConeNAT("10.2.0.2:51820", "192.0.2.20:62002"),
+		UDPConn:    inet.BindBehindConeNAT(lanB, wanB),
 		HTTPClient: httpCli,
 		RelayDial:  relayDial,
 	})
@@ -341,13 +377,13 @@ func testPhase2StatefulNATHolePunchAndAnyTLS(t *testing.T, disableRelayData bool
 		}
 	}
 
-	ncA := engA.NetCheck(ctx)
-	ncB := engB.NetCheck(ctx)
-	if ncA.NAT.Mapping != types.NATMappingSameAddress || ncA.NAT.PublicUDPAddr != "198.51.100.10:61001" {
-		t.Fatalf("expected cone-a NetCheck to observe stable mapping 198.51.100.10:61001, got %+v", ncA.NAT)
-	}
-	if ncB.NAT.Mapping != types.NATMappingSameAddress || ncB.NAT.PublicUDPAddr != "192.0.2.20:62002" {
-		t.Fatalf("expected cone-b NetCheck to observe stable mapping 192.0.2.20:62002, got %+v", ncB.NAT)
+	if underlay != "firewall6" {
+		for eng, want := range map[*engine.Engine]string{engA: wanA, engB: wanB} {
+			report := eng.NetCheck(ctx).NAT
+			if (underlay == "ipv4" && report.Mapping != types.NATMappingSameAddress) || report.PublicUDPAddr != want {
+				t.Fatalf("expected mapping %s, got %+v", want, report)
+			}
+		}
 	}
 
 	// Send first L3 packet: triggers CallMeMaybe over Relay -> simultaneous UDP hole punch!
@@ -413,6 +449,9 @@ waitForData:
 	// =========================================================================
 	// Scenario 2: UDP completely blocked -> direct AnyTLS.
 	// =========================================================================
+	if underlay != "ipv4" {
+		return // This case exercises IPv6 UDP traversal only.
+	}
 	streamSw := newE2EStreamSwitch()
 
 	newAnyTLSNode := func(hostname, ip string) (*engine.Engine, *tun.MemoryDevice, *types.NetMap) {

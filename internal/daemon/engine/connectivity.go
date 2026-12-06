@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ackwrap/acktier/internal/daemon/nat"
@@ -453,15 +454,7 @@ func (e *Engine) consumePendingStandardSTUN(txID protocol.STUNTransactionID, fro
 }
 
 func (e *Engine) sendSTUNProbes(ctx context.Context) {
-	e.sendSTUNProbesWithMode(ctx, false)
-}
-
-func (e *Engine) sendSTUNProbesForced(ctx context.Context) {
-	e.sendSTUNProbesWithMode(ctx, true)
-}
-
-func (e *Engine) sendSTUNProbesWithMode(ctx context.Context, force bool) {
-	if !e.isRunning() || e.disableUDP || !e.hub.HasProto(types.ProtoUDP) {
+	if ctx.Err() != nil || !e.isRunning() || e.disableUDP || !e.hub.HasProto(types.ProtoUDP) {
 		return
 	}
 	now := e.now()
@@ -472,51 +465,51 @@ func (e *Engine) sendSTUNProbesWithMode(ctx context.Context, force bool) {
 		e.natDetector.RecordSTUNProbeTimeout(t.target, t.sentAt, now)
 	}
 
-	var targets [2]nat.STUNTarget
-	if force {
-		targets = e.natDetector.STUNTargets()
-	} else {
-		targets = e.natDetector.ShouldProbeTargets(now)
-	}
+	targets := e.natDetector.BeginSTUNRound(now)
 	if targets[0].Address == "" && targets[1].Address == "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
+	sendStandard := !e.natDetector.HasFreshNativeObservation(now)
+	var wg sync.WaitGroup
 	for _, target := range targets {
-		if target.Address == "" || ctx.Err() != nil {
-			continue
+		if target.Address != "" {
+			wg.Go(func() { e.sendSTUNTarget(ctx, target, now, sendStandard) })
 		}
-		e.natDetector.RecordSTUNProbeSent(target, now)
-		addr, ok := e.resolveNATProbeAddr(ctx, target.Address)
-		if !ok {
-			e.natDetector.RecordSTUNProbeTimeout(target, now, e.now())
-			continue
-		}
-		ep := types.Endpoint{Proto: types.ProtoUDP, Addr: addr.String()}
-		if target.Protocol == nat.STUNProtoRFC5389 {
-			var txID protocol.STUNTransactionID
-			rand.Read(txID[:])
-			e.recordPendingStandardSTUN(txID, addr, target)
-			_ = e.hub.Send(ctx, ep, protocol.EncodeSTUNBindingRequest(txID))
-			continue
-		}
-		var req protocol.NATProbeRequest
-		rand.Read(req.Token[:])
-		e.recordPendingSTUN(req.Token, addr, target)
-		_ = e.hub.Send(ctx, ep, protocol.EncodeNATProbeRequest(req))
-		// Also probe standard RFC 5389 STUN when the user points Center's STUNAddr
-		// at a third-party standard STUN server (e.g. stun.cloudflare.com:3478)
-		// before native observations are established. Self-hosted acktier-server
-		// replies to native NATProbe and keeps full RFC 5780 behavior diagnosis.
-		if !e.natDetector.HasFreshNativeObservation(now) {
-			var txID protocol.STUNTransactionID
-			rand.Read(txID[:])
-			stdTarget := target
-			stdTarget.Protocol = nat.STUNProtoRFC5389
-			e.recordPendingStandardSTUN(txID, addr, stdTarget)
-			_ = e.hub.Send(ctx, ep, protocol.EncodeSTUNBindingRequest(txID))
-		}
+	}
+	wg.Wait()
+}
+
+func (e *Engine) sendSTUNTarget(ctx context.Context, target nat.STUNTarget, now time.Time, sendStandard bool) {
+	addr, ok := e.resolveSTUNBindingAddr(ctx, target.Address)
+	if !ok {
+		e.natDetector.RecordSTUNProbeTimeout(target, now, e.now())
+		return
+	}
+	ep := types.Endpoint{Proto: types.ProtoUDP, Addr: addr.String()}
+	if target.Protocol == nat.STUNProtoRFC5389 {
+		var txID protocol.STUNTransactionID
+		rand.Read(txID[:])
+		e.recordPendingStandardSTUN(txID, addr, target)
+		_ = e.hub.Send(ctx, ep, protocol.EncodeSTUNBindingRequest(txID))
+		return
+	}
+	var req protocol.NATProbeRequest
+	rand.Read(req.Token[:])
+	e.recordPendingSTUN(req.Token, addr, target)
+	_ = e.hub.Send(ctx, ep, protocol.EncodeNATProbeRequest(req))
+	// Also probe standard RFC 5389 STUN when the user points Center's STUNAddr
+	// at a third-party standard STUN server (e.g. stun.cloudflare.com:3478)
+	// before native observations are established. Self-hosted acktier-server
+	// replies to native NATProbe and keeps full RFC 5780 behavior diagnosis.
+	if sendStandard {
+		var txID protocol.STUNTransactionID
+		rand.Read(txID[:])
+		stdTarget := target
+		stdTarget.Protocol = nat.STUNProtoRFC5389
+		e.recordPendingStandardSTUN(txID, addr, stdTarget)
+		_ = e.hub.Send(ctx, ep, protocol.EncodeSTUNBindingRequest(txID))
 	}
 }
 

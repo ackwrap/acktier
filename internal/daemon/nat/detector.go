@@ -251,7 +251,22 @@ func (d *Detector) ShouldProbeTargets(now time.Time) [2]STUNTarget {
 	}
 	d.mu.RLock()
 	defer d.mu.RUnlock()
+	return d.shouldProbeTargetsLocked(now)
+}
 
+// BeginSTUNRound atomically reserves the scheduled probes so concurrent netchecks
+// and maintenance share the same public-provider retry budget.
+func (d *Detector) BeginSTUNRound(now time.Time) [2]STUNTarget {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	targets := d.shouldProbeTargetsLocked(now)
+	for _, target := range targets {
+		d.recordSTUNProbeSentLocked(target, now)
+	}
+	return targets
+}
+
+func (d *Detector) shouldProbeTargetsLocked(now time.Time) [2]STUNTarget {
 	if d.primarySTUN != "" {
 		if !d.isFailedOverLocked() {
 			return d.selfTargetsLocked()
@@ -283,7 +298,11 @@ func (d *Detector) RecordSTUNProbeSent(target STUNTarget, now time.Time) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if target.epoch != d.epoch {
+	d.recordSTUNProbeSentLocked(target, now)
+}
+
+func (d *Detector) recordSTUNProbeSentLocked(target STUNTarget, now time.Time) {
+	if target.Address == "" || target.epoch != d.epoch {
 		return
 	}
 	if target.Public {
@@ -339,6 +358,7 @@ func (d *Detector) RecordObservation(target STUNTarget, server, mapped netip.Add
 	}
 	now := time.Now()
 	d.updatedAt = now
+	d.discardStaleObservationsLocked(now)
 	if rtt > 0 {
 		d.stunRTT = rtt
 	}
@@ -410,6 +430,7 @@ func (d *Detector) RecordPeerObservation(peerAddr, observedLocal netip.AddrPort,
 	defer d.mu.Unlock()
 
 	now := time.Now()
+	d.discardStaleObservationsLocked(now)
 	obs := stunObservation{
 		server:       peerAddr,
 		mapped:       observedLocal,
@@ -431,12 +452,6 @@ func (d *Detector) RecordPeerObservation(peerAddr, observedLocal netip.AddrPort,
 			d.observedAlt = obs
 			modified = true
 		}
-	case !isFreshDirectSTUN(d.observedPrimary, now):
-		d.observedPrimary = obs
-		if d.observedAlt.mapped.IsValid() && d.observedAlt.server.Addr() == peerAddr.Addr() {
-			d.observedAlt = stunObservation{}
-		}
-		modified = true
 	default:
 		if d.observedPrimary.server.Addr() != peerAddr.Addr() && !isFreshDirectSTUN(d.observedAlt, now) {
 			d.observedAlt = obs
@@ -447,6 +462,15 @@ func (d *Detector) RecordPeerObservation(peerAddr, observedLocal netip.AddrPort,
 	if modified {
 		d.updatedAt = now
 		d.reclassifyLocked(localIPs)
+	}
+}
+
+// Never combine a new measurement with a mapping from a previous refresh period.
+func (d *Detector) discardStaleObservationsLocked(now time.Time) {
+	for _, obs := range []*stunObservation{&d.observedPrimary, &d.observedAlt} {
+		if now.Sub(obs.observedAt) >= publicSTUNRefreshTTL {
+			*obs = stunObservation{}
+		}
 	}
 }
 

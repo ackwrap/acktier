@@ -89,6 +89,12 @@ flowchart TB
 
 ## 3. 公共 STUN 抗限速与去中心化 NAT 探测架构
 
+当前实现由 `acktier-server` 启动独立的 `cloudflared` 子进程。Named Tunnel 需要令牌和公网域名（CLI 使用 `-public-host`）；自定义可执行文件路径只能通过中心启动参数 `-cf-cloudflared-bin` 指定。Quick Tunnel 的临时入口在进程退出后失效，重新应用配置会申请新的 URL。
+
+节点按实际监听套接字的地址族公布本地候选。标准 STUN Binding 可通过 IPv4 或 IPv6 运行；IPv4 专用的 NAT 行为诊断仍使用 IPv4。出现 IPv6 候选表示该传输支持这一地址族，是否能跨公网直连还要由同伴探测确认。`acknet.Server` 和独立节点均支持公共 STUN 回退；SDK 可设置 `DisablePublicSTUNFallback` 关闭，或通过 `PublicSTUNServers` 替换默认池。
+
+原生公网 IPv6 不需要地址转换，但光猫或路由器仍可能拦截未经请求的入站 UDP。两端可通过中心信令交换 IPv6 端点，再从各自的数据套接字向对方发起 UDP 探测。若防火墙允许匹配出站会话的回包，就有机会建立直连；只有收到与协调探测匹配的认证 Pong，节点才将打洞标记为 `verified`。若策略连匹配回包也拦截，仍需中继。
+
 公共 STUN（如 Cloudflare、Google、运营商/厂商 STUN）免费且无 SLA，高频探测极易触发**单 IP 限速、静默丢包、域名漂移或不支持 RFC 5780**。因此不能简单把 `STUNAddr` 替换成某个公共域名，必须从协议、调度和自愈三层重构 `internal/daemon/nat`。
 
 ### 3.1 双协议探测引擎（原生 `NATProbe` + 标准 RFC 5389/8489 STUN）

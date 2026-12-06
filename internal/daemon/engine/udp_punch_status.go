@@ -16,7 +16,7 @@ const (
 	udpPunchIPv6
 )
 
-// udpPunchAttempt tracks recent coordinated probes on a NAT-mapped address family.
+// udpPunchAttempt tracks coordinated probes for NAT mappings and IPv6 firewall pinholes.
 // Its families are immutable; probe IDs and results are guarded by the peer mutex.
 type udpPunchAttempt struct {
 	started  time.Time
@@ -56,6 +56,17 @@ func (e *Engine) beginUDPPunch(pr *peerRuntime, peerKind nat.Kind, cands []types
 		for _, ep := range cands {
 			if family := publicUDPPunchFamily(ep); family != 0 {
 				families |= family
+				break
+			}
+		}
+	}
+	// A native public IPv6 address can be behind stateful ingress filtering
+	// without any NAT or STUN mapping. Only a matching coordinated Pong can
+	// verify this attempt; an ordinary direct connection is never relabeled.
+	if _, v6 := e.hub.ListenerFamilies(types.ProtoUDP); v6 {
+		for _, ep := range cands {
+			if publicUDPPunchFamily(ep) == udpPunchIPv6 {
+				families |= udpPunchIPv6
 				break
 			}
 		}

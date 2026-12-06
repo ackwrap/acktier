@@ -280,7 +280,7 @@ func (h *Hub) LocalPortsOn(ip netip.Addr) types.TransportPorts {
 		}
 		if ip.IsValid() {
 			bindIP, err := netip.ParseAddr(host)
-			if err != nil || (!bindIP.IsUnspecified() && bindIP.Unmap() != ip.Unmap()) {
+			if err != nil || !boundFamilies(d, bindIP).accepts(ip) || (!bindIP.IsUnspecified() && bindIP.Unmap() != ip.Unmap()) {
 				continue
 			}
 		}
@@ -312,7 +312,11 @@ func (h *Hub) LocalEndpoints(excludeIfName string, extraPublic []types.Endpoint)
 	}
 
 	// Explicit binds must not advertise the same port on other interfaces.
-	wildcardPorts := make(map[types.TransportProto]string)
+	type wildcard struct {
+		port     string
+		families listenerFamilies
+	}
+	wildcardPorts := make(map[types.TransportProto]wildcard)
 	for _, d := range h.snapshot() {
 		host, port, err := net.SplitHostPort(d.LocalAddr())
 		if err != nil || port == "0" || port == "" {
@@ -323,7 +327,7 @@ func (h *Hub) LocalEndpoints(excludeIfName string, extraPublic []types.Endpoint)
 			continue
 		}
 		if ip.IsUnspecified() {
-			wildcardPorts[d.Proto()] = port
+			wildcardPorts[d.Proto()] = wildcard{port, boundFamilies(d, ip)}
 			continue
 		}
 		add(types.Endpoint{Proto: d.Proto(), Addr: net.JoinHostPort(ip.String(), port), IsLAN: ip.IsPrivate()})
@@ -352,10 +356,13 @@ func (h *Hub) LocalEndpoints(excludeIfName string, extraPublic []types.Endpoint)
 			if ip.IsLinkLocalUnicast() || ip.IsLoopback() {
 				continue
 			}
-			for proto, port := range wildcardPorts {
+			for proto, bind := range wildcardPorts {
+				if !bind.families.accepts(ip) {
+					continue
+				}
 				add(types.Endpoint{
 					Proto: proto,
-					Addr:  net.JoinHostPort(ip.String(), port),
+					Addr:  net.JoinHostPort(ip.String(), bind.port),
 					IsLAN: ip.IsPrivate(),
 				})
 			}

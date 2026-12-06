@@ -8,6 +8,10 @@ import (
 )
 
 func startSTUNLoops(primary, alternate net.PacketConn, separatePublicIPs bool) {
+	if primary == nil && alternate == nil {
+		return
+	}
+	limiter := relay.NewSTUNRateLimiter(relay.DefaultSTUNRateLimitConfig())
 	var sources relay.STUNAlternates
 	if primary != nil && alternate != nil {
 		sources.Port = alternate
@@ -23,15 +27,15 @@ func startSTUNLoops(primary, alternate net.PacketConn, separatePublicIPs bool) {
 					log.Printf("STUN port-only test unavailable: %v", err)
 				} else {
 					sources.Port = conn
-					go relay.ServeSTUNLoop(conn)
+					go relay.ServeSTUNWithLimiter(conn, relay.STUNAlternates{}, limiter)
 				}
 			}
 		}
 	}
 	if primary != nil {
-		go relay.ServeSTUNWithAlternates(primary, sources)
+		go relay.ServeSTUNWithLimiter(primary, sources, limiter)
 	}
 	if alternate != nil {
-		go relay.ServeSTUNLoop(alternate)
+		go relay.ServeSTUNWithLimiter(alternate, relay.STUNAlternates{}, limiter)
 	}
 }

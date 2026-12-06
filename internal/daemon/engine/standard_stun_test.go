@@ -55,12 +55,16 @@ func startRFC5389OnlySTUNServer(t *testing.T, override netip.AddrPort) (string, 
 }
 
 func newSTUNTestEngine(t *testing.T, enablePublicFallback bool, publicServers []string) (*Engine, net.PacketConn) {
+	return newSTUNTestEngineOn(t, enablePublicFallback, publicServers, "udp4", "127.0.0.1:0")
+}
+
+func newSTUNTestEngineOn(t *testing.T, enablePublicFallback bool, publicServers []string, network, address string) (*Engine, net.PacketConn) {
 	t.Helper()
 	st, err := state.LoadOrCreate(filepath.Join(t.TempDir(), "state.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	udpConn, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	udpConn, err := net.ListenPacket(network, address)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,6 +87,30 @@ func newSTUNTestEngine(t *testing.T, enablePublicFallback bool, publicServers []
 	lease := time.Now().Add(time.Hour)
 	eng.controlUntil.Store(&lease)
 	return eng, udpConn
+}
+
+func TestStandardSTUNIPv6OnlySocketResolvesHostname(t *testing.T) {
+	srv, err := net.ListenPacket("udp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("IPv6 loopback unavailable: %v", err)
+	}
+	defer srv.Close()
+	_, port, _ := net.SplitHostPort(srv.LocalAddr().String())
+	var host string
+	for _, name := range []string{"localhost", "ip6-localhost"} {
+		addrs, _ := net.DefaultResolver.LookupNetIP(t.Context(), "ip6", name)
+		if len(addrs) == 1 && addrs[0] == netip.IPv6Loopback() {
+			host = name
+			break
+		}
+	}
+	if host == "" {
+		t.Skip("no local hostname resolves to ::1")
+	}
+	go relay.ServeSTUNLoop(srv)
+	eng, local := newSTUNTestEngineOn(t, true, []string{net.JoinHostPort(host, port)}, "udp6", "[::1]:0")
+	eng.sendSTUNProbes(context.Background())
+	waitForSTUNWAN(t, eng, local.LocalAddr().String(), nat.KindUnknown)
 }
 
 func waitForSTUNWAN(t *testing.T, eng *Engine, wantAddr string, wantKind nat.Kind) {

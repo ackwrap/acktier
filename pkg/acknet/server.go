@@ -30,20 +30,22 @@ type Server struct {
 	// StateDir optionally persists MachineKey, NodeKey, and session token on disk. Empty = ephemeral in-memory node.
 	StateDir string
 
-	CanRelay           bool
-	RelayMode          types.RelayMode // "auto" (default) | "on" | "off"
-	MaxRelayMbps       float64         // Optional transit bandwidth cap in Mbps
-	AdvertisedRoutes   []netip.Prefix
-	ExitNode           string
-	EnableUPnP         bool
-	EnableLANDiscovery bool
-	DisableUDP         bool
-	DisableDefaultBind bool          // Skip binding default OS sockets (for custom transport injection)
-	TLSCAFile          string        // Optional PEM Root CA bundle for verifying Control & Center Relay TLS
-	AllowInsecureHTTP  bool          // Explicitly allow plaintext HTTP/Relay to non-loopback servers (lab testing only)
-	ControlLeaseTTL    time.Duration // Stale NetMap grace period (0 uses client.DefaultControlLeaseTTL; minimum 1m).
-	OwnerTrustFile     string        // Out-of-band public trust file; requires StateDir.
-	RequireOwner       bool          // Refuse to start without a pinned owner.
+	CanRelay                  bool
+	RelayMode                 types.RelayMode // "auto" (default) | "on" | "off"
+	MaxRelayMbps              float64         // Optional transit bandwidth cap in Mbps
+	AdvertisedRoutes          []netip.Prefix
+	ExitNode                  string
+	EnableUPnP                bool
+	EnableLANDiscovery        bool
+	DisableUDP                bool
+	DisablePublicSTUNFallback bool          // Do not use third-party STUN when center STUN is unavailable.
+	PublicSTUNServers         []string      // Optional replacement for the default public STUN pool.
+	DisableDefaultBind        bool          // Skip binding default OS sockets (for custom transport injection)
+	TLSCAFile                 string        // Optional PEM Root CA bundle for verifying Control & Center Relay TLS
+	AllowInsecureHTTP         bool          // Explicitly allow plaintext HTTP/Relay to non-loopback servers (lab testing only)
+	ControlLeaseTTL           time.Duration // Stale NetMap grace period (0 uses client.DefaultControlLeaseTTL; minimum 1m).
+	OwnerTrustFile            string        // Out-of-band public trust file; requires StateDir.
+	RequireOwner              bool          // Refuse to start without a pinned owner.
 
 	// Optional transport/gateway overrides for custom environments or testing.
 	CustomUDPConn      net.PacketConn
@@ -81,24 +83,26 @@ func (s *Server) ensureNodeLocked() error {
 	}
 
 	cfg := client.NodeConfig{
-		StatePath:              statePath,
-		Hostname:               s.Hostname,
-		TUNMode:                client.TUNCustom,
-		CustomTUN:              us,
-		EnableUPnP:             s.EnableUPnP,
-		EnableLANDiscovery:     s.EnableLANDiscovery,
-		DisableUDP:             s.DisableUDP,
-		TLSCAFile:              s.TLSCAFile,
-		AllowInsecureHTTP:      s.AllowInsecureHTTP,
-		ControlLeaseTTL:        s.ControlLeaseTTL,
-		OwnerTrustFile:         s.OwnerTrustFile,
-		RequireOwner:           s.RequireOwner,
-		DeferOwnerCheckUntilUp: enrollmentTrust != nil,
-		CustomUDPConn:          s.CustomUDPConn,
-		HTTPClient:             s.HTTPClientOverride,
-		RelayDial:              s.RelayDial,
-		GatewayTCPDial:         s.GatewayTCPDial,
-		GatewayUDPDial:         s.GatewayUDPDial,
+		StatePath:                statePath,
+		Hostname:                 s.Hostname,
+		TUNMode:                  client.TUNCustom,
+		CustomTUN:                us,
+		EnableUPnP:               s.EnableUPnP,
+		EnableLANDiscovery:       s.EnableLANDiscovery,
+		DisableUDP:               s.DisableUDP,
+		EnablePublicSTUNFallback: !s.DisablePublicSTUNFallback,
+		PublicSTUNServers:        s.PublicSTUNServers,
+		TLSCAFile:                s.TLSCAFile,
+		AllowInsecureHTTP:        s.AllowInsecureHTTP,
+		ControlLeaseTTL:          s.ControlLeaseTTL,
+		OwnerTrustFile:           s.OwnerTrustFile,
+		RequireOwner:             s.RequireOwner,
+		DeferOwnerCheckUntilUp:   enrollmentTrust != nil,
+		CustomUDPConn:            s.CustomUDPConn,
+		HTTPClient:               s.HTTPClientOverride,
+		RelayDial:                s.RelayDial,
+		GatewayTCPDial:           s.GatewayTCPDial,
+		GatewayUDPDial:           s.GatewayUDPDial,
 	}
 	if !s.DisableDefaultBind {
 		if !s.DisableUDP {
