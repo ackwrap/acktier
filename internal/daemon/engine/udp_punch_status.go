@@ -99,6 +99,19 @@ func (pr *peerRuntime) trackUDPPunchProbe(attempt *udpPunchAttempt, id uint64, p
 	}
 }
 
+func (pr *peerRuntime) activeUDPPunchFor(ep types.Endpoint, now time.Time) *udpPunchAttempt {
+	if ep.Proto != types.ProtoUDP {
+		return nil
+	}
+	pr.mu.RLock()
+	defer pr.mu.RUnlock()
+	attempt := pr.udpPunch
+	if attempt == nil || attempt.verified.Addr != "" || !attempt.matches(ep) || now.Sub(attempt.started) > transport.PathActiveTTL {
+		return nil
+	}
+	return attempt
+}
+
 // Call after a Pong establishes the first verified UDP path for the peer.
 func (pr *peerRuntime) recordUDPPunchReplyLocked(id uint64, ep types.Endpoint) {
 	attempt := pr.udpPunch
@@ -124,13 +137,13 @@ func (e *Engine) udpPunchStatus(pr *peerRuntime, now time.Time, activeUDPAddr st
 	started, verified := attempt.started, attempt.verified
 	pr.mu.RUnlock()
 
-	if now.Sub(started) > transport.PathActiveTTL {
-		return ""
-	}
 	if verified.Addr != "" {
 		if activeUDPAddr == verified.Addr && e.selector.HasVerifiedEndpoint(pr.nodeKey, verified) {
 			return "verified"
 		}
+		return ""
+	}
+	if now.Sub(started) > transport.PathActiveTTL {
 		return ""
 	}
 	// Ordinary probing may verify UDP independently. Never call that a

@@ -336,6 +336,17 @@ class _MobilePeerTile extends StatelessWidget {
               : (path == 'peer-relay' ? PillTone.info : PillTone.warn));
 
     final rolePills = peerRolePills(context, peer, currentExit: currentExit);
+    final punch = switch (online ? peer['udpPunch'] : null) {
+      'probing' => ('Punching', PillTone.info),
+      'verified' => ('Punched', PillTone.ok),
+      'unconfirmed' => ('Punch timeout', PillTone.neutral),
+      _ => null,
+    };
+    if (punch case (final label, final tone)) {
+      rolePills.add(
+        CockpitStatusPill(label: tr(context, label), tone: tone, compact: true),
+      );
+    }
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),

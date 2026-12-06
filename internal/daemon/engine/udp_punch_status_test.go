@@ -74,6 +74,9 @@ func TestUDPPunchStatusRequiresItsOwnVerifiedProbe(t *testing.T) {
 	if got := local.udpPunchStatus(pr, time.Now().Add(peerProbeReplyTTL+time.Second), ""); got != "unconfirmed" {
 		t.Fatalf("a probe with no reply reported %q after the deadline", got)
 	}
+	if got := local.udpPunchStatus(pr, time.Now().Add(transport.PathActiveTTL+time.Second), ""); got != "" {
+		t.Fatalf("expired unverified punch still reported %q", got)
+	}
 
 	ordinaryPong := pongForProbe(nil)
 	local.handleIncomingWirePacket(ordinaryPong, ep, sourceDirect, types.PublicKey{}, 0)
@@ -91,13 +94,23 @@ func TestUDPPunchStatusRequiresItsOwnVerifiedProbe(t *testing.T) {
 	if got := local.udpPunchStatus(pr, time.Now(), ""); got != "" {
 		t.Fatalf("punch for an unused UDP endpoint reported %q", got)
 	}
-	if got := local.udpPunchStatus(pr, time.Now().Add(transport.PathActiveTTL+time.Second), ep.Addr); got != "" {
-		t.Fatalf("expired punch still reported %q", got)
+	// A verified punched UDP path keeps reporting "verified" while the endpoint remains active.
+	if got := local.udpPunchStatus(pr, time.Now().Add(transport.PathActiveTTL+time.Second), ep.Addr); got != "verified" {
+		t.Fatalf("active verified punch stopped reporting verified: got %q", got)
 	}
 	local.selector.RecordSendFailure(remoteKey, ep)
 	checkBadge("")
 	local.handleIncomingWirePacket(pongForProbe(nil), ep, sourceDirect, types.PublicKey{}, 0)
 	checkBadge("")
+
+	// Dynamic NAT pinhole inbound challenge during an active punch also marks verified.
+	local.selector.RecordSendFailure(remoteKey, ep)
+	attempt = local.beginUDPPunch(pr, nat.KindCone, candidates)
+	if active := pr.activeUDPPunchFor(ep, time.Now()); active != attempt {
+		t.Fatal("activeUDPPunchFor did not return matching unverified punch attempt")
+	}
+	local.handleIncomingWirePacket(pongForProbe(pr.activeUDPPunchFor(ep, time.Now())), ep, sourceDirect, types.PublicKey{}, 0)
+	checkBadge("verified")
 
 	local.selector.RecordSendFailure(remoteKey, ep)
 	driver.setOnSend(func(string, [][]byte) (int, error) {

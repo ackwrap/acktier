@@ -477,6 +477,12 @@ class _SmartRouteRow extends StatelessWidget {
             .toList(),
     };
     final rtt = peer['rttMillis'];
+    final punch = switch (peer['online'] == true ? peer['udpPunch'] : null) {
+      'probing' => ('Punching', PillTone.info),
+      'verified' => ('Punched', PillTone.ok),
+      'unconfirmed' => ('Punch timeout', PillTone.neutral),
+      _ => null,
+    };
     final target = Row(
       mainAxisSize: MainAxisSize.min,
       spacing: 8,
@@ -485,10 +491,26 @@ class _SmartRouteRow extends StatelessWidget {
         Flexible(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: 2,
             children: [
-              Text(
-                name,
-                style: text.bodySmall?.copyWith(fontWeight: FontWeight.w700),
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    name,
+                    style: text.bodySmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  if (punch case (final label, final tone))
+                    CockpitStatusPill(
+                      label: tr(context, label),
+                      tone: tone,
+                      compact: true,
+                    ),
+                ],
               ),
               Text(
                 '${peer['ipv4'] ?? '—'} · ${peer['activePath'] ?? '—'}',

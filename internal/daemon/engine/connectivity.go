@@ -173,8 +173,11 @@ func (e *Engine) onAuthenticatedInboundDirectRx(pr *peerRuntime, peerKey types.P
 	}
 	pr.mu.Unlock()
 	if canChallenge {
+		// Attach an active matching NAT punch attempt so dynamic pinhole
+		// verification is still recognized as a verified UDP hole punch.
+		punch := pr.activeUDPPunchFor(srcEp, time.Now())
 		// Send first bound challenge probe synchronously for instant 1-RTT verification, then calibrate!
-		e.sendNewPeerProbe(context.Background(), pr, srcEp, false, nil)
+		e.sendNewPeerProbe(context.Background(), pr, srcEp, false, punch)
 		go e.probePeerCalibrationBurst(peerKey, []types.Endpoint{srcEp})
 	}
 }

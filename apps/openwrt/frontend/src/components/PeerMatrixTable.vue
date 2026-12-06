@@ -66,6 +66,13 @@ const udpPunchTags = new Map([
   ['unconfirmed', ['tagUdpPunchUnconfirmed', 'neutral']],
 ]);
 
+function udpPunchTag(peer) {
+  const entry = peer?.online && udpPunchTags.get(peer.udpPunch);
+  if (!entry) return null;
+  const [label, tone] = entry;
+  return { key: 'udp-punch', label: props.t[label], tone };
+}
+
 function peerRoleTags(peer) {
   const routes = Array.isArray(peer.approvedRoutes) ? peer.approvedRoutes.map(String) : [];
   const canExit = routes.includes('0.0.0.0/0') || routes.includes('::/0');
@@ -494,7 +501,10 @@ function rttToneClass(rtt) {
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="7" rx="1.5" /><rect x="3" y="13" width="18" height="7" rx="1.5" /></svg>
               </span>
               <div class="route-target-txt">
-                <strong>{{ peer.name }}</strong>
+                <div class="route-target-head">
+                  <strong>{{ peer.name }}</strong>
+                  <span v-if="udpPunchTag(peer)" class="badge" :class="udpPunchTag(peer).tone">{{ udpPunchTag(peer).label }}</span>
+                </div>
                 <span class="sub-line">{{ peer.ipv4 || '—' }} · {{ peer.activePath }}</span>
               </div>
             </div>
@@ -804,7 +814,8 @@ function rttToneClass(rtt) {
   background: var(--bg-panel-alt);
 }
 .route-target { display: flex; min-width: 0; }
-.route-target-txt { display: flex; flex-direction: column; min-width: 0; }
+.route-target-txt { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.route-target-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .route-target-txt strong { font-size: 0.84rem; color: var(--text-main); }
 .route-chain { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .hop-chip {
