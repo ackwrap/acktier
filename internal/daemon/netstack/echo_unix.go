@@ -24,21 +24,16 @@ func probeEcho(ctx context.Context, dst netip.Addr, payload []byte, paths *under
 	if ctx.Err() != nil {
 		return false
 	}
-	network, bindAddr := "udp4", "0.0.0.0"
+	dgramNet, rawNet, bindAddr := "udp4", "ip4:icmp", "0.0.0.0"
 	proto := 1
 	var request, reply icmp.Type = ipv4.ICMPTypeEcho, ipv4.ICMPTypeEchoReply
 	if dst.Is6() {
-		network, bindAddr = "udp6", "::"
+		dgramNet, rawNet, bindAddr = "udp6", "ip6:ipv6-icmp", "::"
 		proto = 58
 		request, reply = ipv6.ICMPTypeEchoRequest, ipv6.ICMPTypeEchoReply
 	}
-	var conn net.PacketConn
-	var err error
-	if paths != nil && paths.Active() && !dst.IsLoopback() {
-		conn, err = listenProtectedEcho(dst, proto, paths)
-	} else {
-		conn, err = icmp.ListenPacket(network, bindAddr)
-	}
+	protect := paths != nil && paths.Active() && !dst.IsLoopback()
+	conn, rawMode, err := listenEchoSocket(dst, dgramNet, rawNet, bindAddr, proto, paths, protect)
 	if err != nil {
 		return false
 	}
@@ -57,27 +52,88 @@ func probeEcho(ctx context.Context, dst netip.Addr, payload []byte, paths *under
 	if err != nil {
 		return false
 	}
-	if _, err := conn.WriteTo(wire, net.UDPAddrFromAddrPort(netip.AddrPortFrom(dst, 0))); err != nil {
+	var target net.Addr = net.UDPAddrFromAddrPort(netip.AddrPortFrom(dst, 0))
+	if rawMode {
+		target = &net.IPAddr{IP: dst.AsSlice()}
+	}
+	if _, err := conn.WriteTo(wire, target); err != nil {
 		return false
 	}
+	readBuf := make([]byte, max(len(wire)+64, 1500))
 	for {
-		n, from, err := conn.ReadFrom(wire)
+		n, from, err := conn.ReadFrom(readBuf)
 		if err != nil {
 			return false
 		}
-		source, ok := from.(*net.UDPAddr)
-		if !ok || source.AddrPort().Addr().Unmap() != dst {
+		if !echoSourceMatches(from, dst) {
 			continue
 		}
-		msg, err := icmp.ParseMessage(proto, wire[:n])
+		msg, err := icmp.ParseMessage(proto, readBuf[:n])
 		if err != nil || msg.Type != reply || msg.Code != 0 {
 			continue
 		}
-		// The datagram ICMP socket already demultiplexes the echo ID,
-		// which can be rewritten by the kernel when sending the request.
-		if body, ok := msg.Body.(*icmp.Echo); ok && body.Seq == echo.Seq && bytes.Equal(body.Data, payload) {
+		// Datagram ICMP sockets rewrite and demultiplex the echo ID in the
+		// kernel; raw ICMP sockets receive all host echoes and keep our ID.
+		if body, ok := msg.Body.(*icmp.Echo); ok && (!rawMode || body.ID == echo.ID) && body.Seq == echo.Seq && bytes.Equal(body.Data, payload) {
 			return true
 		}
+	}
+}
+
+func listenEchoSocket(dst netip.Addr, dgramNet, rawNet, bindAddr string, proto int, paths *underlay.Network, protect bool) (net.PacketConn, bool, error) {
+	var (
+		conn net.PacketConn
+		err  error
+	)
+	if protect {
+		conn, err = listenProtectedEcho(dst, proto, paths)
+	} else {
+		conn, err = icmp.ListenPacket(dgramNet, bindAddr)
+	}
+	if err == nil {
+		return conn, false, nil
+	}
+	// Fall back to a privileged raw ICMP socket when unprivileged datagram
+	// ping sockets are disabled (e.g. Linux default ping_group_range = "1 0").
+	rawConn, rawErr := listenRawEcho(dst, rawNet, bindAddr, paths, protect)
+	if rawErr != nil {
+		return nil, false, err
+	}
+	return rawConn, true, nil
+}
+
+func listenRawEcho(dst netip.Addr, rawNet, bindAddr string, paths *underlay.Network, protect bool) (net.PacketConn, error) {
+	conn, err := net.ListenPacket(rawNet, bindAddr)
+	if err != nil {
+		return nil, err
+	}
+	if protect {
+		sc, ok := conn.(syscall.Conn)
+		if !ok {
+			_ = conn.Close()
+			return nil, syscall.EOPNOTSUPP
+		}
+		raw, err := sc.SyscallConn()
+		if err == nil {
+			err = paths.ProtectOutbound(raw, dst)
+		}
+		if err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+	}
+	return conn, nil
+}
+
+func echoSourceMatches(from net.Addr, dst netip.Addr) bool {
+	switch src := from.(type) {
+	case *net.UDPAddr:
+		return src.AddrPort().Addr().Unmap() == dst
+	case *net.IPAddr:
+		addr, ok := netip.AddrFromSlice(src.IP)
+		return ok && addr.Unmap() == dst
+	default:
+		return false
 	}
 }
 
