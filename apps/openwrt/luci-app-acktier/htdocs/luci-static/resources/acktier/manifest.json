@@ -48,7 +48,7 @@
     "isDynamicEntry": true
   },
   "src/components/ConfigStudio.vue": {
-    "file": "chunks/ConfigStudio-CDqlad2Y.js",
+    "file": "chunks/ConfigStudio-DpHdSYI9.js",
     "name": "ConfigStudio",
     "src": "src/components/ConfigStudio.vue",
     "isDynamicEntry": true,
@@ -129,7 +129,7 @@
     ]
   },
   "src/main.js": {
-    "file": "app-BglntG27.js",
+    "file": "app-Dcclm4rH.js",
     "name": "main",
     "src": "src/main.js",
     "isEntry": true,
@@ -155,7 +155,7 @@
     ]
   },
   "style.css": {
-    "file": "app-D95etT8G.css",
+    "file": "app-C2_cVra7.css",
     "src": "style.css"
   }
 }

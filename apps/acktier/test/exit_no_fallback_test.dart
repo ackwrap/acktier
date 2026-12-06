@@ -99,6 +99,8 @@ void main() {
       await tester.pumpWidget(
         _wrapConfigTab(
           status: {'exitNode': 'ccs', 'exitNoFallback': false},
+          // A daemon-confirmed false supersedes a stale saved true.
+          nodeConfig: const DesktopNodeConfig(exitNoFallback: true),
           onToggleExitNoFallback: (v) async {
             calls.add(v);
             return true;

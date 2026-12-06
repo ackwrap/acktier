@@ -50,7 +50,7 @@ const bottomInputGroups = computed(() => inputGroups.value.slice(2));
 const editable = computed(() => props.canSave && props.config !== null && !props.saving);
 const configChanges = computed(() => {
   if (!props.canSave || props.config === null) return null;
-  const saved = readFields(props.config);
+  const saved = { ...readFields(props.config), ...guardValues.value };
   const changed = Object.entries(readFields(form.value)).filter(([key, value]) => value !== saved[key]);
   return changed.length ? Object.fromEntries(changed) : null;
 });
@@ -83,25 +83,21 @@ function readFields(values) {
   ]));
 }
 
+const guardValues = computed(() => ({
+  block_direct_bypass: props.status?.blockDirectBypass ?? props.config?.block_direct_bypass ?? false,
+  exit_no_fallback: hasExitNode.value && (props.status?.exitNoFallback ?? props.config?.exit_no_fallback ?? false),
+}));
+
 watch([() => props.config, fields], ([config], [previous]) => {
-  form.value = readFields(previous === config ? { ...config, ...form.value } : config);
-  syncExitNoFallbackFromStatus();
+  const saved = { ...config, ...guardValues.value };
+  form.value = readFields(previous === config ? { ...saved, ...form.value } : saved);
 }, { immediate: true });
 
-watch(
-  [() => props.status?.exitNode, () => props.status?.exitNoFallback],
-  () => syncExitNoFallbackFromStatus(),
-  { immediate: true },
-);
-
-function syncExitNoFallbackFromStatus() {
-  if (!Object.hasOwn(form.value, 'exit_no_fallback')) return;
-  if (!hasExitNode.value) {
-    form.value.exit_no_fallback = false;
-  } else if (typeof props.status?.exitNoFallback === 'boolean') {
-    form.value.exit_no_fallback = props.status.exitNoFallback;
+watch(guardValues, (next, previous) => {
+  for (const [key, value] of Object.entries(next)) {
+    if (Object.hasOwn(form.value, key) && value !== previous[key]) form.value[key] = value;
   }
-}
+});
 
 function toggleChecked(field) {
   if (field.requiresExit && !hasExitNode.value) return false;
@@ -127,16 +123,19 @@ async function handleToggleChange(field, event) {
     form.value[field.key] = false;
     return;
   }
-  if (field.confirmEnable && next) {
-    event.target.checked = false;
-    pendingConfirmField.value = field;
-    noFallbackDialog.value?.showModal();
+  if (field.confirmEnable) {
+    // Native checkboxes toggle before change fires. Show only confirmed state,
+    // including while a request is pending or after a rejected save.
+    event.target.checked = toggleChecked(field);
+    if (next) {
+      pendingConfirmField.value = field;
+      noFallbackDialog.value?.showModal();
+    } else {
+      await save({ [field.key]: false });
+    }
     return;
   }
   form.value[field.key] = next;
-  if (field.confirmEnable) {
-    await save({ [field.key]: next });
-  }
 }
 
 async function confirmEnableNoFallback() {
@@ -144,7 +143,6 @@ async function confirmEnableNoFallback() {
   pendingConfirmField.value = null;
   await closeNoFallbackDialog();
   if (!field || !hasExitNode.value) return;
-  form.value[field.key] = true;
   await save({ [field.key]: true });
 }
 

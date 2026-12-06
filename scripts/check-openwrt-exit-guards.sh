@@ -1,0 +1,65 @@
+#!/bin/sh
+# Run with OpenWrt's jshn and uci. All config, runtime snapshots and writes
+# live in the disposable directory below; no daemon or router service is used.
+set -eu
+. /usr/share/libubox/jshn.sh
+. "${1:-/usr/share/acktier/runtime-config.sh}"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+UCI_PKG=acktier
+mkdir "$work/config"
+printf "%s\n" "config acktier 'main'" >"$work/config/acktier"
+uci() { command uci -c "$work/config" "$@"; }
+uci_get() { uci -q get "$UCI_PKG.main.$1"; }
+is_daemon_running() { return 0; }
+rpc_error() { printf '{"error":"%s"}' "$1"; }
+localapi_call() {
+	case "$1:$2" in
+		GET:/local/v1/status) cat "$work/status" ;;
+		POST:/local/v1/exit-node) cat "$work/result" ;;
+		PUT:/local/v1/runtime-config)
+			printf '%s\n' "$3" >>"$work/writes"
+			printf '{"ok":true}'
+			;;
+		*) return 1 ;;
+	esac
+}
+# jshn intentionally reads unset variables when optional keys are absent.
+set +u
+printf '{"blockDirectBypass":false,"exitNoFallback":false}' >"$work/status"
+printf '{"exitNode":"router"}' >"$work/result"
+reply="$(handle_set_exit_node '{"exitNode":"router","blockDirectBypass":true}')"
+json_load "$reply"
+json_is_a exitNode string
+[ "$(uci_get block_direct_bypass)" = 1 ]
+printf '{"error":"rejected"}' >"$work/result"
+reply="$(handle_set_exit_node '{"exitNode":"router","blockDirectBypass":false}')"
+json_load "$reply"
+json_is_a error string
+[ "$(uci_get block_direct_bypass)" = 1 ]
+
+# Simulate pre-upgrade drift: UCI is true, the daemon is false. Editing the
+# hostname must send neither guard, including when the UCI write fails.
+: >"$work/writes"
+save_runtime_options '{"hostname":"changed"}' 0 1 0 'acktier.main.hostname=changed'
+json_load "$(cat "$work/writes")"
+json_is_a hostname string
+if json_is_a blockDirectBypass boolean || json_is_a exitNoFallback boolean; then exit 1; fi
+
+# A successful live edit followed by an invalid UCI transaction must restore
+# the previous *live* false, not UCI's stale true.
+: >"$work/writes"
+if save_runtime_options '{"block_direct_bypass":true}' 0 1 0 invalid >/dev/null; then exit 1; fi
+[ "$(wc -l <"$work/writes")" -eq 2 ]
+json_load "$(head -n 1 "$work/writes")"
+json_get_var value blockDirectBypass
+[ "$value" = 1 ]
+json_load "$(tail -n 1 "$work/writes")"
+json_get_var value blockDirectBypass
+[ "$value" = 0 ]
+if json_is_a exitNoFallback boolean; then exit 1; fi
+
+printf '{"exitNode":"router"}' >"$work/result"
+handle_set_exit_node '{"exitNode":"router","blockDirectBypass":false}' >/dev/null
+[ "$(uci_get block_direct_bypass)" = 0 ]
+echo 'OpenWrt exit guards: UCI persistence, unrelated edits and failure rollback passed.'

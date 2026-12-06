@@ -277,11 +277,11 @@ function handleRestart() {
   return runDaemonAction(() => bridge.restart(), t.value.toastRestarted);
 }
 
-async function handleSetExit(target = selectedExit.value, explicitBypass = undefined) {
+async function handleSetExit(target = selectedExit.value, explicitBypass, strictBypass) {
   if (!supports('setExitNode') || busyAction.value || savingConfig.value) return;
   selectedExit.value = target;
   await runDaemonAction(
-    () => bridge.setExitNode(target, allowLan.value, explicitBypass, blockDirectBypass.value),
+    () => bridge.setExitNode(target, allowLan.value, explicitBypass, strictBypass),
     t.value.toastExitUpdated,
     (st) => st && (st.exitNode || '') === target && st.exitSystemRoutes === Boolean(target)
       ? st.exitNodeWarning : t.value.toastExitUnconfirmed,
@@ -390,6 +390,7 @@ async function handleSaveConfig(nextCfg, listeners) {
     return true;
   } catch (err) {
     notify(String(err?.message || err), true);
+    await refreshOverviewAfterAction();
     return false;
   } finally {
     savingConfig.value = false;
@@ -403,7 +404,8 @@ async function handleDeleteEnrollment() {
     const res = await bridge.deleteEnrollment();
     if (res?.ok !== true) throw new Error(res?.error || t.value.deleteEnrollmentFailed);
     selectedExit.value = '';
-    exitBypass.value = '';
+    exitBypassList.value = [];
+    blockDirectBypass.value = false;
     allowLan.value = true;
     selectedOverviewPeer.value = null;
     lastPing.value = null;
@@ -642,7 +644,7 @@ onBeforeUnmount(() => {
                   <span>{{ t.allowLan }}</span>
                 </label>
                 <label class="cmd-check">
-                  <input v-model="blockDirectBypass" type="checkbox" :disabled="busyAction || savingConfig" @change="handleSetExit()" />
+                  <input v-model="blockDirectBypass" type="checkbox" :disabled="busyAction || savingConfig" @change="handleSetExit(selectedExit, undefined, blockDirectBypass)" />
                   <span>{{ t.blockDirectBypass }}</span>
                 </label>
                 <button type="button" class="btn btn-sm" :disabled="busyAction || savingConfig" :title="exitBypassPreview" @click="bypassDialogRef?.open()">
@@ -742,15 +744,6 @@ onBeforeUnmount(() => {
         </section>
       </template>
 
-      <ExitBypassDialog
-        v-if="supports('setExitNode')"
-        ref="bypassDialogRef"
-        :t="t"
-        :items="exitBypassList"
-        :busy="busyAction || savingConfig"
-        @save="(items) => handleSetExit(selectedExit, items)"
-      />
-
       <PeerMatrixTable
         v-else-if="activeTab === 'peers'"
         :status="status"
@@ -841,6 +834,15 @@ onBeforeUnmount(() => {
         @copy="copyText"
       />
     </main>
+
+    <ExitBypassDialog
+      v-if="supports('setExitNode')"
+      ref="bypassDialogRef"
+      :t="t"
+      :items="exitBypassList"
+      :busy="busyAction || savingConfig"
+      @save="(items) => handleSetExit(selectedExit, items)"
+    />
 
     <!-- Native Modal 1: Quick Join -->
     <dialog

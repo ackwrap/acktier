@@ -140,14 +140,14 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
   late bool _blockDirectBypass =
       widget.status?['blockDirectBypass'] as bool? ??
       widget.nodeConfig.blockDirectBypass;
-  late bool _exitNoFallback =
-      _hasExitNode &&
-      (widget.status?['exitNoFallback'] == true ||
-          widget.nodeConfig.exitNoFallback);
+  late bool _exitNoFallback = _effectiveExitNoFallback(widget.nodeConfig);
   late bool _canRelay = widget.nodeConfig.canRelay;
 
   String get _activeExitNode => '${widget.status?['exitNode'] ?? ''}'.trim();
   bool get _hasExitNode => _activeExitNode.isNotEmpty;
+  bool _effectiveExitNoFallback(DesktopNodeConfig cfg) =>
+      _hasExitNode &&
+      (widget.status?['exitNoFallback'] as bool? ?? cfg.exitNoFallback);
   late bool _allowInsecureHttp = widget.nodeConfig.allowInsecureHttp;
   bool _syncingFromWidget = false;
 
@@ -232,13 +232,10 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
             widget.nodeConfig.blockDirectBypass;
       }
       final prevExit = '${oldWidget.status?['exitNode'] ?? ''}'.trim();
-      final prevNoFallback = oldWidget.status?['exitNoFallback'] == true;
-      final nextNoFallback = widget.status?['exitNoFallback'] == true;
-      if (prevExit != _activeExitNode || prevNoFallback != nextNoFallback) {
-        _exitNoFallback = _hasExitNode && nextNoFallback;
-      }
-      if (!_hasExitNode) {
-        _exitNoFallback = false;
+      if (prevExit != _activeExitNode ||
+          oldWidget.status?['exitNoFallback'] !=
+              widget.status?['exitNoFallback']) {
+        _exitNoFallback = _effectiveExitNoFallback(widget.nodeConfig);
       }
     } finally {
       _syncingFromWidget = false;
@@ -269,9 +266,7 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
       _enableUpnp = cfg.enableUpnp;
       _enableLanDiscovery = cfg.enableLanDiscovery;
       _blockDirectBypass = cfg.blockDirectBypass;
-      _exitNoFallback =
-          _hasExitNode &&
-          (widget.status?['exitNoFallback'] == true || cfg.exitNoFallback);
+      _exitNoFallback = _effectiveExitNoFallback(cfg);
       _canRelay = cfg.canRelay;
       _allowInsecureHttp = cfg.allowInsecureHttp;
     } finally {
@@ -661,8 +656,9 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
                           ),
                         ],
                         onChanged: (v) {
-                          if (v != null)
+                          if (v != null) {
                             _updateConfigOption(() => _tunMode = v);
+                          }
                         },
                       ),
                     ),

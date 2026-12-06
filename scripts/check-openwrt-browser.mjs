@@ -41,13 +41,30 @@ async function checkView(source) {
     let exitBypass = [];
     let exitSystemRoutes = false;
     let exitAvailability = 'online';
+    let blockDirectBypass = false;
+    let exitNoFallback = false;
+    let rejectGuard = true;
+    const savedConfig = { block_direct_bypass: true, exit_no_fallback: false };
+    const configWrites = [];
     const exitWrites = result.exitWrites = [];
-    const rpc = { declare: ({ method }) => async (...args) => {
+    const rpc = { declare: ({ method, params }) => async (...args) => {
       if (method === 'set_exit_node') {
         exitWrites.push(args);
         [exitNode, allowLanAccess] = args;
         if (args[2] != null) exitBypass = args[2];
-        return { ok: true };
+        if (args[3] != null) blockDirectBypass = args[3];
+        return { exitNode };
+      }
+      if (method === 'set_config') {
+        const update = Object.fromEntries(params.map((p, index) => [p, args[index]]));
+        configWrites.push(update);
+        await new Promise((done) => setTimeout(done, 100));
+        if (Object.hasOwn(update, 'exit_no_fallback')) {
+          if (rejectGuard) return { ok: false, error: 'test guard failure' };
+          exitNoFallback = update.exit_no_fallback;
+        }
+        Object.assign(savedConfig, update);
+        return { ok: true, restarted: false, daemonRunning: running };
       }
       if (method === 'trusted_pair') {
         calls.push(method);
@@ -67,7 +84,7 @@ async function checkView(source) {
         return { daemonRunning: true, status: {
           state: 'Running',
           networkAuthorized: true,
-          exitNode, allowLanAccess, exitBypass, exitSystemRoutes,
+          exitNode, allowLanAccess, exitBypass, exitSystemRoutes, blockDirectBypass, exitNoFallback,
           exitNodeWarning: exitAvailability === 'online' ? '' : 'Selected exit is unavailable. Captured traffic is blocked until it returns or the exit is changed.',
           centerNodeKey: 'nodekey:center',
           serverUrl: 'https://center.example.test:15662',
@@ -80,7 +97,7 @@ async function checkView(source) {
           }],
         } };
       }
-      if (method === 'get_config') return { enabled: running };
+      if (method === 'get_config') return { ...savedConfig, enabled: running };
       if (method === 'logs') return { logs: '' };
       return {};
     } };
@@ -108,19 +125,13 @@ async function checkView(source) {
     result.initialTheme = cockpit().dataset.theme;
     const workspace = root.querySelector('.workspace');
     const header = root.querySelector('.topbar-inner');
-    const bypass = root.querySelector('.cmd-bypass');
-    const bypassLabel = bypass.querySelector('.field-label');
-    const bypassInput = bypass.querySelector('.field-input');
-    const wideLabel = bypassLabel.getBoundingClientRect();
-    const wideInput = bypassInput.getBoundingClientRect();
-    result.wideBypass = wideLabel.right <= wideInput.left
-      && Math.abs(wideLabel.y + wideLabel.height / 2 - wideInput.y - wideInput.height / 2) < 1
-      && wideInput.width >= 160;
+    const bypassButton = root.querySelector('.cmd-exit button');
+    result.wideBypass = bypassButton.getBoundingClientRect().width > 0;
     result.wideLayout = cockpit().clientWidth > 1360
       && workspace.clientWidth === cockpit().clientWidth
       && header.clientWidth === workspace.clientWidth;
     surface.style.width = '390px';
-    result.narrowBypass = bypassLabel.getBoundingClientRect().bottom <= bypassInput.getBoundingClientRect().top;
+    result.narrowBypass = bypassButton.getBoundingClientRect().right <= workspace.getBoundingClientRect().right;
     result.narrowLayout = workspace.clientWidth === 390
       && workspace.scrollWidth <= workspace.clientWidth
       && header.scrollWidth <= header.clientWidth;
@@ -204,9 +215,6 @@ async function checkView(source) {
     result.fallbackLinks = [...fallback.closest('.topo-stage').querySelectorAll('[data-link]')]
       .map((line) => line.dataset.link);
     result.fallbackLabel = fallback.textContent.trim();
-    const draft = root.querySelector('.cmd-bypass input');
-    draft.value = '192.168.50.0/24';
-    draft.dispatchEvent(new Event('input', { bubbles: true }));
     const select = root.querySelector('.cmd-exit select');
     select.value = 'measured-peer';
     select.dispatchEvent(new Event('change', { bubbles: true }));
@@ -215,7 +223,12 @@ async function checkView(source) {
     root.querySelector('.cmd-check input').click();
     await waitFor(() => root.querySelectorAll('.toast-item.err').length >= 2 && !select.disabled);
     exitSystemRoutes = true;
-    root.querySelector('.cmd-apply').click();
+    root.querySelector('.cmd-exit button').click();
+    const bypassDialog = await waitFor(() => root.querySelector('.bypass-dialog[open]'));
+    const draft = bypassDialog.querySelector('input');
+    draft.value = '192.168.50.0/24';
+    draft.dispatchEvent(new Event('input', { bubbles: true }));
+    bypassDialog.querySelector('form').requestSubmit();
     await waitFor(() => [...root.querySelectorAll('.toast-item:not(.err)')].some(el => el.textContent.includes('Exit node updated')));
     exitAvailability = 'offline';
     await waitFor(() => root.querySelector('.exit-warn-banner'));
@@ -223,6 +236,38 @@ async function checkView(source) {
     exitAvailability = 'missing';
     await waitFor(() => ![...select.options].some(option => option.textContent.includes('100.64.0.2')));
     result.missingExitValue = select.value;
+    (await button('Settings')).click();
+    const configForm = await waitFor(() => root.querySelector('form.cfg-studio'));
+    const guard = configForm.querySelector('.cfg-toggle-row:has(.cfg-toggle-hint) input');
+    const strict = [...configForm.querySelectorAll('.cfg-toggle-row')].find(row =>
+      row.textContent.toLowerCase().includes('bypass')).querySelector('input');
+    if (strict.checked || guard.checked) throw new Error('stale UCI value took precedence over daemon status');
+    const hostname = configForm.querySelector('input[id$="-hostname"]');
+    hostname.value = 'test-router';
+    hostname.dispatchEvent(new Event('input', { bubbles: true }));
+    configForm.requestSubmit();
+    await waitFor(() => guard.disabled);
+    await waitFor(() => configWrites.length === 1 && configForm.querySelector('button[type=submit]').disabled && !guard.disabled);
+    async function toggleGuard(next, reject) {
+      const before = configWrites.length;
+      rejectGuard = reject;
+      if (!guard.isConnected || guard.disabled || guard.checked === next) {
+        throw new Error(`unexpected guard before ${next}: connected=${guard.isConnected}, disabled=${guard.disabled}, checked=${guard.checked}`);
+      }
+      guard.click();
+      if (next) {
+        const dialog = await waitFor(() => root.querySelector('dialog[open] .nf-dialog'));
+        dialog.requestSubmit();
+      }
+      await waitFor(() => configWrites.length === before + 1 && guard.disabled);
+      await waitFor(() => !guard.disabled);
+      if (guard.checked !== exitNoFallback) throw new Error('guard checkbox differs from daemon after save');
+    }
+    await toggleGuard(true, true);
+    await toggleGuard(true, false);
+    await toggleGuard(false, true);
+    await toggleGuard(false, false);
+    result.configWrites = configWrites;
     document.documentElement.lang = 'zh-cn';
     (await button('配置')).click();
     (await button('删除本机组网配置')).click();
@@ -298,9 +343,14 @@ try {
   assert.match(result.offlineExitLabel, /^measured-peer \(100\.64\.0\.2\)/);
   assert.equal(result.missingExitValue, 'measured-peer');
   assert.deepEqual(result.exitWrites, [
-    ['measured-peer', true, null],
-    ['measured-peer', false, null],
-    ['measured-peer', false, ['192.168.50.0/24']],
+    ['measured-peer', true, null, null, null],
+    ['measured-peer', false, null, null, null],
+    ['measured-peer', false, ['192.168.50.0/24'], null, null],
+  ]);
+  assert.deepEqual(result.configWrites, [
+    { hostname: 'test-router' },
+    { exit_no_fallback: true }, { exit_no_fallback: true },
+    { exit_no_fallback: false }, { exit_no_fallback: false },
   ]);
   assert.equal(result.pairStatus, true);
   assert.equal(result.deleteWarnsAboutSigner, true);

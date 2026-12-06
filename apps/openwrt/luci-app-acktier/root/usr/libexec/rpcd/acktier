@@ -263,17 +263,6 @@ valid_transport_listener() {
 
 # Stage a single request separately so a failed option write cannot leave
 # changes behind for a later LuCI action to commit.
-commit_config_options() (
-	[ "$#" -gt 0 ] || return 0
-	local staging entry
-	staging="$(mktemp -d /tmp/acktier-uci.XXXXXX)" || return 1
-	trap 'rm -f -- "$staging/$UCI_PKG"; rmdir -- "$staging"' EXIT
-	for entry in "$@"; do
-		uci -q -t "$staging" set "$entry" || return 1
-	done
-	uci -q -t "$staging" commit "$UCI_PKG"
-)
-
 handle_set_transport_listeners() {
 	local protocol value payload="$1" applied_live=0
 	json_load "$1" || { rpc_error "invalid listener settings"; return; }
@@ -444,6 +433,8 @@ handle_set_config() {
 		if json_is_a "$k" boolean; then
 			json_get_var value "$k"
 			prev="$(configured_option "$k")"
+			# Older UCI values may differ from the daemon's persisted exit policy.
+			case "$k" in block_direct_bypass|exit_no_fallback) hot_runtime=1 ;; esac
 			set -- "$@" "${UCI_PKG}.main.${k}=${value}"
 			if [ "$k" = enabled ] && [ "$value" = 0 ]; then
 				set -- "$@" "${UCI_PKG}.main.trusted_join_pending=0"
@@ -488,23 +479,11 @@ handle_set_config() {
 				return
 			fi
 		fi
-		commit_config_options "$@" || { rpc_error "could not save settings"; return; }
+	fi
+	save_runtime_options "$requested" "$hot_listeners" "$hot_runtime" "$restart" "$@" || return 0
+	if [ "$restart" -eq 1 ]; then
 		if ! /etc/init.d/acktier restart >/dev/null 2>&1; then
 			restart_failed=1
-		fi
-	else
-		local live=0
-		if is_daemon_running && { [ "$hot_listeners" = 1 ] || [ "$hot_runtime" = 1 ]; }; then
-			live=1
-			if ! apply_hot_options "$requested" "$hot_listeners" "$hot_runtime"; then
-				apply_hot_options '{}' "$hot_listeners" "$hot_runtime" >/dev/null
-				return 0
-			fi
-		fi
-		if ! commit_config_options "$@"; then
-			[ "$live" = 0 ] || apply_hot_options '{}' "$hot_listeners" "$hot_runtime" >/dev/null
-			rpc_error "could not save settings"
-			return
 		fi
 	fi
 
@@ -950,7 +929,7 @@ case "$1" in
 	call)
 		read -r input
 		case "$2" in
-			up|down|delete_enrollment|service|set_config|set_transport_listeners|save_trust|trusted_pair|trusted_join_local|trusted_apply|trusted_renew|trusted_request_reject|trusted_key_create|trusted_key_revoke)
+			up|down|delete_enrollment|service|set_config|set_exit_node|set_transport_listeners|save_trust|trusted_pair|trusted_join_local|trusted_apply|trusted_renew|trusted_request_reject|trusted_key_create|trusted_key_revoke)
 				exec 9>/var/lock/acktier-rpcd.lock
 				if ! flock -n 9; then
 					rpc_error "another AckTier configuration change is running; retry shortly"
@@ -972,7 +951,7 @@ case "$1" in
 			up) handle_up "$input" ;;
 			down) localapi_call POST /local/v1/down "{}" ;;
 			delete_enrollment) handle_delete_enrollment "$input" ;;
-			set_exit_node) localapi_call POST /local/v1/exit-node "$input" ;;
+			set_exit_node) handle_set_exit_node "$input" ;;
 			set_peer_transport) localapi_call POST /local/v1/transport "$input" ;;
 			set_peer_relay) localapi_call POST /local/v1/peer-relay "$input" ;;
 			network_change) localapi_call POST /local/v1/network-change "{}" ;;
