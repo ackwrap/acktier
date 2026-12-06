@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/ackwrap/acktier/internal/daemon/localapi"
@@ -38,7 +40,7 @@ func TestDaemonLifecycleRequiresLocalAuthentication(t *testing.T) {
 				}
 				requests := make(chan bool, 1)
 				rec := httptest.NewRecorder()
-				withDaemonLifecycle(http.NotFoundHandler(), "local-token", requests).ServeHTTP(rec, req)
+				withDaemonLifecycle(http.NotFoundHandler(), "local-token", requests, false, "", "").ServeHTTP(rec, req)
 				if rec.Code != tt.want {
 					t.Fatalf("HTTP %d; want %d", rec.Code, tt.want)
 				}
@@ -57,15 +59,38 @@ func TestDaemonLifecycleRequiresLocalAuthentication(t *testing.T) {
 	}
 }
 
-func TestDaemonLifecycleLeavesSystemServiceUnderOSControl(t *testing.T) {
-	handler := withDaemonLifecycle(http.NotFoundHandler(), "local-token", nil)
-	for _, action := range []string{"shutdown", "restart"} {
-		req := httptest.NewRequest(http.MethodPost, "/local/v1/"+action, nil)
+func TestServiceRestartValidatesCredentialAndOptionsBeforeStopping(t *testing.T) {
+	requests := make(chan bool, 1)
+	handler := withDaemonLifecycle(http.NotFoundHandler(), "local-token", requests, true, filepath.Join(t.TempDir(), "state"), "")
+	get := httptest.NewRequest(http.MethodGet, "/local/v1/daemon", nil)
+	get = get.WithContext(localapi.WithIPCTrustedConn(get.Context()))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, get)
+	var instance struct {
+		ID string `json:"instanceId"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &instance); err != nil || instance.ID == "" {
+		t.Fatal("missing daemon instance")
+	}
+	for _, tc := range []struct {
+		action, token, options string
+		want                   int
+	}{
+		{"shutdown", "", "", http.StatusNotFound},
+		{"restart", "wrong", "", http.StatusForbidden},
+		{"restart", "local-token", `{"state":"different"}`, http.StatusBadRequest},
+		{"restart", "local-token", `{"mtu":"1400"}`, http.StatusNoContent},
+	} {
+		data, err := json.Marshal(localapi.RestartRequest{Proof: localapi.RestartProof(tc.token, instance.ID, tc.options), Options: tc.options})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/local/v1/"+tc.action, strings.NewReader(string(data)))
 		req = req.WithContext(localapi.WithIPCTrustedConn(req.Context()))
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
-		if rec.Code != http.StatusNotFound {
-			t.Errorf("%s returned HTTP %d; want 404", action, rec.Code)
+		if rec.Code != tc.want || (len(requests) != 0) != (tc.want == http.StatusNoContent) {
+			t.Fatalf("%s: HTTP %d, queued %d, want HTTP %d", tc.action, rec.Code, len(requests), tc.want)
 		}
 	}
 }
@@ -74,7 +99,7 @@ func TestDaemonLifecycleRejectsAnInstanceChangeDuringHandoff(t *testing.T) {
 	get := httptest.NewRequest(http.MethodGet, "/local/v1/daemon", nil)
 	get = get.WithContext(localapi.WithIPCTrustedConn(get.Context()))
 	old := httptest.NewRecorder()
-	withDaemonLifecycle(http.NotFoundHandler(), "local-token", make(chan bool, 1)).ServeHTTP(old, get)
+	withDaemonLifecycle(http.NotFoundHandler(), "local-token", make(chan bool, 1), false, "", "").ServeHTTP(old, get)
 	var instance struct {
 		ID string `json:"instanceId"`
 	}
@@ -85,7 +110,7 @@ func TestDaemonLifecycleRejectsAnInstanceChangeDuringHandoff(t *testing.T) {
 	shutdown := httptest.NewRequest(http.MethodPost, "/local/v1/shutdown?instance="+instance.ID, nil)
 	shutdown = shutdown.WithContext(localapi.WithIPCTrustedConn(shutdown.Context()))
 	rec := httptest.NewRecorder()
-	withDaemonLifecycle(http.NotFoundHandler(), "local-token", requests).ServeHTTP(rec, shutdown)
+	withDaemonLifecycle(http.NotFoundHandler(), "local-token", requests, false, "", "").ServeHTTP(rec, shutdown)
 	if rec.Code != http.StatusConflict || len(requests) != 0 {
 		t.Fatalf("changed instance: HTTP %d, queued shutdowns %d", rec.Code, len(requests))
 	}

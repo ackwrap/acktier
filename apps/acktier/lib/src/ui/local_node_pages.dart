@@ -40,6 +40,8 @@ class LocalNodeConfigTab extends StatefulWidget {
     this.pendingApproval = false,
     this.transportListeners,
     this.nodeConfig = const DesktopNodeConfig(),
+    this.appliedStartupConfig,
+    this.liveApplyListeners = false,
     required this.canInstallService,
     required this.busy,
     required this.onApplyDaemonSettings,
@@ -75,6 +77,8 @@ class LocalNodeConfigTab extends StatefulWidget {
   final bool pendingApproval;
   final TransportListenerConfiguration? transportListeners;
   final DesktopNodeConfig nodeConfig;
+  final DesktopNodeConfig? appliedStartupConfig;
+  final bool liveApplyListeners;
   final bool canInstallService;
   final bool busy;
   final void Function(String apiUrl, String executable) onApplyDaemonSettings;
@@ -274,6 +278,8 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
         context,
         restarted
             ? 'Configuration saved and restarted.'
+            : widget.status != null
+            ? 'Configuration applied (no restart).'
             : 'Configuration saved',
       );
     }
@@ -377,6 +383,7 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
             configuration: listeners,
             status: widget.status,
             onSaved: widget.onTransportListenersSaved,
+            liveApply: widget.liveApplyListeners,
           ),
         // Row 1: Control plane & identity | TUN & routing
         CockpitResponsiveGrid(
@@ -658,8 +665,14 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
                     CockpitActionButton(
                       label: tr(
                         context,
-                        widget.onRestartDaemon != null
+                        widget.onRestartDaemon != null &&
+                                _collectNodeConfig().requiresDaemonRestart(
+                                  widget.appliedStartupConfig ??
+                                      widget.nodeConfig,
+                                )
                             ? 'Save & restart'
+                            : widget.status != null
+                            ? 'Save & apply'
                             : 'Save settings',
                       ),
                       icon: Icons.check_rounded,

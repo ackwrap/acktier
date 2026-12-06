@@ -943,4 +943,12 @@ const _zh = {
       '首次启动需进行一次管理员授权以安装系统服务并创建 TUN 虚拟网卡，安装后日常使用免弹窗。',
   'acktierd is running in memory TUN mode without a system virtual adapter. Install the system service once to enable virtual LAN access, subnet routes, and exit nodes.':
       '当前 acktierd 运行在内存 TUN 模式，尚未创建系统虚拟网卡；安装一次系统服务即可正常访问虚拟内网、子网路由与全局出口。',
+  'Save & apply': '保存并立即生效',
+  'Configuration applied (no restart).': '配置已实时生效（无需重启）。',
+  'Transport protocols updated (no restart).': '传输协议已实时更新（无需重启）。',
+  'Restart while exit node is active?': '全局出口运行中，确认重启？',
+  'Global exit node is currently active': '当前正在使用全局出口节点',
+  'Restarting acktierd briefly tears down the TUN virtual adapter and system exit routes, which may leak direct traffic. Continue restarting?':
+      '重启 acktierd 会短暂断开 TUN 虚拟网卡并撤销系统出口路由，期间可能产生直连流量泄漏。确认继续重启吗？',
+  'Restart anyway': '仍然重启',
 };

@@ -267,7 +267,9 @@ async function runDaemonAction(action, successMessage, verify) {
 }
 
 function handleRestart() {
-  if (supports('restart')) return runDaemonAction(() => bridge.restart(), t.value.toastRestarted);
+  if (!supports('restart')) return;
+  if (status.value?.exitNode && !window.confirm(t.value.confirmRestartWithExit)) return;
+  return runDaemonAction(() => bridge.restart(), t.value.toastRestarted);
 }
 
 async function handleSetExit(target = selectedExit.value, submitBypass = false) {
@@ -368,7 +370,8 @@ async function handleSaveConfig(nextCfg, listeners) {
       : await bridge.transportListeners.save(listeners);
     if (res?.error || res?.ok === false) throw new Error(res?.error || t.value.transportListenerSaveFailed);
     if (res?.restartFailed) notify(t.value.configRestartFailed, true);
-    else if (!nextCfg) notify(t.value.transportListenerSaved);
+    else if (!nextCfg) notify(res?.appliedLive ? t.value.configAppliedLive : t.value.transportListenerSaved);
+    else if (res?.restarted === false) notify(t.value.configAppliedLive);
     else notify(bridge.configuration.saveAndRestart ? t.value.toastSaved : t.value.configSaved);
     await refreshConfig();
     await refreshOverviewAfterAction();

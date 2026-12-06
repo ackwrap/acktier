@@ -1,8 +1,10 @@
 package main
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"sync/atomic"
@@ -10,8 +12,7 @@ import (
 	"github.com/ackwrap/acktier/internal/daemon/localapi"
 )
 
-// A nil requests channel leaves process control to the OS service manager.
-func withDaemonLifecycle(next http.Handler, token string, requests chan<- bool) http.Handler {
+func withDaemonLifecycle(next http.Handler, token string, requests chan<- bool, asService bool, statePath, restartError string) http.Handler {
 	mux := http.NewServeMux()
 	instanceID := rand.Text()
 	var pending atomic.Bool
@@ -32,7 +33,8 @@ func withDaemonLifecycle(next http.Handler, token string, requests chan<- bool) 
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"instanceId":    instanceID,
-			"systemService": requests == nil,
+			"systemService": asService,
+			"restartError":  restartError,
 			"pid":           os.Getpid(),
 		})
 	}))
@@ -46,16 +48,37 @@ func withDaemonLifecycle(next http.Handler, token string, requests chan<- bool) 
 				http.Error(w, "daemon is already stopping", http.StatusConflict)
 				return
 			}
+			if restart {
+				var req localapi.RestartRequest
+				raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 2*maxDesktopOptionsBytes))
+				if err != nil || (len(raw) != 0 && json.Unmarshal(raw, &req) != nil) {
+					pending.Store(false)
+					http.Error(w, "invalid restart request", http.StatusBadRequest)
+					return
+				}
+				if asService || req.Options != "" {
+					if token == "" || !hmac.Equal([]byte(req.Proof), []byte(localapi.RestartProof(token, instanceID, req.Options))) {
+						pending.Store(false)
+						http.Error(w, "restart requires the local enrollment credential", http.StatusForbidden)
+						return
+					}
+				}
+				if err := writeDesktopOptions(statePath, req.Options); err != nil {
+					pending.Store(false)
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+			}
 			w.WriteHeader(http.StatusNoContent)
 			// Normal shutdown closes watch streams and the LocalAPI connection.
 			_ = http.NewResponseController(w).Flush()
 			requests <- restart
 		})
 	}
-	if requests != nil {
+	if !asService {
 		mux.HandleFunc("POST /local/v1/shutdown", change(false))
-		mux.HandleFunc("POST /local/v1/restart", change(true))
 	}
+	mux.HandleFunc("POST /local/v1/restart", change(true))
 	mux.Handle("/", next)
 	return mux
 }

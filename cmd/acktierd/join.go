@@ -10,11 +10,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/ackwrap/acktier/internal/daemon/engine"
 	"github.com/ackwrap/acktier/internal/daemon/enrollment"
+	"github.com/ackwrap/acktier/internal/daemon/localapi"
 	"github.com/ackwrap/acktier/internal/secfile"
 	"github.com/ackwrap/acktier/pkg/client"
 )
@@ -26,22 +28,33 @@ const (
 	exitJoinPending  = 21
 )
 
-func releaseDesktopEnrollment(endpoint, instanceID, source string) error {
+func desktopHandoffTransport(endpoint string) (string, error) {
+	if runtime.GOOS == "windows" && strings.EqualFold(endpoint, localapi.DefaultIPCAddr()) {
+		return "pipe", nil
+	}
 	u, err := url.Parse(endpoint)
 	if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return errors.New("invalid local desktop daemon endpoint")
+		return "", errors.New("invalid local desktop daemon endpoint")
 	}
 	switch u.Scheme {
 	case "unix":
-		if u.Host != "" || !filepath.IsAbs(u.Path) {
-			return errors.New("desktop daemon must use an absolute Unix socket path")
+		if runtime.GOOS == "windows" || u.Host != "" || !filepath.IsAbs(u.Path) {
+			return "", errors.New("desktop daemon must use an absolute Unix socket path")
 		}
 	case "http":
 		if !isLoopbackAddr(u.Host) || u.Path != "" {
-			return errors.New("desktop daemon must use a loopback HTTP endpoint")
+			return "", errors.New("desktop daemon must use a loopback HTTP endpoint")
 		}
 	default:
-		return errors.New("desktop daemon endpoint is not local")
+		return "", errors.New("desktop daemon endpoint is not local")
+	}
+	return u.Scheme, nil
+}
+
+func releaseDesktopEnrollment(endpoint, instanceID, source string) error {
+	transport, err := desktopHandoffTransport(endpoint)
+	if err != nil {
+		return err
 	}
 	raw, err := os.ReadFile(source)
 	if err != nil {
@@ -55,7 +68,7 @@ func releaseDesktopEnrollment(endpoint, instanceID, source string) error {
 		return errJoinRequired
 	}
 	dc := client.NewDaemonClient(endpoint, nil)
-	if u.Scheme == "http" {
+	if transport == "http" {
 		var credentials struct {
 			Token string `json:"localApiToken"`
 		}
@@ -132,7 +145,7 @@ func importSavedEnrollment(source, target string) error {
 		if !existing.Ready {
 			return errJoinRequired
 		}
-		if existing.NodeKey != enrolled.NodeKey || existing.MachineKey != enrolled.MachineKey ||
+		if existing.ServerURL != enrolled.ServerURL || existing.NodeKey != enrolled.NodeKey || existing.MachineKey != enrolled.MachineKey ||
 			existing.Owner.Trust.PublicKey != enrolled.Owner.Trust.PublicKey {
 			return errors.New("the system profile contains a different enrolled node")
 		}

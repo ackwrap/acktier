@@ -102,11 +102,15 @@ func TestLinuxSystemdCgroup(t *testing.T) {
 
 func TestRenderSystemdUnitSetsServiceMarker(t *testing.T) {
 	unit := RenderSystemdUnit(InstallOptions{
-		ExePath:   "/usr/lib/acktier-desktop/acktierd",
-		StatePath: "/var/lib/acktier/acktierd-state.json",
-		IPCAddr:   "unix:///run/acktier/acktierd.sock",
+		ExePath:        "/usr/lib/acktier-desktop/acktierd",
+		StatePath:      "/var/lib/acktier/acktierd-state.json",
+		IPCAddr:        "unix:///run/acktier/acktierd.sock",
+		IPCOperatorUID: "1000",
 	})
 	if !strings.Contains(unit, "Environment=ACKTIER_SYSTEM_SERVICE=1") {
 		t.Fatalf("rendered unit missing service marker:\n%s", unit)
+	}
+	if !strings.Contains(unit, "UMask=0077\nEnvironment=ACKTIER_IPC_OPERATOR_UID=1000\n") {
+		t.Fatalf("desktop operator access is not persisted:\n%s", unit)
 	}
 }

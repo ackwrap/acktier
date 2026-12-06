@@ -126,3 +126,50 @@ func TestSavedTransportListenersUseLegacyDefaultsUntilNextStart(t *testing.T) {
 	defer restarted.Close()
 	onlyHY2(restarted)
 }
+
+func TestApplyTransportListenersHotRebindsWithoutRestart(t *testing.T) {
+	cfg := DefaultNodeConfig(filepath.Join(t.TempDir(), "node.json"))
+	cfg.TUNMode, cfg.UseSavedTransportListeners = TUNMemory, true
+	cfg.EnableUPnP, cfg.EnableLANDiscovery, cfg.EnableNetMonitor = false, false, false
+	node, err := NewNode(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer node.Close()
+
+	desired := TransportListeners{HY2: "127.0.0.1:0", TCP: "127.0.0.1:0"}
+	body, _ := json.Marshal(desired)
+	r := httptest.NewRequest(http.MethodPut, "/local/v1/transport-listeners?apply=1", bytes.NewReader(body))
+	r.Header.Set("Authorization", "Bearer "+node.LocalAPIToken())
+	w := httptest.NewRecorder()
+	node.LocalAPIHandler().ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("hot apply listeners failed: %d %s", w.Code, w.Body.String())
+	}
+
+	status := node.Status()
+	if len(status.ActiveProtocols) != 2 ||
+		status.ActiveProtocols[types.ProtoHY2] == "" ||
+		status.ActiveProtocols[types.ProtoTCP] == "" ||
+		len(status.TransportListenErrors) != 0 {
+		t.Fatalf("expected live rebound HY2+TCP without restart, got %v errs=%v", status.ActiveProtocols, status.TransportListenErrors)
+	}
+
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+	invalid := desired
+	invalid.TCP = taken.Addr().String()
+	body, _ = json.Marshal(invalid)
+	r = httptest.NewRequest(http.MethodPut, "/local/v1/transport-listeners?apply=1", bytes.NewReader(body))
+	r.Header.Set("Authorization", "Bearer "+node.LocalAPIToken())
+	w = httptest.NewRecorder()
+	node.LocalAPIHandler().ServeHTTP(w, r)
+	saved, _ := node.eng.SavedTransportListeners()
+	status = node.Status()
+	if w.Code == http.StatusOK || saved != desired || status.ActiveProtocols[types.ProtoTCP] == "" || len(status.TransportListenErrors) > 0 {
+		t.Fatalf("conflict did not restore previous listeners: HTTP %d, saved=%v, active=%v", w.Code, saved, status.ActiveProtocols)
+	}
+}

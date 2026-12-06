@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/ackwrap/acktier/internal/daemon/localapi"
@@ -40,6 +41,7 @@ func runServiceCmd(args []string) {
 
 		var extra []string
 		var verifyNewUnit func() error
+		var operatorUID string
 		if (*desktopEndpoint == "") != (*desktopInstance == "") || (*desktopEndpoint != "" && *importEnrollment == "") {
 			fatalf("desktop handoff requires --desktop-endpoint, --desktop-instance and --import-enrollment")
 		}
@@ -47,15 +49,23 @@ func runServiceCmd(args []string) {
 			if !service.HasAdministratorAccess() {
 				fatalf("administrator privileges are required to initialize system enrollment")
 			}
-			if *desktopEndpoint != "" {
+			if runtime.GOOS == "linux" || *desktopEndpoint != "" {
 				st, err := service.QueryStatus()
 				if err != nil || st.Installed {
 					fatalf("desktop handoff requires an absent system service")
 				}
+			}
+			if runtime.GOOS == "linux" {
+				operatorUID = os.Getenv("PKEXEC_UID")
+				if operatorUID == "" {
+					operatorUID = "0"
+				}
+				verifyNewUnit = func() error { return waitForImportedService(*ipcAddr, *statePath) }
+			}
+			if *desktopEndpoint != "" {
 				if err := releaseDesktopEnrollment(*desktopEndpoint, *desktopInstance, *importEnrollment); err != nil {
 					fatalf("handoff desktop daemon: %v", err)
 				}
-				verifyNewUnit = func() error { return waitForImportedService(*ipcAddr, *statePath) }
 			}
 			if err := importSavedEnrollment(*importEnrollment, *statePath); err != nil {
 				failEnrollment(fmt.Errorf("initialize system enrollment: %w", err))
@@ -96,10 +106,11 @@ func runServiceCmd(args []string) {
 		}
 
 		if err := service.Install(service.InstallOptions{
-			StatePath:     *statePath,
-			IPCAddr:       *ipcAddr,
-			ExtraArgs:     extra,
-			VerifyNewUnit: verifyNewUnit,
+			StatePath:      *statePath,
+			IPCAddr:        *ipcAddr,
+			ExtraArgs:      extra,
+			VerifyNewUnit:  verifyNewUnit,
+			IPCOperatorUID: operatorUID,
 		}); err != nil {
 			fatalf("%v", err)
 		}

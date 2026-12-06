@@ -175,6 +175,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /local/v1/transport", s.requireLocalAuth(s.handleSetPeerTransport))
 	mux.HandleFunc("POST /local/v1/peer-relay", s.requireLocalAuth(s.handleSetPeerRelay))
 	mux.HandleFunc("POST /local/v1/hostname", s.requireLocalAuth(s.handleSetHostname))
+	mux.HandleFunc("PUT /local/v1/runtime-config", s.requireLocalAuth(s.handleRuntimeConfig))
 	mux.HandleFunc("GET /local/v1/transport-listeners", s.requireLocalAuth(s.handleTransportListeners))
 	mux.HandleFunc("PUT /local/v1/transport-listeners", s.requireLocalAuth(s.handleTransportListeners))
 	mux.HandleFunc("POST /local/v1/network-change", s.requireLocalAuth(s.handleNetworkChange))

@@ -84,6 +84,10 @@ func RenderSystemdUnit(opts InstallOptions) string {
 	for _, a := range args {
 		quoted = append(quoted, quoteSystemdArg(a))
 	}
+	var ipcSettings string
+	if opts.IPCOperatorUID != "" {
+		ipcSettings = "UMask=0077\nEnvironment=ACKTIER_IPC_OPERATOR_UID=" + opts.IPCOperatorUID + "\n"
+	}
 	return fmt.Sprintf(`[Unit]
 Description=AckTier Mesh Network Daemon
 After=network-online.target
@@ -92,7 +96,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 Environment=ACKTIER_SYSTEM_SERVICE=1
-ExecStart=%s
+%sExecStart=%s
 RuntimeDirectory=acktier
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
@@ -104,7 +108,7 @@ LimitNOFILE=1048576
 
 [Install]
 WantedBy=multi-user.target
-`, strings.Join(quoted, " "))
+`, ipcSettings, strings.Join(quoted, " "))
 }
 
 func quoteSystemdArg(s string) string {
@@ -118,6 +122,13 @@ func Install(opts InstallOptions) error {
 	norm, err := NormalizeOptions(opts)
 	if err != nil {
 		return err
+	}
+	if norm.IPCOperatorUID != "" {
+		uid, err := strconv.ParseUint(norm.IPCOperatorUID, 10, 32)
+		if err != nil || uid >= 1<<32-1 {
+			return fmt.Errorf("invalid Linux desktop operator UID %q", norm.IPCOperatorUID)
+		}
+		norm.IPCOperatorUID = strconv.FormatUint(uid, 10)
 	}
 	if err := os.MkdirAll(filepath.Dir(norm.StatePath), 0o700); err != nil {
 		return fmt.Errorf("prepare state directory: %w", err)
@@ -173,11 +184,19 @@ func installLinuxUnit(path, unit string, verify func() error) (result error) {
 
 // Uninstall stops, disables, and removes /etc/systemd/system/acktierd.service.
 func Uninstall() error {
-	_ = exec.Command("systemctl", "disable", "--now", LinuxUnitName).Run()
-	if err := os.Remove(systemdUnitPath); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("remove %s: %w", systemdUnitPath, err)
+	if _, err := os.Stat(systemdUnitPath); err == nil {
+		if out, err := exec.Command("systemctl", "disable", "--now", LinuxUnitName).CombinedOutput(); err != nil {
+			return fmt.Errorf("systemctl disable --now %s: %w (%s)", LinuxUnitName, err, strings.TrimSpace(string(out)))
+		}
+		if err := os.Remove(systemdUnitPath); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove %s: %w", systemdUnitPath, err)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
 	}
-	_ = exec.Command("systemctl", "daemon-reload").Run()
+	if out, err := exec.Command("systemctl", "daemon-reload").CombinedOutput(); err != nil {
+		return fmt.Errorf("systemctl daemon-reload: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
 	return nil
 }
 
@@ -218,8 +237,11 @@ func QueryStatus() (StatusInfo, error) {
 		LogPath:     DefaultServiceLogPath(),
 	}
 	unit, err := os.ReadFile(systemdUnitPath)
-	if err != nil {
+	if os.IsNotExist(err) {
 		return info, nil
+	}
+	if err != nil {
+		return info, err
 	}
 	info.Installed = true
 	info.StatePath = ""

@@ -142,7 +142,6 @@ bool isSystemServiceAuthorizationError(Object error) =>
     const {
       'service_authorization_cancelled',
       'service_authorization_unavailable',
-      'service_elevation_failed',
     }.contains(error.code);
 
 Future<void> completeTrustedLocalSetup(
@@ -195,10 +194,7 @@ Future<void> completeTrustedLocalSetup(
       throw const AppFailure('daemon_enrollment_unverified');
     }
   }
-  if (service != null &&
-      !service.installed &&
-      (client.isAutoMode || client.activeEndpoint == service.ipcAddr) &&
-      nodeConfig?.tunMode != 'memory') {
+  if (service?.installed != true && nodeConfig?.tunMode != 'memory') {
     await enableLocalSystemRouting(
       client,
       executable,
@@ -251,15 +247,8 @@ Future<void> installLocalDaemonService(
     if (instance.systemService) {
       throw const AppFailure('daemon_shutdown_unsupported');
     }
-    if (Platform.isLinux) {
-      desktopEndpoint = client.activeEndpoint;
-      desktopInstance = instance.id;
-    } else {
-      await client.shutdown();
-      await _waitForDaemon(DaemonAction.stop, () async {
-        return !await _daemonReachable(client);
-      });
-    }
+    desktopEndpoint = client.activeEndpoint;
+    desktopInstance = instance.id;
   }
 
   try {
@@ -390,6 +379,36 @@ Future<void> changeLocalDaemon(
     throw const AppFailure('daemon_service_unmatched');
   }
 
+  if (action == DaemonAction.restart) {
+    if (liveStatus == null) throw const AppFailure('daemon_unreachable');
+    if (instance == null) throw const AppFailure('daemon_restart_unsupported');
+    final authorized = hasCenterAuthorization(liveStatus);
+    if (!useService && (!authorized || nodeConfig != null)) {
+      final enrollment = await querySavedEnrollment(
+        executable,
+        desktopDaemonStatePath(),
+      );
+      if (!authorized &&
+          (liveStatus['wantRunning'] != true || enrollment?.ready != true)) {
+        throw const AppFailure('daemon_join_required');
+      }
+      if (nodeConfig != null &&
+          (enrollment == null ||
+              !enrollment.ready ||
+              !_matchesEnrollment(liveStatus, enrollment))) {
+        throw const AppFailure('daemon_service_profile_mismatch');
+      }
+    }
+    await DesktopDaemon(executable).run([
+      'restart',
+      '--api=${client.activeEndpoint}',
+      '--instance=${instance.id}',
+      '--state=${desktopDaemonStatePath()}',
+      if (nodeConfig != null) _desktopOptionsArgument(nodeConfig),
+    ]);
+    return;
+  }
+
   if (useService) {
     if (action == DaemonAction.start && reachable) return;
     await controlDaemonService(
@@ -416,59 +435,26 @@ Future<void> changeLocalDaemon(
       return;
     }
   } else {
-    switch (action) {
-      case DaemonAction.start:
-        if (reachable) return;
-        if (service?.installed == true) {
-          throw const AppFailure('daemon_service_unmatched');
-        }
-        final enrollment = await querySavedEnrollment(
-          executable,
-          desktopDaemonStatePath(),
-        );
-        if (enrollment?.ready != true) {
-          throw const AppFailure('daemon_join_required');
-        }
-        await _launchForEndpoint(client, executable, nodeConfig: nodeConfig);
-      case DaemonAction.stop:
-        if (!reachable) return;
-        await client.shutdown();
-      case DaemonAction.restart:
-        if (!reachable) throw const AppFailure('daemon_unreachable');
-        if (instance == null) {
-          throw const AppFailure('daemon_restart_unsupported');
-        }
-        final authorized = hasCenterAuthorization(liveStatus);
-        if (!authorized || nodeConfig != null) {
-          final enrollment = await querySavedEnrollment(
-            executable,
-            desktopDaemonStatePath(),
-          );
-          if (!authorized &&
-              (liveStatus['wantRunning'] != true ||
-                  enrollment?.ready != true)) {
-            throw const AppFailure('daemon_join_required');
-          }
-          if (nodeConfig != null) {
-            if (enrollment == null ||
-                !enrollment.ready ||
-                !_matchesEnrollment(liveStatus, enrollment)) {
-              throw const AppFailure('daemon_service_profile_mismatch');
-            }
-            await _configureManualDaemon(executable, nodeConfig);
-          }
-        }
-        await client.restart();
+    if (action == DaemonAction.start) {
+      if (reachable) return;
+      if (service?.installed == true) {
+        throw const AppFailure('daemon_service_unmatched');
+      }
+      final enrollment = await querySavedEnrollment(
+        executable,
+        desktopDaemonStatePath(),
+      );
+      if (enrollment?.ready != true) {
+        throw const AppFailure('daemon_join_required');
+      }
+      await _launchForEndpoint(client, executable, nodeConfig: nodeConfig);
+    } else {
+      if (!reachable) return;
+      await client.shutdown();
     }
   }
 
   await _waitForDaemon(action, () async {
-    if (action == DaemonAction.restart && instance != null) {
-      final next = await client.daemonInstance();
-      return next != null &&
-          next.id != instance.id &&
-          next.systemService == instance.systemService;
-    }
     return await _daemonReachable(client) == (action != DaemonAction.stop);
   });
 }
@@ -644,7 +630,7 @@ Future<void> controlDaemonService(
       } on TimeoutException {
         throw const AppFailure('timeout');
       } on ProcessException catch (e) {
-        throw AppFailure('service_elevation_failed', e.message);
+        throw AppFailure('service_authorization_unavailable', e.message);
       }
       return;
     }

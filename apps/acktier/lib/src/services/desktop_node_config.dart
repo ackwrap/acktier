@@ -136,6 +136,36 @@ class DesktopNodeConfig {
     'autoStartAfterApproval': autoStartAfterApproval,
   };
 
+  /// Returns true only when startup-bound options changed and require restarting
+  /// `acktierd` (avoiding unnecessary TUN teardown / exit-route leaks).
+  bool requiresDaemonRestart(DesktopNodeConfig applied) =>
+      tunMode != applied.tunMode ||
+      ifName != applied.ifName ||
+      mtu != applied.mtu ||
+      exitForwarding != applied.exitForwarding ||
+      enableUpnp != applied.enableUpnp ||
+      enableLanDiscovery != applied.enableLanDiscovery ||
+      tlsCaPath != applied.tlsCaPath;
+
+  /// Payload for `PUT /local/v1/runtime-config` (applied in-process without
+  /// restarting `acktierd` or interrupting TUN / exit routes).
+  Json toRuntimeConfigUpdate() {
+    final routes = advertisedRoutes
+        .split(RegExp(r'[,;\n]+'))
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    return {
+      if (hostname.trim().isNotEmpty) 'hostname': hostname.trim(),
+      'advertisedRoutes': routes,
+      'relayMode': relayMode,
+      'canRelay': canRelay,
+      'maxRelayMbps': maxRelayMbps,
+      if (controlLeaseTtl.trim().isNotEmpty)
+        'controlLeaseTTL': controlLeaseTtl.trim(),
+    };
+  }
+
   /// Only the supported desktop startup options; host and routes are part of
   /// enrollment, and endpoints and listener configuration are managed separately.
   Map<String, String> toDaemonOptions() => {

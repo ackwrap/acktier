@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"syscall"
 	"time"
 )
@@ -56,9 +57,18 @@ func (l *unixCleanListener) Close() error {
 func listenUnixPath(sockPath string, worldAccessible bool) (net.Listener, error) {
 	dirMode := os.FileMode(0o700)
 	sockMode := os.FileMode(0o600)
+	operatorUID := -1
 	if worldAccessible {
 		dirMode = 0o755
 		sockMode = 0o666
+		if raw := os.Getenv("ACKTIER_IPC_OPERATOR_UID"); raw != "" && runtime.GOOS == "linux" && os.Geteuid() == 0 {
+			uid, err := strconv.ParseUint(raw, 10, 32)
+			if err != nil || uid >= 1<<32-1 {
+				return nil, fmt.Errorf("invalid Linux desktop operator UID %q", raw)
+			}
+			operatorUID = int(uid)
+			sockMode = 0o600
+		}
 	}
 	if err := os.MkdirAll(filepath.Dir(sockPath), dirMode); err != nil {
 		return nil, err
@@ -81,6 +91,12 @@ func listenUnixPath(sockPath string, worldAccessible bool) (net.Listener, error)
 		_ = ln.Close()
 		_ = os.Remove(sockPath)
 		return nil, err
+	}
+	if operatorUID != -1 {
+		if err := os.Chown(sockPath, operatorUID, -1); err != nil {
+			_ = ln.Close()
+			return nil, err
+		}
 	}
 	return &unixCleanListener{Listener: ln, path: sockPath}, nil
 }

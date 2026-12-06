@@ -163,3 +163,44 @@ Future<bool> showSystemServiceRequiredDialog(BuildContext context) async {
   );
   return retry == true;
 }
+
+/// Confirms a daemon restart when a global exit node is active so the operator
+/// does not accidentally trigger a brief TUN teardown and direct-traffic leak.
+Future<bool> showActiveExitRestartDialog(
+  BuildContext context,
+  String exitNode,
+) async {
+  final p = CockpitPalette.of(context);
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: const CockpitPanelHeader(
+        icon: Icons.warning_amber_rounded,
+        title: 'Restart while exit node is active?',
+      ),
+      content: SizedBox(
+        width: 440,
+        child: Text(
+          '${tr(dialogContext, 'Global exit node is currently active')} ($exitNode). '
+          '${tr(dialogContext, 'Restarting acktierd briefly tears down the TUN virtual adapter and system exit routes, which may leak direct traffic. Continue restarting?')}',
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(dialogContext).pop(false),
+          child: Text(tr(dialogContext, 'Cancel')),
+        ),
+        FilledButton.icon(
+          onPressed: () => Navigator.of(dialogContext).pop(true),
+          style: FilledButton.styleFrom(
+            backgroundColor: p.warn,
+            foregroundColor: Colors.white,
+          ),
+          icon: const Icon(Icons.restart_alt_rounded, size: 15),
+          label: Text(tr(dialogContext, 'Restart anyway')),
+        ),
+      ],
+    ),
+  );
+  return confirmed == true;
+}

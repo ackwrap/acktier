@@ -13,11 +13,13 @@ class TransportListenersPanel extends StatefulWidget {
     required this.configuration,
     this.status,
     this.onSaved,
+    this.liveApply = false,
   });
 
   final TransportListenerConfiguration configuration;
   final Json? status;
   final Future<bool?> Function()? onSaved;
+  final bool liveApply;
 
   @override
   State<TransportListenersPanel> createState() =>
@@ -112,6 +114,8 @@ class _TransportListenersPanelState extends State<TransportListenersPanel> {
           context,
           restarted
               ? 'Transport protocols saved and restarted.'
+              : widget.liveApply
+              ? 'Transport protocols updated (no restart).'
               : 'Saved for the next node start.',
         );
       }

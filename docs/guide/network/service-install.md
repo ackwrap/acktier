@@ -16,6 +16,9 @@ acktierd service install [flags]
 # 查看当前服务运行状态、IPC 端点、状态文件路径与日志路径（支持 --json）
 acktierd service status [--json]
 
+# 日常重启：让运行中的 daemon 重新加载设置，等待新实例接回，无需再次提权。
+acktierd restart
+
 # 启停、重启或卸载服务
 acktierd service start
 acktierd service stop

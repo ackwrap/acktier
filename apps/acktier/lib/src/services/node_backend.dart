@@ -74,6 +74,8 @@ abstract class LocalNodeBackend {
     String relay, {
     List<Json>? hops,
   }) async => throw UnsupportedError('Peer relay');
+  Future<void> updateRuntimeConfig(Json body) async =>
+      throw UnsupportedError('Runtime config');
   Future<Json> ping(String target, {int timeoutMs = 3000}) async =>
       throw UnsupportedError('Ping');
   Future<void> notifyNetworkChange() async => throw UnsupportedError('Roam');

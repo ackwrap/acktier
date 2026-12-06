@@ -16,7 +16,8 @@ import '../services/local_node.dart';
 import '../services/local_node_runtime.dart';
 import '../services/node_backend.dart';
 import 'desktop_pages.dart';
-import 'local_node_config_dialogs.dart' show showSystemServiceRequiredDialog;
+import 'local_node_config_dialogs.dart'
+    show showActiveExitRestartDialog, showSystemServiceRequiredDialog;
 import 'local_node_enrollment.dart';
 import 'local_node_lab_view.dart';
 import 'local_node_overview.dart';
@@ -97,6 +98,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
   bool _autoStartAfterApproval = false;
   bool _autoStartAttempted = false;
   bool _startupApprovalChecked = false;
+  late DesktopNodeConfig _appliedStartupConfig = _nodeConfig;
   bool _streamingActive = false;
   String _tab = 'Overview';
   String _diagnosticsTarget = '';
@@ -509,6 +511,9 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
         final runtime = _runtime;
         if (runtime == null) throw const AppFailure('daemon_local_only');
         await runtime.change(action);
+        if (action != DaemonAction.stop) {
+          _appliedStartupConfig = _nodeConfig;
+        }
         if (mounted) setState(_clearDaemonStatus);
       } finally {
         await _refreshServiceStatus();
@@ -846,6 +851,8 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
             nodeConfig: runtime is DesktopConfigRuntime
                 ? (runtime as DesktopConfigRuntime).nodeConfig
                 : const DesktopNodeConfig(),
+            appliedStartupConfig: _appliedStartupConfig,
+            liveApplyListeners: _status != null,
             apiUrl: runtime.endpointSetting,
             activeEndpoint: _endpoint,
             isKernelIpc: runtime.isKernelIpc,
@@ -870,20 +877,16 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
                   )
                 : null,
             onSaveNodeConfig: runtime is DesktopConfigRuntime
-                ? (cfg) async {
-                    setState(
-                      () =>
-                          (runtime as DesktopConfigRuntime).saveNodeConfig(cfg),
-                    );
-                    if (!canRestartDaemon) return false;
-                    return await _changeDaemon(DaemonAction.restart)
-                        ? true
-                        : null;
-                  }
+                ? (cfg) => _saveNodeConfig(
+                    cfg,
+                    canRestartDaemon: canRestartDaemon,
+                  )
                 : null,
-            onTransportListenersSaved: canRestartDaemon
-                ? () async =>
-                      await _changeDaemon(DaemonAction.restart) ? true : null
+            onTransportListenersSaved: _status != null
+                ? () async {
+                    await _refresh(silent: true);
+                    return false;
+                  }
                 : null,
             onDeleteEnrollment: runtime is DesktopConfigRuntime
                 ? _deleteEnrollment
@@ -892,7 +895,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
                 _redetectTrustedNode(explicitDir: dir, notify: true),
             onStartDaemon: canStartDaemon ? _startDaemon : null,
             onRestartDaemon: canRestartDaemon
-                ? () => _changeDaemon(DaemonAction.restart)
+                ? () => unawaited(_restartDaemonWithExitGuard())
                 : null,
             onServiceAction: _controlOsService,
             onFinishTrustedSetup: canFinishTrustedSetup
@@ -962,9 +965,11 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
           canRestart: canRestartDaemon,
           summary: membershipLabel,
           virtualIp: virtualIpv4.isEmpty ? null : virtualIpv4,
-          onAction: (action) => action == DaemonAction.start
-              ? _startDaemon()
-              : _changeDaemon(action),
+          onAction: (action) => switch (action) {
+            DaemonAction.start => _startDaemon(),
+            DaemonAction.restart => _restartDaemonWithExitGuard(),
+            DaemonAction.stop => _changeDaemon(action),
+          },
         )) ??
         content;
   }

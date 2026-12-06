@@ -222,6 +222,7 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
     );
     if (!mounted || _runtime != runtime) return false;
     if (ok) {
+      _appliedStartupConfig = _nodeConfig;
       showNotice(context, 'System service installed and started with system TUN.');
       return true;
     }
@@ -243,6 +244,47 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
       await _installSystemService();
       return;
     }
+    return _controlOsServiceInner(action, notice);
+  }
+
+  Future<bool?> _saveNodeConfig(
+    DesktopNodeConfig cfg, {
+    required bool canRestartDaemon,
+  }) async {
+    final runtime = _runtime;
+    if (runtime is DesktopConfigRuntime) {
+      _updateState(() => (runtime as DesktopConfigRuntime).saveNodeConfig(cfg));
+    }
+    if (_status != null) {
+      final hotOk = await _runAction(
+        () async {
+          try {
+            await _client.updateRuntimeConfig(cfg.toRuntimeConfigUpdate());
+          } on UnsupportedError {
+            // Host backend does not expose runtime config hot-reload.
+          }
+        },
+        notifyFailure: true,
+      );
+      if (!hotOk || !mounted) return null;
+    }
+    final needsRestart =
+        canRestartDaemon && cfg.requiresDaemonRestart(_appliedStartupConfig);
+    if (!needsRestart) return false;
+    final restarted = await _restartDaemonWithExitGuard();
+    return restarted ? true : null;
+  }
+
+  Future<bool> _restartDaemonWithExitGuard() async {
+    final activeExit = '${_status?['exitNode'] ?? ''}'.trim();
+    if (activeExit.isNotEmpty) {
+      final confirmed = await showActiveExitRestartDialog(context, activeExit);
+      if (!confirmed || !mounted) return false;
+    }
+    return _changeDaemon(DaemonAction.restart);
+  }
+
+  Future<void> _controlOsServiceInner(String action, String notice) async {
     await _runAction(
       () async {
         _stopLiveWatch();

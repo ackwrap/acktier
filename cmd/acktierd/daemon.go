@@ -129,11 +129,10 @@ func parseDaemonOptions(args []string) *daemonFlags {
 }
 
 func runDaemon(args []string) {
-	opts := parseDaemonOptions(args)
-	if service.IsServiceProcess() {
-		if err := service.RunAsService(func(ctx context.Context) error {
-			return serveDaemon(ctx, opts, true)
-		}); err != nil {
+	asService := service.IsServiceProcess()
+	run := func(ctx context.Context) error { return runDaemonLoop(ctx, args, asService) }
+	if asService {
+		if err := service.RunAsService(run); err != nil {
 			log.Fatalf("service execution error: %v", err)
 		}
 		return
@@ -141,17 +140,43 @@ func runDaemon(args []string) {
 
 	sigCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stopSignals()
-	for sigCtx.Err() == nil {
-		err := serveDaemon(sigCtx, opts, false)
-		if err == errDaemonRestart {
-			opts = parseDaemonOptions(args)
+	if err := run(sigCtx); err != nil {
+		log.Fatalf("%v", err)
+	}
+}
+
+func runDaemonLoop(ctx context.Context, args []string, asService bool) error {
+	var previous *daemonFlags
+	var previousOptions []byte
+	var restartError string
+	for ctx.Err() == nil {
+		opts := parseDaemonOptions(args)
+		options, readErr := os.ReadFile(desktopOptionsPath(opts.statePath))
+		err := serveDaemonWithRestartStatus(ctx, opts, asService, restartError)
+		if errors.Is(err, errDaemonRestart) {
+			previous, previousOptions, restartError = opts, options, ""
 			continue
 		}
-		if err != nil {
-			log.Fatalf("%v", err)
+		if err == nil || previous == nil || readErr != nil || string(options) == string(previousOptions) {
+			return err
 		}
-		return
+		// New settings prevented startup. Restore the last running configuration
+		// before notifying the requester through the recovered instance.
+		path := desktopOptionsPath(previous.statePath)
+		var restoreErr error
+		if previousOptions == nil {
+			restoreErr = os.Remove(path)
+		} else {
+			restoreErr = writeDesktopOptions(previous.statePath, string(previousOptions))
+		}
+		if restoreErr != nil {
+			return errors.Join(err, restoreErr)
+		}
+		restartError = err.Error()
+		log.Printf("restart failed; restored previous settings: %v", err)
+		previous = nil
 	}
+	return nil
 }
 
 func resolveDaemonIPC(opts *daemonFlags) (bindIPC bool, target string, strict bool) {
@@ -173,6 +198,10 @@ func resolveDaemonIPC(opts *daemonFlags) (bindIPC bool, target string, strict bo
 }
 
 func serveDaemon(runCtx context.Context, opts *daemonFlags, asService bool) error {
+	return serveDaemonWithRestartStatus(runCtx, opts, asService, "")
+}
+
+func serveDaemonWithRestartStatus(runCtx context.Context, opts *daemonFlags, asService bool, restartError string) error {
 	if opts.requireJoined {
 		if err := requireSavedEnrollment(opts.statePath); err != nil {
 			return err
@@ -374,11 +403,8 @@ func serveDaemon(runCtx context.Context, opts *daemonFlags, asService bool) erro
 	}
 
 	handler := wrapLocalAPIHandler(node.LocalAPIHandler(), node.LocalAPIToken(), stopAutoUp)
-	var lifecycleRequests chan bool
-	if !asService {
-		lifecycleRequests = make(chan bool, 1)
-	}
-	handler = withDaemonLifecycle(handler, node.LocalAPIToken(), lifecycleRequests)
+	lifecycleRequests := make(chan bool, 1)
+	handler = withDaemonLifecycle(handler, node.LocalAPIToken(), lifecycleRequests, asService, opts.statePath, restartError)
 	serveErrCh := make(chan error, 2)
 
 	var ipcSrv *http.Server

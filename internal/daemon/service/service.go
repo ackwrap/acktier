@@ -27,6 +27,8 @@ type InstallOptions struct {
 	// VerifyNewUnit is used during a Linux desktop handoff. The unit must be
 	// absent; if startup or verification fails, undo this installation.
 	VerifyNewUnit func() error
+	// IPCOperatorUID is the Linux user authorized to control a desktop-installed service.
+	IPCOperatorUID string
 }
 
 // StatusInfo reports the installation and runtime state of the AckTier OS service.

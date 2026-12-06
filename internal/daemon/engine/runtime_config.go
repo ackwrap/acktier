@@ -1,0 +1,203 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net"
+	"net/http"
+	"net/netip"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/ackwrap/acktier/internal/daemon/state"
+	"github.com/ackwrap/acktier/internal/daemon/tun"
+	"github.com/ackwrap/acktier/pkg/types"
+)
+
+// RuntimeConfigUpdate contains daemon settings that can be applied live via
+// LocalAPI without restarting acktierd or tearing down the system TUN device.
+type RuntimeConfigUpdate struct {
+	Hostname         *string          `json:"hostname,omitempty"`
+	AdvertisedRoutes *[]netip.Prefix  `json:"advertisedRoutes,omitempty"`
+	RelayMode        *types.RelayMode `json:"relayMode,omitempty"`
+	CanRelay         *bool            `json:"canRelay,omitempty"`
+	MaxRelayMbps     *float64         `json:"maxRelayMbps,omitempty"`
+	ControlLeaseTTL  *string          `json:"controlLeaseTTL,omitempty"`
+}
+
+// UpdateRuntimeConfig validates, persists, and hot-applies runtime settings
+// without restarting the daemon or interrupting the TUN device and exit routes.
+func (e *Engine) UpdateRuntimeConfig(ctx context.Context, upd RuntimeConfigUpdate) error {
+	var normalizedHost string
+	if upd.Hostname != nil {
+		normalizedHost = types.NormalizeHostname(*upd.Hostname)
+		if normalizedHost == "" {
+			return errors.New("hostname cannot be empty")
+		}
+	}
+	if upd.RelayMode != nil {
+		switch *upd.RelayMode {
+		case "", types.RelayModeAuto, types.RelayModeOn, types.RelayModeOff:
+		default:
+			return fmt.Errorf("invalid relay mode %q", *upd.RelayMode)
+		}
+	}
+	if upd.MaxRelayMbps != nil {
+		v := *upd.MaxRelayMbps
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			return fmt.Errorf("invalid max relay Mbps %v", v)
+		}
+	}
+	var parsedTTL time.Duration
+	if upd.ControlLeaseTTL != nil {
+		raw := strings.TrimSpace(*upd.ControlLeaseTTL)
+		if raw == "" {
+			parsedTTL = DefaultControlLeaseTTL
+		} else {
+			d, err := time.ParseDuration(raw)
+			if err != nil {
+				return fmt.Errorf("invalid control lease TTL %q: %w", raw, err)
+			}
+			if d < time.Minute {
+				return fmt.Errorf("control lease TTL %s must be at least 1m", d)
+			}
+			parsedTTL = d
+		}
+	}
+
+	e.hostnameMu.Lock()
+	defer e.hostnameMu.Unlock()
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	e.sessionMu.Lock()
+	if err := ctx.Err(); err != nil {
+		e.sessionMu.Unlock()
+		return err
+	}
+	select {
+	case <-e.closedCh:
+		e.sessionMu.Unlock()
+		return net.ErrClosed
+	default:
+	}
+
+	if err := e.stateMgr.Update(func(s *state.ConfigState) {
+		if upd.Hostname != nil {
+			s.Hostname = normalizedHost
+		}
+		if upd.AdvertisedRoutes != nil {
+			s.AdvertisedRoutes = append([]netip.Prefix(nil), (*upd.AdvertisedRoutes)...)
+		}
+		if upd.RelayMode != nil {
+			mode := *upd.RelayMode
+			if mode == "" {
+				mode = types.RelayModeAuto
+			}
+			s.RelayMode = mode
+			s.CanRelay = mode == types.RelayModeOn
+		} else if upd.CanRelay != nil {
+			s.CanRelay = *upd.CanRelay
+			if *upd.CanRelay {
+				s.RelayMode = types.RelayModeOn
+			} else if s.RelayMode == types.RelayModeOn {
+				s.RelayMode = types.RelayModeAuto
+			}
+		}
+		if upd.MaxRelayMbps != nil {
+			s.MaxRelayMbps = *upd.MaxRelayMbps
+		}
+	}); err != nil {
+		e.sessionMu.Unlock()
+		return fmt.Errorf("persist runtime config: %w", err)
+	}
+
+	if parsedTTL > 0 {
+		e.mu.Lock()
+		e.controlLeaseTTL = parsedTTL
+		if current := e.controlUntil.Load(); current != nil {
+			if limit := e.controlDeadlineLocked(time.Now()); limit.Before(*current) {
+				e.controlUntil.Store(&limit)
+			}
+		}
+		e.mu.Unlock()
+	}
+
+	needsSync := upd.Hostname != nil || upd.AdvertisedRoutes != nil || upd.RelayMode != nil || upd.CanRelay != nil
+	var req *http.Request
+	var session context.Context
+	var err error
+	if needsSync {
+		req, session, err = e.metadataRegisterRequestLocked(ctx)
+	}
+	e.sessionMu.Unlock()
+	if err != nil || req == nil {
+		return err
+	}
+	return e.submitMetadataRegister(ctx, cancel, session, req)
+}
+
+// metadataRegisterRequestLocked builds a metadata-only /api/v1/node/register
+// request using the current persisted state and active listeners. Caller must
+// hold e.sessionMu.
+func (e *Engine) metadataRegisterRequestLocked(ctx context.Context) (*http.Request, context.Context, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	cur := e.stateMgr.Get()
+	serverURL := strings.TrimRight(strings.TrimSpace(cur.ServerURL), "/")
+	originToken := e.stateMgr.TokenForServer(serverURL)
+	if e.controlCtx == nil || originToken == "" {
+		return nil, nil, nil
+	}
+	regReq := types.RegisterRequest{
+		MachineKey:       cur.MachineKey.Public(),
+		NodeKey:          cur.NodeKey.Public(),
+		Hostname:         cur.Hostname,
+		OS:               runtime.GOOS,
+		IPv6Support:      tun.EnrollmentIPv6Support(e.tunDev),
+		TransportPorts:   e.collectLocalTransportPorts(),
+		Endpoints:        e.collectLocalEndpoints(),
+		AdvertisedRoutes: cur.AdvertisedRoutes,
+		CanRelay:         e.effectiveCanRelay(),
+		MeshSourceRoute:  true,
+		OwnerNetworkID:   e.ownerNetworkID,
+	}
+	bodyBytes, err := json.Marshal(regReq)
+	if err != nil {
+		return nil, nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, serverURL+"/api/v1/node/register", bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+originToken)
+	return req, e.controlCtx, nil
+}
+
+func (e *Engine) submitMetadataRegister(ctx context.Context, cancel context.CancelFunc, session context.Context, req *http.Request) error {
+	stop := context.AfterFunc(session, cancel)
+	defer stop()
+	if session.Err() != nil {
+		return session.Err()
+	}
+	resp, err := e.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("sync node metadata: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("sync node metadata failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, types.MaxControlMessageBytes))
+	return ctx.Err()
+}

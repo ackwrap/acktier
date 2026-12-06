@@ -38,7 +38,7 @@ func classifyCommand(args []string) (dispatchKind, string, []string) {
 		return dispatchHelp, "", args[1:]
 	case "daemon", "run":
 		return dispatchDaemon, "", args[1:]
-	case "join", "up", "down", "status", "mesh", "netcheck", "dns", "exit-node", "transport", "peer-relay", "ping", "service", "key", "route", "acl", "node-key", "trusted-node":
+	case "join", "up", "down", "restart", "status", "mesh", "netcheck", "dns", "exit-node", "transport", "peer-relay", "ping", "service", "key", "route", "acl", "node-key", "trusted-node":
 		return dispatchSubcommand, first, args[1:]
 	}
 	if strings.HasPrefix(first, "-") {
@@ -71,6 +71,8 @@ func main() {
 		runUp(apiBase, args)
 	case "down":
 		runDown(apiBase, args)
+	case "restart":
+		runRestart(apiBase, args)
 	case "status":
 		runStatus(apiBase, args)
 	case "mesh":
@@ -113,6 +115,7 @@ Usage:
     acktierd join --state <path> [--status] (otherwise reads a JSON registration request on stdin)
     acktierd up --server <https-url> [--auth-key <key>] [--hostname <name>] [--relay-mode auto|on|off] [--advertise-routes <cidr,...>] [--advertise-exit-node] [--exit-node <peer>] [--allow-lan-access]
     acktierd down [--api <url>]
+    acktierd restart [--api <local-endpoint>] [--state <enrolled-profile>]
     acktierd status [--json]
     acktierd mesh [--json]
     acktierd netcheck [--json]

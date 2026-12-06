@@ -206,6 +206,76 @@ void main() {
       expect(runtime.client.systemTun, isTrue);
     },
   );
+
+  testWidgets(
+    'config hot-applies runtime changes without restart and warns before restart with active exit',
+    (tester) async {
+      final runtime = _RoutingRuntime(
+        cancelled: false,
+        offlineInitially: false,
+        serviceInstalled: true,
+        enrolled: true,
+      );
+      runtime.client.systemTun = true;
+      await tester.binding.setSurfaceSize(const Size(1360, 1500));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: LocalNodeConsole(
+            client: runtime.client,
+            runtime: runtime,
+            autoPoll: false,
+            capabilities: const {NodeCapability.exitNode},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Config'));
+      await tester.pumpAndSettle();
+
+      // Without startup-option changes, Save hot-applies without restarting acktierd.
+      final saveApply = find.text('Save & apply');
+      expect(saveApply, findsOneWidget);
+      await tester.ensureVisible(saveApply);
+      await tester.tap(saveApply);
+      await tester.pumpAndSettle();
+      expect(runtime.events, ['runtime-config']);
+      expect(find.text('Configuration applied (no restart).'), findsOneWidget);
+
+      // Editing MTU (startup-only option) switches button to Save & restart and
+      // prompts confirmation because exit node 'ccs' is active.
+      final mtuField = find.descendant(
+        of: find.widgetWithText(CockpitField, 'Tunnel MTU (1280 to 65535)'),
+        matching: find.byType(TextField),
+      );
+      await tester.enterText(mtuField, '1400');
+      await tester.pumpAndSettle();
+      expect(find.text('Save & restart'), findsOneWidget);
+
+      await tester.tap(find.text('Save & restart'));
+      await tester.pumpAndSettle();
+      expect(find.text('Restart while exit node is active?'), findsOneWidget);
+
+      // Cancel prevents restart and traffic leak.
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(runtime.events, ['runtime-config', 'runtime-config']);
+
+      // Confirm restarts acktierd.
+      await tester.tap(find.text('Save & restart'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Restart anyway'));
+      await tester.pumpAndSettle();
+      expect(runtime.events, [
+        'runtime-config',
+        'runtime-config',
+        'runtime-config',
+        'restart',
+      ]);
+    },
+  );
 }
 
 Future<void> _applyExit(WidgetTester tester, _RoutingRuntime runtime) async {
@@ -257,6 +327,11 @@ class _RoutingBackend extends LocalNodeBackend {
         },
       ],
     };
+  }
+
+  @override
+  Future<void> updateRuntimeConfig(Json body) async {
+    events.add('runtime-config');
   }
 
   @override
@@ -366,6 +441,9 @@ class _RoutingRuntime
   Future<void> change(DaemonAction action) async {
     if (action == DaemonAction.start) {
       events.add('start-user');
+      client.online = true;
+    } else if (action == DaemonAction.restart) {
+      events.add('restart');
       client.online = true;
     }
   }
