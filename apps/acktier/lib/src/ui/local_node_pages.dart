@@ -1,20 +1,16 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../l10n.dart';
 import '../services/center.dart';
 import '../services/daemon_service.dart';
 import '../services/desktop_node_config.dart';
-import '../services/enrollment_trust.dart';
-import '../services/invite_bundle.dart';
 import '../services/local_node.dart';
 import '../services/transport_listeners.dart';
 import 'cockpit_widgets.dart';
 import 'local_node_config_dialogs.dart';
 import 'local_node_enrollment.dart';
-import 'local_node_trust_import.dart';
 import 'shared.dart';
 import 'theme.dart';
 import 'transport_listeners_panel.dart';
@@ -34,7 +30,6 @@ class LocalNodeConfigTab extends StatefulWidget {
     required this.streamingActive,
     required this.serviceStatus,
     required this.executable,
-    required this.trustStore,
     required this.trustedDir,
     required this.trustedIdentity,
     required this.status,
@@ -69,7 +64,6 @@ class LocalNodeConfigTab extends StatefulWidget {
   final bool streamingActive;
   final DaemonServiceStatus? serviceStatus;
   final String executable;
-  final EnrollmentTrustStore trustStore;
   final String trustedDir;
   final TrustedNodeIdentity? trustedIdentity;
   final Json? status;
@@ -112,9 +106,6 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
   late final _hostnameCtrl = TextEditingController(text: _initialHostname());
   late final _tlsCaCtrl = TextEditingController(
     text: widget.nodeConfig.tlsCaPath,
-  );
-  late final _ownerTrustPathCtrl = TextEditingController(
-    text: widget.nodeConfig.ownerTrustPath,
   );
   late final _ifNameCtrl = TextEditingController(
     text: widget.nodeConfig.ifName,
@@ -187,7 +178,6 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
 
   void _applyNodeConfig(DesktopNodeConfig cfg) {
     _tlsCaCtrl.text = cfg.tlsCaPath;
-    _ownerTrustPathCtrl.text = cfg.ownerTrustPath;
     _ifNameCtrl.text = cfg.ifName;
     _mtuCtrl.text = '${cfg.mtu}';
     _routesCtrl.text = cfg.advertisedRoutes;
@@ -212,7 +202,6 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
     final lease = _leaseTtlCtrl.text.trim();
     return DesktopNodeConfig(
       tlsCaPath: _tlsCaCtrl.text.trim(),
-      ownerTrustPath: _ownerTrustPathCtrl.text.trim(),
       tunMode: _tunMode,
       ifName: ifName.isEmpty ? 'acktier0' : ifName,
       mtu: mtu,
@@ -299,7 +288,6 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
     _authKeyCtrl.dispose();
     _hostnameCtrl.dispose();
     _tlsCaCtrl.dispose();
-    _ownerTrustPathCtrl.dispose();
     _ifNameCtrl.dispose();
     _mtuCtrl.dispose();
     _routesCtrl.dispose();
@@ -307,15 +295,6 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
     _leaseTtlCtrl.dispose();
     super.dispose();
   }
-
-  Future<void> _smartPaste(String raw) => applySmartJoinText(
-    context,
-    raw,
-    executable: widget.executable,
-    trustStore: widget.trustStore,
-    authKeyController: _authKeyCtrl,
-    serverController: _serverCtrl,
-  );
 
   @override
   Widget build(BuildContext context) {
@@ -327,7 +306,6 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
     final signing = widget.trustedIdentity;
     final useSigningCenter = signing?.usesCenter(widget.joinUrl) == true;
     final blankCode = _authKeyCtrl.text.trim().isEmpty;
-    final embeddedTrust = hasEmbeddedTrustSuffix(_authKeyCtrl.text);
     final nodeKey = widget.nodeKey;
 
     return AppPage.workbench(
@@ -349,38 +327,23 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
               spacing: 12,
               icon: Icons.bolt_rounded,
               title: 'Control plane & identity',
-              trailing: Wrap(
-                spacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  if (!useSigningCenter)
-                    OutlinedButton.icon(
-                      onPressed: widget.busy
-                          ? null
-                          : () async {
-                              final clip = await Clipboard.getData(
-                                Clipboard.kTextPlain,
-                              );
-                              final text = clip?.text?.trim() ?? '';
-                              if (text.isEmpty || !mounted) return;
-                              await _smartPaste(text);
-                            },
-                      style: compactCockpitButtonStyle(context),
-                      icon: const Icon(
-                        Icons.content_paste_go_rounded,
-                        size: 15,
-                      ),
-                      label: Text(tr(context, 'Paste invite')),
-                    ),
-                  CockpitStatusPill(
-                    label: tr(context, widget.membershipLabel),
-                    tone: authorized ? PillTone.ok : PillTone.neutral,
-                    dot: true,
-                    compact: true,
-                  ),
-                ],
+              trailing: CockpitStatusPill(
+                label: tr(context, widget.membershipLabel),
+                tone: authorized
+                    ? PillTone.ok
+                    : (widget.pendingApproval ? PillTone.warn : PillTone.neutral),
+                dot: true,
+                compact: true,
               ),
               children: [
+                if (widget.pendingApproval)
+                  CockpitNoticeBanner(
+                    tone: PillTone.warn,
+                    message: tr(
+                      context,
+                      'Waiting for administrator approval — AckTier will verify authorization, start acktierd, and connect automatically once approved.',
+                    ),
+                  ),
                 if (nodeKey != null && nodeKey.isNotEmpty)
                   DevicePublicKeyBanner(
                     nodeKey: nodeKey,
@@ -451,7 +414,6 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
                       Expanded(
                         child: LocalNodeEnrollmentCodeField(
                           controller: _authKeyCtrl,
-                          onSmartPaste: _smartPaste,
                         ),
                       ),
                       Expanded(
@@ -464,17 +426,6 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
                       ),
                     ],
                   ),
-                  CockpitField(
-                    controller: _ownerTrustPathCtrl,
-                    monospace: true,
-                    label: tr(context, 'Owner trust file path (optional)'),
-                    hint: 'trust.json',
-                  ),
-                  if (!embeddedTrust)
-                    LocalNodeTrustFileOption(
-                      executable: widget.executable,
-                      store: widget.trustStore,
-                    ),
                 ],
                 ButtonRow(
                   children: [

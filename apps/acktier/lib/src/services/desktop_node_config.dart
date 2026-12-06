@@ -6,7 +6,6 @@ import 'local_node.dart' show TrustedNodeIdentity;
 class DesktopNodeConfig {
   const DesktopNodeConfig({
     this.tlsCaPath = '',
-    this.ownerTrustPath = '',
     this.tunMode = 'auto',
     this.ifName = 'acktier0',
     this.mtu = 1280,
@@ -51,7 +50,6 @@ class DesktopNodeConfig {
     final rawLease = '${map['controlLeaseTtl'] ?? ''}'.trim();
     return DesktopNodeConfig(
       tlsCaPath: '${map['tlsCaPath'] ?? ''}'.trim(),
-      ownerTrustPath: '${map['ownerTrustPath'] ?? ''}'.trim(),
       tunMode: tunMode,
       ifName: rawIfName.isEmpty ? 'acktier0' : rawIfName,
       mtu: parsedMtu.clamp(1280, 65535),
@@ -70,7 +68,6 @@ class DesktopNodeConfig {
   }
 
   final String tlsCaPath;
-  final String ownerTrustPath;
   final String tunMode;
   final String ifName;
   final int mtu;
@@ -88,7 +85,6 @@ class DesktopNodeConfig {
 
   DesktopNodeConfig copyWith({
     String? tlsCaPath,
-    String? ownerTrustPath,
     String? tunMode,
     String? ifName,
     int? mtu,
@@ -105,7 +101,6 @@ class DesktopNodeConfig {
     bool? autoStartAfterApproval,
   }) => DesktopNodeConfig(
     tlsCaPath: tlsCaPath ?? this.tlsCaPath,
-    ownerTrustPath: ownerTrustPath ?? this.ownerTrustPath,
     tunMode: tunMode ?? this.tunMode,
     ifName: ifName ?? this.ifName,
     mtu: mtu ?? this.mtu,
@@ -125,7 +120,6 @@ class DesktopNodeConfig {
 
   Json toJson() => {
     'tlsCaPath': tlsCaPath,
-    'ownerTrustPath': ownerTrustPath,
     'tunMode': tunMode,
     'ifName': ifName,
     'mtu': mtu,
@@ -157,7 +151,6 @@ class DesktopNodeConfig {
     'relay-max-mbps': '$maxRelayMbps',
     'control-lease-ttl': controlLeaseTtl,
     if (tlsCaPath.isNotEmpty) 'tls-ca': tlsCaPath,
-    if (ownerTrustPath.isNotEmpty) 'owner-trust': ownerTrustPath,
   };
 }
 

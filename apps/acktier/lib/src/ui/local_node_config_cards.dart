@@ -72,17 +72,6 @@ extension _LocalNodeConfigBottomCards on _LocalNodeConfigTabState {
               child: Text(tr(context, 'Re-pair trusted node')),
             ),
           OutlinedButton(
-            onPressed: widget.busy
-                ? null
-                : () => showOwnerTrustDialog(
-                    context,
-                    executable: widget.executable,
-                    store: widget.trustStore,
-                  ),
-            style: compactCockpitButtonStyle(context),
-            child: Text(tr(context, 'Owner trust')),
-          ),
-          OutlinedButton(
             onPressed: widget.busy ? null : _exportConfig,
             style: compactCockpitButtonStyle(context),
             child: Text(tr(context, 'Export config JSON')),

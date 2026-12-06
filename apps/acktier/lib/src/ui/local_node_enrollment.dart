@@ -5,10 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../l10n.dart';
-import '../services/enrollment_trust.dart';
-import '../services/invite_bundle.dart';
+import '../services/invite_bundle.dart' show groupedKeyBlocks;
 import 'cockpit_widgets.dart';
-import 'local_node_trust_import.dart';
 import 'shared.dart';
 import 'theme.dart';
 
@@ -131,42 +129,6 @@ class DevicePublicKeyBanner extends StatelessWidget {
   }
 }
 
-/// Shared helper to parse & apply pasted invite commands/bundles into enrollment fields.
-Future<bool> applySmartJoinText(
-  BuildContext context,
-  String raw, {
-  required String executable,
-  required EnrollmentTrustStore trustStore,
-  required TextEditingController authKeyController,
-  TextEditingController? serverController,
-  bool importTrust = true,
-}) async {
-  if (trustStore.busy) return false;
-  final parsed = parseSmartJoinInput(raw);
-  if (parsed.isEmpty) {
-    showNotice(context, 'Invalid enrollment details');
-    return false;
-  }
-  final trust = importTrust ? parsed.trustJson : null;
-  if (trust != null) {
-    await trustStore.importText(executable, trust);
-    if (!context.mounted || trustStore.error != null) return false;
-  }
-  if (parsed.serverUrl != null && serverController != null) {
-    serverController.text = parsed.serverUrl!;
-  }
-  if (parsed.authKey != null) {
-    authKeyController.text = parsed.authKey!;
-  }
-  showNotice(
-    context,
-    trust != null
-        ? 'Invite applied (URL, code & trust)'
-        : 'Pasted enrollment details',
-  );
-  return true;
-}
-
 String? suggestedDeviceHostname() {
   try {
     final raw = Platform.localHostname
@@ -187,18 +149,12 @@ class LocalNodeJoinDialog extends StatefulWidget {
     super.key,
     required this.serverUrl,
     required this.hostname,
-    required this.executable,
-    required this.trustStore,
     this.useSigningCenter = false,
-    this.offerAutoStart = false,
   });
 
   final String serverUrl;
   final String hostname;
-  final String executable;
-  final EnrollmentTrustStore trustStore;
   final bool useSigningCenter;
-  final bool offerAutoStart;
 
   @override
   State<LocalNodeJoinDialog> createState() => _LocalNodeJoinDialogState();
@@ -209,7 +165,6 @@ class _LocalNodeJoinDialogState extends State<LocalNodeJoinDialog> {
   late final _server = TextEditingController(text: widget.serverUrl);
   late final _hostname = TextEditingController(text: widget.hostname);
   final _key = TextEditingController();
-  late bool _autoStart = widget.offerAutoStart;
   late final String? _suggestedHost = suggestedDeviceHostname();
 
   @override
@@ -231,36 +186,11 @@ class _LocalNodeJoinDialogState extends State<LocalNodeJoinDialog> {
     super.dispose();
   }
 
-  Future<void> _handleSmartPaste(String raw) => applySmartJoinText(
-    context,
-    raw,
-    executable: widget.executable,
-    trustStore: widget.trustStore,
-    authKeyController: _key,
-    serverController: widget.useSigningCenter ? null : _server,
-    importTrust: !widget.useSigningCenter,
-  );
-
   @override
   Widget build(BuildContext context) {
-    final embeddedTrust = hasEmbeddedTrustSuffix(_key.text);
+    final codeEmpty = _key.text.trim().isEmpty;
     return AlertDialog(
-      title: Row(
-        children: [
-          Expanded(child: Text(tr(context, 'Join network'))),
-          if (!widget.useSigningCenter)
-            TextButton.icon(
-              onPressed: () async {
-                final clip = await Clipboard.getData(Clipboard.kTextPlain);
-                final text = clip?.text?.trim() ?? '';
-                if (text.isEmpty || !mounted) return;
-                await _handleSmartPaste(text);
-              },
-              icon: const Icon(Icons.content_paste_go_rounded, size: 16),
-              label: Text(tr(context, 'Paste invite')),
-            ),
-        ],
-      ),
+      title: Text(tr(context, 'Join network')),
       scrollable: true,
       content: SizedBox(
         width: 480,
@@ -296,7 +226,6 @@ class _LocalNodeJoinDialogState extends State<LocalNodeJoinDialog> {
               LocalNodeEnrollmentCodeField(
                 controller: _key,
                 useSigningTrust: widget.useSigningCenter,
-                onSmartPaste: _handleSmartPaste,
               ),
               CockpitField(
                 controller: _hostname,
@@ -312,21 +241,6 @@ class _LocalNodeJoinDialogState extends State<LocalNodeJoinDialog> {
                       )
                     : null,
               ),
-              if (!widget.useSigningCenter && !embeddedTrust)
-                LocalNodeTrustFileOption(
-                  executable: widget.executable,
-                  store: widget.trustStore,
-                ),
-              if (widget.offerAutoStart)
-                CockpitSwitchTile(
-                  framed: false,
-                  title: tr(
-                    context,
-                    'Start local daemon automatically once approved',
-                  ),
-                  value: _autoStart,
-                  onChanged: (v) => setState(() => _autoStart = v),
-                ),
             ],
           ),
         ),
@@ -336,32 +250,25 @@ class _LocalNodeJoinDialogState extends State<LocalNodeJoinDialog> {
           onPressed: () => Navigator.pop(context),
           child: Text(tr(context, 'Cancel')),
         ),
-        ListenableBuilder(
-          listenable: widget.trustStore,
-          builder: (context, _) => FilledButton(
-            onPressed: widget.trustStore.busy
-                ? null
-                : () {
-                    if (!_form.currentState!.validate()) return;
-                    final serverUrl = widget.useSigningCenter
-                        ? widget.serverUrl
-                        : _server.text;
-                    Navigator.pop(context, <String, dynamic>{
-                      'serverUrl': serverUrl.trim(),
-                      if (_key.text.trim().isNotEmpty)
-                        'authKey': _key.text.trim(),
-                      if (_hostname.text.trim().isNotEmpty)
-                        'hostname': _hostname.text.trim(),
-                      'autoStart': _autoStart,
-                    });
-                  },
-            child: Text(
-              tr(
-                context,
-                !widget.useSigningCenter && _key.text.trim().isEmpty
-                    ? 'Submit join request'
-                    : 'Join network',
-              ),
+        FilledButton(
+          onPressed: () {
+            if (!_form.currentState!.validate()) return;
+            final serverUrl = widget.useSigningCenter
+                ? widget.serverUrl
+                : _server.text;
+            Navigator.pop(context, <String, dynamic>{
+              'serverUrl': serverUrl.trim(),
+              if (_key.text.trim().isNotEmpty) 'authKey': _key.text.trim(),
+              if (_hostname.text.trim().isNotEmpty)
+                'hostname': _hostname.text.trim(),
+            });
+          },
+          child: Text(
+            tr(
+              context,
+              !widget.useSigningCenter && codeEmpty
+                  ? 'Submit join request'
+                  : 'Join network',
             ),
           ),
         ),
@@ -423,34 +330,22 @@ class _LocalNodeEnrollmentCodeFieldState
     if (widget.onSmartPaste != null) {
       await widget.onSmartPaste!(raw);
     } else {
-      final parsed = parseSmartJoinInput(raw);
-      if (parsed.authKey case final key?) {
-        widget.controller.text = key;
-      } else {
-        showNotice(context, 'Invalid enrollment details');
-      }
+      widget.controller.text = raw;
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final p = CockpitPalette.of(context);
-    final bundled = hasEmbeddedTrustSuffix(widget.controller.text);
     final helper = widget.useSigningTrust
-        ? tr(context, 'This device uses its existing public trust file.')
+        ? tr(context, 'This device is paired as the signing node for this center.')
         : widget.controller.text.trim().isEmpty
         ? tr(
             context,
-            'Leave the code blank to request approval directly. Network trust is pinned automatically on first HTTPS connection.',
-          )
-        : bundled
-        ? tr(
-            context,
-            'Bundled network trust detected in this code — no separate trust.json needed.',
+            'Leave the code blank to submit a code-less join request. Once approved, the node starts and connects automatically.',
           )
         : tr(
             context,
-            'New center-managed codes include trust. Submit the code and wait for approval.',
+            'Enter the enrollment code to join. If approval is required, the node comes online automatically once approved.',
           );
 
     return CockpitField(
@@ -462,9 +357,6 @@ class _LocalNodeEnrollmentCodeFieldState
       label: tr(context, 'Enrollment code (optional)'),
       hint: 'ackkey-…',
       helperText: helper,
-      helperStyle: bundled
-          ? TextStyle(color: p.ok, fontWeight: FontWeight.w600)
-          : null,
       suffixIcon: Row(
         mainAxisSize: MainAxisSize.min,
         children: [

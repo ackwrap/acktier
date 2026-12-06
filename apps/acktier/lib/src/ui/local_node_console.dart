@@ -8,7 +8,6 @@ import '../services/center.dart';
 import '../services/daemon_service.dart'
     show DaemonAction, DaemonServiceStatus, SavedEnrollment;
 import '../services/desktop_node_config.dart';
-import '../services/enrollment_trust.dart';
 import '../services/local_node.dart';
 import '../services/local_node_runtime.dart';
 import '../services/node_backend.dart';
@@ -66,7 +65,6 @@ class LocalNodeConsole extends StatefulWidget {
 }
 
 class _LocalNodeConsoleState extends State<LocalNodeConsole> {
-  late final EnrollmentTrustStore _trustStore;
   final NodeTelemetryBuffer _telemetry = NodeTelemetryBuffer();
   LocalNodeRuntime? get _runtime => widget.runtime;
   LocalNodeBackend get _client => _runtime?.client ?? widget.client;
@@ -100,7 +98,6 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
   @override
   void initState() {
     super.initState();
-    _trustStore = EnrollmentTrustStore()..addListener(_trustChanged);
     _trustedNode =
         widget.initialTrustedNode ??
         (widget.detectTrustedOnDisk ? _detectTrustedNode() : null);
@@ -142,7 +139,6 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
       _error = null;
       _trustedNode = widget.initialTrustedNode;
       _trustedDirInput = _trustedNode?.directory ?? '';
-    _autoStartAfterApproval = _savedAutoStart();
       _tab = 'Overview';
       _diagnosticsTarget = '';
       _syncApprovalPolling();
@@ -159,12 +155,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
   void dispose() {
     _stopLiveWatch();
     _approvalPollTimer?.cancel();
-    _trustStore.dispose();
     super.dispose();
-  }
-
-  void _trustChanged() {
-    if (mounted) setState(() {});
   }
 
   void _stopLiveWatch() {
@@ -273,11 +264,16 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
       _enrollment = snapshot.enrollment;
     });
     _syncApprovalPolling();
-    if (widget.autoPoll && _status == null && !_busy) {
-      if (_enrollment?.ready == true && _autoStartAfterApproval) {
+    if (widget.autoPoll && !_busy && !_checkingApproval) {
+      if (_status == null &&
+          _enrollment?.ready == true &&
+          _autoStartAfterApproval &&
+          runtime.targetsLocalDaemon) {
         _setAutoStartAfterApproval(false);
         unawaited(_startDaemon());
-      } else if (_enrollment?.pending == true && !_startupApprovalChecked) {
+      } else if (_enrollment?.pending == true &&
+          !hasCenterAuthorization(_status) &&
+          !_startupApprovalChecked) {
         _startupApprovalChecked = true;
         unawaited(_silentCheckApproval());
       }
@@ -287,13 +283,13 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
   void _syncApprovalPolling() {
     if (!widget.autoPoll ||
         _enrollment?.pending != true ||
-        _status != null ||
+        hasCenterAuthorization(_status) ||
         (_savedCenterUrl?.isEmpty ?? true)) {
       _approvalPollTimer?.cancel();
       _approvalPollTimer = null;
       return;
     }
-    _approvalPollTimer ??= Timer.periodic(const Duration(seconds: 5), (_) {
+    _approvalPollTimer ??= Timer.periodic(const Duration(seconds: 3), (_) {
       if (!_busy && !_checkingApproval && mounted) {
         unawaited(_silentCheckApproval());
       }
@@ -318,10 +314,10 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
       if (!mounted || _client != client || _runtime != runtime) return;
       await _refreshServiceStatus();
       if (!mounted || _client != client || _runtime != runtime) return;
-      if (_enrollment?.ready == true) {
+      if (_enrollment?.ready == true || hasCenterAuthorization(_status)) {
         setState(() => _error = null);
         showNotice(context, 'Center enrollment confirmed');
-        if (_autoStartAfterApproval && _status == null) {
+        if (_status == null && runtime.targetsLocalDaemon) {
           _setAutoStartAfterApproval(false);
           await _startDaemon();
         }
@@ -622,6 +618,8 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
         : 'Unavailable';
     final membershipLabel = authorized
         ? 'Joined center'
+        : pendingApproval
+        ? 'Waiting for approval'
         : awaitingAuthorization
         ? 'Waiting for center authorization'
         : enrolled
@@ -653,6 +651,9 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
                 busy: _busy,
                 apiUrl: _endpoint,
                 updateLabel: updateLabel,
+                pendingApproval: pendingApproval,
+                pendingServerUrl: pendingApproval ? _savedCenterUrl : null,
+                pendingNodeKey: pendingApproval ? _localNodeKey : null,
                 onRefresh: () => unawaited(_refresh()),
                 onApplyExitNode: !_has(NodeCapability.exitNode)
                     ? null
@@ -767,7 +768,6 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
             streamingActive: _streamingActive,
             serviceStatus: _serviceStatus,
             executable: _executable,
-            trustStore: _trustStore,
             trustedDir: _trustedDirInput,
             trustedIdentity: trusted,
             status: _status,
@@ -809,9 +809,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
             onFinishTrustedSetup: canFinishTrustedSetup
                 ? _finishTrustedSetup
                 : null,
-            onJoin:
-                !_trustStore.busy &&
-                    (runtime.targetsLocalDaemon || _status != null)
+            onJoin: (runtime.targetsLocalDaemon || _status != null)
                 ? _joinFromConfig
                 : null,
             onDisconnect: _status?['wantRunning'] == true || authorized
@@ -853,7 +851,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
         onSelectedIndexChanged: (i) =>
             setState(() => _tab = destinations[i].title),
         actions: [
-          if (canQuickJoin && constraints.maxWidth >= 1080)
+          if (canQuickJoin)
             OutlinedButton.icon(
               onPressed: _busy ? null : _showQuickJoinDialog,
               style: compactCockpitButtonStyle(context),

@@ -1,7 +1,5 @@
 import 'dart:async';
-import 'dart:io';
 
-import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -269,29 +267,6 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
       _dirty = true;
       _error = null;
     });
-  }
-
-  Future<void> _exportTrustFile() async {
-    final trust = _trustJson;
-    if (trust == null || trust.trim().isEmpty) return;
-    if (!supportsLocalDaemon) {
-      await Clipboard.setData(ClipboardData(text: trust));
-      if (mounted) showNotice(context, 'Copied trust.json');
-      return;
-    }
-    try {
-      final location = await getSaveLocation(
-        suggestedName: 'trust.json',
-        acceptedTypeGroups: const [
-          XTypeGroup(label: 'JSON', extensions: ['json']),
-        ],
-      );
-      if (location == null || !mounted) return;
-      await File(location.path).writeAsString('$trust\n', flush: true);
-      if (mounted) showNotice(context, 'Saved');
-    } on Object {
-      if (mounted) showNotice(context, 'Could not save trust.json');
-    }
   }
 
   Future<void> _publish({bool skipConfirm = false}) async {
@@ -596,7 +571,7 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                                 ),
                               ),
                             ),
-                          if (hasTrust)
+                          if (hasTrust && !supportsLocalDaemon)
                             TextButton(
                               onPressed: () async {
                                 await Clipboard.setData(
@@ -608,12 +583,6 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                               },
                               style: compactCockpitButtonStyle(context),
                               child: Text(tr(context, 'Copy trust.json')),
-                            ),
-                          if (hasTrust && supportsLocalDaemon)
-                            TextButton(
-                              onPressed: _exportTrustFile,
-                              style: compactCockpitButtonStyle(context),
-                              child: Text(tr(context, 'Save trust.json')),
                             ),
                           TextButton(
                             onPressed: canRenew && (!_dirty || leaseExpired)
@@ -709,8 +678,8 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                   create: node.createKey,
                   revoke: node.revokeKey,
                   joinServerHint: node.center.toString(),
-                  trustJson: _trustJson,
-                  onExportTrust: supportsLocalDaemon ? _exportTrustFile : null,
+                  trustJson: supportsLocalDaemon ? null : _trustJson,
+                  onExportTrust: null,
                 ),
               StudioDnsStunTab(
                 magicDns: dns['enableMagicDNS'] == true,

@@ -316,6 +316,14 @@ type RegisterRequest struct {
 	KeylessProof     *KeylessJoinProof `json:"keylessProof,omitempty"`
 }
 
+// OwnerTrustInfo advertises the center's public owner verifying key over HTTPS
+// so new clients can pin owner trust on first enrollment without trust.json.
+type OwnerTrustInfo struct {
+	OwnerNetworkID string `json:"ownerNetworkId"`
+	OwnerPublicKey string `json:"ownerPublicKey"`
+	MinimumVersion uint64 `json:"minimumVersion"`
+}
+
 // KeylessJoinChallenge binds a short-lived registration challenge to the
 // center's configured owner network.
 type KeylessJoinChallenge struct {

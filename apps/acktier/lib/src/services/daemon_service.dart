@@ -99,8 +99,11 @@ Future<void> joinCenterBeforeStartup(
   String executable,
   Json request,
 ) async {
+  final payload = <String, dynamic>{...request, 'trustOnFirstUse': true}
+    ..remove('enrollmentTrust')
+    ..remove('ownerTrustFile');
   if (await _daemonReachable(client)) {
-    await client.up(request);
+    await client.up(payload);
     if (!hasCenterAuthorization(await client.status())) {
       throw const AppFailure('daemon_enrollment_unverified');
     }
@@ -109,13 +112,13 @@ Future<void> joinCenterBeforeStartup(
   if (!client.targetsLocalDaemon) throw const AppFailure('daemon_local_only');
   final service = await queryDaemonServiceStatus(executable);
   if (serviceMatchesEndpoint(client, service)) {
-    await controlDaemonService(executable, 'join', input: jsonEncode(request));
+    await controlDaemonService(executable, 'join', input: jsonEncode(payload));
     return;
   }
   final path = enrollmentStatePath(client, service);
   if (path == null) throw const AppFailure('daemon_service_unmatched');
   await DesktopDaemon(executable)
-      .run(['join', '--state=$path'], input: jsonEncode(request));
+      .run(['join', '--state=$path'], input: jsonEncode(payload));
   if ((await querySavedEnrollment(executable, path))?.ready != true) {
     throw const AppFailure('daemon_enrollment_unverified');
   }

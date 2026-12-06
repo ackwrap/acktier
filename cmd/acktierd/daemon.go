@@ -17,11 +17,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ackwrap/acktier/internal/daemon/engine"
+	"github.com/ackwrap/acktier/internal/daemon/enrollment"
 	"github.com/ackwrap/acktier/internal/daemon/localapi"
 	"github.com/ackwrap/acktier/internal/daemon/service"
 	"github.com/ackwrap/acktier/internal/daemon/trustednode"
 	"github.com/ackwrap/acktier/internal/daemon/tun"
-	"github.com/ackwrap/acktier/internal/owner"
 	"github.com/ackwrap/acktier/pkg/client"
 	"github.com/ackwrap/acktier/pkg/types"
 )
@@ -49,10 +50,10 @@ type daemonFlags struct {
 	canRelay          bool
 	serverURL         string
 	authKey           string
+	hostname          string
 	tlsCAFile         string
 	allowInsecureHTTP bool
 	controlLeaseTTL   time.Duration
-	ownerTrust        string
 	trustedDir        string
 	savedListeners    bool
 }
@@ -80,11 +81,11 @@ func newDaemonFlagSet() (*flag.FlagSet, *daemonFlags) {
 	fs.Float64Var(&opts.maxRelayMbps, "relay-max-mbps", 0, "Optional transit relay bandwidth limit in Mbps (0 = unlimited)")
 	fs.BoolVar(&opts.canRelay, "can-relay", false, "Force enable peer relay (alias for -relay-mode=on)")
 	fs.StringVar(&opts.serverURL, "server", "", "Optional Control Server URL for immediate auto-up")
-	fs.StringVar(&opts.authKey, "auth-key", "", "Optional PreAuthKey for unattended registration")
+	fs.StringVar(&opts.authKey, "auth-key", "", "Optional enrollment code for with-code registration (leave empty for code-less join)")
+	fs.StringVar(&opts.hostname, "hostname", "", "Optional desired node hostname")
 	fs.StringVar(&opts.tlsCAFile, "tls-ca", os.Getenv("ACKTIER_TLS_CA"), "Optional Root CA PEM file for verifying Control & Relay TLS")
 	fs.BoolVar(&opts.allowInsecureHTTP, "insecure-http", false, "Allow plaintext HTTP/Relay to non-loopback server (lab testing only)")
 	fs.DurationVar(&opts.controlLeaseTTL, "control-lease-ttl", client.DefaultControlLeaseTTL, "How long to keep the last authorized NetMap without control updates (minimum 1m)")
-	fs.StringVar(&opts.ownerTrust, "owner-trust", "", "Owner trust.json received from the selected owner (required unless already pinned)")
 	trustedDir := strings.TrimSpace(os.Getenv("ACKTIER_TRUSTED_DIR"))
 	if trustedDir == "" {
 		trustedDir = "auto"
@@ -185,10 +186,6 @@ func serveDaemon(runCtx context.Context, opts *daemonFlags, asService bool) erro
 			return err
 		}
 	}
-	_, enrollmentTrust, err := owner.SplitEnrollmentCode(opts.authKey)
-	if err != nil {
-		return err
-	}
 	cfg := client.DefaultNodeConfig(opts.statePath)
 	cfg.HoldPeerTransport = true
 	cfg.TUNMode = client.TUNMode(opts.tunMode)
@@ -206,9 +203,8 @@ func serveDaemon(runCtx context.Context, opts *daemonFlags, asService bool) erro
 	cfg.TLSCAFile = opts.tlsCAFile
 	cfg.AllowInsecureHTTP = opts.allowInsecureHTTP
 	cfg.ControlLeaseTTL = opts.controlLeaseTTL
-	cfg.OwnerTrustFile = opts.ownerTrust
 	cfg.RequireOwner = true
-	cfg.DeferOwnerCheckUntilUp = strings.TrimSpace(opts.serverURL) == "" || enrollmentTrust != nil
+	cfg.DeferOwnerCheckUntilUp = true
 	cfg.LocalAPIAddr = opts.apiAddr
 
 	node, err := client.NewNode(cfg)
@@ -325,9 +321,19 @@ func serveDaemon(runCtx context.Context, opts *daemonFlags, asService bool) erro
 	defer cancelAutoUp()
 	autoDone := make(chan struct{})
 
-	if opts.serverURL != "" || (st.WantRunning && st.ServerURL != "") {
+	savedEnrollment, _ := enrollment.Read(opts.statePath)
+	autoServer := strings.TrimSpace(opts.serverURL)
+	if autoServer == "" {
+		if st.WantRunning && st.ServerURL != "" {
+			autoServer = st.ServerURL
+		} else if savedEnrollment.Pending && savedEnrollment.ServerURL != "" {
+			autoServer = savedEnrollment.ServerURL
+		}
+	}
+	if autoServer != "" {
 		go func() {
 			defer close(autoDone)
+			authKey := opts.authKey
 			autoUpLoop(
 				autoCtx,
 				15*time.Second,
@@ -338,14 +344,20 @@ func serveDaemon(runCtx context.Context, opts *daemonFlags, asService bool) erro
 					return cur.State == "Running" || cur.State == "WaitingForControl"
 				},
 				func(ctx context.Context) (*types.NetMap, error) {
-					return node.Up(ctx, client.UpOptions{
-						ServerURL:         opts.serverURL,
-						AuthKey:           opts.authKey,
+					nm, err := node.Up(ctx, client.UpOptions{
+						ServerURL:         autoServer,
+						AuthKey:           authKey,
+						Hostname:          opts.hostname,
 						RelayMode:         types.RelayMode(opts.relayMode),
 						MaxRelayMbps:      opts.maxRelayMbps,
 						CanRelay:          opts.canRelay,
 						AllowInsecureHTTP: opts.allowInsecureHTTP,
+						TrustOnFirstUse:   true,
 					})
+					if errors.Is(err, engine.ErrAwaitingOwner) {
+						authKey = ""
+					}
+					return nm, err
 				},
 			)
 		}()
@@ -472,17 +484,23 @@ func autoUpLoop(
 		if shouldStop != nil && shouldStop() {
 			return
 		}
-		log.Printf("[acktierd] auto-up failed (retrying in %s): %v", delay, err)
-		timer := time.NewTimer(delay)
+		wait := delay
+		if errors.Is(err, engine.ErrAwaitingOwner) {
+			wait = 3 * time.Second
+			log.Printf("[acktierd] waiting for administrator approval (checking again in %s)", wait)
+		} else {
+			log.Printf("[acktierd] auto-up failed (retrying in %s): %v", wait, err)
+			delay *= 2
+			if delay > maxDelay {
+				delay = maxDelay
+			}
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return
 		case <-timer.C:
-		}
-		delay *= 2
-		if delay > maxDelay {
-			delay = maxDelay
 		}
 	}
 }

@@ -31,7 +31,7 @@ func applyDesktopOptions(fs *flag.FlagSet, data []byte) error {
 	}
 	for name, value := range values {
 		switch name {
-		case "tls-ca", "owner-trust", "tun", "ifname", "mtu", "exit-forwarding",
+		case "tls-ca", "tun", "ifname", "mtu", "exit-forwarding",
 			"upnp", "lan-discovery", "insecure-http", "relay-mode", "can-relay",
 			"relay-max-mbps", "control-lease-ttl":
 			if err := fs.Set(name, value); err != nil {

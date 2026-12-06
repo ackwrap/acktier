@@ -66,9 +66,14 @@ func TestDaemonFlagSetAndUsage(t *testing.T) {
 	var buf bytes.Buffer
 	printUsage(&buf)
 	out := buf.String()
-	for _, want := range []string{"acktierd [daemon]", "acktierd up", "acktierd trusted-node", "-owner-trust", "-tun"} {
+	for _, want := range []string{"acktierd [daemon]", "acktierd up", "acktierd trusted-node", "-hostname", "-tun"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("usage missing %q:\n%s", want, out)
+		}
+	}
+	for _, forbidden := range []string{"trust-import", "-owner-trust"} {
+		if strings.Contains(out, forbidden) {
+			t.Fatalf("usage should not advertise legacy %q:\n%s", forbidden, out)
 		}
 	}
 }

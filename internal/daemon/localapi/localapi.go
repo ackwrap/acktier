@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -451,11 +452,18 @@ func (s *Server) handleUp(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
+	if req.OwnerTrustFile == "" && req.EnrollmentTrust == "" {
+		req.TrustOnFirstUse = true
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	nm, err := s.eng.Up(ctx, req)
 	if err != nil {
-		s.logs.Add("ERROR", "control", fmt.Sprintf("up failed: %v", err))
+		if errors.Is(err, engine.ErrAwaitingOwner) {
+			s.logs.Add("INFO", "control", "join request submitted; waiting for administrator approval")
+		} else {
+			s.logs.Add("ERROR", "control", fmt.Sprintf("up failed: %v", err))
+		}
 		s.NotifyWatchers()
 		writeError(w, http.StatusBadGateway, err.Error())
 		return

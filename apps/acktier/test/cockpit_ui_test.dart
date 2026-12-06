@@ -541,9 +541,10 @@ void main() {
       expect(find.text('Owner trust document (trust.json)'), findsNothing);
       expect(
         find.text('Trust file for requests without bundled trust'),
-        findsOneWidget,
+        findsNothing,
       );
-      expect(find.text('Choose trust.json'), findsOneWidget);
+      expect(find.text('Choose trust.json'), findsNothing);
+      expect(find.text('Paste invite'), findsNothing);
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
 
@@ -557,7 +558,9 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Config'));
       await tester.pumpAndSettle();
-      expect(find.text('Choose trust.json'), findsOneWidget);
+      expect(find.text('Choose trust.json'), findsNothing);
+      expect(find.text('Owner trust'), findsNothing);
+      expect(find.text('Paste invite'), findsNothing);
       expect(tester.widget<OutlinedButton>(_restartButton()).onPressed, isNull);
       _expectAlignedButtons(tester, 'Submit join request', 'Disconnect');
 

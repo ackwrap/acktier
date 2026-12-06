@@ -59,11 +59,7 @@ func Decode(raw []byte) (Saved, error) {
 		return saved, nil
 	}
 	saved.MachineKey = st.MachineKey.Public()
-	if st.Owner == nil {
-		saved.Pending = st.PendingOwnerNetworkID != "" && st.NodeTokens[origin] != ""
-		return saved, nil
-	}
-	if st.Owner.Trust.Validate() != nil || st.Owner.Checkpoint.Validate() != nil {
+	if st.Owner == nil || st.Owner.Trust.Validate() != nil || st.Owner.Checkpoint.Validate() != nil {
 		return saved, nil
 	}
 	saved.Pending = st.Owner.Excluded || st.Owner.Checkpoint.Version == 0

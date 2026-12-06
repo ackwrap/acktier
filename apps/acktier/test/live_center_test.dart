@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:acktier_app/src/services/center.dart';
 import 'package:acktier_app/src/services/daemon_service.dart';
 import 'package:acktier_app/src/services/desktop.dart';
-import 'package:acktier_app/src/services/enrollment_trust.dart';
 import 'package:acktier_app/src/services/local_node.dart';
 import 'package:acktier_app/src/services/managed.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -235,65 +234,15 @@ void main() {
 
       final state = File.fromUri(directory.uri.resolve('device.state.json'));
       final stateArg = '--state=${state.path}';
-      final cache = File.fromUri(directory.uri.resolve('imported-trust.json'));
-      final trust = EnrollmentTrustStore(cache: cache);
-      addTearDown(trust.dispose);
-      final untrusted = File.fromUri(
-        directory.uri.resolve('wrong-network.json'),
-      );
-      await untrusted.writeAsString(
-        jsonEncode({'publicKey': 'a' * 64, 'minimumVersion': 1}),
-      );
-      await trust.importFile(node.daemon.executable, untrusted.path);
-      expect(trust.error, isNull);
-
-      Future<String> register(String? document) => node.daemon.run(
-        ['join', stateArg],
-        input: jsonEncode({
-          'serverUrl': nodeUrl,
-          'hostname': 'fixture',
-          'authKey': created['key'],
-          'enrollmentTrust': document,
-        }),
-      );
       await expectLater(
-        register(trust.document),
-        throwsA(
-          isA<AppFailure>().having(
-            (error) => error.detail,
-            'error',
-            contains('must be provisioned for this control server'),
-          ),
+        node.daemon.run(
+          ['join', stateArg],
+          input: jsonEncode({
+            'serverUrl': nodeUrl,
+            'hostname': 'fixture',
+            'authKey': created['key'],
+          }),
         ),
-      );
-      expect((jsonDecode(await state.readAsString()) as Json)['owner'], isNull);
-
-      final transferred = await File.fromUri(
-        directory.uri.resolve('trusted/trust.json'),
-      ).copy(directory.uri.resolve('received trust.json').toFilePath());
-      await trust.importFile(node.daemon.executable, transferred.path);
-      expect(trust.error, isNull);
-      final saved = trust.document;
-      expect(saved, isNotNull);
-      await transferred.delete();
-      await untrusted.writeAsString(
-        '{"publicKey":"invalid","minimumVersion":1}',
-      );
-      await trust.importFile(node.daemon.executable, untrusted.path);
-      expect(
-        trust.error,
-        isA<AppFailure>().having(
-          (error) => error.code,
-          'code',
-          'enrollment_trust_import_failed',
-        ),
-      );
-      expect(trust.document, saved);
-      final reopened = EnrollmentTrustStore(cache: cache);
-      addTearDown(reopened.dispose);
-      expect(reopened.document, saved);
-      await expectLater(
-        register(reopened.document),
         throwsA(
           isA<AppFailure>().having(
             (error) => error.detail,

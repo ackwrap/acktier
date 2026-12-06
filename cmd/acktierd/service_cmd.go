@@ -26,8 +26,8 @@ func runServiceCmd(args []string) {
 		statePath := fs.String("state", service.DefaultServiceStatePath(), "System-wide persistent node state path")
 		ipcAddr := fs.String("ipc", localapi.DefaultIPCAddr(), "Kernel IPC endpoint (Named Pipe on Windows, Unix socket on Linux/macOS)")
 		serverURL := fs.String("server", "", "Optional Control Server URL for automatic mesh connection on boot")
-		authKey := fs.String("auth-key", "", "Optional PreAuthKey for unattended registration")
-		ownerTrust := fs.String("owner-trust", "", "Optional owner trust.json path")
+		authKey := fs.String("auth-key", "", "Optional enrollment code for with-code registration")
+		hostname := fs.String("hostname", "", "Optional desired node hostname")
 		trustedDir := fs.String("trusted-dir", "auto", "Signing directory (auto: next to daemon state; empty: disabled)")
 		tunMode := fs.String("tun", "auto", "TUN device mode: auto | os | memory")
 		requireJoined := fs.Bool("require-joined", false, "Require verified center enrollment before installing and starting")
@@ -62,8 +62,8 @@ func runServiceCmd(args []string) {
 		if *authKey != "" {
 			extra = append(extra, "-auth-key", *authKey)
 		}
-		if *ownerTrust != "" {
-			extra = append(extra, "-owner-trust", *ownerTrust)
+		if *hostname != "" {
+			extra = append(extra, "-hostname", *hostname)
 		}
 		fs.Visit(func(f *flag.Flag) {
 			if f.Name == "trusted-dir" {
@@ -255,7 +255,7 @@ func joinInstalledService(args []string) {
 
 func printServiceUsage() {
 	fmt.Fprintln(os.Stderr, `Usage:
-  acktierd service install [--state <path>] [--ipc <endpoint>] [--server <url>] [--auth-key <key>] [--owner-trust <trust.json>] [--trusted-dir <dir>] [--require-joined] [--import-enrollment <path>]
+  acktierd service install [--state <path>] [--ipc <endpoint>] [--server <url>] [--auth-key <key>] [--hostname <name>] [--trusted-dir <dir>] [--require-joined] [--import-enrollment <path>]
   acktierd service uninstall
   acktierd service join [--request-file <path>]
   acktierd service forget-enrollment --expected-state <path>

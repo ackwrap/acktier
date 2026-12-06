@@ -7,6 +7,7 @@ import '../services/local_node.dart';
 import 'cockpit_charts.dart';
 import 'cockpit_widgets.dart';
 import 'exit_link_settings.dart';
+import 'local_node_enrollment.dart';
 import 'nat_labels.dart';
 import 'overview_analytics_row.dart';
 import 'policy_acl_helpers.dart' show splitCsvTokens;
@@ -34,6 +35,9 @@ class LocalNodeOverview extends StatefulWidget {
     this.onPing,
     this.onOpenDiagnostics,
     this.updateLabel,
+    this.pendingApproval = false,
+    this.pendingServerUrl,
+    this.pendingNodeKey,
   });
 
   final Json? status;
@@ -56,6 +60,9 @@ class LocalNodeOverview extends StatefulWidget {
   final Future<Json> Function(String target)? onPing;
   final ValueChanged<String>? onOpenDiagnostics;
   final String? updateLabel;
+  final bool pendingApproval;
+  final String? pendingServerUrl;
+  final String? pendingNodeKey;
 
   @override
   State<LocalNodeOverview> createState() => _LocalNodeOverviewState();
@@ -372,6 +379,8 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
                     ],
                   ),
                 ),
+                if (!daemonOnline && widget.pendingApproval)
+                  _buildPendingApprovalCard(context),
                 if (!daemonOnline && showControls)
                   controlCard.buildOffline(context),
               ],
@@ -413,6 +422,53 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
         if (authorizedStatus != null)
           _identityFooter(context, authorizedStatus),
       ],
+    );
+  }
+
+  Widget _buildPendingApprovalCard(BuildContext context) {
+    final p = CockpitPalette.of(context);
+    final server = widget.pendingServerUrl?.trim() ?? '';
+    final nodeKey = widget.pendingNodeKey?.trim() ?? '';
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 10,
+          children: [
+            Wrap(
+              spacing: 10,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                CockpitStatusPill(
+                  label: tr(context, 'Waiting for approval'),
+                  tone: PillTone.warn,
+                  dot: true,
+                  compact: true,
+                ),
+                Text(
+                  tr(
+                    context,
+                    'Waiting for administrator approval — AckTier will verify authorization, start acktierd, and connect automatically once approved.',
+                  ),
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+              ],
+            ),
+            if (server.isNotEmpty)
+              Text(
+                server,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  fontFamily: 'monospace',
+                  color: p.muted,
+                ),
+              ),
+            if (nodeKey.isNotEmpty)
+              DevicePublicKeyBanner(nodeKey: nodeKey, highlight: true),
+          ],
+        ),
+      ),
     );
   }
 

@@ -57,7 +57,6 @@ type ConfigState struct {
 	ServerURL          string                          `json:"serverUrl,omitempty"`
 	NodeTokens         map[string]string               `json:"nodeTokens,omitempty"` // Normalized origin -> NodeToken
 	LegacyNodeToken    string                          `json:"nodeToken,omitempty"`  // Migrated into NodeTokens[Origin(ServerURL)] and cleared
-	PendingOwnerNetworkID string                       `json:"pendingOwnerNetworkID,omitempty"` // Coordination hint for an unpinned request; never an owner pin.
 	Hostname           string                          `json:"hostname,omitempty"`
 	AdvertisedRoutes   []netip.Prefix                  `json:"advertisedRoutes,omitempty"`
 	ExitNode           string                          `json:"exitNode,omitempty"`

@@ -138,7 +138,8 @@ class _EnrollmentPageState extends State<EnrollmentPage> {
                             final keyValue = result['key'] as String;
                             final serverArg =
                                 widget.joinServerHint ?? '<CENTER_NODE_URL>';
-                            final invite = widget.joinServerHint == null
+                            final invite =
+                                widget.joinServerHint == null || !hasTrust
                                 ? null
                                 : formatClientInvite(
                                     serverUrl: widget.joinServerHint!,
@@ -148,9 +149,8 @@ class _EnrollmentPageState extends State<EnrollmentPage> {
                             await showCreatedEnrollmentDialog(
                               context,
                               code: keyValue,
-                              commandHint: hasTrust
-                                  ? 'acktierd up --server "$serverArg" --auth-key "$keyValue" --owner-trust trust.json'
-                                  : 'acktierd up --server "$serverArg" --auth-key "$keyValue"',
+                              commandHint:
+                                  'acktierd up --server "$serverArg" --auth-key "$keyValue"',
                               clientInvite: invite,
                             );
                           }),

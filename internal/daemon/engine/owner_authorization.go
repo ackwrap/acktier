@@ -14,7 +14,7 @@ import (
 )
 
 // ErrAwaitingOwner indicates that the center has not provided active signed membership.
-var ErrAwaitingOwner = errors.New("waiting for owner approval; retry 'acktierd up' after the owner publishes authorization")
+var ErrAwaitingOwner = errors.New("waiting for owner approval")
 
 // configureEnrollmentLocked uses trust supplied by the administrator. A newly
 // imported document stays provisional until registration in its network.
@@ -47,9 +47,8 @@ func (e *Engine) configureEnrollmentLocked(req UpRequest) (string, string, *owne
 			return "", "", nil, err
 		}
 	}
-	allowKeyless := (req.SubmitUnpinnedRequest || req.TrustOnFirstUse) && secret == ""
-	if e.requireOwner && e.ownerTrust == nil && !allowKeyless {
-		return "", "", nil, errors.New("no owner configured: use a managed enrollment code or provision the selected owner's trust.json")
+	if e.requireOwner && e.ownerTrust == nil && !req.TrustOnFirstUse {
+		return "", "", nil, errors.New("no owner configured: enable first-use trust discovery over HTTPS")
 	}
 	return secret, e.ownerNetworkID, nil, nil
 }

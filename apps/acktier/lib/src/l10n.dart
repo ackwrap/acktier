@@ -353,10 +353,10 @@ const _zh = {
   'Could not import trust.json. Check that it is a public trust file.':
       '无法导入 trust.json，请确认选择的是公开信任文件。',
   'Could not remove the saved trust file.': '无法移除已保存的信任文件。',
-  'New center-managed codes include trust. Submit the code and wait for approval.':
-      '托管中心新发的码已包含验签公钥，提交后等待中心批准。',
-  'Get a new center-managed enrollment code, or import the trust file from your administrator.':
-      '请向管理员获取新发的托管入网码，或导入管理员提供的信任文件。',
+  'Enter the enrollment code to join. If approval is required, the node comes online automatically once approved.':
+      '填写中心签发的入网码；若仍需审批，获批并签发后本机将自动上线。',
+  'This device is paired as the signing node for this center.':
+      '本机已配对为该中心的签发节点。',
   'Reconnect / Join': '重新接入',
   'Disconnect': '断开连接',
   'Local node daemon not running': '本机节点守护进程未运行',
@@ -733,8 +733,8 @@ const _zh = {
   'Enter a number from 1 through 24.': '请输入 1 至 24 之间的数字。',
   'Enrollment code': '入网码',
   'Enrollment code (optional)': '入网码（选填）',
-  'Leave the code blank to request approval directly. Network trust is pinned automatically on first HTTPS connection.':
-      '留空即可直接提交免码申请；首次连接中心会自动锁定网络信任，管理员同意后自动入网。',
+  'Leave the code blank to submit a code-less join request. Once approved, the node starts and connects automatically.':
+      '留空入网码即可提交无码入网申请；管理员批准并签发后，本机将自动启动服务并入网。',
   'Pairing code': '配对码',
   'Advanced options': '高级选项',
   'Use the pairing code from the center. The signing key is saved on this device.':
@@ -977,14 +977,8 @@ const _zh = {
   'Relay limit (Mbps, 0 = unlimited)': '中继限速（Mbps，0 为不限）',
   'Offline NetMap lease TTL': '离线 NetMap 租约时长',
   'Configuration operations': '配置操作',
-  'Owner trust': 'Owner 信任',
-  'Owner trust saved': 'Owner 信任已保存',
-  'Owner trust cleared': '已清除保存的 Owner 信任',
-  'Paste or choose trust.json from the network owner to verify signed policy snapshots.':
-      '粘贴或选择网络所有者签发的 trust.json，用于校验签名策略快照。',
-  'Pinned owner key': '已固定所有者公钥',
-  'trust.json content': 'trust.json 内容',
-  'Clear saved trust': '清除已保存信任',
+  'Waiting for administrator approval — AckTier will verify authorization, start acktierd, and connect automatically once approved.':
+      '正在等待管理员审批，获批并签发后将自动验签、启动 acktierd 并入网。',
   'Export config JSON': '导出配置 JSON',
   'Import config JSON': '导入恢复配置',
   'Pair as trusted node': '配对为可信节点',

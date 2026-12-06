@@ -28,8 +28,32 @@ func (s *Server) CenterNodeHandler() http.Handler {
 	})
 }
 
+const ownerTrustPath = "/api/v1/node/owner-trust"
+
 func (s *Server) mountKeylessJoin(mux *http.ServeMux) {
+	mux.HandleFunc("GET "+ownerTrustPath, s.handleOwnerTrust)
 	mux.HandleFunc("GET "+enrollmentproof.ChallengePath, s.handleKeylessJoinChallenge)
+}
+
+func (s *Server) centerOwnerTrust() (owner.Trust, bool) {
+	mode := s.OwnerMode()
+	if mode != "managed" && mode != "trusted-node" {
+		return owner.Trust{}, false
+	}
+	return s.store.OwnerTrust()
+}
+
+func (s *Server) handleOwnerTrust(w http.ResponseWriter, r *http.Request) {
+	trust, ok := s.centerOwnerTrust()
+	if !ok {
+		writeError(w, http.StatusNotFound, "owner trust is not configured on this center")
+		return
+	}
+	writeJSON(w, http.StatusOK, types.OwnerTrustInfo{
+		OwnerNetworkID: trust.NetworkID(),
+		OwnerPublicKey: trust.PublicKey,
+		MinimumVersion: trust.MinimumVersion,
+	})
 }
 
 func (s *Server) keylessJoinTrust(r *http.Request) (owner.Trust, bool) {
@@ -37,11 +61,7 @@ func (s *Server) keylessJoinTrust(r *http.Request) (owner.Trust, bool) {
 	if s.keyless == nil || (!local && s.cfg.DisableKeylessJoin) {
 		return owner.Trust{}, false
 	}
-	mode := s.OwnerMode()
-	if mode != "managed" && mode != "trusted-node" {
-		return owner.Trust{}, false
-	}
-	return s.store.OwnerTrust()
+	return s.centerOwnerTrust()
 }
 
 func (s *Server) handleKeylessJoinChallenge(w http.ResponseWriter, r *http.Request) {

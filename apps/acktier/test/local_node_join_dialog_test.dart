@@ -1,83 +1,67 @@
-import 'dart:io';
-
 import 'package:acktier_app/src/services/center.dart';
-import 'package:acktier_app/src/services/enrollment_trust.dart';
 import 'package:acktier_app/src/ui/local_node_enrollment.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
-  for (final useSigningCenter in [true, false]) {
-    testWidgets(
-      useSigningCenter
-          ? 'trusted join keeps the signing center when pasting an invite'
-          : 'standard join uses the center from the pasted invite',
-      (tester) async {
-        const signingCenter = 'https://signer.example.test:15662';
-        const inviteCenter = 'https://invite.example.test:15662';
-        const inviteCode = 'ackkey-test-invite';
-        final temporary = Directory.systemTemp.createTempSync('acktier-join-');
-        final trust = EnrollmentTrustStore(
-          cache: File('${temporary.path}/trust.json'),
-        );
-        addTearDown(() {
-          trust.dispose();
-          temporary.deleteSync(recursive: true);
-        });
-        final messenger = tester.binding.defaultBinaryMessenger;
-        messenger.setMockMethodCallHandler(SystemChannels.platform, (
-          call,
-        ) async {
-          return call.method == 'Clipboard.getData'
-              ? {
-                  'text':
-                      '{"serverUrl":"$inviteCenter","authKey":"$inviteCode"}',
-                }
-              : null;
-        });
-        addTearDown(
-          () =>
-              messenger.setMockMethodCallHandler(SystemChannels.platform, null),
-        );
-        Json? submitted;
+  testWidgets('supports code-less and with-code join without trust.json', (
+    tester,
+  ) async {
+    const centerUrl = 'https://mesh.example.test:15662';
+    const joinCode = 'ackkey-test-code';
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      return call.method == 'Clipboard.getData' ? {'text': joinCode} : null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
 
-        await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
-              body: Builder(
-                builder: (context) => TextButton(
-                  onPressed: () async {
-                    submitted = await showDialog<Json>(
-                      context: context,
-                      builder: (_) => LocalNodeJoinDialog(
-                        serverUrl: signingCenter,
-                        hostname: 'test-node',
-                        executable: '',
-                        trustStore: trust,
-                        useSigningCenter: useSigningCenter,
-                      ),
-                    );
-                  },
-                  child: const Text('Open join dialog'),
-                ),
-              ),
+    Json? submitted;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async {
+                submitted = await showDialog<Json>(
+                  context: context,
+                  builder: (_) => const LocalNodeJoinDialog(
+                    serverUrl: centerUrl,
+                    hostname: 'test-node',
+                  ),
+                );
+              },
+              child: const Text('Open join dialog'),
             ),
           ),
-        );
-        await tester.tap(find.text('Open join dialog'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.byTooltip('Paste'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.widgetWithText(FilledButton, 'Join network'));
-        await tester.pumpAndSettle();
-
-        expect(
-          submitted?['serverUrl'],
-          useSigningCenter ? signingCenter : inviteCenter,
-        );
-        expect(submitted?['authKey'], inviteCode);
-      },
+        ),
+      ),
     );
-  }
+
+    // Code-less join: blank code submits a join request with no trust.json option.
+    await tester.tap(find.text('Open join dialog'));
+    await tester.pumpAndSettle();
+    expect(find.text('Choose trust.json'), findsNothing);
+    expect(find.text('Paste invite'), findsNothing);
+    expect(find.text('Submit join request'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Submit join request'));
+    await tester.pumpAndSettle();
+    expect(submitted, {'serverUrl': centerUrl, 'hostname': 'test-node'});
+
+    // With-code join: pasting a code switches button to Join network and submits authKey.
+    submitted = null;
+    await tester.tap(find.text('Open join dialog'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Paste'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Join network'));
+    await tester.pumpAndSettle();
+    expect(submitted, {
+      'serverUrl': centerUrl,
+      'authKey': joinCode,
+      'hostname': 'test-node',
+    });
+  });
 }

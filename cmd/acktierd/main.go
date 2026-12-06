@@ -8,10 +8,13 @@ import (
 	"io"
 	"net/netip"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
+	"github.com/ackwrap/acktier/internal/daemon/engine"
 	"github.com/ackwrap/acktier/pkg/client"
 	"github.com/ackwrap/acktier/pkg/types"
 )
@@ -35,7 +38,7 @@ func classifyCommand(args []string) (dispatchKind, string, []string) {
 		return dispatchHelp, "", args[1:]
 	case "daemon", "run":
 		return dispatchDaemon, "", args[1:]
-	case "join", "trust-import", "up", "down", "status", "mesh", "netcheck", "dns", "exit-node", "transport", "peer-relay", "ping", "service", "key", "route", "acl", "node-key", "trusted-node":
+	case "join", "up", "down", "status", "mesh", "netcheck", "dns", "exit-node", "transport", "peer-relay", "ping", "service", "key", "route", "acl", "node-key", "trusted-node":
 		return dispatchSubcommand, first, args[1:]
 	}
 	if strings.HasPrefix(first, "-") {
@@ -64,8 +67,6 @@ func main() {
 	switch cmd {
 	case "join":
 		runJoin(args)
-	case "trust-import":
-		runTrustImport(args)
 	case "up":
 		runUp(apiBase, args)
 	case "down":
@@ -110,7 +111,6 @@ Usage:
 
   Control & diagnostics commands:
     acktierd join --state <path> [--status] (otherwise reads a JSON registration request on stdin)
-    acktierd trust-import --file <trust.json> --save <path>
     acktierd up --server <https-url> [--auth-key <key>] [--hostname <name>] [--relay-mode auto|on|off] [--advertise-routes <cidr,...>] [--advertise-exit-node] [--exit-node <peer>] [--allow-lan-access]
     acktierd down [--api <url>]
     acktierd status [--json]
@@ -150,7 +150,6 @@ func runUp(apiBase string, args []string) {
 	maxRelayMbps := fs.Float64("relay-max-mbps", 0, "Optional transit relay bandwidth limit in Mbps")
 	canRelay := fs.Bool("can-relay", false, "Force enable peer relay (alias for --relay-mode=on)")
 	insecureHTTP := fs.Bool("insecure-http", false, "Allow plaintext HTTP/Relay to non-loopback server (lab testing only)")
-	ownerTrust := fs.String("owner-trust", "", "Optional owner trust.json file to pin before connecting")
 	_ = fs.Parse(args)
 
 	var routes []netip.Prefix
@@ -167,8 +166,11 @@ func runUp(apiBase string, args []string) {
 		routes = append(routes, netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0"))
 	}
 
+	sigCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stopSignals()
+
 	dc := client.NewDaemonClient(*apiFlag, nil)
-	nm, err := dc.Up(context.Background(), client.UpOptions{
+	opts := client.UpOptions{
 		ServerURL:         *serverURL,
 		AuthKey:           *authKey,
 		Hostname:          *hostname,
@@ -179,13 +181,41 @@ func runUp(apiBase string, args []string) {
 		MaxRelayMbps:      *maxRelayMbps,
 		CanRelay:          *canRelay,
 		AllowInsecureHTTP: *insecureHTTP,
-		OwnerTrustFile:    *ownerTrust,
-	})
-	if err != nil {
+		TrustOnFirstUse:   true,
+	}
+	nm, err := dc.Up(sigCtx, opts)
+	if err != nil && isWaitingForOwnerApproval(err) {
+		if st, stErr := dc.Status(sigCtx); stErr == nil && st.SelfNodePublicKey != "" {
+			fmt.Printf("Join request submitted. Waiting for administrator approval...\n  Node Key  : %s\n", st.SelfNodePublicKey)
+		} else {
+			fmt.Println("Join request submitted. Waiting for administrator approval...")
+		}
+		opts.AuthKey = ""
+		ticker := time.NewTicker(3 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-sigCtx.Done():
+				fatalf("canceled while waiting for administrator approval")
+			case <-ticker.C:
+			}
+			nm, err = dc.Up(sigCtx, opts)
+			if err == nil {
+				break
+			}
+			if !isWaitingForOwnerApproval(err) {
+				fatalf("%v", err)
+			}
+		}
+	} else if err != nil {
 		fatalf("%v", err)
 	}
 	fmt.Printf("AckTier is UP!\n  Node Name : %s\n  IPv4      : %s\n  IPv6      : %s\n  Peers     : %d\n",
 		nm.Self.Name, nm.Self.IPv4, nm.Self.IPv6, len(nm.Peers))
+}
+
+func isWaitingForOwnerApproval(err error) bool {
+	return err != nil && strings.Contains(err.Error(), engine.ErrAwaitingOwner.Error())
 }
 
 func runDown(apiBase string, args []string) {

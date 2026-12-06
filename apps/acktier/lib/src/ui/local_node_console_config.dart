@@ -43,22 +43,17 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
     if (runtime == null) return;
     final signing = _trustedNode;
     final server = _savedCenterUrl ?? signing?.centerUrl;
-    final daemonOffline = _status == null && runtime.targetsLocalDaemon;
     final body = await showDialog<Json>(
       context: context,
       builder: (context) => LocalNodeJoinDialog(
         serverUrl: server ?? '',
         useSigningCenter: signing?.usesCenter(server) == true,
         hostname: '${_status?['selfName'] ?? _enrollment?.hostname ?? ''}',
-        executable: _executable,
-        trustStore: _trustStore,
-        offerAutoStart: daemonOffline,
       ),
     );
     if (body == null || !mounted || _runtime != runtime) return;
-    final wantAutoStart = body['autoStart'] == true;
-    final request = Map<String, dynamic>.of(body)..remove('autoStart');
-    await _submitJoin(request, autoStart: wantAutoStart);
+    final autoStart = _status == null && runtime.targetsLocalDaemon;
+    await _submitJoin(body, autoStart: autoStart);
   }
 
   Future<void> _joinFromConfig(Json body) {
@@ -85,22 +80,12 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
     var pending = false;
     final ok = await _runAction(() async {
       try {
-        if (_trustStore.busy) {
-          throw const AppFailure('enrollment_trust_busy');
-        }
-        final trust = _trustStore.documentForJoin(
-          body['serverUrl'] as String?,
-          _trustedNode,
-        );
-        await _runtime!.join({...body, 'enrollmentTrust': ?trust});
+        await _runtime!.join({...body, 'trustOnFirstUse': true});
       } on AppFailure catch (error) {
         if (error.code == 'daemon_enrollment_pending' ||
             error.detail?.contains('waiting for owner approval') == true) {
           pending = true;
           return;
-        }
-        if (error.detail?.contains('no owner configured:') == true) {
-          throw const AppFailure('daemon_enrollment_trust_missing');
         }
         rethrow;
       } finally {
@@ -121,12 +106,9 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
     if (runtime is! DesktopConfigRuntime) return;
     final configRuntime = runtime as DesktopConfigRuntime;
     await _runAction(() async {
-      if (_trustStore.busy) throw const AppFailure('enrollment_trust_busy');
       _stopLiveWatch();
       try {
         await configRuntime.deleteEnrollment(trusted: _trustedNode);
-        await _trustStore.forget();
-        if (_trustStore.error case final error?) throw error;
         if (mounted) {
           _updateState(() {
             _trustedNode = null;
