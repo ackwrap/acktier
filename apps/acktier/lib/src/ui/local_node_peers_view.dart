@@ -327,6 +327,8 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
                                 : null,
                             wide: wideTable,
                             currentExit: '${widget.status?['exitNode'] ?? ''}',
+                            exitReachable:
+                                status?['exitNodeState'] == 'reachable',
                             pinging: _pingingKey == _peerKey(peer),
                             pingNote: _pingNotes[_peerKey(peer)],
                             onPing:

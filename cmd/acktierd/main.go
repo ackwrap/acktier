@@ -294,8 +294,12 @@ func runMesh(apiBase string, args []string) {
 	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "TARGET\tIPV4\tMODE\tNEXT HOP\tEST RTT\tHOP CHAIN")
 	for _, r := range rep.Routes {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%.2fms\t%s\n",
-			r.TargetName, r.TargetIPv4, r.Mode, r.NextHopName, r.EstRTTMillis, strings.Join(r.HopChain, " -> "))
+		rtt := "—"
+		if r.EstRTTMillis > 0 {
+			rtt = fmt.Sprintf("%.2fms", r.EstRTTMillis)
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
+			r.TargetName, r.TargetIPv4, r.Mode, r.NextHopName, rtt, strings.Join(r.HopChain, " -> "))
 	}
 	_ = tw.Flush()
 }

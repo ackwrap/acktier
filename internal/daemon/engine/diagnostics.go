@@ -129,8 +129,9 @@ type PingResult struct {
 }
 
 type pingWaiter struct {
-	peerKey types.PublicKey
-	ch      chan pingReply
+	peerKey   types.PublicKey
+	ch        chan pingReply
+	meshProbe *meshRTTProbe
 }
 
 type pingReply struct {
@@ -213,12 +214,7 @@ func (e *Engine) Status() StatusResponse {
 				ps.MeshHops = formatHopNames(meshRt.Hops, namesMap)
 				ps.EffectiveCostMs = meshRt.TotalCostMs
 				ps.PathHops = e.meshPathHopsForPeer(p.NodeKey, nm.Self, meshRt.Hops, namesMap)
-				if rttMs := pr.meshRTTMillis(meshRt.Hops); rttMs > 0 {
-					ps.RTTMillis = rttMs
-				} else {
-					ps.RTTMillis = e.meshRouteRTTMillis(p.NodeKey, meshRt)
-					go e.probePeerMeshRTT(p.NodeKey)
-				}
+				ps.RTTMillis = e.measuredMeshRTTMillis(pr, meshRt)
 			case pathDecisionDirect:
 				ps.ActivePath = "direct-" + string(bestEp.Proto)
 				ps.DirectAddr = bestEp.Addr
@@ -245,7 +241,7 @@ func (e *Engine) Status() StatusResponse {
 				}
 			}
 			pr.mu.RLock()
-			if ps.RTTMillis == 0 && ps.PeerRelay == "auto" && !e.peerDirectOnly(p.NodeKey) && e.fixedPeerTransport(pr) == "" && pr.lastRTTMicros > 0 {
+			if mode != pathDecisionPeerMesh && ps.RTTMillis == 0 && ps.PeerRelay == "auto" && !e.peerDirectOnly(p.NodeKey) && e.fixedPeerTransport(pr) == "" && pr.lastRTTMicros > 0 {
 				ps.RTTMillis = float64(pr.lastRTTMicros) / 1000.0
 			}
 			pr.mu.RUnlock()
@@ -325,16 +321,18 @@ func (e *Engine) Status() StatusResponse {
 		res.CenterNodeKey = nm.CenterNodeKey.String()
 	}
 	if st.ExitNode != "" {
+		exitHasPath := strings.HasPrefix(exitStatus.ActivePath, "direct-") ||
+			exitStatus.ActivePath == "peer-relay" || exitStatus.ActivePath == "relay"
 		switch {
 		case !running && !systemExit:
 			res.ExitNodeState = "stopped"
 		case networkErr != "":
 			res.ExitNodeState = "error"
 			res.ExitNodeWarning = networkErr
-		case !authorized || exitPeer == nil || exitPathUnavailable(confirmedExit, missedExit, exitStatus.Online, exitStatus.ActivePath != "idle"):
+		case !authorized || exitPeer == nil || exitPathUnavailable(confirmedExit, missedExit, exitStatus.Online, exitHasPath):
 			res.ExitNodeState = "unreachable"
 			res.ExitNodeWarning = "Selected exit is unavailable. Captured traffic is blocked until it returns or the exit is changed."
-		case !confirmedExit && exitStatus.ActivePath == "idle":
+		case !confirmedExit && !exitHasPath:
 			res.ExitNodeState = "connecting"
 			res.ExitNodeWarning = "No confirmed path to the selected exit."
 		default:
@@ -392,17 +390,13 @@ func (e *Engine) MeshStatus() MeshStatusReport {
 		if targetName == "" {
 			targetName = rt.Destination.ShortString()
 		}
-		estRTT := e.meshRouteRTTMillis(rt.Destination, rt)
-		if estRTT <= 0 {
-			estRTT = rt.TotalCostMs
-		}
 		infos = append(infos, MeshRouteInfo{
 			TargetName:   targetName,
 			TargetIPv4:   ipByKey[rt.Destination],
 			Mode:         mode,
 			NextHopName:  nextName,
 			HopChain:     chain,
-			EstRTTMillis: estRTT,
+			EstRTTMillis: e.meshRouteRTTMillis(rt),
 		})
 	}
 	return MeshStatusReport{
@@ -482,7 +476,7 @@ func (e *Engine) PingPeer(ctx context.Context, target string) (*PingResult, erro
 	directOnly := e.peerDirectOnly(peerKey)
 	pinned := !e.pinnedPeerRelay(peerKey).IsZero() && !directOnly
 	if pinned {
-		if err := e.sendViaPeerMesh(peerKey, pkt); err != nil {
+		if err := e.sendPeerMeshPacket(ctx, peerKey, pkt, probeID); err != nil {
 			return nil, fmt.Errorf("selected peer relay unavailable for %q: %w", target, err)
 		}
 	} else {
@@ -538,7 +532,9 @@ func (e *Engine) PingPeer(ctx context.Context, target string) (*PingResult, erro
 		case w := <-replyCh:
 			rtt := time.Since(start)
 			pr.mu.Lock()
-			pr.lastRTTMicros = rtt.Microseconds()
+			if w.via != "peer-relay" {
+				pr.lastRTTMicros = rtt.Microseconds()
+			}
 			meta := pr.meta
 			pr.mu.Unlock()
 			return &PingResult{

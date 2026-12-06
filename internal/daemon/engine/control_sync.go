@@ -268,6 +268,7 @@ func (e *Engine) maintenanceLoop(ctx context.Context, serverURL, token string) {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	go e.probeBusyPaths(ctx)
+	go e.meshRTTProbeLoop(ctx)
 
 	e.sendSTUNProbes(ctx)
 	go e.refreshNATBehavior(ctx, false)
@@ -306,7 +307,6 @@ func (e *Engine) maintenanceLoop(ctx context.Context, serverURL, token string) {
 			e.mu.RUnlock()
 			for _, pk := range peers {
 				e.probePeerCandidates(pk, e.selector.AllCandidates(pk), true)
-				e.probePeerMeshRTT(pk)
 			}
 			if len(peers) != 0 {
 				go e.recheckDegradedPaths(ctx, peers)

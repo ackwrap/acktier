@@ -198,7 +198,7 @@ func TestSourceRoutedPerHopProtocolsConfiguredOnOriginOnly(t *testing.T) {
 					len(peer.PeerRelayHops) != 2 || peer.PeerRelayHops[0].Protocol != "udp" || peer.PeerRelayHops[1].Protocol != "tcp" {
 					t.Fatalf("unexpected PathHops / PeerRelayHops on A: %+v", peer)
 				}
-				ready = true
+				ready = peer.RTTMillis > 0
 			}
 		}
 		if ready {
@@ -206,7 +206,7 @@ func TestSourceRoutedPerHopProtocolsConfiguredOnOriginOnly(t *testing.T) {
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatal("source-routed per-hop path did not converge")
+			t.Fatal("source-routed per-hop path did not produce an automatic RTT sample")
 		case <-time.After(25 * time.Millisecond):
 		}
 	}
@@ -223,17 +223,6 @@ func TestSourceRoutedPerHopProtocolsConfiguredOnOriginOnly(t *testing.T) {
 	if relayB.Status().PeerRelayedFrames <= prevRelayed {
 		t.Fatal("expected relay-b to forward source-routed packets")
 	}
-	var edgeCRTT float64
-	for _, p := range nodeA.Status().Peers {
-		if p.Name == selfC.Name {
-			edgeCRTT = p.RTTMillis
-			break
-		}
-	}
-	if edgeCRTT <= 0 {
-		t.Fatalf("expected positive RTTMillis on source-routed peer-relay path, got %v", edgeCRTT)
-	}
-
 	// Keep the verified UDP first hop and change only B->C. C has HY2 disabled.
 	if err := nodeA.SetPeerRelayPath(selfC.Name, selfB.Name, []types.PeerRelayHopSpec{
 		{Peer: selfB.Name, Protocol: types.ProtoUDP},

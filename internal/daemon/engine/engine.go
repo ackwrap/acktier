@@ -170,6 +170,7 @@ type Engine struct {
 	selfApprovedRoutes []netip.Prefix
 
 	hbTriggerCh       chan struct{}
+	meshProbeTrigger  chan struct{}
 	tunWriteCh        chan *tunWriteBatch
 	tunWriteDone      chan struct{}
 	relayQueues       meshRelayQueues
@@ -305,6 +306,7 @@ func New(opts Options) (*Engine, error) {
 		peersByKey:         make(map[types.PublicKey]*peerRuntime),
 		peersByIP:          make(map[netip.Addr]*peerRuntime),
 		hbTriggerCh:        make(chan struct{}, 1),
+		meshProbeTrigger:   make(chan struct{}, 1),
 		pendingSTUN:        make(map[[16]byte]stunProbeEntry),
 		pingWaiters:        make(map[uint64]pingWaiter),
 		closedCh:           make(chan struct{}),

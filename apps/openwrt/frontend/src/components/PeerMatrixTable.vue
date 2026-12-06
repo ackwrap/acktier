@@ -58,13 +58,20 @@ function isCurrentExit(peer) {
   return Boolean(exit) && [peer.name, peer.ipv4, peer.ipv6, peer.nodePublicKey].includes(exit);
 }
 
+const exitReachable = computed(() => props.status?.exitNodeState === 'reachable');
+
 function peerRoleTags(peer) {
   const routes = Array.isArray(peer.approvedRoutes) ? peer.approvedRoutes.map(String) : [];
   const canExit = routes.includes('0.0.0.0/0') || routes.includes('::/0');
   const subnets = routes.filter((r) => r !== '0.0.0.0/0' && r !== '::/0');
   const tags = [];
   if (isCurrentExit(peer)) {
-    tags.push({ key: 'active-exit', label: props.t.tagActiveExit, tone: 'exit', title: props.t.tagActiveExitHint });
+    tags.push({
+      key: 'selected-exit',
+      label: exitReachable.value ? props.t.tagActiveExit : props.t.tagSelectedExit,
+      tone: exitReachable.value ? 'exit' : 'info',
+      title: exitReachable.value ? props.t.tagActiveExitHint : props.t.tagSelectedExitHint,
+    });
   } else if (canExit) {
     tags.push({ key: 'exit', label: props.t.tagExitCapable, tone: 'info', title: props.t.tagExitCapableHint });
   }
@@ -320,13 +327,13 @@ function rttToneClass(rtt) {
               v-for="p in visiblePeers"
               :key="p.name"
               :class="{
-                'is-exit-row': isCurrentExit(p),
+                'is-exit-row': isCurrentExit(p) && exitReachable,
                 'is-offline-row': !p.online,
               }"
             >
               <th scope="row">
                 <span class="node-cell">
-                  <span class="dev-ico" :class="{ active: isCurrentExit(p) }" aria-hidden="true">
+                  <span class="dev-ico" :class="{ active: isCurrentExit(p) && exitReachable }" aria-hidden="true">
                     <svg v-if="deviceKind(p) === 'laptop'" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M2 20h20" /></svg>
                     <svg v-else-if="deviceKind(p) === 'home'" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V10Z" /></svg>
                     <svg v-else width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="7" rx="1.5" /><rect x="3" y="13" width="18" height="7" rx="1.5" /></svg>

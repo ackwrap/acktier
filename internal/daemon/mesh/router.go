@@ -826,27 +826,19 @@ func (r *Router) HasLinkProtocol(from, to types.PublicKey, proto types.Transport
 	return slices.Contains(protos, proto)
 }
 
-// LinkRTT returns the measured RTT in milliseconds reported for from -> to
-// (preferring an exact protocol match when proto is non-empty).
+// LinkRTT returns the reported RTT in milliseconds for from -> to. A named
+// protocol requires its own report; availability alone provides no RTT.
 func (r *Router) LinkRTT(from, to types.PublicKey, proto types.TransportProto) (float64, bool) {
 	snapshot := r.current.Load()
 	if snapshot == nil {
 		return 0, false
 	}
-	if proto.Valid() {
-		if rtt := snapshot.protoRTTs[linkProtoDirection{from: from, to: to, proto: proto}]; rtt > 0 {
-			return rtt, true
-		}
+	if proto != "" {
+		rtt := snapshot.protoRTTs[linkProtoDirection{from: from, to: to, proto: proto}]
+		return rtt, rtt > 0
 	}
-	if rtt := snapshot.linkRTTs[linkDirection{from: from, to: to}]; rtt > 0 {
-		return rtt, true
-	}
-	if proto == "" {
-		if rtt := snapshot.linkRTTs[linkDirection{from: to, to: from}]; rtt > 0 {
-			return rtt, true
-		}
-	}
-	return 0, false
+	rtt := snapshot.linkRTTs[linkDirection{from: from, to: to}]
+	return rtt, rtt > 0
 }
 
 // SupportsSourceRoute reports support from an online, relay-enabled peer.

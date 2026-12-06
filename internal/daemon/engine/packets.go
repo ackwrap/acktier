@@ -388,31 +388,37 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 				e.requestImmediateHeartbeat()
 			}
 		} else {
-			// Relayed Pong: verify it matches an active PingPeer waiter or background mesh probe for `sender`!
+			if srcMode == sourcePeerRelay {
+				if probe, ok := pr.takeMeshProbe(probeID); ok {
+					e.recordPeerMeshRTT(pr, probe)
+					return
+				}
+			}
+			// A relayed diagnostic Pong must match the sender's outstanding Ping.
 			e.pingMu.Lock()
 			w, hasWaiter := e.pingWaiters[probeID]
-			e.pingMu.Unlock()
 			matchedWaiter := hasWaiter && w.peerKey == sender
-			matchedMeshProbe := srcMode == sourcePeerRelay && pr.consumeMeshProbe(probeID)
-			if !matchedWaiter && !matchedMeshProbe {
+			if matchedWaiter && srcMode == sourcePeerRelay && w.meshProbe != nil {
+				consumed := w
+				consumed.meshProbe = nil
+				e.pingWaiters[probeID] = consumed
+			}
+			e.pingMu.Unlock()
+			if !matchedWaiter {
 				return
 			}
-			var meshHops []types.PublicKey
-			if srcMode == sourcePeerRelay {
-				meshHops = e.currentMeshHops(sender)
-			}
-			pr.mu.Lock()
-			pr.lastRTTMicros = rtt.Microseconds()
 			if srcMode == sourceCenterRelay {
+				pr.mu.Lock()
+				pr.lastRTTMicros = rtt.Microseconds()
 				sampleUs := max(rtt.Microseconds(), 50)
 				if previous := pr.lastCenterRelayRTTUs.Load(); previous > 0 {
 					sampleUs = (previous*3 + sampleUs) / 4
 				}
 				pr.lastCenterRelayRTTUs.Store(sampleUs)
-			} else if srcMode == sourcePeerRelay && len(meshHops) > 0 {
-				pr.recordMeshRTTLocked(rtt, meshHops)
+				pr.mu.Unlock()
+			} else if srcMode == sourcePeerRelay && w.meshProbe != nil {
+				e.recordPeerMeshRTT(pr, *w.meshProbe)
 			}
-			pr.mu.Unlock()
 		}
 
 		via := "relay"

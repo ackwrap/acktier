@@ -46,6 +46,7 @@ class _PeerMatrixRow extends StatelessWidget {
     required this.peer,
     required this.wide,
     required this.currentExit,
+    required this.exitReachable,
     required this.pinging,
     required this.pingNote,
     required this.onPing,
@@ -58,6 +59,7 @@ class _PeerMatrixRow extends StatelessWidget {
   final Json peer;
   final bool wide;
   final String currentExit;
+  final bool exitReachable;
   final bool pinging;
   final String? pingNote;
   final VoidCallback? onPing;
@@ -133,7 +135,12 @@ class _PeerMatrixRow extends StatelessWidget {
               )
             : const Text('—'));
 
-    final rolePills = peerRolePills(context, peer, currentExit: currentExit);
+    final rolePills = peerRolePills(
+      context,
+      peer,
+      currentExit: currentExit,
+      exitReachable: exitReachable,
+    );
     final tagsWrap = Wrap(
       spacing: 4,
       runSpacing: 4,
@@ -321,7 +328,9 @@ class _PeerMatrixRow extends StatelessWidget {
 
     if (wide) {
       return ColoredBox(
-        color: isCurrentExit ? p.ok.withValues(alpha: .07) : Colors.transparent,
+        color: isCurrentExit && exitReachable
+            ? p.ok.withValues(alpha: .07)
+            : Colors.transparent,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
           child: _PeerTableCells(

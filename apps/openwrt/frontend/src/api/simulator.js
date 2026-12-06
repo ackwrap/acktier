@@ -405,7 +405,7 @@ export function createSimulatorBridge() {
       ipv6: 'fd7a:115c:a1e0::1',
       serverUrl: config.server_url,
       exitNode,
-      exitNodeState: exitNode ? 'active' : 'off',
+      exitNodeState: exitNode ? (state === 'Running' ? 'reachable' : 'stopped') : 'off',
       exitSystemRoutes: Boolean(exitNode),
       allowLanAccess,
       exitBypass,

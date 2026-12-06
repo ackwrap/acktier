@@ -48,12 +48,9 @@ type peerRuntime struct {
 	lastRTTMicros        int64
 	autoPath             atomic.Pointer[autoPathState]
 	lastProtoProbeNano   atomic.Int64
-	lastMeshProbeNano    atomic.Int64
-	pendingMeshProbeID   uint64
-	pendingMeshProbeAt   time.Time
-	lastMeshRTTUs        int64
-	lastMeshRTTAt        time.Time
-	lastMeshHops         []types.PublicKey
+	lastMeshProbeAt      time.Time
+	pendingMeshProbe     meshRTTProbe
+	lastMeshRTT          meshRTTSample
 	lastExitProbe        time.Time
 	exitProbeMisses      int
 	hasExitV4            bool
@@ -545,54 +542,74 @@ func (e *Engine) recordDirectSent(peer types.PublicKey, endpoint types.Endpoint,
 }
 
 func (e *Engine) sendMeshHop(next types.PublicKey, frame protocol.MeshForward) error {
-	return e.sendMeshHopWithProto(next, "", frame)
+	ep, ok := e.meshHopEndpoint(next)
+	if !ok {
+		return errors.New("next-hop direct endpoint unavailable")
+	}
+	return e.sendMeshHopWithRetry(context.Background(), next, "", ep, frame, nil)
 }
 
-func (e *Engine) sendMeshHopWithProto(next types.PublicKey, requestedProto types.TransportProto, frame protocol.MeshForward) error {
-	ep, ok := e.meshHopEndpointWithProto(next, requestedProto)
-	if !ok {
-		e.probePeerProtoCandidates(next, requestedProto)
-		return errors.New("next-hop direct endpoint unavailable")
+func (e *Engine) sendMeshHopAt(ctx context.Context, next types.PublicKey, ep types.Endpoint, frame protocol.MeshForward) (bound bool, err error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
 	}
 	signed, boundConnID, err := e.encodeMeshHopInto(nil, next, ep, frame)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if boundConnID != 0 {
-		_, err = e.sendBoundPeerBatch(context.Background(), ep, boundConnID, next, [][]byte{signed})
-		if err == nil {
-			return nil
-		}
-		// Bound connection changed or closed; fall back to an authenticated frame on the new path.
-		e.selector.RecordSendFailure(next, ep)
-		ep, ok = e.meshHopEndpointWithProto(next, requestedProto)
-		if !ok {
-			return err
-		}
-		signed, boundConnID, err = e.encodeMeshHopInto(nil, next, ep, frame)
-		if err != nil {
-			return err
-		}
-		if boundConnID != 0 {
-			_, err = e.sendBoundPeerBatch(context.Background(), ep, boundConnID, next, [][]byte{signed})
-			return err
-		}
+		_, err := e.sendBoundPeerBatch(ctx, ep, boundConnID, next, [][]byte{signed})
+		return true, err
 	}
-	return e.sendPeerPacket(context.Background(), ep, signed)
+	return false, e.sendPeerPacket(ctx, ep, signed)
+}
+
+func (e *Engine) sendMeshHopWithRetry(ctx context.Context, next types.PublicKey, proto types.TransportProto, ep types.Endpoint, frame protocol.MeshForward, onRetry func()) error {
+	bound, err := e.sendMeshHopAt(ctx, next, ep, frame)
+	if err == nil || !bound || ctx.Err() != nil {
+		return err
+	}
+	// The bound connection changed or closed. Try another verified endpoint,
+	// keeping the requested protocol; a retried Ping cannot identify a sample.
+	e.selector.RecordSendFailure(next, ep)
+	nextEP, ok := e.meshHopEndpointWithProto(next, proto)
+	if !ok {
+		return err
+	}
+	if onRetry != nil {
+		onRetry()
+	}
+	_, err = e.sendMeshHopAt(ctx, next, nextEP, frame)
+	return err
+}
+
+func (e *Engine) outboundMeshFrame(plan outboundMeshPlan, innerPkt []byte) protocol.MeshForward {
+	return protocol.MeshForward{
+		TTL:    protocol.DefaultHopTTL,
+		Source: e.cryptoMgr.LocalPublicKey(),
+		Target: plan.route.Destination,
+		Route:  plan.remaining,
+		Inner:  innerPkt,
+	}
 }
 
 func (e *Engine) sendViaPeerMesh(dstPeer types.PublicKey, innerPkt []byte) error {
+	return e.sendPeerMeshPacket(context.Background(), dstPeer, innerPkt, 0)
+}
+
+func (e *Engine) sendPeerMeshPacket(ctx context.Context, dstPeer types.PublicKey, innerPkt []byte, pinnedPingID uint64) error {
 	plan, _, ok := e.resolveOutboundMeshPlan(dstPeer)
 	if !ok {
 		return errors.New("no multi-hop peer route available")
 	}
-	return e.sendMeshHopWithProto(plan.nextHop, plan.proto, protocol.MeshForward{
-		TTL:    protocol.DefaultHopTTL,
-		Source: e.cryptoMgr.LocalPublicKey(),
-		Target: dstPeer,
-		Route:  plan.remaining,
-		Inner:  innerPkt,
-	})
+	var onRetry func()
+	if pinnedPingID != 0 {
+		e.setMeshPingProbe(pinnedPingID, &meshRTTProbe{
+			id: pinnedPingID, path: e.meshRTTPathForPlan(plan), sentAt: time.Now(),
+		})
+		onRetry = func() { e.setMeshPingProbe(pinnedPingID, nil) }
+	}
+	return e.sendMeshHopWithRetry(ctx, plan.nextHop, plan.proto, plan.endpoint, e.outboundMeshFrame(plan, innerPkt), onRetry)
 }
 
 func (e *Engine) sendReplyOverMeshOrRelay(dstPeer types.PublicKey, innerPkt []byte, preferred incomingSource) {

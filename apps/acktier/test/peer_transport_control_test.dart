@@ -450,6 +450,7 @@ void main() {
               'state': 'Running',
               'networkAuthorized': true,
               'exitNode': 'edge-a',
+              'exitNodeState': 'reachable',
               'activeProtocols': {
                 'udp': '1000',
                 'tcp': '1001',
@@ -532,6 +533,50 @@ void main() {
     await tester.tap(find.text('Force direct').last);
     await tester.pumpAndSettle();
     expect(client.changes, [('nodekey:c', 'tcp'), ('nodekey:d', 'direct')]);
+  });
+
+  testWidgets('an unreachable selected exit is not shown as active', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1100, 810));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final client = _LinkClient();
+    final exits = <String>[];
+    addTearDown(client.close);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ackTierTheme(Brightness.light, platform: TargetPlatform.linux),
+        home: Scaffold(
+          body: LocalNodePeersTab(
+            client: client,
+            mesh: null,
+            status: const {
+              'state': 'Running',
+              'networkAuthorized': true,
+              'exitNode': 'edge-a',
+              'exitNodeState': 'unreachable',
+              'peers': [
+                {
+                  'name': 'edge-a',
+                  'nodePublicKey': 'nodekey:a',
+                  'ipv4': '10.77.0.2',
+                  'online': false,
+                  'activePath': 'idle',
+                  'approvedRoutes': ['0.0.0.0/0'],
+                },
+              ],
+            },
+            onRefresh: () {},
+            onSetExitNode: (node) async => exits.add(node),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Active exit'), findsNothing);
+    expect(find.text('Selected exit'), findsOneWidget);
+    await tester.tap(find.text('Clear exit node'));
+    expect(exits, ['']);
   });
 
   testWidgets('desktop current path excludes unreported configured hops', (

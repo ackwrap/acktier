@@ -926,6 +926,8 @@ const _zh = {
   'Can relay traffic for other peers': '该节点可作为其他节点的中转跳板',
   'Active exit': '当前出口',
   'Currently used as this device’s exit node': '本机当前正在使用该出口节点访问公网',
+  'Selected exit': '已选出口',
+  'Selected as this device’s exit node': '已选择此节点作为本机出口',
   'Exit capable': '可做出口',
   'Approved to advertise a default exit route': '该节点已获批默认出口路由',
   'Subnet': '子网',

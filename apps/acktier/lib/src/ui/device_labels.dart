@@ -14,6 +14,7 @@ List<Widget> peerRolePills(
   BuildContext context,
   Json peer, {
   String currentExit = '',
+  bool exitReachable = true,
 }) {
   final name = '${peer['name'] ?? peer['hostname'] ?? peer['ipv4'] ?? ''}';
   final ip = '${peer['ipv4'] ?? ''}';
@@ -31,10 +32,15 @@ List<Widget> peerRolePills(
   return [
     if (isCurrentExit)
       Tooltip(
-        message: tr(context, 'Currently used as this device’s exit node'),
+        message: tr(
+          context,
+          exitReachable
+              ? 'Currently used as this device’s exit node'
+              : 'Selected as this device’s exit node',
+        ),
         child: CockpitStatusPill(
-          label: tr(context, 'Active exit'),
-          tone: PillTone.ok,
+          label: tr(context, exitReachable ? 'Active exit' : 'Selected exit'),
+          tone: exitReachable ? PillTone.ok : PillTone.info,
           compact: true,
         ),
       )
