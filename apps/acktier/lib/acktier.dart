@@ -8,9 +8,18 @@ export 'src/services/desktop_node_config.dart'
     show DesktopConfigRuntime, DesktopNodeConfig;
 export 'src/services/enrollment_trust.dart' show EnrollmentTrustStore;
 export 'src/services/local_node.dart'
-    show LocalNodeClient, TrustedNodeIdentity, hasCenterAuthorization;
+    show
+        LocalNodeClient,
+        TrustedNodeIdentity,
+        decentralizedInfo,
+        hasCenterAuthorization,
+        isDecentralizedStatus;
 export 'src/services/local_node_runtime.dart'
-    show DesktopSystemRoutingRuntime, LocalNodeRuntime, LocalNodeRuntimeStatus;
+    show
+        DecentralizedNodeRuntime,
+        DesktopSystemRoutingRuntime,
+        LocalNodeRuntime,
+        LocalNodeRuntimeStatus;
 export 'src/services/node_backend.dart'
     show
         LocalNodeBackend,
@@ -70,6 +79,9 @@ export 'src/ui/mobile_node.dart' show MobileNodePage;
 export 'src/ui/mobile_node_overview.dart' show MobileNodeOverview;
 export 'src/ui/mobile_node_tabs.dart'
     show MobileConfigTab, MobileDiagnosticsTab, MobilePeersTab;
+export 'src/ui/p2p_mesh_badges.dart' show NetworkModeBadge, PeerDirectBlockBadge;
+export 'src/ui/p2p_mesh_card.dart'
+    show DecentralizedMeshCard, MobileP2pLocalNodeBackend;
 export 'src/ui/policy_studio_acl.dart' show StudioAclTab;
 export 'src/ui/policy_studio_tabs.dart' show PolicyMutator;
 export 'src/ui/theme.dart' show CockpitActionButton, CockpitPalette, ackTierTheme;

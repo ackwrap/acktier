@@ -15,6 +15,7 @@ enum NodeCapability {
   trustImport,
   trustedPolicy,
   deviceKey,
+  decentralized,
 }
 
 const desktopNodeCapabilities = {
@@ -27,6 +28,7 @@ const desktopNodeCapabilities = {
   NodeCapability.peerRelay,
   NodeCapability.exitNode,
   NodeCapability.logs,
+  NodeCapability.decentralized,
 };
 
 const mobileNodeCapabilities = {
@@ -42,6 +44,7 @@ const mobileNodeCapabilities = {
   NodeCapability.trustImport,
   NodeCapability.trustedPolicy,
   NodeCapability.deviceKey,
+  NodeCapability.decentralized,
 };
 
 bool supportsNodeDiagnostics(Set<NodeCapability> capabilities) =>
@@ -81,6 +84,21 @@ abstract class LocalNodeBackend {
   Future<Json> ping(String target, {int timeoutMs = 3000}) async =>
       throw UnsupportedError('Ping');
   Future<void> notifyNetworkChange() async => throw UnsupportedError('Roam');
+  Future<Json> p2pStatus() async => throw UnsupportedError('Decentralized');
+  Future<Json> p2pInit(Json body) async =>
+      throw UnsupportedError('Decentralized');
+  Future<Json> p2pInvite(Json body) async =>
+      throw UnsupportedError('Decentralized');
+  Future<Json> p2pJoin(Json body) async =>
+      throw UnsupportedError('Decentralized');
+  Future<Json> p2pApprove(String nodeKey) async =>
+      throw UnsupportedError('Decentralized');
+  Future<Json> p2pRevoke(String nodeKey) async =>
+      throw UnsupportedError('Decentralized');
+  Future<Json> p2pRecoveryExport(String passphrase) async =>
+      throw UnsupportedError('Decentralized');
+  Future<Json> p2pRecoveryImport(Json body) async =>
+      throw UnsupportedError('Decentralized');
 }
 
 typedef MobileNodeReply = ({Json? status, Object? data});

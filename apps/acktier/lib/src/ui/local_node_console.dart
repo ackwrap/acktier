@@ -28,6 +28,7 @@ import 'local_node_pages.dart';
 import 'local_node_peers_view.dart';
 import 'local_node_telemetry.dart';
 import 'navigation.dart';
+import 'p2p_mesh_card.dart';
 import 'shared.dart';
 import 'theme.dart';
 import 'trusted_acl_studio.dart';
@@ -689,7 +690,11 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
         : serviceMatches && _serviceStatus?.state == 'Stopped'
         ? 'Stopped'
         : 'Unavailable';
-    final membershipLabel = authorized
+    final membershipLabel = isDecentralizedStatus(_status)
+        ? (decentralizedInfo(_status)?['pendingApproval'] == true
+              ? 'Waiting for approval'
+              : 'Decentralized mesh')
+        : authorized
         ? 'Joined center'
         : pendingApproval
         ? 'Waiting for approval'
@@ -727,6 +732,9 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
                 pendingApproval: pendingApproval,
                 pendingServerUrl: pendingApproval ? _savedCenterUrl : null,
                 pendingNodeKey: pendingApproval ? _localNodeKey : null,
+                decentralizedStatus: isDecentralizedStatus(_status)
+                    ? _status
+                    : null,
                 onRefresh: () => unawaited(_refresh()),
                 onApplyExitNode: !_has(NodeCapability.exitNode)
                     ? null
@@ -767,7 +775,8 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
                 onOpenConfig:
                     widget.configBuilder != null ||
                         widget.transportListeners != null ||
-                        runtime != null
+                        runtime != null ||
+                        _has(NodeCapability.decentralized)
                     ? () => setState(() => _tab = 'Config')
                     : null,
                 onOpenPolicy:
@@ -918,10 +927,19 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
                 : null,
             onOpenTrustedNode: (url) => unawaited(_openTrustedNode(url)),
             onOpenTrustedPolicy: _openTrustedPolicy,
+            p2pBackend: _has(NodeCapability.decentralized) ? _client : null,
+            onP2pChanged: _refreshLocalState,
           ),
         )
-      else if (widget.transportListeners case final listeners?)
-        _transportConfigDestination(listeners, _status),
+      else if (widget.transportListeners != null ||
+          _has(NodeCapability.decentralized))
+        _transportConfigDestination(
+          widget.transportListeners,
+          _status,
+          p2pBackend: _has(NodeCapability.decentralized) ? _client : null,
+          busy: _busy,
+          onP2pChanged: _refreshLocalState,
+        ),
       if (_has(NodeCapability.logs))
         AppDestination(
           'Logs',

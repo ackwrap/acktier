@@ -121,6 +121,7 @@ class _PeerMatrixRow extends StatelessWidget {
     );
     final pathMeta = '${peer['directAddr'] ?? peer['meshHops'] ?? ''}'
         .replaceAll(RegExp(r'\s*->\s*'), ' → ');
+    final directBlockReason = '${peer['directBlockReason'] ?? ''}'.trim();
     final transport =
         transportControl ??
         (path == 'peer-relay'
@@ -372,6 +373,11 @@ class _PeerMatrixRow extends StatelessWidget {
                           ?.copyWith(color: p.muted),
                     ),
                   ),
+                if (directBlockReason.isNotEmpty)
+                  PeerDirectBlockBadge(
+                    reason: directBlockReason,
+                    compact: true,
+                  ),
               ],
             ),
             transport: showTransport ? transport : null,
@@ -402,6 +408,8 @@ class _PeerMatrixRow extends StatelessWidget {
               child: transport,
             ),
           if (pathMeta.isNotEmpty) Text(pathMeta),
+          if (directBlockReason.isNotEmpty)
+            PeerDirectBlockBadge(reason: directBlockReason),
           Wrap(
             alignment: WrapAlignment.spaceBetween,
             crossAxisAlignment: WrapCrossAlignment.center,

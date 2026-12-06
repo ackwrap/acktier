@@ -19,6 +19,24 @@ bool hasCenterAuthorization(Json? status) =>
 
 bool hasSystemTun(Json? status) => status?['systemTUN'] == true;
 
+Json? decentralizedInfo(Json? status) {
+  final direct = status?['decentralized'];
+  if (direct is Json) return direct;
+  final nested = status?['nodeStatus'];
+  if (nested is Json && nested['decentralized'] is Json) {
+    return nested['decentralized'] as Json;
+  }
+  return null;
+}
+
+bool isDecentralizedStatus(Json? status) {
+  if (status == null) return false;
+  if (status['networkMode'] == 'decentralized') return true;
+  final nested = status['nodeStatus'];
+  if (nested is Json && nested['networkMode'] == 'decentralized') return true;
+  return decentralizedInfo(status)?['enabled'] == true;
+}
+
 /// Resolves the OS-user-owned LocalAPI bearer token file path,
 /// matching `internal/daemon/localapi.TokenFilePathForAddr`.
 String localApiTokenPath(String addrOrUrl) {
@@ -279,6 +297,47 @@ class LocalNodeClient extends LocalNodeBackend {
   Future<void> notifyNetworkChange() async {
     await _call('POST', '/local/v1/network-change', body: const {});
   }
+
+  @override
+  Future<Json> p2pStatus() async =>
+      await _call('GET', '/local/v1/p2p/status') as Json;
+
+  @override
+  Future<Json> p2pInit(Json body) async =>
+      await _call('POST', '/local/v1/p2p/init', body: body) as Json;
+
+  @override
+  Future<Json> p2pInvite(Json body) async =>
+      await _call('POST', '/local/v1/p2p/invite', body: body) as Json;
+
+  @override
+  Future<Json> p2pJoin(Json body) async =>
+      await _call('POST', '/local/v1/p2p/join', body: body) as Json;
+
+  @override
+  Future<Json> p2pApprove(String nodeKey) async => await _call(
+    'POST',
+    '/local/v1/p2p/approve',
+    body: {'nodeKey': nodeKey.trim()},
+  ) as Json;
+
+  @override
+  Future<Json> p2pRevoke(String nodeKey) async => await _call(
+    'POST',
+    '/local/v1/p2p/revoke',
+    body: {'nodeKey': nodeKey.trim()},
+  ) as Json;
+
+  @override
+  Future<Json> p2pRecoveryExport(String passphrase) async => await _call(
+    'POST',
+    '/local/v1/p2p/recovery/export',
+    body: {'passphrase': passphrase},
+  ) as Json;
+
+  @override
+  Future<Json> p2pRecoveryImport(Json body) async =>
+      await _call('POST', '/local/v1/p2p/recovery/import', body: body) as Json;
 
   /// Subscribes to `GET /local/v1/watch` real-time NDJSON push events over Kernel IPC or HTTP.
   @override

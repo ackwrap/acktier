@@ -11,14 +11,26 @@ typedef DesktopNodeControls = ({
 });
 
 AppDestination _transportConfigDestination(
-  TransportListenerConfiguration configuration,
-  Json? status,
-) => AppDestination(
+  TransportListenerConfiguration? configuration,
+  Json? status, {
+  LocalNodeBackend? p2pBackend,
+  bool busy = false,
+  VoidCallback? onP2pChanged,
+}) => AppDestination(
   'Config',
   Icons.tune_rounded,
   AppPage(
     children: [
-      TransportListenersPanel(configuration: configuration, status: status),
+      if (configuration != null)
+        TransportListenersPanel(configuration: configuration, status: status),
+      if (p2pBackend != null)
+        DecentralizedMeshCard(
+          backend: p2pBackend,
+          status: status,
+          initialHostname: '${status?['selfName'] ?? ''}'.trim(),
+          busy: busy,
+          onStatusChanged: onP2pChanged,
+        ),
     ],
   ),
 );

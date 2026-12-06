@@ -19,6 +19,7 @@ import 'desktop_pages.dart';
 import 'local_node_enrollment.dart';
 import 'mobile_node_overview.dart';
 import 'mobile_node_tabs.dart';
+import 'p2p_mesh_card.dart';
 import 'shared.dart';
 import 'theme.dart';
 import 'trusted_acl_studio.dart';
@@ -525,6 +526,15 @@ class _MobileNodePageState extends State<MobileNodePage>
                 !running &&
                 !starting
             ? _buildEnrollmentForm(context, status)
+            : null,
+        decentralized: _has(NodeCapability.decentralized) && status != null
+            ? DecentralizedMeshCard(
+                backend: MobileP2pLocalNodeBackend(_bridge),
+                status: status,
+                initialHostname: _hostname.text.trim(),
+                busy: _busy,
+                onStatusChanged: () => unawaited(_refresh()),
+              )
             : null,
       ),
     };

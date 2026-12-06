@@ -46,6 +46,17 @@ export function unavailableTransport(peer, t) {
   return t.peerTransportUnavailable.replace('{0}', names[protocol] || protocol.toUpperCase());
 }
 
+export function directBlockBadge(peer, t) {
+  const reason = peer?.directBlockReason;
+  if (reason === 'dual_ipv4_symmetric_nat') {
+    return { reason, label: t.peerBlockDualSymNat, hint: t.peerBlockDualSymNatHint };
+  }
+  if (reason === 'udp_blocked') {
+    return { reason, label: t.peerBlockUdpBlocked, hint: t.peerBlockUdpBlockedHint };
+  }
+  return null;
+}
+
 export function formatPeerRtt(peer, digits = 0) {
   if (!peer?.online || !Number.isFinite(peer.rttMillis) || peer.rttMillis <= 0) return '—';
   return `${peer.rttMillis.toFixed(digits)} ms`;

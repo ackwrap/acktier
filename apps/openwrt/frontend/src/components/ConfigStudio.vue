@@ -3,8 +3,10 @@ import { computed, ref, useId, watch } from 'vue';
 import { downloadText } from '../utils/download.js';
 import { useDialogClose } from '../utils/useDialog.js';
 import TransportListenersPanel from './TransportListenersPanel.vue';
+import DecentralizedStudio from './DecentralizedStudio.vue';
 
 const props = defineProps({
+  bridge: { type: Object, default: null },
   schema: { type: Object, required: true },
   groups: { type: Array, required: true },
   config: { type: Object, default: null },
@@ -22,9 +24,10 @@ const props = defineProps({
   deleteEnrollment: { type: Function, default: null },
 });
 
-const emit = defineEmits(['restart', 'notify', 'open-trust', 'open-pair', 'set-locale']);
+const emit = defineEmits(['restart', 'notify', 'open-trust', 'open-pair', 'set-locale', 'copy', 'refresh']);
 const uid = useId();
 const form = ref({});
+const uciFormRef = ref(null);
 const importInput = ref(null);
 const deleteDialog = ref(null);
 const noFallbackDialog = ref(null);
@@ -57,6 +60,7 @@ const configChanges = computed(() => {
 const combineSave = computed(() => props.canSave && typeof props.schema.saveWithListeners === 'function');
 const canSubmit = computed(() => !props.saving && (configChanges.value || (combineSave.value && listenersRef.value?.dirty)));
 const canBackup = computed(() => props.schema.backup && props.config !== null);
+const showP2P = computed(() => Boolean(props.bridge && typeof props.bridge.p2pStatus === 'function'));
 const hasOpsCard = computed(() =>
   Boolean(props.canImportTrust || props.canPair || canBackup.value || props.deleteEnrollment),
 );
@@ -158,6 +162,11 @@ async function save(values, listeners) {
   }
 }
 
+function triggerSubmit() {
+  if (uciFormRef.value?.requestSubmit) uciFormRef.value.requestSubmit();
+  else submit();
+}
+
 function submit() {
   if (!canSubmit.value) return;
   if (combineSave.value) return save(configChanges.value, listenersRef.value?.readChanges());
@@ -195,7 +204,7 @@ async function importConfig(event) {
 </script>
 
 <template>
-  <form class="cfg-studio" @submit.prevent="submit">
+  <div class="cfg-studio">
     <section class="sheet pane-block">
       <div class="cfg-head">
         <div class="cfg-title-block">
@@ -218,7 +227,7 @@ async function importConfig(event) {
             <button type="button" class="seg-option" :class="{ active: locale === 'en' }" @click="emit('set-locale', 'en')">English</button>
           </div>
           <button v-if="canRestart" type="button" class="btn btn-sm" :disabled="saving" @click="emit('restart')">{{ t.btnRestart }}</button>
-          <button v-if="canSave" type="submit" class="btn btn-primary btn-sm" :disabled="!canSubmit">
+          <button v-if="canSave" type="button" class="btn btn-primary btn-sm" :disabled="!canSubmit" @click="triggerSubmit">
             {{ saving ? t.configSaving : configChanges && schema.saveAndRestart ? t.configSaveApply : t.configSave }}
           </button>
         </div>
@@ -239,6 +248,20 @@ async function importConfig(event) {
         </div>
       </dl>
     </section>
+
+    <DecentralizedStudio
+      v-if="showP2P"
+      :bridge="bridge"
+      :status="status"
+      :config="config"
+      :daemon-running="daemonRunning"
+      :t="t"
+      @notify="emit('notify', $event)"
+      @copy="emit('copy', $event)"
+      @refresh="emit('refresh')"
+    />
+
+    <form ref="uciFormRef" class="cfg-studio" @submit.prevent="submit">
 
     <TransportListenersPanel
       v-if="transportListeners"
@@ -378,7 +401,8 @@ async function importConfig(event) {
         </div>
       </section>
     </div>
-  </form>
+    </form>
+  </div>
   <dialog ref="noFallbackDialog" class="cockpit-dialog" :aria-labelledby="`${uid}-no-fallback-title`">
     <form class="dialog-inner nf-dialog" @submit.prevent="confirmEnableNoFallback">
       <h2 :id="`${uid}-no-fallback-title`" class="dialog-title">{{ t.exitNoFallbackDlgTitle }}</h2>

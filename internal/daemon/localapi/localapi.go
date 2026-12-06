@@ -182,6 +182,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /local/v1/up", s.requireLocalAuth(s.handleUp))
 	mux.HandleFunc("POST /local/v1/down", s.requireLocalAuth(s.handleDown))
 	mux.HandleFunc("POST /local/v1/ping", s.requireLocalAuth(s.handlePing))
+	mux.HandleFunc("GET /local/v1/p2p/status", s.requireLocalAuth(s.handleP2PStatus))
+	mux.HandleFunc("POST /local/v1/p2p/init", s.requireLocalAuth(s.handleP2PInit))
+	mux.HandleFunc("POST /local/v1/p2p/invite", s.requireLocalAuth(s.handleP2PInvite))
+	mux.HandleFunc("POST /local/v1/p2p/join", s.requireLocalAuth(s.handleP2PJoin))
+	mux.HandleFunc("POST /local/v1/p2p/approve", s.requireLocalAuth(s.handleP2PApprove))
+	mux.HandleFunc("POST /local/v1/p2p/revoke", s.requireLocalAuth(s.handleP2PRevoke))
+	mux.HandleFunc("POST /local/v1/p2p/recovery/export", s.requireLocalAuth(s.handleP2PRecoveryExport))
+	mux.HandleFunc("POST /local/v1/p2p/recovery/import", s.requireLocalAuth(s.handleP2PRecoveryImport))
 	return mux
 }
 
@@ -261,7 +269,12 @@ func snapshotFingerprint(st engine.StatusResponse, mesh engine.MeshStatusReport)
 		fmt.Fprintf(&b, "%d:%t:%s:%s:%.1f:%d:%d;",
 			p.ID, p.Online, p.ActivePath, p.UDPPunch, p.RTTMillis, p.RxBytes, p.TxBytes)
 	}
-	fmt.Fprintf(&b, "|%d:%d", mesh.PeerRelayedFrames, mesh.PeerRelayedBytes)
+	fmt.Fprintf(&b, "|%d:%d|%s", mesh.PeerRelayedFrames, mesh.PeerRelayedBytes, st.NetworkMode)
+	if st.Decentralized != nil {
+		fmt.Fprintf(&b, "|%t:%t:%d:%t:%d",
+			st.Decentralized.Enabled, st.Decentralized.IsAdmin, st.Decentralized.PolicyVersion,
+			st.Decentralized.PendingApproval, len(st.Decentralized.PendingJoins))
+	}
 	return b.String()
 }
 

@@ -30,9 +30,10 @@ type PeerStatus struct {
 	IPv6            string               `json:"ipv6"`
 	Online          bool                 `json:"online"`
 	CanRelay        bool                 `json:"canRelay,omitempty"`
-	ActivePath      string               `json:"activePath"` // "direct-*" | "unavailable-*" | "peer-relay" | "relay" | "idle"
-	DirectAddr      string               `json:"directAddr,omitempty"`
-	UDPPunch        string               `json:"udpPunch,omitempty"` // "probing" | "verified" | "unconfirmed"
+	ActivePath        string               `json:"activePath"` // "direct-*" | "unavailable-*" | "peer-relay" | "relay" | "idle"
+	DirectAddr        string               `json:"directAddr,omitempty"`
+	DirectBlockReason string               `json:"directBlockReason,omitempty"`
+	UDPPunch          string               `json:"udpPunch,omitempty"` // "probing" | "verified" | "unconfirmed"
 	MeshHops        string               `json:"meshHops,omitempty"`
 	PathHops        []PeerPathHop        `json:"pathHops,omitempty"`
 	RTTMillis       float64              `json:"rttMillis,omitempty"`
@@ -92,9 +93,11 @@ type StatusResponse struct {
 	Revision              uint64                          `json:"revision"`
 	Peers                 []PeerStatus                    `json:"peers"`
 
-	CenterRelaySignalingOnly bool   `json:"centerRelaySignalingOnly,omitempty"`
-	ControlMapPath           string `json:"controlMapPath"`
-	ControlViaRelay          string `json:"controlViaRelay,omitempty"`
+	CenterRelaySignalingOnly bool                 `json:"centerRelaySignalingOnly,omitempty"`
+	ControlMapPath           string               `json:"controlMapPath"`
+	ControlViaRelay          string               `json:"controlViaRelay,omitempty"`
+	NetworkMode              string               `json:"networkMode,omitempty"` // "center" | "decentralized"
+	Decentralized            *DecentralizedStatus `json:"decentralized,omitempty"`
 }
 
 // MeshRouteInfo describes a single entry in the computed Smart Mesh routing table.
@@ -163,6 +166,8 @@ func (e *Engine) LookupDNS(name string) (ipv4, ipv6 string, fqdn string, ok bool
 func (e *Engine) Status() StatusResponse {
 	st := e.stateMgr.Get()
 	_, namesMap := e.meshRouter.AllRoutes()
+	localNATKind, _, _, _ := e.natDetector.Snapshot()
+	localHasPublicV6 := HasPublicIPv6Endpoint(e.collectLocalEndpoints())
 
 	e.mu.RLock()
 	running := e.running
@@ -259,6 +264,17 @@ func (e *Engine) Status() StatusResponse {
 				}
 				ps.UDPPunch = e.udpPunchStatus(pr, now, activeUDPAddr)
 			}
+			if mode != pathDecisionDirect {
+				peerHasPublicV6 := HasPublicIPv6Endpoint(p.Endpoints) || HasPublicIPv6Endpoint(e.selector.AllCandidates(p.NodeKey))
+				peerNATKind := e.peerNATKindForStatus(p)
+				hasMeshRelay := mode == pathDecisionPeerMesh
+				if !hasMeshRelay {
+					if rt, ok := e.meshRouter.Lookup(p.NodeKey); ok && rt.IsPeerRelayed {
+						hasMeshRelay = true
+					}
+				}
+				ps.DirectBlockReason = string(DiagnoseDirectBlock(localHasPublicV6, peerHasPublicV6, localNATKind, peerNATKind, hasMeshRelay))
+			}
 			ps.RxBytes = pr.rxBytes.Load()
 			ps.TxBytes = pr.txBytes.Load()
 			if pr == exitPeer {
@@ -346,6 +362,13 @@ func (e *Engine) Status() StatusResponse {
 	res.CenterRelaySignalingOnly = authorized && centerMode == centerRelaySignalingOnly
 	path := e.currentControlMapPath()
 	res.ControlMapPath, res.ControlViaRelay = path.kind(), path.relay
+	if e.isDecentralizedActive() || (st.Decentralized != nil && st.Decentralized.Enabled) {
+		res.NetworkMode = "decentralized"
+		ds := e.DecentralizedStatus()
+		res.Decentralized = &ds
+	} else {
+		res.NetworkMode = "center"
+	}
 	if authorized && !nm.CenterNodeKey.IsZero() {
 		res.CenterNodeKey = nm.CenterNodeKey.String()
 	}

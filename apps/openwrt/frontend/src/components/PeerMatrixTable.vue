@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref, useId, watch } from 'vue';
 import { formatBytes } from '../utils/formatBytes.js';
-import { formatPeerLoss, formatPeerRtt, matchesPeerQuery, pathKind, pathTone, peerPathChain, peerPathFilters, unavailableTransport } from '../utils/peers.js';
+import { directBlockBadge, formatPeerLoss, formatPeerRtt, matchesPeerQuery, pathKind, pathTone, peerPathChain, peerPathFilters, unavailableTransport } from '../utils/peers.js';
 import PeerPathDialog from './PeerPathDialog.vue';
 
 const props = defineProps({
@@ -380,6 +380,11 @@ function rttToneClass(rtt) {
                     <span class="path-pill" :class="`tone-${pathTone(pathKind(p))}`">
                       {{ p.online ? (unavailableTransport(p, t) || p.activePath) : t.filterOffline }}
                     </span>
+                    <span
+                      v-if="directBlockBadge(p, t)"
+                      class="path-warn-pill"
+                      :title="directBlockBadge(p, t).hint"
+                    >{{ directBlockBadge(p, t).label }}</span>
                   </span>
                   <span v-if="p.directAddr" class="sub-line path-meta" :title="p.directAddr">{{ p.directAddr }}</span>
                   <span
@@ -753,6 +758,19 @@ function rttToneClass(rtt) {
 .path-pill.tone-mesh { background: color-mix(in srgb, var(--status-mesh) 13%, transparent); color: var(--status-mesh); }
 .path-pill.tone-warn { background: color-mix(in srgb, var(--status-warn) 14%, transparent); color: var(--status-warn); }
 .path-pill.tone-off { background: var(--bg-subtle); color: var(--text-muted); }
+.path-warn-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--status-warn) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--status-warn) 34%, transparent);
+  color: var(--status-warn);
+  font-size: 0.7rem;
+  font-weight: 700;
+  cursor: help;
+  white-space: nowrap;
+}
 .sub-line { font-size: 0.72rem; color: var(--text-muted); margin-top: 2px; }
 .ping-ok { font-size: 0.72rem; color: var(--status-ok); margin-top: 2px; font-weight: 600; }
 .row-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 7px; }

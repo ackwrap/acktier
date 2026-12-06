@@ -12,7 +12,11 @@ typedef CompleteTrustedSetup = Future<void> Function(
 );
 
 class StandaloneLocalNodeRuntime
-    implements LocalNodeRuntime, DesktopConfigRuntime, DesktopSystemRoutingRuntime {
+    implements
+        LocalNodeRuntime,
+        DesktopConfigRuntime,
+        DesktopSystemRoutingRuntime,
+        DecentralizedNodeRuntime {
   StandaloneLocalNodeRuntime({
     LocalNodeClient? client,
     this.settings,
@@ -146,6 +150,31 @@ class StandaloneLocalNodeRuntime
     _endpointSetting = nextEndpoint;
     _executable = nextExecutable;
   }
+
+  @override
+  Future<Json> p2pStatus() => _client.p2pStatus();
+
+  @override
+  Future<Json> p2pInit(Json body) => _client.p2pInit(body);
+
+  @override
+  Future<Json> p2pInvite(Json body) => _client.p2pInvite(body);
+
+  @override
+  Future<Json> p2pJoin(Json body) => _client.p2pJoin(body);
+
+  @override
+  Future<Json> p2pApprove(String nodeKey) => _client.p2pApprove(nodeKey);
+
+  @override
+  Future<Json> p2pRevoke(String nodeKey) => _client.p2pRevoke(nodeKey);
+
+  @override
+  Future<Json> p2pRecoveryExport(String passphrase) =>
+      _client.p2pRecoveryExport(passphrase);
+
+  @override
+  Future<Json> p2pRecoveryImport(Json body) => _client.p2pRecoveryImport(body);
 
   void dispose() {
     if (_ownsClient) _client.close();

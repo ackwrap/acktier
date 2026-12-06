@@ -7,6 +7,7 @@ import 'cockpit_widgets.dart';
 import 'local_node_enrollment.dart';
 import 'nat_labels.dart';
 import 'netmap_path.dart';
+import 'p2p_mesh_badges.dart';
 import 'shared.dart';
 import 'transport_listeners_panel.dart';
 
@@ -22,6 +23,7 @@ class MobileNodeOverview extends StatelessWidget {
     this.onRetryEnrollment,
     this.onRefresh,
     this.enrollment,
+    this.decentralized,
   });
 
   final Json? status;
@@ -32,6 +34,7 @@ class MobileNodeOverview extends StatelessWidget {
   final VoidCallback? onRetryEnrollment;
   final VoidCallback? onRefresh;
   final Widget? enrollment;
+  final Widget? decentralized;
 
   @override
   Widget build(BuildContext context) {
@@ -124,6 +127,7 @@ class MobileNodeOverview extends StatelessWidget {
                     Text(
                       '${tr(context, 'Enrollment')}: ${tr(context, status == null ? 'Unknown' : enrollmentState)}',
                     ),
+                    NetworkModeBadge(status: liveNode ?? status),
                     if (mapPath != null)
                       CockpitStatusPill(
                         label: mapPath,
@@ -257,6 +261,7 @@ class MobileNodeOverview extends StatelessWidget {
             ),
           ),
         ?enrollment,
+        ?decentralized,
       ],
     );
   }

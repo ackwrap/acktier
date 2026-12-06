@@ -4,10 +4,11 @@ import 'services/center.dart';
 
 part 'l10n_zh.dart';
 part 'l10n_zh_exit.dart';
+part 'l10n_zh_p2p.dart';
 
 String tr(BuildContext context, String text) =>
     Localizations.localeOf(context).languageCode == 'zh'
-    ? (_zh[text] ?? _zhExit[text] ?? text)
+    ? (_zh[text] ?? _zhExit[text] ?? _zhP2p[text] ?? text)
     : text;
 
 String describeFailure(BuildContext context, Object error) {

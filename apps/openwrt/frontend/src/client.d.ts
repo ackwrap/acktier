@@ -32,6 +32,7 @@ export interface PeerStatus extends Details {
     availableProtocols?: string[];
   }>;
   activePath?: string;
+  directBlockReason?: '' | 'dual_ipv4_symmetric_nat' | 'udp_blocked';
   rttMillis?: number;
   lossRate?: number;
   rxBytes?: number;
@@ -47,9 +48,35 @@ export interface NatStatus extends Details {
   upnpMappedTcp?: string;
 }
 
+export interface PendingJoin {
+  nodeKey: string;
+  hostname: string;
+  requestedAt: string;
+}
+
+export interface DecentralizedStatus {
+  enabled: boolean;
+  isAdmin: boolean;
+  networkId: string;
+  policyVersion: number;
+  pendingApproval: boolean;
+  pendingJoins: PendingJoin[];
+  relays: string[];
+}
+
+export interface P2PInviteResult {
+  uri: string;
+  joinCode: string;
+  networkId: string;
+  expiresAt: string;
+  autoApprove: boolean;
+}
+
 export interface NodeStatus extends Details {
   state: string;
   networkAuthorized: boolean;
+  networkMode?: 'center' | 'decentralized';
+  decentralized?: DecentralizedStatus;
   selfName?: string;
   ipv4?: string;
   ipv6?: string;
@@ -140,6 +167,7 @@ export interface ClientCapabilities {
   netcheck?: boolean;
   dns?: boolean;
   networkChange?: boolean;
+  p2p?: boolean;
 }
 
 export type ConfigValue = string | number | boolean;
@@ -219,6 +247,21 @@ export interface AckTierBridge {
   trustedKeys?(serverUrl: string): Awaitable<{ items?: Details[]; error?: string }>;
   trustedKeyCreate?(label: string, reusable: boolean, ttlHours: number, serverUrl: string): Awaitable<ActionResult>;
   trustedKeyRevoke?(id: string, serverUrl: string): Awaitable<ActionResult>;
+  p2pStatus?(): Awaitable<DecentralizedStatus | ErrorResult>;
+  p2pInit?(req: { hostname?: string; autoIpv6?: boolean; relays?: string[] }): Awaitable<DecentralizedStatus | ErrorResult>;
+  p2pInvite?(req: { ttlSeconds?: number; autoApprove?: boolean }): Awaitable<P2PInviteResult | ErrorResult>;
+  p2pJoin?(req: { invite: string; hostname?: string }): Awaitable<DecentralizedStatus | ErrorResult>;
+  p2pApprove?(nodeKey: string): Awaitable<DecentralizedStatus | ErrorResult>;
+  p2pRevoke?(nodeKey: string): Awaitable<DecentralizedStatus | ErrorResult>;
+  p2pRecoveryExport?(req: { passphrase: string }): Awaitable<{ recovery: Details } | ErrorResult>;
+  p2pRecoveryImport?(req: {
+    recovery: Details;
+    passphrase: string;
+    hostname?: string;
+    autoIpv6?: boolean;
+    relays?: string[];
+    minVersion?: number;
+  }): Awaitable<DecentralizedStatus | ErrorResult>;
 }
 
 export type Messages = Readonly<Record<string, string | Readonly<Record<string, string>>>>;

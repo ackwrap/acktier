@@ -9,6 +9,7 @@ import 'cockpit_controls.dart';
 import 'cockpit_widgets.dart';
 import 'device_labels.dart';
 import 'local_node_overview.dart';
+import 'p2p_mesh_badges.dart';
 import 'peer_relay_control.dart';
 import 'peer_transport_control.dart';
 import 'shared.dart';

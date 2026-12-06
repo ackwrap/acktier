@@ -1,3 +1,5 @@
+import { createSimulatorP2P } from './simulator_p2p.js';
+
 // Dual-mode API bridge:
 // - On OpenWrt LuCI: routes all calls through authenticated ubus (/usr/libexec/rpcd/acktier)
 // - On local dev/preview: runs a live reactive AckTier telemetry simulator matching exact LocalAPI DTOs
@@ -139,6 +141,7 @@ export function createSimulatorBridge() {
       online: true,
       canRelay: true,
       activePath: 'relay',
+      directBlockReason: 'dual_ipv4_symmetric_nat',
       rttMillis: 76.5,
       lossRate: 0.011,
       effectiveCostMs: 82.3,
@@ -397,12 +400,28 @@ export function createSimulatorBridge() {
     }));
   }
   let activeListeners = configuredListeners();
+  const simP2P = createSimulatorP2P({
+    config,
+    getPeers: () => peers,
+    pushLog,
+    onActivate: () => {
+      config.enabled = true;
+      daemonRunning = true;
+      state = 'Running';
+      activeListeners = configuredListeners();
+      revision += 1;
+    },
+  });
 
   function buildStatus() {
     stepTelemetry();
+    const decentralized = simP2P.getSnapshot();
+    const isDecentralized = simP2P.isEnabled();
     return {
       state,
-      networkAuthorized: state === 'Running',
+      networkMode: isDecentralized ? 'decentralized' : 'center',
+      decentralized,
+      networkAuthorized: state === 'Running' && !decentralized.pendingApproval,
       tunName: config.ifname || 'acktier0',
       selfName: config.hostname || 'openwrt-core-gw',
       selfNodeKey: 'nodekey:a0f491cc72eb019d8374a6619d02f88c31a5e904',
@@ -572,6 +591,7 @@ export function createSimulatorBridge() {
       config.enabled = true;
       daemonRunning = true;
       state = 'Running';
+      simP2P.reset();
       if (req?.serverUrl) config.server_url = req.serverUrl;
       if (req?.hostname) config.hostname = req.hostname;
       if (req?.exitNode !== undefined) exitNode = req.exitNode;
@@ -587,6 +607,7 @@ export function createSimulatorBridge() {
     async deleteEnrollment() {
       daemonRunning = false;
       state = 'Stopped';
+      simP2P.reset();
       activeListeners = {};
       exitNode = '';
       exitBypass = [];
@@ -833,6 +854,14 @@ export function createSimulatorBridge() {
       pushLog('WARN', `trusted-node: revoked enrollment key ${id}`);
       return { ok: true };
     },
+    p2pStatus: () => simP2P.p2pStatus(),
+    p2pInit: (req) => simP2P.p2pInit(req),
+    p2pInvite: (req) => simP2P.p2pInvite(req),
+    p2pJoin: (req) => simP2P.p2pJoin(req),
+    p2pApprove: (nodeKey) => simP2P.p2pApprove(nodeKey),
+    p2pRevoke: (nodeKey) => simP2P.p2pRevoke(nodeKey),
+    p2pRecoveryExport: (req) => simP2P.p2pRecoveryExport(req),
+    p2pRecoveryImport: (req) => simP2P.p2pRecoveryImport(req),
     // Simulator-only helper for previewing normal node vs trusted node UI
     setSimTrustedMode(enabled) {
       trustedPaired = Boolean(enabled);

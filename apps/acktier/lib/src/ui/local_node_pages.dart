@@ -7,11 +7,13 @@ import '../services/center.dart';
 import '../services/daemon_service.dart';
 import '../services/desktop_node_config.dart';
 import '../services/local_node.dart';
+import '../services/node_backend.dart';
 import '../services/transport_listeners.dart';
 import 'cockpit_widgets.dart';
 import 'exit_no_fallback_dialog.dart';
 import 'local_node_config_dialogs.dart';
 import 'local_node_enrollment.dart';
+import 'p2p_mesh_card.dart';
 import 'shared.dart';
 import 'theme.dart';
 import 'transport_listeners_panel.dart';
@@ -62,6 +64,8 @@ class LocalNodeConfigTab extends StatefulWidget {
     this.onOpenCenterAdmin,
     required this.onOpenTrustedNode,
     required this.onOpenTrustedPolicy,
+    this.p2pBackend,
+    this.onP2pChanged,
   });
 
   final String apiUrl;
@@ -101,6 +105,8 @@ class LocalNodeConfigTab extends StatefulWidget {
   final VoidCallback? onOpenCenterAdmin;
   final ValueChanged<String> onOpenTrustedNode;
   final VoidCallback onOpenTrustedPolicy;
+  final LocalNodeBackend? p2pBackend;
+  final VoidCallback? onP2pChanged;
 
   String get joinUrl => centerUrl ?? trustedIdentity?.centerUrl ?? '';
 
@@ -435,6 +441,14 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
             status: widget.status,
             onSaved: widget.onTransportListenersSaved,
             liveApply: widget.liveApplyListeners,
+          ),
+        if (widget.p2pBackend case final p2p?)
+          DecentralizedMeshCard(
+            backend: p2p,
+            status: widget.status,
+            initialHostname: _hostnameCtrl.text.trim(),
+            busy: widget.busy,
+            onStatusChanged: widget.onP2pChanged,
           ),
         // Row 1: Control plane & identity | TUN & routing
         CockpitResponsiveGrid(

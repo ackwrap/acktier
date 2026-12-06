@@ -26,6 +26,7 @@ import (
 	"github.com/ackwrap/acktier/internal/daemon/mesh"
 	"github.com/ackwrap/acktier/internal/daemon/nat"
 	"github.com/ackwrap/acktier/internal/daemon/netstack"
+	"github.com/ackwrap/acktier/internal/daemon/rendezvous"
 	"github.com/ackwrap/acktier/internal/daemon/state"
 	"github.com/ackwrap/acktier/internal/daemon/transport"
 	"github.com/ackwrap/acktier/internal/daemon/tun"
@@ -68,8 +69,9 @@ type Options struct {
 	DeferOwnerCheckUntilUp bool                    // Allow standby daemon startup before owner trust is provisioned; enforce RequireOwner on Up.
 	Underlay               *underlay.Network       // Socket routing for the system TUN.
 	UnmanagedUnderlay      bool                    // An injected socket/dialer cannot be rebound by the engine.
-	ExitForwarding         kernelforward.Mode      // "auto", "userspace", or "kernel" (empty defaults to userspace unless KernelForwarding is set).
-	KernelForwarding       bool                    // Force Linux kernel forwarding for approved routes served by this node.
+	ExitForwarding         kernelforward.Mode                                                  // "auto", "userspace", or "kernel" (empty defaults to userspace unless KernelForwarding is set).
+	KernelForwarding       bool                                                                // Force Linux kernel forwarding for approved routes served by this node.
+	RendezvousProvider     func(rendezvousKey []byte, relays []string) (rendezvous.Provider, error) // Optional signaling provider factory for decentralized mode (defaults to rendezvous.NewMQTTPoolProvider).
 }
 
 // UpRequest parameters for bringing up the AckTier overlay network.
@@ -161,6 +163,8 @@ type Engine struct {
 	requireOwner            bool
 	ownerTrust              *owner.Trust
 	ownerNetworkID          string
+	rendezvousFactory       func(rendezvousKey []byte, relays []string) (rendezvous.Provider, error)
+	decentralized           atomic.Pointer[decentralizedRuntime]
 
 	sessionMu          sync.Mutex // Serializes session changes and NetMap installation.
 	hostnameMu         sync.Mutex // Serializes concurrent display-name updates.
@@ -334,6 +338,7 @@ func New(opts Options) (*Engine, error) {
 		controlLeaseTTL:     leaseTTL,
 		requireOwner:        opts.RequireOwner,
 		ownerTrust:          trust,
+		rendezvousFactory:   opts.RendezvousProvider,
 		peersByKey:          make(map[types.PublicKey]*peerRuntime),
 		peersByIP:           make(map[netip.Addr]*peerRuntime),
 		hbTriggerCh:         make(chan struct{}, 1),
@@ -758,6 +763,7 @@ func (e *Engine) stopSessionLocked() {
 	if cancel != nil {
 		cancel()
 	}
+	e.stopDecentralizedLocked()
 	e.ctrlMu.Lock()
 	e.controlConnectionStatus = controlPaths{}
 	e.ctrlMu.Unlock()

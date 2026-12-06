@@ -13,7 +13,8 @@
 					"logs",
 					"trusted_status",
 					"trusted_requests",
-					"trusted_keys"
+					"trusted_keys",
+					"p2p_status"
 				]
 			},
 			"uci": [ "acktier" ]
@@ -40,7 +41,14 @@
 					"trusted_renew",
 					"trusted_key_create",
 					"trusted_key_revoke",
-					"trusted_request_reject"
+					"trusted_request_reject",
+					"p2p_init",
+					"p2p_invite",
+					"p2p_join",
+					"p2p_approve",
+					"p2p_revoke",
+					"p2p_recovery_export",
+					"p2p_recovery_import"
 				]
 			},
 			"uci": [ "acktier" ]

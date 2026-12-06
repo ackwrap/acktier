@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, useId } from 'vue';
-import { formatPeerRtt, pathKind, pathTone, unavailableTransport } from '../utils/peers.js';
+import { directBlockBadge, formatPeerRtt, pathKind, pathTone, unavailableTransport } from '../utils/peers.js';
 
 const ALL_HOP_PROTOCOLS = [
   { key: 'udp', label: 'UDP' },
@@ -243,6 +243,8 @@ const displayPathHops = computed(() => {
   const hops = props.peer?.pathHops;
   return Array.isArray(hops) ? hops : [];
 });
+
+const directBlock = computed(() => directBlockBadge(props.peer, props.t));
 
 const pathStatusText = computed(() => {
   const target = props.peer;
@@ -500,6 +502,9 @@ function unlockDirectLink() {
               </div>
             </li>
           </ol>
+          <div v-if="directBlock" class="relay-lock-banner" :title="directBlock.hint">
+            <p><strong>{{ directBlock.label }}</strong> — {{ directBlock.hint }}</p>
+          </div>
           <p class="relay-footnote">
             {{ isPinnedRelay ? (t.peerRelaySourceRoutedNote || t.peerRelayLaterAuto) : t.peerRelayLaterAuto }}
           </p>

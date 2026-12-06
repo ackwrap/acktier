@@ -23,6 +23,7 @@ import (
 	"github.com/ackwrap/acktier/internal/daemon/mobilevpn"
 	"github.com/ackwrap/acktier/internal/owner"
 	"github.com/ackwrap/acktier/internal/secfile"
+	"github.com/ackwrap/acktier/pkg/client"
 	"github.com/ackwrap/acktier/pkg/types"
 	"golang.org/x/sys/unix"
 )
@@ -41,6 +42,16 @@ type command struct {
 	Target             string                    `json:"target"`
 	FD                 *int                      `json:"fd"`
 	Generation         uint64                    `json:"generation"`
+	Hostname           string                    `json:"hostname"`
+	AutoIPv6           bool                      `json:"autoIpv6"`
+	Relays             []string                  `json:"relays"`
+	TTLSeconds         int64                     `json:"ttlSeconds"`
+	AutoApprove        bool                      `json:"autoApprove"`
+	Invite             string                    `json:"invite"`
+	NodeKey            string                    `json:"nodeKey"`
+	Passphrase         string                    `json:"passphrase"`
+	Recovery           json.RawMessage           `json:"recovery"`
+	MinVersion         uint64                    `json:"minVersion"`
 }
 
 type reply struct {
@@ -179,6 +190,69 @@ func run(cmd command) reply {
 		var out string
 		out, err = core.TrustedPublish(ctx, cmd.Trusted, true)
 		data = map[string]string{"message": out}
+	case "p2pStatus":
+		data, err = core.P2PStatus()
+	case "p2pInit":
+		err = withProfileLockIfIdle(cmd.Directory, func() error {
+			st, pErr := core.P2PInit(ctx, client.DecentralizedInitRequest{
+				Hostname: cmd.Hostname,
+				AutoIPv6: cmd.AutoIPv6,
+				Relays:   cmd.Relays,
+			})
+			if pErr != nil {
+				return pErr
+			}
+			data = st
+			return nil
+		})
+	case "p2pInvite":
+		if cmd.TTLSeconds < 0 {
+			err = errors.New("ttlSeconds must not be negative")
+		} else {
+			data, err = core.P2PInvite(time.Duration(cmd.TTLSeconds)*time.Second, cmd.AutoApprove)
+		}
+	case "p2pJoin":
+		err = withProfileLockIfIdle(cmd.Directory, func() error {
+			st, pErr := core.P2PJoin(ctx, client.DecentralizedJoinRequest{
+				Invite:   cmd.Invite,
+				Hostname: cmd.Hostname,
+			})
+			if pErr != nil {
+				return pErr
+			}
+			data = st
+			return nil
+		})
+	case "p2pApprove":
+		data, err = core.P2PApprove(cmd.NodeKey)
+	case "p2pRevoke":
+		data, err = core.P2PRevoke(cmd.NodeKey)
+	case "p2pRecoveryExport":
+		var blob json.RawMessage
+		blob, err = core.P2PRecoveryExport(cmd.Passphrase)
+		if err == nil {
+			data = map[string]any{"recovery": blob}
+		}
+	case "p2pRecoveryImport":
+		var recoveryBytes []byte
+		recoveryBytes, err = mobilevpn.DecodeRecoveryBundle(cmd.Recovery)
+		if err == nil {
+			err = withProfileLockIfIdle(cmd.Directory, func() error {
+				st, pErr := core.P2PRecoveryImport(ctx, client.DecentralizedRecoveryImportRequest{
+					Recovery:   recoveryBytes,
+					Passphrase: cmd.Passphrase,
+					Hostname:   cmd.Hostname,
+					AutoIPv6:   cmd.AutoIPv6,
+					Relays:     cmd.Relays,
+					MinVersion: cmd.MinVersion,
+				})
+				if pErr != nil {
+					return pErr
+				}
+				data = st
+				return nil
+			})
+		}
 	default:
 		err = errors.New("unrecognized mobile VPN command")
 	}
@@ -242,6 +316,13 @@ func withProfileLock(directory string, fn func() error) error {
 		return err
 	}
 	return errors.Join(fn(), lock.Close())
+}
+
+func withProfileLockIfIdle(directory string, fn func() error) error {
+	if mobile.session != nil {
+		return fn()
+	}
+	return withProfileLock(directory, fn)
 }
 
 func enrollLocked(ctx context.Context, core *mobilevpn.Controller, cmd command) error {

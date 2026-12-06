@@ -1,4 +1,5 @@
 import { automaticListenAddress, transportListenerFields } from '../transport_listeners.js';
+import { bindP2PBridge } from './bridge.js';
 
 const field = (key, labelKey, initial, options = {}) => ({
   key, labelKey, default: initial, ...options,
@@ -49,9 +50,11 @@ const groups = [
 
 // Both LuCI and its local simulator implement the OpenWrt RPC shape.
 export function adaptOpenWrtBridge(rpc) {
+  const p2p = bindP2PBridge(rpc);
   return {
     ...rpc,
-    capabilities: { policy: 'trusted-node', advertiseRoutes: true },
+    ...p2p,
+    capabilities: { policy: 'trusted-node', advertiseRoutes: true, p2p: typeof p2p.p2pStatus === 'function' },
     configuration: {
       titleKey: 'configTitle',
       source: 'UCI · OpenWrt',

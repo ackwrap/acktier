@@ -14,6 +14,7 @@ import 'local_node_enrollment.dart';
 import 'nat_labels.dart';
 import 'netmap_path.dart';
 import 'overview_analytics_row.dart';
+import 'p2p_mesh_badges.dart';
 import 'policy_acl_helpers.dart' show splitCsvTokens;
 import 'shared.dart';
 import 'theme.dart';
@@ -50,6 +51,7 @@ class LocalNodeOverview extends StatefulWidget {
     this.pendingApproval = false,
     this.pendingServerUrl,
     this.pendingNodeKey,
+    this.decentralizedStatus,
   });
 
   final Json? status;
@@ -82,6 +84,7 @@ class LocalNodeOverview extends StatefulWidget {
   final bool pendingApproval;
   final String? pendingServerUrl;
   final String? pendingNodeKey;
+  final Json? decentralizedStatus;
 
   @override
   State<LocalNodeOverview> createState() => _LocalNodeOverviewState();
@@ -407,6 +410,13 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
                               runSpacing: 6,
                               crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
+                                if (isDecentralizedStatus(
+                                  widget.decentralizedStatus ?? status,
+                                ))
+                                  NetworkModeBadge(
+                                    status:
+                                        widget.decentralizedStatus ?? status,
+                                  ),
                                 if (daemonOnline)
                                   TransportListenerStatus(
                                     status: status,

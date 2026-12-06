@@ -84,6 +84,7 @@ type ConfigState struct {
 	WantRunning        bool                            `json:"wantRunning,omitempty"`
 	TransportListeners *types.TransportListeners       `json:"transportListeners,omitempty"`
 	Owner              *OwnerState                     `json:"owner,omitempty"`
+	Decentralized      *DecentralizedState             `json:"decentralized,omitempty"`
 	ControlRelays      []ControlRelayEntry             `json:"controlRelays,omitempty"`
 }
 
@@ -170,6 +171,7 @@ func (m *Manager) Get() ConfigState {
 		owner := *cp.Owner
 		cp.Owner = &owner
 	}
+	cp.Decentralized = cp.Decentralized.Clone()
 	if cp.TransportListeners != nil {
 		listeners := *cp.TransportListeners
 		cp.TransportListeners = &listeners

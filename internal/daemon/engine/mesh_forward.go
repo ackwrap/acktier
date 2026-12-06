@@ -340,6 +340,12 @@ func (e *Engine) OnTransportPacketBatch(pkts [][]byte, srcEp types.Endpoint, con
 					continue
 				}
 			}
+			if e.isDecentralizedJoining() {
+				if pType, _, _, err := protocol.ParseHeader(pkt); err == nil && pType == protocol.PacketPolicySnapshot {
+					e.handlePolicySnapshotPacket(pkt, srcEp)
+					continue
+				}
+			}
 			if e.hasControlBootstrap() {
 				e.handleBootstrapWirePacket(pkt, srcEp, connID)
 			}

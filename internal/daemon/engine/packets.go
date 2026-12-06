@@ -164,6 +164,12 @@ func (e *Engine) handleIncomingWirePacketWithReturn(pkt []byte, srcEp types.Endp
 	}
 	lease := e.controlUntil.Load()
 	if lease == nil || !time.Now().Before(*lease) {
+		if srcMode == sourceDirect && e.isDecentralizedJoining() {
+			if pType, _, _, err := protocol.ParseHeader(pkt); err == nil && pType == protocol.PacketPolicySnapshot {
+				e.handlePolicySnapshotPacket(pkt, srcEp)
+				return
+			}
+		}
 		if srcMode == sourceDirect && e.hasControlBootstrap() {
 			e.handleBootstrapWirePacket(pkt, srcEp, connID)
 		}
@@ -201,6 +207,12 @@ func (e *Engine) handleIncomingWirePacketWithReturn(pkt []byte, srcEp types.Endp
 		if srcMode == sourceDirect {
 			e.handlePathLoadFrame(pkt, srcEp)
 		}
+
+	case protocol.PacketPolicyDigest:
+		e.handlePolicyDigestPacket(pkt, srcEp, srcMode, relaySrc)
+
+	case protocol.PacketPolicySnapshot:
+		e.handlePolicySnapshotPacket(pkt, srcEp)
 
 	case protocol.PacketHandshakeInit:
 		if srcMode != sourceDirect && (e.peerDirectOnly(relaySrc) || !handshakeMatchesRelay(pkt, relaySrc)) {

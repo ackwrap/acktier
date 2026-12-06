@@ -14,6 +14,7 @@ import 'device_labels.dart';
 import 'local_node_enrollment.dart';
 import 'nat_labels.dart';
 import 'netmap_path.dart';
+import 'p2p_mesh_badges.dart';
 import 'peer_relay_control.dart';
 import 'peer_transport_control.dart';
 import 'shared.dart';
@@ -320,6 +321,7 @@ class _MobilePeerTile extends StatelessWidget {
     final rtt = (peer['rttMillis'] as num?)?.toDouble() ?? 0;
     final rx = (peer['rxBytes'] as num?)?.toInt();
     final tx = (peer['txBytes'] as num?)?.toInt();
+    final directBlockReason = '${peer['directBlockReason'] ?? ''}'.trim();
 
     final pathLabel = !online
         ? tr(context, 'Offline')
@@ -402,6 +404,8 @@ class _MobilePeerTile extends StatelessWidget {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: rolePills,
             ),
+          if (directBlockReason.isNotEmpty)
+            PeerDirectBlockBadge(reason: directBlockReason),
           Wrap(
             alignment: WrapAlignment.spaceBetween,
             crossAxisAlignment: WrapCrossAlignment.center,

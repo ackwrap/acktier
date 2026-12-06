@@ -1,0 +1,732 @@
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../l10n.dart';
+import '../services/center.dart' show Json;
+import 'cockpit_widgets.dart';
+import 'shared.dart';
+import 'theme.dart';
+
+List<String> _parseRelays(String raw) => raw
+    .split(RegExp(r'[\r\n,;]+'))
+    .map((e) => e.trim())
+    .where((e) => e.isNotEmpty)
+    .toList(growable: false);
+
+/// Dialog for creating a new Zero-Center Decentralized P2P network.
+Future<Json?> showP2pInitDialog(
+  BuildContext context, {
+  String initialHostname = '',
+}) => showDialog<Json>(
+  context: context,
+  builder: (_) => _P2pInitDialog(initialHostname: initialHostname),
+);
+
+class _P2pInitDialog extends StatefulWidget {
+  const _P2pInitDialog({required this.initialHostname});
+
+  final String initialHostname;
+
+  @override
+  State<_P2pInitDialog> createState() => _P2pInitDialogState();
+}
+
+class _P2pInitDialogState extends State<_P2pInitDialog> {
+  late final _hostnameCtrl = TextEditingController(
+    text: widget.initialHostname,
+  );
+  final _relaysCtrl = TextEditingController();
+  bool _autoIpv6 = false;
+
+  @override
+  void dispose() {
+    _hostnameCtrl.dispose();
+    _relaysCtrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    Navigator.of(context).pop(<String, dynamic>{
+      'hostname': _hostnameCtrl.text.trim(),
+      'autoIpv6': _autoIpv6,
+      'relays': _parseRelays(_relaysCtrl.text),
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const CockpitPanelHeader(
+      icon: Icons.add_circle_outline_rounded,
+      title: 'Create decentralized network',
+      subtitle:
+          'Initialize this device as the owner/admin of a new zero-center P2P network.',
+    ),
+    scrollable: true,
+    content: SizedBox(
+      width: 460,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        spacing: 12,
+        children: [
+          CockpitField(
+            controller: _hostnameCtrl,
+            label: tr(context, 'Hostname (optional)'),
+            hint: 'my-pc',
+          ),
+          CockpitSwitchTile(
+            title: tr(context, 'Auto-enable IPv6 overlay'),
+            subtitle: tr(
+              context,
+              'Assign overlay IPv6 addresses automatically for IPv6-first direct mesh connectivity.',
+            ),
+            value: _autoIpv6,
+            onChanged: (v) => setState(() => _autoIpv6 = v),
+          ),
+          CockpitField(
+            controller: _relaysCtrl,
+            monospace: true,
+            minLines: 2,
+            maxLines: 4,
+            label: tr(
+              context,
+              'Custom relay URLs (optional, one per line or comma-separated)',
+            ),
+            hint: tr(context, 'wss://relay.example.com'),
+          ),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.of(context).pop(),
+        child: Text(tr(context, 'Cancel')),
+      ),
+      CockpitActionButton(
+        label: tr(context, 'Create'),
+        icon: Icons.hub_outlined,
+        onPressed: _submit,
+      ),
+    ],
+  );
+}
+
+/// Dialog for joining an existing Zero-Center P2P network via an invite URI.
+Future<Json?> showP2pJoinDialog(
+  BuildContext context, {
+  String initialHostname = '',
+}) => showDialog<Json>(
+  context: context,
+  builder: (_) => _P2pJoinDialog(initialHostname: initialHostname),
+);
+
+class _P2pJoinDialog extends StatefulWidget {
+  const _P2pJoinDialog({required this.initialHostname});
+
+  final String initialHostname;
+
+  @override
+  State<_P2pJoinDialog> createState() => _P2pJoinDialogState();
+}
+
+class _P2pJoinDialogState extends State<_P2pJoinDialog> {
+  final _inviteCtrl = TextEditingController();
+  late final _hostnameCtrl = TextEditingController(
+    text: widget.initialHostname,
+  );
+  String? _error;
+
+  @override
+  void dispose() {
+    _inviteCtrl.dispose();
+    _hostnameCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _paste() async {
+    final clip = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = clip?.text?.trim() ?? '';
+    if (text.isEmpty || !mounted) return;
+    setState(() {
+      _inviteCtrl.text = text;
+      _error = null;
+    });
+  }
+
+  void _submit() {
+    final invite = _inviteCtrl.text.trim();
+    if (!invite.startsWith('acktier-p2p://')) {
+      setState(
+        () => _error = tr(context, 'Enter a valid acktier-p2p:// invite URI.'),
+      );
+      return;
+    }
+    Navigator.of(context).pop(<String, dynamic>{
+      'invite': invite,
+      'hostname': _hostnameCtrl.text.trim(),
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const CockpitPanelHeader(
+      icon: Icons.link_rounded,
+      title: 'Join decentralized network',
+      subtitle:
+          'Paste an acktier-p2p://v1/... invite URI generated by the network admin.',
+    ),
+    scrollable: true,
+    content: SizedBox(
+      width: 460,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        spacing: 12,
+        children: [
+          CockpitField(
+            controller: _inviteCtrl,
+            monospace: true,
+            minLines: 2,
+            maxLines: 4,
+            label: tr(context, 'Invite URI'),
+            hint: 'acktier-p2p://v1/...',
+            errorText: _error,
+            onChanged: (_) {
+              if (_error != null) setState(() => _error = null);
+            },
+            labelTrailing: TextButton.icon(
+              onPressed: _paste,
+              icon: const Icon(Icons.content_paste_rounded, size: 15),
+              label: Text(tr(context, 'Paste from clipboard')),
+            ),
+          ),
+          CockpitField(
+            controller: _hostnameCtrl,
+            label: tr(context, 'Hostname (optional)'),
+            hint: 'laptop',
+          ),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.of(context).pop(),
+        child: Text(tr(context, 'Cancel')),
+      ),
+      CockpitActionButton(
+        label: tr(context, 'Join'),
+        icon: Icons.login_rounded,
+        onPressed: _submit,
+      ),
+    ],
+  );
+}
+
+/// Dialog for an admin to generate and copy a P2P invite URI.
+Future<void> showP2pInviteDialog(
+  BuildContext context,
+  Future<Json> Function(Json request) onGenerate,
+) => showDialog<void>(
+  context: context,
+  builder: (_) => _P2pInviteDialog(onGenerate: onGenerate),
+);
+
+class _P2pInviteDialog extends StatefulWidget {
+  const _P2pInviteDialog({required this.onGenerate});
+
+  final Future<Json> Function(Json request) onGenerate;
+
+  @override
+  State<_P2pInviteDialog> createState() => _P2pInviteDialogState();
+}
+
+class _P2pInviteDialogState extends State<_P2pInviteDialog> {
+  int _ttlSeconds = 900;
+  bool _autoApprove = false;
+  bool _busy = false;
+  Json? _result;
+  Object? _error;
+
+  Future<void> _generate() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final res = await widget.onGenerate({
+        'ttlSeconds': _ttlSeconds,
+        'autoApprove': _autoApprove,
+      });
+      if (!mounted) return;
+      setState(() => _result = res);
+    } catch (error) {
+      if (mounted) setState(() => _error = error);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final uri = '${_result?['uri'] ?? ''}'.trim();
+    final joinCode = '${_result?['joinCode'] ?? ''}'.trim();
+    final expiresAt = '${_result?['expiresAt'] ?? ''}'.trim();
+    return AlertDialog(
+      title: const CockpitPanelHeader(
+        icon: Icons.qr_code_2_rounded,
+        title: 'Generate P2P invite',
+        subtitle:
+            'Create a short-lived invite URI for another device to join this decentralized mesh.',
+      ),
+      scrollable: true,
+      content: SizedBox(
+        width: 480,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          spacing: 12,
+          children: [
+            CockpitSelectField<int>(
+              value: _ttlSeconds,
+              label: tr(context, 'Invite validity'),
+              items: [
+                DropdownMenuItem(
+                  value: 600,
+                  child: Text(tr(context, '10 minutes')),
+                ),
+                DropdownMenuItem(
+                  value: 900,
+                  child: Text(tr(context, '15 minutes')),
+                ),
+                DropdownMenuItem(
+                  value: 3600,
+                  child: Text(tr(context, '1 hour')),
+                ),
+              ],
+              onChanged: _busy
+                  ? null
+                  : (v) {
+                      if (v != null) setState(() => _ttlSeconds = v);
+                    },
+            ),
+            CockpitSwitchTile(
+              title: tr(context, 'Auto-approve joining devices'),
+              subtitle: tr(
+                context,
+                'Allow devices using this invite to join without manual admin approval.',
+              ),
+              value: _autoApprove,
+              onChanged: _busy
+                  ? null
+                  : (v) => setState(() => _autoApprove = v),
+            ),
+            if (_busy) const LinearProgressIndicator(),
+            if (_error case final error?) FailureText(error),
+            if (uri.isNotEmpty)
+              CockpitInsetBox(
+                tone: PillTone.ok,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: 8,
+                  children: [
+                    CockpitStatusPill(
+                      label: tr(context, 'Invite URI ready'),
+                      tone: PillTone.ok,
+                      dot: true,
+                      compact: true,
+                    ),
+                    SelectableText(
+                      uri,
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 12,
+                      ),
+                    ),
+                    if (joinCode.isNotEmpty)
+                      CockpitMetaRow(
+                        label: 'Join code',
+                        value: joinCode,
+                        monospace: true,
+                        copyable: true,
+                        divider: true,
+                      ),
+                    if (expiresAt.isNotEmpty)
+                      CockpitMetaRow(
+                        label: 'Expires at',
+                        value: expiresAt,
+                        monospace: true,
+                        divider: true,
+                      ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(tr(context, 'Close')),
+        ),
+        if (uri.isNotEmpty)
+          OutlinedButton.icon(
+            onPressed: _busy ? null : _generate,
+            icon: const Icon(Icons.refresh_rounded, size: 16),
+            label: Text(tr(context, 'Regenerate')),
+          ),
+        if (uri.isNotEmpty)
+          CockpitActionButton(
+            label: tr(context, 'Copy invite URI'),
+            icon: Icons.copy_rounded,
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: uri));
+              if (context.mounted) showNotice(context, 'Copied');
+            },
+          )
+        else
+          CockpitActionButton(
+            label: tr(context, 'Generate'),
+            icon: Icons.bolt_rounded,
+            onPressed: _busy ? null : _generate,
+          ),
+      ],
+    );
+  }
+}
+
+/// Dialog for an admin to export an encrypted owner recovery JSON backup.
+Future<void> showP2pRecoveryExportDialog(
+  BuildContext context,
+  Future<Json> Function(String passphrase) onExport,
+) => showDialog<void>(
+  context: context,
+  builder: (_) => _P2pRecoveryExportDialog(onExport: onExport),
+);
+
+class _P2pRecoveryExportDialog extends StatefulWidget {
+  const _P2pRecoveryExportDialog({required this.onExport});
+
+  final Future<Json> Function(String passphrase) onExport;
+
+  @override
+  State<_P2pRecoveryExportDialog> createState() =>
+      _P2pRecoveryExportDialogState();
+}
+
+class _P2pRecoveryExportDialogState extends State<_P2pRecoveryExportDialog> {
+  final _passCtrl = TextEditingController();
+  final _confirmCtrl = TextEditingController();
+  bool _busy = false;
+  String? _validationError;
+  Object? _error;
+  String? _prettyJson;
+
+  @override
+  void dispose() {
+    _passCtrl.dispose();
+    _confirmCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _export() async {
+    final pass = _passCtrl.text;
+    if (pass.isEmpty) {
+      setState(() => _validationError = tr(context, 'Enter a passphrase.'));
+      return;
+    }
+    if (pass != _confirmCtrl.text) {
+      setState(
+        () => _validationError = tr(context, 'Passphrases do not match.'),
+      );
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _validationError = null;
+      _error = null;
+    });
+    try {
+      final res = await widget.onExport(pass);
+      if (!mounted) return;
+      final payload = res['recovery'] is Json ? res['recovery'] : res;
+      setState(
+        () => _prettyJson = const JsonEncoder.withIndent('  ').convert(payload),
+      );
+    } catch (error) {
+      if (mounted) setState(() => _error = error);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final exported = _prettyJson;
+    return AlertDialog(
+      title: const CockpitPanelHeader(
+        icon: Icons.shield_outlined,
+        title: 'Export encrypted owner recovery',
+        subtitle:
+            'Protect your decentralized network admin key with a strong passphrase. Store the exported JSON safely offline.',
+      ),
+      scrollable: true,
+      content: SizedBox(
+        width: 480,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          spacing: 12,
+          children: [
+            if (exported == null) ...[
+              CockpitField(
+                controller: _passCtrl,
+                obscureText: true,
+                label: tr(context, 'Recovery passphrase'),
+                errorText: _validationError,
+                onChanged: (_) {
+                  if (_validationError != null) {
+                    setState(() => _validationError = null);
+                  }
+                },
+              ),
+              CockpitField(
+                controller: _confirmCtrl,
+                obscureText: true,
+                label: tr(context, 'Confirm passphrase'),
+                onSubmitted: (_) => _export(),
+              ),
+            ] else ...[
+              CockpitNoticeBanner(
+                tone: PillTone.warn,
+                message: tr(
+                  context,
+                  'Keep this JSON and your passphrase in a secure offline location.',
+                ),
+              ),
+              CockpitInsetBox(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 240),
+                  child: SingleChildScrollView(
+                    child: SelectableText(
+                      exported,
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+            if (_busy) const LinearProgressIndicator(),
+            if (_error case final error?) FailureText(error),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(tr(context, exported == null ? 'Cancel' : 'Close')),
+        ),
+        if (exported != null)
+          CockpitActionButton(
+            label: tr(context, 'Copy JSON'),
+            icon: Icons.copy_rounded,
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: exported));
+              if (context.mounted) showNotice(context, 'Copied');
+            },
+          )
+        else
+          CockpitActionButton(
+            label: tr(context, 'Export encrypted JSON'),
+            icon: Icons.download_rounded,
+            onPressed: _busy ? null : _export,
+          ),
+      ],
+    );
+  }
+}
+
+/// Dialog for importing an encrypted owner recovery backup to restore admin.
+Future<Json?> showP2pRecoveryImportDialog(
+  BuildContext context, {
+  String initialHostname = '',
+}) => showDialog<Json>(
+  context: context,
+  builder: (_) => _P2pRecoveryImportDialog(initialHostname: initialHostname),
+);
+
+class _P2pRecoveryImportDialog extends StatefulWidget {
+  const _P2pRecoveryImportDialog({required this.initialHostname});
+
+  final String initialHostname;
+
+  @override
+  State<_P2pRecoveryImportDialog> createState() =>
+      _P2pRecoveryImportDialogState();
+}
+
+class _P2pRecoveryImportDialogState extends State<_P2pRecoveryImportDialog> {
+  final _jsonCtrl = TextEditingController();
+  final _passCtrl = TextEditingController();
+  late final _hostnameCtrl = TextEditingController(
+    text: widget.initialHostname,
+  );
+  final _relaysCtrl = TextEditingController();
+  final _minVerCtrl = TextEditingController();
+  bool _autoIpv6 = false;
+  String? _jsonError;
+  String? _passError;
+
+  @override
+  void dispose() {
+    _jsonCtrl.dispose();
+    _passCtrl.dispose();
+    _hostnameCtrl.dispose();
+    _relaysCtrl.dispose();
+    _minVerCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pasteJson() async {
+    final clip = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = clip?.text?.trim() ?? '';
+    if (text.isEmpty || !mounted) return;
+    setState(() {
+      _jsonCtrl.text = text;
+      _jsonError = null;
+    });
+  }
+
+  void _submit() {
+    final raw = _jsonCtrl.text.trim();
+    Object? decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } on FormatException {
+      decoded = null;
+    }
+    if (decoded is! Json) {
+      setState(
+        () => _jsonError = tr(context, 'Enter a valid recovery JSON object.'),
+      );
+      return;
+    }
+    final recovery = decoded['recovery'] is Json
+        ? decoded['recovery'] as Json
+        : decoded;
+    if (_passCtrl.text.isEmpty) {
+      setState(() => _passError = tr(context, 'Enter a passphrase.'));
+      return;
+    }
+    final minVersion = int.tryParse(_minVerCtrl.text.trim()) ?? 0;
+    Navigator.of(context).pop(<String, dynamic>{
+      'recovery': recovery,
+      'passphrase': _passCtrl.text,
+      'hostname': _hostnameCtrl.text.trim(),
+      'autoIpv6': _autoIpv6,
+      'relays': _parseRelays(_relaysCtrl.text),
+      'minVersion': minVersion < 0 ? 0 : minVersion,
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const CockpitPanelHeader(
+      icon: Icons.restore_rounded,
+      title: 'Restore owner from recovery backup',
+      subtitle:
+          'Paste the encrypted recovery JSON and enter its passphrase to recover admin control on this device.',
+    ),
+    scrollable: true,
+    content: SizedBox(
+      width: 480,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        spacing: 12,
+        children: [
+          CockpitField(
+            controller: _jsonCtrl,
+            monospace: true,
+            minLines: 4,
+            maxLines: 6,
+            label: tr(context, 'Encrypted recovery JSON'),
+            hint: tr(context, 'Paste the recovery JSON object here.'),
+            errorText: _jsonError,
+            onChanged: (_) {
+              if (_jsonError != null) setState(() => _jsonError = null);
+            },
+            labelTrailing: TextButton.icon(
+              onPressed: _pasteJson,
+              icon: const Icon(Icons.content_paste_rounded, size: 15),
+              label: Text(tr(context, 'Paste from clipboard')),
+            ),
+          ),
+          CockpitField(
+            controller: _passCtrl,
+            obscureText: true,
+            label: tr(context, 'Recovery passphrase'),
+            errorText: _passError,
+            onChanged: (_) {
+              if (_passError != null) setState(() => _passError = null);
+            },
+          ),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: 10,
+            children: [
+              Expanded(
+                child: CockpitField(
+                  controller: _hostnameCtrl,
+                  label: tr(context, 'Hostname (optional)'),
+                  hint: 'my-pc',
+                ),
+              ),
+              Expanded(
+                child: CockpitField(
+                  controller: _minVerCtrl,
+                  monospace: true,
+                  keyboardType: TextInputType.number,
+                  label: tr(context, 'Minimum policy version (optional)'),
+                  hint: '0',
+                ),
+              ),
+            ],
+          ),
+          CockpitSwitchTile(
+            title: tr(context, 'Auto-enable IPv6 overlay'),
+            value: _autoIpv6,
+            onChanged: (v) => setState(() => _autoIpv6 = v),
+          ),
+          CockpitField(
+            controller: _relaysCtrl,
+            monospace: true,
+            minLines: 2,
+            maxLines: 3,
+            label: tr(
+              context,
+              'Custom relay URLs (optional, one per line or comma-separated)',
+            ),
+            hint: tr(context, 'wss://relay.example.com'),
+          ),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.of(context).pop(),
+        child: Text(tr(context, 'Cancel')),
+      ),
+      CockpitActionButton(
+        label: tr(context, 'Restore'),
+        icon: Icons.restore_rounded,
+        onPressed: _submit,
+      ),
+    ],
+  );
+}

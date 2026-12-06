@@ -41,43 +41,47 @@ type UIPreferences struct {
 }
 
 type Status struct {
-	Ready          bool                     `json:"ready"`
-	Pending        bool                     `json:"pending"`
-	ServerURL      string                   `json:"serverUrl,omitempty"`
-	NodeKey        string                   `json:"nodeKey,omitempty"`
-	Hostname       string                   `json:"hostname,omitempty"`
-	TrustImported  bool                     `json:"trustImported"`
-	TrustPublicKey string                   `json:"trustPublicKey,omitempty"`
-	TrustNetworkID string                   `json:"trustNetworkId,omitempty"`
-	Running        bool                     `json:"running"`
-	Authorized     bool                     `json:"authorized"`
-	Connected      bool                     `json:"connected"`
-	Interface      *Interface               `json:"interface,omitempty"`
-	MTU            int                      `json:"mtu,omitempty"`
-	NodeStatus     *client.StatusResponse   `json:"nodeStatus,omitempty"`
-	Mesh           *client.MeshStatusReport `json:"mesh,omitempty"`
-	Trusted        *trustednode.Status      `json:"trusted,omitempty"`
-	Preferences    *UIPreferences           `json:"preferences,omitempty"`
+	Ready          bool                        `json:"ready"`
+	Pending        bool                        `json:"pending"`
+	ServerURL      string                      `json:"serverUrl,omitempty"`
+	NodeKey        string                      `json:"nodeKey,omitempty"`
+	Hostname       string                      `json:"hostname,omitempty"`
+	TrustImported  bool                        `json:"trustImported"`
+	TrustPublicKey string                      `json:"trustPublicKey,omitempty"`
+	TrustNetworkID string                      `json:"trustNetworkId,omitempty"`
+	Running        bool                        `json:"running"`
+	Authorized     bool                        `json:"authorized"`
+	Connected      bool                        `json:"connected"`
+	Interface      *Interface                  `json:"interface,omitempty"`
+	MTU            int                         `json:"mtu,omitempty"`
+	NodeStatus     *client.StatusResponse      `json:"nodeStatus,omitempty"`
+	Mesh           *client.MeshStatusReport    `json:"mesh,omitempty"`
+	Trusted        *trustednode.Status         `json:"trusted,omitempty"`
+	Preferences    *UIPreferences              `json:"preferences,omitempty"`
+	NetworkMode    string                      `json:"networkMode,omitempty"`
+	Decentralized  *client.DecentralizedStatus `json:"decentralized,omitempty"`
 }
 
 type Controller struct {
-	mu         sync.Mutex
-	dir        string
-	statePath  string
-	trustPath  string
-	trustedDir string
-	prefsPath  string
-	node       *client.Node
-	tunnel     *tunnel
+	mu                sync.Mutex
+	dir               string
+	statePath         string
+	trustPath         string
+	trustedDir        string
+	prefsPath         string
+	pendingInvitePath string
+	node              *client.Node
+	tunnel            *tunnel
 }
 
 func New(dir string) *Controller {
 	return &Controller{
-		dir:        dir,
-		statePath:  filepath.Join(dir, "node.json"),
-		trustPath:  filepath.Join(dir, "enrollment-trust.json"),
-		trustedDir: filepath.Join(dir, "trusted-node"),
-		prefsPath:  filepath.Join(dir, "ui-settings.json"),
+		dir:               dir,
+		statePath:         filepath.Join(dir, "node.json"),
+		trustPath:         filepath.Join(dir, "enrollment-trust.json"),
+		trustedDir:        filepath.Join(dir, "trusted-node"),
+		prefsPath:         filepath.Join(dir, "ui-settings.json"),
+		pendingInvitePath: filepath.Join(dir, "p2p-pending-invite.json"),
 	}
 }
 
@@ -192,6 +196,50 @@ func (c *Controller) Start(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.node != nil {
+		return nil
+	}
+	if d, wantRunning, err := c.readDecentralizedStateLocked(); err != nil {
+		return err
+	} else if d != nil && d.Enabled {
+		if !wantRunning {
+			if stMgr, stErr := state.LoadOrCreate(c.statePath); stErr == nil {
+				_ = stMgr.Update(func(s *state.ConfigState) {
+					s.WantRunning = true
+				})
+			}
+		}
+		listeners, err := c.LoadTransportListeners()
+		if err != nil {
+			return err
+		}
+		device := newTunnel()
+		cfg := client.DefaultNodeConfig(c.statePath)
+		cfg.SetTransportListeners(listeners)
+		cfg.HoldPeerTransport = true
+		cfg.TUNMode, cfg.CustomTUN = client.TUNCustom, device
+		cfg.RequireOwner = true
+		cfg.DeferOwnerCheckUntilUp = true
+		cfg.EnableUPnP, cfg.EnableLANDiscovery = false, false
+		node, err := client.NewNode(cfg)
+		if err != nil {
+			_ = device.Close()
+			return err
+		}
+		if !d.IsAdmin && (d.Authorization == nil || len(d.Authorization.Payload) == 0) {
+			if pendingReq, ok := c.loadPendingInviteLocked(d.OwnerPubKey); ok {
+				if _, err := node.JoinDecentralized(ctx, pendingReq); err != nil {
+					return errors.Join(err, node.Close())
+				}
+				c.node, c.tunnel = node, device
+				return nil
+			}
+		} else {
+			c.clearPendingInviteLocked()
+		}
+		if err := node.ResumeDecentralizedIfConfigured(ctx); err != nil {
+			return errors.Join(err, node.Close())
+		}
+		c.node, c.tunnel = node, device
 		return nil
 	}
 	saved, err := enrollment.Read(c.statePath)
@@ -349,6 +397,11 @@ func (c *Controller) Status() (Status, error) {
 	}
 	if c.node != nil {
 		nodeSt := c.node.Status()
+		status.NetworkMode = nodeSt.NetworkMode
+		status.Decentralized = nodeSt.Decentralized
+		if nodeSt.NetworkMode == "decentralized" {
+			status.Ready = true
+		}
 		if status.NodeKey == "" && nodeSt.SelfNodeKey != "" {
 			status.NodeKey = nodeSt.SelfNodeKey
 		}
@@ -364,6 +417,13 @@ func (c *Controller) Status() (Status, error) {
 				status.Mesh = &mesh
 			}
 		}
+	} else if d, _, err := c.readDecentralizedStateLocked(); err != nil {
+		return Status{}, err
+	} else if d != nil && d.Enabled {
+		ds := offlineDecentralizedStatus(d)
+		status.Ready = true
+		status.NetworkMode = "decentralized"
+		status.Decentralized = &ds
 	}
 	return status, nil
 }

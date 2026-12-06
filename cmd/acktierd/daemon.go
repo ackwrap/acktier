@@ -371,7 +371,7 @@ func serveDaemonWithRestartStatus(runCtx context.Context, opts *daemonFlags, asS
 
 	savedEnrollment, _ := enrollment.Read(opts.statePath)
 	autoServer := strings.TrimSpace(opts.serverURL)
-	if autoServer == "" {
+	if autoServer == "" && st.NetworkMode != "decentralized" {
 		if st.WantRunning && st.ServerURL != "" {
 			autoServer = st.ServerURL
 		} else if savedEnrollment.Pending && savedEnrollment.ServerURL != "" {
@@ -408,6 +408,16 @@ func serveDaemonWithRestartStatus(runCtx context.Context, opts *daemonFlags, asS
 					return nm, err
 				},
 			)
+		}()
+	} else if st.NetworkMode == "decentralized" && st.WantRunning {
+		go func() {
+			defer close(autoDone)
+			if err := node.ResumeDecentralizedIfConfigured(autoCtx); err != nil {
+				log.Printf("[acktierd] decentralized auto-resume failed: %v", err)
+			} else {
+				ds := node.DecentralizedStatus()
+				log.Printf("[acktierd] resumed decentralized mesh %s (admin=%v, policy=v%d)", ds.NetworkID, ds.IsAdmin, ds.PolicyVersion)
+			}
 		}()
 	} else {
 		close(autoDone)
@@ -477,10 +487,23 @@ func serveDaemonWithRestartStatus(runCtx context.Context, opts *daemonFlags, asS
 	return nil
 }
 
+func isManualControlTransitionPath(path string) bool {
+	switch path {
+	case "/local/v1/down",
+		"/local/v1/up",
+		"/local/v1/p2p/init",
+		"/local/v1/p2p/join",
+		"/local/v1/p2p/recovery/import":
+		return true
+	default:
+		return false
+	}
+}
+
 func wrapLocalAPIHandler(next http.Handler, token string, onManualControl func(context.Context)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost &&
-			(r.URL.Path == "/local/v1/down" || r.URL.Path == "/local/v1/up") &&
+			isManualControlTransitionPath(r.URL.Path) &&
 			localapi.IsAuthorizedRequest(r, token) &&
 			onManualControl != nil {
 			onManualControl(r.Context())

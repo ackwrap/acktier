@@ -85,7 +85,7 @@ const t = computed(() => messages[locale.value] || messages.zh);
 const settings = computed(() => configGroups(bridge));
 const showListeners = computed(() => bridge.capabilities?.configuration !== false
   && Boolean(bridge.transportListeners));
-const showConfig = computed(() => settings.value.length > 0 || showListeners.value);
+const showConfig = computed(() => settings.value.length > 0 || showListeners.value || supports('p2p', 'p2pStatus'));
 const canSaveConfig = computed(() => settings.value.length > 0 && bridge.capabilities?.saveConfig !== false
   && typeof bridge.configuration?.save === 'function');
 const showLogs = computed(() => supports('logs'));
@@ -94,6 +94,7 @@ const showLab = computed(() => bridge.capabilities?.diagnostics !== false
 const showPolicy = computed(() => canShowPolicy(bridge, hasPolicySlot.value, isTrustedNode.value));
 const joinDefaults = computed(() => bridge.joinDefaults?.(config.value) || {});
 const serverUrl = computed(() => joinDefaults.value.serverUrl || status.value?.serverUrl || '');
+const isDecentralized = computed(() => status.value?.networkMode === 'decentralized' || Boolean(status.value?.decentralized?.enabled));
 
 const stateMeta = computed(() => {
   if (!daemonRunning.value) return { label: t.value.stateOffline, dot: 'err' };
@@ -579,8 +580,8 @@ onBeforeUnmount(() => {
             <span class="dot" :class="stateMeta.dot"></span>
             <span class="topbar-status-label">{{ stateLabel }}</span>
           </span>
-          <span class="brand-badge" :title="t.brandBadge">
-            <span class="topbar-status-label">{{ t.brandBadge }}</span>
+          <span class="brand-badge" :title="isDecentralized ? t.p2pNoCenterNeeded : t.brandBadge">
+            <span class="topbar-status-label">{{ isDecentralized ? t.p2pModeBadge : t.brandBadge }}</span>
           </span>
         </div>
 
@@ -802,6 +803,7 @@ onBeforeUnmount(() => {
 
       <ConfigStudio
         v-else-if="activeTab === 'config' && showConfig"
+        :bridge="bridge"
         :config="config"
         :schema="bridge.configuration || {}"
         :transport-listeners="showListeners ? bridge.transportListeners : null"
@@ -821,6 +823,8 @@ onBeforeUnmount(() => {
         @notify="notify($event.text, $event.err)"
         @open-trust="openTrustModal"
         @open-pair="openPairModal"
+        @copy="copyText"
+        @refresh="refreshOverviewAfterAction"
         @set-locale="(v) => (locale = v)"
       />
 

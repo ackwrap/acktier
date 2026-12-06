@@ -38,7 +38,7 @@ func classifyCommand(args []string) (dispatchKind, string, []string) {
 		return dispatchHelp, "", args[1:]
 	case "daemon", "run":
 		return dispatchDaemon, "", args[1:]
-	case "join", "up", "down", "restart", "status", "mesh", "netcheck", "dns", "exit-node", "transport", "peer-relay", "ping", "service", "key", "route", "acl", "node-key", "trusted-node":
+	case "join", "up", "down", "restart", "status", "mesh", "netcheck", "dns", "exit-node", "transport", "peer-relay", "ping", "service", "key", "route", "acl", "node-key", "trusted-node", "p2p":
 		return dispatchSubcommand, first, args[1:]
 	}
 	if strings.HasPrefix(first, "-") {
@@ -101,6 +101,8 @@ func main() {
 		runNodeKey(args)
 	case "trusted-node":
 		runTrustedNode(args)
+	case "p2p":
+		runP2P(apiBase, args)
 	}
 }
 
@@ -124,6 +126,7 @@ Usage:
   acktierd transport [<peer> <udp|tcp|hy2|anytls>]
   acktierd peer-relay <peer> <auto | relay[@proto] [hop[@proto] ...]>
     acktierd ping <peer-name-or-ip> [-c <count>]
+    acktierd p2p init|invite|join|approve|revoke|status|recovery-export|recovery-import [flags]
     acktierd service install|uninstall|start|stop|restart|status [flags]
 
   Trusted node & center administration commands:
@@ -251,39 +254,61 @@ func runStatus(apiBase string, args []string) {
 		return
 	}
 
-	fmt.Printf("State: %s | TUN: %s | NAT: %s | AutoRelay: %v (%s) | Relay Connected: %v\n",
+	writeStatusOutput(os.Stdout, st)
+}
+
+func writeStatusOutput(w io.Writer, st *client.StatusResponse) {
+	fmt.Fprintf(w, "State: %s | TUN: %s | NAT: %s | AutoRelay: %v (%s) | Relay Connected: %v\n",
 		st.State, st.TUNName, st.NAT.Type, st.CanRelay, st.RelayMode, st.RelayConnected)
+	if st.NetworkMode == "decentralized" {
+		if st.Decentralized != nil {
+			role := "member"
+			if st.Decentralized.IsAdmin {
+				role = "admin"
+			}
+			line := fmt.Sprintf("Mode: decentralized (%s, policy v%d)", role, st.Decentralized.PolicyVersion)
+			if st.Decentralized.IsAdmin && len(st.Decentralized.PendingJoins) > 0 {
+				line += fmt.Sprintf(" | Pending joins: %d", len(st.Decentralized.PendingJoins))
+			} else if !st.Decentralized.IsAdmin && st.Decentralized.PendingApproval {
+				line += " | Awaiting admin approval"
+			}
+			fmt.Fprintln(w, line)
+		} else {
+			fmt.Fprintln(w, "Mode: decentralized")
+		}
+	}
 	if st.CenterRelaySignalingOnly {
-		fmt.Println("Center relay: signaling only")
+		fmt.Fprintln(w, "Center relay: signaling only")
 	}
 	switch st.ControlMapPath {
 	case "relay":
-		fmt.Printf("NetMap: via relay peer %s\n", st.ControlViaRelay)
+		fmt.Fprintf(w, "NetMap: via relay peer %s\n", st.ControlViaRelay)
 	case "direct", "disconnected":
-		fmt.Printf("NetMap: %s\n", st.ControlMapPath)
+		fmt.Fprintf(w, "NetMap: %s\n", st.ControlMapPath)
 	}
 	if st.ExitNode != "" {
-		fmt.Printf("Exit node: %s | %s | System routes: %t | LAN access: %t | Block direct bypass: %t | No fallback: %t\n",
+		fmt.Fprintf(w, "Exit node: %s | %s | System routes: %t | LAN access: %t | Block direct bypass: %t | No fallback: %t\n",
 			st.ExitNode, st.ExitNodeState, st.ExitSystemRoutes, st.AllowLANAccess, st.BlockDirectBypass, st.ExitNoFallback)
 		if st.ExitNodeWarning != "" {
-			fmt.Printf("Exit warning: %s\n", st.ExitNodeWarning)
+			fmt.Fprintf(w, "Exit warning: %s\n", st.ExitNodeWarning)
 		}
 	}
 	if st.NetworkError != "" {
-		fmt.Printf("System network error: %s\n", st.NetworkError)
+		fmt.Fprintf(w, "System network error: %s\n", st.NetworkError)
 	}
 	if st.NetworkWarning != "" {
-		fmt.Printf("System network warning: %s\n", st.NetworkWarning)
+		fmt.Fprintf(w, "System network warning: %s\n", st.NetworkWarning)
 	}
 	if st.IPv4 != "" {
-		fmt.Printf("Self : %-15s %-20s (%s)\n\n", st.IPv4, st.SelfName, st.SelfNodeKey)
+		fmt.Fprintf(w, "Self : %-15s %-20s (%s)\n\n", st.IPv4, st.SelfName, st.SelfNodeKey)
 	}
 	if len(st.Peers) == 0 {
-		fmt.Println("No peers in network yet.")
+		fmt.Fprintln(w, "No peers in network yet.")
 		return
 	}
 
-	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	hasDualSymNAT := false
+	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "IPV4\tNAME\tOS\tSTATUS\tPATH\tRTT\tRX/TX")
 	for _, p := range st.Peers {
 		onlineStr := "offline"
@@ -296,6 +321,12 @@ func runStatus(apiBase string, args []string) {
 		} else if p.MeshHops != "" {
 			pathStr = fmt.Sprintf("%s (%s)", p.ActivePath, p.MeshHops)
 		}
+		if p.DirectBlockReason != "" {
+			pathStr = fmt.Sprintf("%s [%s]", pathStr, p.DirectBlockReason)
+			if p.DirectBlockReason == string(engine.DirectBlockDualIPv4SymmetricNAT) {
+				hasDualSymNAT = true
+			}
+		}
 		rttStr := "-"
 		if p.RTTMillis > 0 {
 			rttStr = fmt.Sprintf("%.2fms", p.RTTMillis)
@@ -304,6 +335,9 @@ func runStatus(apiBase string, args []string) {
 			p.IPv4, p.Name, p.OS, onlineStr, pathStr, rttStr, p.RxBytes, p.TxBytes)
 	}
 	_ = tw.Flush()
+	if hasDualSymNAT {
+		fmt.Fprintln(w, "\nNote: Direct peer-to-peer connection is blocked by pure IPv4 dual Symmetric NAT ([dual_ipv4_symmetric_nat]). Enable public IPv6 on either side or add a 3rd relay-capable peer.")
+	}
 }
 
 func runMesh(apiBase string, args []string) {

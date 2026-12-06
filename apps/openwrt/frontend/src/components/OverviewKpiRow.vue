@@ -32,6 +32,10 @@ const rxGeom = computed(() => buildAreaPath(props.rxSeries, 96, 36));
 const rttGeom = computed(() => buildAreaPath(props.rttSeries, 96, 34));
 const nat = computed(() => natLabels(props.status?.nat, (label) => props.t.nat?.[label] ?? label));
 const relayRtt = computed(() => props.status?.relayConnected ? props.status.centerRelayRttMs : 0);
+const isDecentralized = computed(() =>
+  props.status?.networkMode === 'decentralized' || Boolean(props.status?.decentralized?.enabled),
+);
+const p2pInfo = computed(() => props.status?.decentralized || {});
 
 const peerListKnown = computed(() => Array.isArray(props.status?.peers));
 const onlineRate = computed(() => peerListKnown.value && props.peerMetrics.total
@@ -79,12 +83,21 @@ const ringOffset = computed(() => ringCirc * (1 - onlineRate.value / 100));
         <div v-if="peerListKnown" class="kpi-sub">{{ peerMetrics.direct }} {{ t.radarLegendDirect }} · {{ peerMetrics.mesh }} {{ t.filterMesh }} · {{ peerMetrics.relay }} {{ t.filterRelay }}</div>
     </DashboardMetric>
 
-    <DashboardMetric :label="t.labRelayRtt" tone="#3b82f6">
+    <DashboardMetric :label="isDecentralized ? t.p2pModeLabel : t.labRelayRtt" tone="#3b82f6">
       <template #icon>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M13 2 3 14h8l-1 8 10-12h-8l1-8Z" />
             </svg>
       </template>
+      <template v-if="isDecentralized">
+        <div class="kpi-val-row">
+          <span class="kpi-val">v{{ p2pInfo.policyVersion ?? 0 }}</span>
+          <span v-if="p2pInfo.pendingApproval" class="kpi-pill pill-warn">{{ t.p2pPendingApproval }}</span>
+          <span v-else class="kpi-pill pill-mint">{{ p2pInfo.isAdmin ? t.p2pRoleAdmin : t.p2pRoleMember }}</span>
+        </div>
+        <div class="kpi-sub">{{ status?.nat ? `${t.labNatLocal}: ${nat.type}` : t.p2pNoCenterNeeded }}</div>
+      </template>
+      <template v-else>
         <div class="kpi-val-row">
           <span class="kpi-val">{{ relayRtt > 0 ? `${relayRtt.toFixed(1)} ms` : '—' }}</span>
           <span v-if="status?.controlMapPath === 'relay' && status.controlViaRelay" class="kpi-pill pill-warn">{{ t.controlViaRelay.replace('{0}', status.controlViaRelay) }}</span>
@@ -94,6 +107,7 @@ const ringOffset = computed(() => ringCirc * (1 - onlineRate.value / 100));
         <div v-else-if="status?.controlMapPath === 'direct'" class="kpi-sub">{{ t.netMapDirect }}</div>
         <div v-else-if="status?.controlMapPath === 'disconnected'" class="kpi-sub">{{ t.netMapDisconnected }}</div>
         <div v-else-if="status?.nat" class="kpi-sub kpi-nat">{{ t.labNatLocal }}: {{ nat.type }}</div>
+      </template>
       <template v-if="rttGeom" #visual>
       <svg class="kpi-spark" viewBox="0 0 96 34" preserveAspectRatio="none" aria-hidden="true">
         <defs>

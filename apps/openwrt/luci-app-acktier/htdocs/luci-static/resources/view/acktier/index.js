@@ -38,7 +38,15 @@ const rpcCall = {
 	trustedKeys: rpc.declare({ object: 'acktier', method: 'trusted_keys', params: ['serverUrl'] }),
 	trustedKeyCreate: rpc.declare({ object: 'acktier', method: 'trusted_key_create', params: ['label', 'reusable', 'ttlHours', 'serverUrl'] }),
 	trustedKeyRevoke: rpc.declare({ object: 'acktier', method: 'trusted_key_revoke', params: ['id', 'serverUrl'] }),
-	trustedRequestReject: rpc.declare({ object: 'acktier', method: 'trusted_request_reject', params: ['nodeKey', 'serverUrl'] })
+	trustedRequestReject: rpc.declare({ object: 'acktier', method: 'trusted_request_reject', params: ['nodeKey', 'serverUrl'] }),
+	p2pStatus: rpc.declare({ object: 'acktier', method: 'p2p_status' }),
+	p2pInit: rpc.declare({ object: 'acktier', method: 'p2p_init', params: ['hostname', 'autoIpv6', 'relays'] }),
+	p2pInvite: rpc.declare({ object: 'acktier', method: 'p2p_invite', params: ['ttlSeconds', 'autoApprove'] }),
+	p2pJoin: rpc.declare({ object: 'acktier', method: 'p2p_join', params: ['invite', 'hostname'] }),
+	p2pApprove: rpc.declare({ object: 'acktier', method: 'p2p_approve', params: ['nodeKey'] }),
+	p2pRevoke: rpc.declare({ object: 'acktier', method: 'p2p_revoke', params: ['nodeKey'] }),
+	p2pRecoveryExport: rpc.declare({ object: 'acktier', method: 'p2p_recovery_export', params: ['passphrase'] }),
+	p2pRecoveryImport: rpc.declare({ object: 'acktier', method: 'p2p_recovery_import', params: ['recovery', 'passphrase', 'hostname', 'autoIpv6', 'relays', 'minVersion'] })
 };
 
 function luciAppearance(host) {
@@ -178,7 +186,34 @@ return view.extend({
 			trustedKeys: (serverUrl) => rpcCall.trustedKeys(serverUrl || ''),
 			trustedKeyCreate: (label, reusable, ttlHours, serverUrl) => rpcCall.trustedKeyCreate(label || 'device', Boolean(reusable), Number(ttlHours || 24), serverUrl || ''),
 			trustedKeyRevoke: (id, serverUrl) => rpcCall.trustedKeyRevoke(id || '', serverUrl || ''),
-			trustedRequestReject: (nodeKey, serverUrl) => rpcCall.trustedRequestReject(nodeKey || '', serverUrl || '')
+			trustedRequestReject: (nodeKey, serverUrl) => rpcCall.trustedRequestReject(nodeKey || '', serverUrl || ''),
+			p2pStatus: () => rpcCall.p2pStatus(),
+			p2pInit: (req = {}) => rpcCall.p2pInit(
+				req.hostname || '',
+				req.autoIpv6 !== false,
+				Array.isArray(req.relays) ? req.relays : []
+			),
+			p2pInvite: (req = {}) => rpcCall.p2pInvite(
+				Number(req.ttlSeconds || 3600),
+				Boolean(req.autoApprove)
+			),
+			p2pJoin: (req = {}) => rpcCall.p2pJoin(
+				req.invite || '',
+				req.hostname || ''
+			),
+			p2pApprove: (req) => rpcCall.p2pApprove(typeof req === 'object' ? req?.nodeKey || '' : req || ''),
+			p2pRevoke: (req) => rpcCall.p2pRevoke(typeof req === 'object' ? req?.nodeKey || '' : req || ''),
+			p2pRecoveryExport: (req = {}) => rpcCall.p2pRecoveryExport(
+				typeof req === 'string' ? req : req?.passphrase || ''
+			),
+			p2pRecoveryImport: (req = {}) => rpcCall.p2pRecoveryImport(
+				req.recovery && typeof req.recovery === 'object' ? req.recovery : {},
+				req.passphrase || '',
+				req.hostname || '',
+				req.autoIpv6 !== false,
+				Array.isArray(req.relays) ? req.relays : [],
+				Number(req.minVersion || 0)
+			)
 		};
 
 		mountApp(shadow, mountEl, bridge).catch((error) => {

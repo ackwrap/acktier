@@ -33,3 +33,15 @@ abstract interface class LocalNodeRuntime {
 abstract interface class DesktopSystemRoutingRuntime {
   Future<void> enableSystemRouting();
 }
+
+/// Optional decentralized zero-center P2P operations exposed by a runtime.
+abstract interface class DecentralizedNodeRuntime {
+  Future<Json> p2pStatus();
+  Future<Json> p2pInit(Json body);
+  Future<Json> p2pInvite(Json body);
+  Future<Json> p2pJoin(Json body);
+  Future<Json> p2pApprove(String nodeKey);
+  Future<Json> p2pRevoke(String nodeKey);
+  Future<Json> p2pRecoveryExport(String passphrase);
+  Future<Json> p2pRecoveryImport(Json body);
+}
