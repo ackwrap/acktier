@@ -2,7 +2,6 @@ package linuxnet
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -130,7 +129,7 @@ func existingRule(family string, spec []string, command func(string, string, ...
 
 // OwnedTable accepts AckTier's marker or the exact chain layout and mark
 // used by versions that did not label their table.
-func OwnedTable(nft, name, owner, legacyMark string, legacyChains ...string) (bool, error) {
+func OwnedTable(nft, name, owner string, legacyMark NFTMark, legacyChains ...string) (bool, error) {
 	text, err := Command("", nft, "-j", "list", "table", "inet", name)
 	if err != nil {
 		if Missing(err) && !errors.Is(err, os.ErrNotExist) {
@@ -138,37 +137,6 @@ func OwnedTable(nft, name, owner, legacyMark string, legacyChains ...string) (bo
 		}
 		return false, err
 	}
-	var output struct {
-		Nftables []struct {
-			Table struct {
-				Name    string
-				Comment string
-			}
-			Chain struct{ Name string }
-		}
-	}
-	if err := json.Unmarshal([]byte(text), &output); err != nil {
-		return false, err
-	}
-	var chains []string
-	var found bool
-	for _, obj := range output.Nftables {
-		if obj.Table.Name == name {
-			found = true
-			if obj.Table.Comment == owner {
-				return true, nil
-			}
-			if obj.Table.Comment != "" {
-				return false, fmt.Errorf("%s: %w", name, ErrForeignTable)
-			}
-		}
-		if obj.Chain.Name != "" {
-			chains = append(chains, obj.Chain.Name)
-		}
-	}
-	slices.Sort(chains)
-	if found && slices.Equal(chains, legacyChains) && strings.Contains(text, legacyMark) {
-		return true, nil
-	}
-	return false, fmt.Errorf("%s: %w", name, ErrForeignTable)
+	_, _, err = inspectNFTTable(text, name, owner, legacyMark, legacyChains)
+	return err == nil, err
 }

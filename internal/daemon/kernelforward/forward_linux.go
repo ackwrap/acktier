@@ -187,11 +187,13 @@ func (f *forwarder) writeSysctl(path string, data []byte) error {
 	return os.WriteFile(path, data, 0o644)
 }
 
+var legacyReturnMark = linuxnet.NFTMark{Chain: "classify", Source: "ct", Mask: returnMark}
+
 func (f *forwarder) checkOwnedTable() (bool, error) {
 	if f.ownedTableFn != nil {
 		return f.ownedTableFn()
 	}
-	return linuxnet.OwnedTable(f.nft, tableName, tableOwner, strconv.Itoa(returnMark),
+	return linuxnet.OwnedTable(f.nft, tableName, tableOwner, legacyReturnMark,
 		"classify", "forward", "ingress", "input", "nat", "replies")
 }
 
@@ -214,7 +216,7 @@ func (f *forwarder) readTableDigest(program string) ([32]byte, error) {
 			rules++
 		}
 	}
-	return linuxnet.NFTTableDigestWithLayout(out, tableName, tableOwner, strconv.Itoa(returnMark), rules,
+	return linuxnet.NFTTableDigestWithLayout(out, tableName, tableOwner, legacyReturnMark, rules,
 		"classify", "forward", "ingress", "input", "nat", "replies")
 }
 
@@ -264,17 +266,6 @@ func (f *forwarder) start() error {
 	if err != nil {
 		return err
 	}
-	v6Off, err := f.forwardingDisabled("/proc/sys/net/ipv6/conf/all/forwarding")
-	if err != nil {
-		if !os.IsNotExist(err) {
-			return err
-		}
-		f.hasV6 = false
-		v6Off = false
-	} else {
-		f.hasV6 = true
-	}
-	f.v4WasOff, f.v6WasOff = v4Off, v6Off
 	dev, err := tun.CreateOSDevice(deviceName, f.mtu)
 	if err != nil {
 		return err
@@ -283,6 +274,12 @@ func (f *forwarder) start() error {
 	if err := command("", "ip", "link", "set", "dev", dev.Name(), "mtu", strconv.Itoa(dev.MTU()), "up"); err != nil {
 		return err
 	}
+	v6Off, err := f.forwardingDisabled("/proc/sys/net/ipv6/conf/all/forwarding")
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	f.hasV6 = err == nil && !tun.IPv6Disabled(dev)
+	f.v4WasOff, f.v6WasOff = v4Off, f.hasV6 && v6Off
 	// Include the gateway mark in reverse-path lookup so an authenticated
 	// overlay source resolves to this TUN in the return table.
 	if err := f.sysctl("/proc/sys/net/ipv4/conf/"+dev.Name()+"/src_valid_mark", "1"); err != nil {

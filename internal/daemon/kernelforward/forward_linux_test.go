@@ -20,6 +20,41 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestLinuxKernelGatewayIPv4OnlyDevice(t *testing.T) {
+	if os.Getenv("ACKTIER_TEST_LINUX_NETNS") != "1" {
+		t.Skip("requires an isolated Linux network namespace")
+	}
+	const path = "/proc/sys/net/ipv6/conf/default/disable_ipv6"
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("1\n"), 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.WriteFile(path, original, 0); err != nil {
+			t.Error(err)
+		}
+	})
+	gw, err := New(1280, func([]byte) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := gw.Sync(nil, nil, netip.Addr{}, types.Overlay{}); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := gw.Sync([]netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}, nil, netip.Addr{}, types.Overlay{}); err != nil {
+		t.Fatal(err)
+	}
+	f := gw.(*forwarder)
+	if !f.Active() || !f.rule[0] || f.routeCount[0] == 0 || f.rule[1] || f.routeCount[1] != 0 {
+		t.Fatalf("IPv4-only gateway: active=%t, rules=%v, routes=%v", f.Active(), f.rule, f.routeCount)
+	}
+}
+
 func TestLinuxKernelGatewayNATAndRevocation(t *testing.T) {
 	if os.Getenv("ACKTIER_TEST_LINUX_NETNS") != "1" {
 		t.Skip("requires an isolated Linux network namespace")

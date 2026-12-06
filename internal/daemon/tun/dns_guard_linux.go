@@ -8,7 +8,6 @@ import (
 	"net"
 	"os/exec"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/ackwrap/acktier/internal/daemon/linuxnet"
@@ -19,6 +18,8 @@ const exitDNSFirewallTable = "acktier_exit_dns"
 const exitDNSFirewallOwner = "AckTier system exit DNS"
 const exitDNSIPTablesChain = "ACKTIER_EXIT_DNS"
 const exitDNSIPTablesStagingChain = "ACKTIER_EXIT_DNS_NEW"
+
+var legacyDNSMark = linuxnet.NFTMark{Chain: "output", Source: "meta", Mask: underlay.SocketMark}
 
 func (d *linuxTUN) dnsCmd(bin string, args ...string) error {
 	if d.dnsCmdFn != nil {
@@ -45,7 +46,7 @@ func (d *linuxTUN) ownedDNSGuard() (bool, error) {
 	if d.nftOwnedFn != nil {
 		return d.nftOwnedFn()
 	}
-	return linuxnet.OwnedTable("nft", exitDNSFirewallTable, exitDNSFirewallOwner, strconv.Itoa(underlay.SocketMark), "output")
+	return linuxnet.OwnedTable("nft", exitDNSFirewallTable, exitDNSFirewallOwner, legacyDNSMark, "output")
 }
 
 func isIPTablesNotFound(err error) bool {
@@ -109,7 +110,7 @@ func (d *linuxTUN) readNFTDNSGuard() ([32]byte, error) {
 	if err != nil {
 		return [32]byte{}, err
 	}
-	return linuxnet.NFTTableDigestWithLayout(out, exitDNSFirewallTable, exitDNSFirewallOwner, strconv.Itoa(underlay.SocketMark), 5, "output")
+	return linuxnet.NFTTableDigestWithLayout(out, exitDNSFirewallTable, exitDNSFirewallOwner, legacyDNSMark, 5, "output")
 }
 
 // isIPTablesHookFirst inspects OUTPUT via `iptables -w -S OUTPUT` and reports

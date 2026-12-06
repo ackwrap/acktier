@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,9 +17,16 @@ func TestLinuxEchoUsesPhysicalUnderlay(t *testing.T) {
 	if os.Getenv("ACKTIER_TEST_LINUX_NETNS") != "1" {
 		t.Skip("requires isolated Linux network and mount namespaces")
 	}
-	if err := os.WriteFile("/proc/sys/net/ipv4/ping_group_range", []byte("0 2147483647\n"), 0); err != nil {
+	const pingGroups = "/proc/sys/net/ipv4/ping_group_range"
+	original, err := os.ReadFile(pingGroups)
+	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() {
+		if err := os.WriteFile(pingGroups, original, 0); err != nil {
+			t.Error(err)
+		}
+	}()
 	ip := func(args ...string) {
 		t.Helper()
 		if out, err := exec.Command("ip", args...).CombinedOutput(); err != nil {
@@ -56,19 +64,28 @@ func TestLinuxEchoUsesPhysicalUnderlay(t *testing.T) {
 	if err := sys.SyncNetwork(tun.RoutePlan{Exit: true, Physical: paths.Snapshot().Routes}); err != nil {
 		t.Fatal(err)
 	}
-	for _, target := range []string{"192.0.2.53", "2001:db8:1::53"} {
-		t.Run(target, func(t *testing.T) {
-			addr := netip.MustParseAddr(target)
-			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-			defer cancel()
-			if probeEcho(ctx, addr, []byte("captured"), nil) {
-				t.Fatal("ordinary Echo unexpectedly escaped the captured interface")
-			}
-			ctx, cancel = context.WithTimeout(context.Background(), echoTimeout)
-			defer cancel()
-			if !probeEcho(ctx, addr, []byte("physical"), paths) {
-				t.Fatal("protected Echo did not reach the physical peer")
-			}
-		})
+	for _, groups := range []string{"0 2147483647", "1 0"} {
+		if err := os.WriteFile(pingGroups, []byte(groups), 0); err != nil {
+			t.Fatal(err)
+		}
+		for _, target := range []string{"192.0.2.53", "2001:db8:1::53"} {
+			t.Run(groups+"/"+target, func(t *testing.T) {
+				addr := netip.MustParseAddr(target)
+				ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+				defer cancel()
+				if probeEcho(ctx, addr, []byte("captured"), nil) {
+					t.Fatal("ordinary Echo unexpectedly escaped the captured interface")
+				}
+				ctx, cancel = context.WithTimeout(context.Background(), echoTimeout)
+				defer cancel()
+				if !probeEcho(ctx, addr, []byte("physical"), paths) {
+					t.Fatal("protected Echo did not reach the physical peer")
+				}
+				current, err := os.ReadFile(pingGroups)
+				if err != nil || strings.Join(strings.Fields(string(current)), " ") != groups {
+					t.Fatalf("ping_group_range changed: got %q, want %q (%v)", current, groups, err)
+				}
+			})
+		}
 	}
 }
