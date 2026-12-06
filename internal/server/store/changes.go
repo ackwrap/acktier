@@ -10,13 +10,14 @@ import (
 // stateChange names the rows changed by a store mutation. Keep registration's
 // node, enrollment code, ID allocation, and audit record in the same commit.
 type stateChange struct {
-	node                                                types.NodeID
-	completedInvites                                    []types.NodeID
-	key, retiredKey, draft, inventory                   string
+	addsActiveNode                                                bool
+	node                                                          types.NodeID
+	completedInvites                                              []types.NodeID
+	key, retiredKey, draft, inventory                             string
 	nextID, unsignedPolicy, owner, password, delegation, cfTunnel bool
-	publication                                         *PublicationRecord
-	prunedVersion                                       uint64
-	audit                                               []AuditEntry
+	publication                                                   *PublicationRecord
+	prunedVersion                                                 uint64
+	audit                                                         []AuditEntry
 }
 
 func (s *FileStore) commitLocked(change stateChange, audit ...AuditEntry) error {

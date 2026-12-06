@@ -12,10 +12,10 @@ import (
 
 // CreateEnrollmentKey delivers the public trust with newly issued managed
 // codes. The database still stores only the hash of the registration secret.
-func (s *Server) CreateEnrollmentKey(label string, reusable, ephemeral bool, tags []string, ttl time.Duration, audit ...store.AuditEntry) (types.PreAuthKey, error) {
+func (rt *tenantRuntime) CreateEnrollmentKey(label string, reusable, ephemeral bool, tags []string, ttl time.Duration, audit ...store.AuditEntry) (types.PreAuthKey, error) {
 	var suffix string
-	if s.OwnerMode() == "managed" {
-		trust, ok := s.ExportCurrentTrust()
+	if rt.OwnerMode() == "managed" {
+		trust, ok := rt.ExportCurrentTrust()
 		if !ok {
 			return types.PreAuthKey{}, errors.New("managed owner trust is not available")
 		}
@@ -25,7 +25,7 @@ func (s *Server) CreateEnrollmentKey(label string, reusable, ephemeral bool, tag
 			return types.PreAuthKey{}, err
 		}
 	}
-	key, err := s.store.CreatePreAuthKey(label, reusable, ephemeral, tags, ttl, audit...)
+	key, err := rt.store.CreatePreAuthKey(label, reusable, ephemeral, tags, ttl, audit...)
 	if err != nil {
 		return types.PreAuthKey{}, err
 	}
@@ -35,9 +35,9 @@ func (s *Server) CreateEnrollmentKey(label string, reusable, ephemeral bool, tag
 
 // Older nodes with an independently provisioned trust file can present the
 // whole managed code. They must still declare the correct owner network.
-func (s *Server) checkRegistrationKey(w http.ResponseWriter, req *types.RegisterRequest) bool {
+func (rt *tenantRuntime) checkRegistrationKey(w http.ResponseWriter, req *types.RegisterRequest) bool {
 	secret, trust, err := owner.SplitEnrollmentCode(req.AuthKey)
-	if err != nil || (trust != nil && (s.OwnerMode() != "managed" || trust.NetworkID() != req.OwnerNetworkID)) {
+	if err != nil || (trust != nil && (rt.OwnerMode() != "managed" || trust.NetworkID() != req.OwnerNetworkID)) {
 		writeError(w, http.StatusUnauthorized, "invalid managed enrollment code for this network")
 		return false
 	}

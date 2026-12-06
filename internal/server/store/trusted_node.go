@@ -13,7 +13,7 @@ var ErrTrustedNodePairing = errors.New("trusted node pairing code is invalid or 
 
 func (s *FileStore) BeginTrustedNodePairing(hash string, expires time.Time, audit AuditEntry) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	prev := s.data.Owner
 	if prev != nil && prev.Mode != OwnerTrustedWaiting {
 		return ErrOwnerAlreadySet
@@ -29,7 +29,7 @@ func (s *FileStore) BeginTrustedNodePairing(hash string, expires time.Time, audi
 // CancelTrustedNodePairing invalidates the code without affecting a completed binding.
 func (s *FileStore) CancelTrustedNodePairing(audit AuditEntry) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	prev := s.data.Owner
 	if prev == nil {
 		return nil
@@ -47,7 +47,7 @@ func (s *FileStore) CancelTrustedNodePairing(audit AuditEntry) error {
 
 func (s *FileStore) PairTrustedNode(hash string, trust owner.Trust, env types.OwnerAuthorization, now time.Time) (uint64, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	if !s.data.Owner.acceptsPairing(hash, now) {
 		return 0, ErrTrustedNodePairing
 	}

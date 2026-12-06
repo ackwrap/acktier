@@ -35,16 +35,20 @@ func (s *Server) mountKeylessJoin(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+enrollmentproof.ChallengePath, s.handleKeylessJoinChallenge)
 }
 
-func (s *Server) centerOwnerTrust() (owner.Trust, bool) {
-	mode := s.OwnerMode()
+func (rt *tenantRuntime) centerOwnerTrust() (owner.Trust, bool) {
+	mode := rt.OwnerMode()
 	if mode != "managed" && mode != "trusted-node" {
 		return owner.Trust{}, false
 	}
-	return s.store.OwnerTrust()
+	return rt.store.OwnerTrust()
 }
 
 func (s *Server) handleOwnerTrust(w http.ResponseWriter, r *http.Request) {
-	trust, ok := s.centerOwnerTrust()
+	rt, _, ok := s.resolveNodeTenant(w, r, r.URL.Query().Get("ownerNetworkId"), "", "")
+	if !ok {
+		return
+	}
+	trust, ok := rt.centerOwnerTrust()
 	if !ok {
 		writeError(w, http.StatusNotFound, "owner trust is not configured on this center")
 		return
@@ -56,48 +60,53 @@ func (s *Server) handleOwnerTrust(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) keylessJoinTrust(r *http.Request) (owner.Trust, bool) {
+func (rt *tenantRuntime) keylessJoinTrust(r *http.Request) (owner.Trust, bool) {
 	local := r.Context().Value(centerNodeRequest{}) != nil
-	if s.keyless == nil || (!local && s.cfg.DisableKeylessJoin) {
+	if rt.keyless == nil || (!local && rt.server.cfg.DisableKeylessJoin) {
 		return owner.Trust{}, false
 	}
-	return s.centerOwnerTrust()
+	return rt.centerOwnerTrust()
 }
 
 func (s *Server) handleKeylessJoinChallenge(w http.ResponseWriter, r *http.Request) {
-	trust, ok := s.keylessJoinTrust(r)
+	rt, _, ok := s.resolveNodeTenant(w, r, r.URL.Query().Get("ownerNetworkId"), "", "")
+	if !ok {
+		return
+	}
+	trust, ok := rt.keylessJoinTrust(r)
 	if !ok {
 		writeError(w, http.StatusNotFound, "keyless join requests are not enabled")
 		return
 	}
-	challenge := s.keyless.challenges.issue()
+	challenge := rt.keyless.challenges.issue()
 	writeJSON(w, http.StatusOK, types.KeylessJoinChallenge{
 		Challenge:      challenge,
-		ServerKey:      s.keyless.challengeKey(challenge).Public(),
+		ServerKey:      rt.keyless.challengeKey(challenge).Public(),
 		OwnerNetworkID: trust.NetworkID(),
 		OwnerPublicKey: trust.PublicKey,
 		MinimumVersion: trust.MinimumVersion,
 	})
 }
 
-func (s *Server) checkKeylessJoin(w http.ResponseWriter, r *http.Request, req types.RegisterRequest, token string) bool {
-	trust, ok := s.keylessJoinTrust(r)
+func (rt *tenantRuntime) checkKeylessJoin(w http.ResponseWriter, r *http.Request, req types.RegisterRequest, token string) bool {
+	trust, ok := rt.keylessJoinTrust(r)
 	network := ""
 	if ok {
 		network = trust.NetworkID()
 	}
 	local := r.Context().Value(centerNodeRequest{}) != nil
+	centerKey := rt.server.centerNodeKeyFor(rt.tenantID)
 	if network == "" || req.OwnerNetworkID != network || req.AuthKey != "" || token != "" ||
-		(local && req.NodeKey != s.cfg.CenterNodeKey) {
+		(local && req.NodeKey != centerKey) {
 		writeError(w, http.StatusUnauthorized, "keyless registration is not available for this request")
 		return false
 	}
-	if !s.keyless.attempts.reserve(r.RemoteAddr, time.Now()) {
+	if !rt.keyless.attempts.reserve(r.RemoteAddr, time.Now()) {
 		writeError(w, http.StatusTooManyRequests, "too many join attempts")
 		return false
 	}
-	defer s.keyless.attempts.release()
-	if !s.keyless.verify(req) {
+	defer rt.keyless.attempts.release()
+	if !rt.keyless.verify(req) {
 		writeError(w, http.StatusUnauthorized, "invalid, expired, or replayed keyless registration proof")
 		return false
 	}

@@ -29,6 +29,7 @@ type Draft struct {
 	Note        string       `json:"note,omitempty"`
 	BaseVersion uint64       `json:"baseVersion"`
 	Policy      owner.Policy `json:"policy"`
+	Revision    uint64       `json:"revision,omitempty"`
 	CreatedAt   time.Time    `json:"createdAt"`
 	UpdatedAt   time.Time    `json:"updatedAt"`
 
@@ -107,7 +108,7 @@ func (s *FileStore) ControllerDelegation() ControllerDelegation {
 
 func (s *FileStore) EnableControllerDelegation(ct owner.ControllerTrust) (ControllerDelegation, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	if s.data.Owner == nil || s.data.Owner.Mode == OwnerManagedPending || s.data.Owner.Mode == OwnerTrustedWaiting || s.data.Owner.Mode == OwnerTrustedNode {
 		return ControllerDelegation{}, ErrOwnerNotConfigured
 	}
@@ -131,7 +132,7 @@ func (s *FileStore) EnableControllerDelegation(ct owner.ControllerTrust) (Contro
 
 func (s *FileStore) DisableControllerDelegation() error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	prev := s.data.Delegation
 	s.data.Delegation = &ControllerDelegation{Enabled: false, UpdatedAt: time.Now().UTC()}
 	if err := s.saveLocked(stateChange{delegation: true}); err != nil {
@@ -220,11 +221,11 @@ func (s *FileStore) saveDraft(d Draft, checkRevision bool) (Draft, error) {
 	d = cloneDraft(d)
 	d.valid = d.Policy.Check() == nil
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	if s.data.Drafts == nil {
 		s.data.Drafts = make(map[string]Draft)
 	}
-	now := time.Now().UTC()
+	now := nextMonotonicTime(time.Time{}, time.Now())
 	prev, existed := s.data.Drafts[d.ID]
 	if d.ID == "" && !checkRevision {
 		if len(s.data.Drafts) >= MaxDrafts {
@@ -234,16 +235,16 @@ func (s *FileStore) saveDraft(d Draft, checkRevision bool) (Draft, error) {
 			d.ID = "draft_" + randomHex(6)
 		}
 		d.CreatedAt = now
+		d.Revision = 1
 	} else if !existed {
 		return Draft{}, ErrNotFound
 	} else {
 		if checkRevision && !d.UpdatedAt.Equal(prev.UpdatedAt) {
 			return Draft{}, ErrDraftChanged
 		}
-		if !now.After(prev.UpdatedAt) {
-			now = prev.UpdatedAt.Add(time.Nanosecond)
-		}
+		now = nextMonotonicTime(prev.UpdatedAt, time.Now())
 		d.CreatedAt = prev.CreatedAt
+		d.Revision = prev.Revision + 1
 	}
 	d.UpdatedAt = now
 	s.data.Drafts[d.ID] = d
@@ -265,7 +266,7 @@ func (s *FileStore) DeleteDraft(id string) error {
 // DeleteDraftAt optionally requires the draft's last update time to match.
 func (s *FileStore) DeleteDraftAt(id string, revision time.Time) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	prev, ok := s.data.Drafts[id]
 	if !ok {
 		return ErrNotFound
@@ -328,7 +329,7 @@ func (s *FileStore) PreviewOwner(env types.OwnerAuthorization, now time.Time) (*
 // AppendAudit records an outcome not already covered by a state transaction.
 func (s *FileStore) AppendAudit(e AuditEntry) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	return s.commitLocked(stateChange{}, e)
 }
 
@@ -360,7 +361,7 @@ func (s *FileStore) ListInventory() map[types.PublicKey]Inventory {
 
 func (s *FileStore) SetInventory(inv Inventory) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	if s.data.Inventory == nil {
 		s.data.Inventory = make(map[string]Inventory)
 	}
@@ -381,7 +382,7 @@ func (s *FileStore) SetInventory(inv Inventory) error {
 
 func (s *FileStore) DeleteInventory(key types.PublicKey) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	k := key.String()
 	prev, ok := s.data.Inventory[k]
 	if !ok {

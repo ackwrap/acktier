@@ -1,7 +1,15 @@
 /// Embeddable AckTier workbenches and their individual pages.
 library;
 
-export 'src/services/center.dart' show AppFailure, Json;
+export 'src/services/center.dart'
+    show
+        AppFailure,
+        CenterClient,
+        CenterSession,
+        CenterTenantSummary,
+        CenterUser,
+        Json,
+        SigningMode;
 export 'src/services/daemon_service.dart'
     show DaemonAction, DaemonServiceStatus, SavedEnrollment;
 export 'src/services/desktop_node_config.dart'
@@ -35,6 +43,8 @@ export 'src/services/trusted_backend.dart'
         TrustedNodeValidityDriver,
         TrustedSignerSnapshot;
 export 'src/services/transport_listeners.dart';
+export 'src/ui/center_admin.dart'
+    show CenterAdminConsole, CenterClientFactory;
 export 'src/ui/cockpit_controls.dart'
     show
         AppAppearance,

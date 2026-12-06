@@ -32,15 +32,17 @@ const (
 )
 
 type storedOwner struct {
-	Trust          owner.Trust               `json:"trust"`
-	Mode           OwnerMode                 `json:"mode,omitempty"`
-	PolicyVersion  uint64                    `json:"policyVersion,omitempty"`
-	AutoIPv6       bool                      `json:"autoIPv6,omitempty"`
-	PolicySource   *owner.Policy             `json:"policySource,omitempty"`
-	Authorization  *types.OwnerAuthorization `json:"authorization,omitempty"`
-	MemberGrantEnd map[string]time.Time      `json:"memberGrantEnd,omitempty"`
-	PairingHash    string                    `json:"pairingHash,omitempty"`
-	PairingExpires time.Time                 `json:"pairingExpires,omitzero"`
+	Trust              owner.Trust               `json:"trust"`
+	Mode               OwnerMode                 `json:"mode,omitempty"`
+	PolicyVersion      uint64                    `json:"policyVersion,omitempty"`
+	AutoIPv6           bool                      `json:"autoIPv6,omitempty"`
+	PolicySource       *owner.Policy             `json:"policySource,omitempty"`
+	Authorization      *types.OwnerAuthorization `json:"authorization,omitempty"`
+	MemberGrantEnd     map[string]time.Time      `json:"memberGrantEnd,omitempty"`
+	EncryptedSignerKey []byte                    `json:"encryptedSignerKey,omitempty"`
+	PairingHash        string                    `json:"pairingHash,omitempty"`
+	PairingExpires     time.Time                 `json:"pairingExpires,omitzero"`
+	Revision           uint64                    `json:"revision,omitempty"`
 }
 
 // Stored and verified publications are immutable once installed.
@@ -128,7 +130,7 @@ func (s *FileStore) configureOwner(trust owner.Trust, mode OwnerMode, firstOnly 
 		return err
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	prev, publication := s.data.Owner, s.owner
 	next := &storedOwner{Trust: trust, Mode: mode}
 	if prev != nil {
@@ -143,10 +145,14 @@ func (s *FileStore) configureOwner(trust owner.Trust, mode OwnerMode, firstOnly 
 		}
 		next.Mode = prev.Mode
 		next.MemberGrantEnd = prev.MemberGrantEnd
+		next.EncryptedSignerKey = slices.Clone(prev.EncryptedSignerKey)
+		next.Revision = prev.Revision + 1
 		if publication.verified != nil && publication.verified.Checkpoint.Version >= trust.MinimumVersion {
 			next.Authorization = prev.Authorization
 			next.PolicyVersion = prev.PolicyVersion
 		}
+	} else {
+		next.Revision = 1
 	}
 	s.data.Owner = next
 	if err := s.commitLocked(stateChange{owner: true}, audit...); err != nil {
@@ -157,6 +163,41 @@ func (s *FileStore) configureOwner(trust owner.Trust, mode OwnerMode, firstOnly 
 		s.owner = ownerPublication{}
 	}
 	return nil
+}
+
+// SetEncryptedSignerKey persists the envelope-encrypted managed Ed25519
+// signing key on the tenant's owner record.
+func (s *FileStore) SetEncryptedSignerKey(sealed []byte) error {
+	s.mu.Lock()
+	defer s.finishWrite()
+	prev := s.data.Owner
+	if prev == nil {
+		return ErrOwnerNotConfigured
+	}
+	next := *prev
+	if len(sealed) == 0 {
+		next.EncryptedSignerKey = nil
+	} else {
+		next.EncryptedSignerKey = slices.Clone(sealed)
+	}
+	next.Revision = prev.Revision + 1
+	s.data.Owner = &next
+	if err := s.commitLocked(stateChange{owner: true}); err != nil {
+		s.data.Owner = prev
+		return err
+	}
+	return nil
+}
+
+// EncryptedSignerKey returns a copy of the envelope-encrypted managed Ed25519
+// signing key if one is stored for this tenant.
+func (s *FileStore) EncryptedSignerKey() []byte {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.data.Owner == nil || len(s.data.Owner.EncryptedSignerKey) == 0 {
+		return nil
+	}
+	return slices.Clone(s.data.Owner.EncryptedSignerKey)
 }
 
 func (s *FileStore) OwnerTrust() (owner.Trust, bool) {
@@ -290,7 +331,7 @@ func recordMemberGrants(grants map[string]time.Time, v *owner.Verified) {
 // a new snapshot. Returns keys that should be disconnected from center relay.
 func (s *FileStore) PublishOwner(env types.OwnerAuthorization, now time.Time, audit ...AuditEntry) (uint64, []types.PublicKey, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	pinned := s.data.Owner
 	if pinned == nil || pinned.Mode == OwnerManagedPending || pinned.Mode == OwnerTrustedWaiting {
 		return 0, nil, ErrOwnerNotConfigured
@@ -361,6 +402,7 @@ func (s *FileStore) publishOwnerLocked(pinned *storedOwner, env types.OwnerAutho
 	recordMemberGrants(grants, next)
 	nextOwner.MemberGrantEnd = grants
 	nextOwner.Authorization = copyEnv
+	nextOwner.Revision = pinned.Revision + 1
 	if draft != nil {
 		nextOwner.AutoIPv6 = draft.Policy.AutoIPv6
 		update.source = &draft.Policy
@@ -399,10 +441,8 @@ func (s *FileStore) publishOwnerLocked(pinned *storedOwner, env types.OwnerAutho
 		prevDraft = s.data.Drafts[draft.ID]
 		saved := *draft
 		saved.BaseVersion = next.Checkpoint.Version
-		saved.UpdatedAt = now.UTC()
-		if !saved.UpdatedAt.After(prevDraft.UpdatedAt) {
-			saved.UpdatedAt = prevDraft.UpdatedAt.Add(time.Nanosecond)
-		}
+		saved.Revision = prevDraft.Revision + 1
+		saved.UpdatedAt = nextMonotonicTime(prevDraft.UpdatedAt, now)
 		s.data.Drafts[saved.ID] = saved
 		change.draft = saved.ID
 	}

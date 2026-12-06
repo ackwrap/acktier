@@ -49,7 +49,7 @@ func (s *Server) getCFTunnelController() CFTunnelController {
 
 // SetCFTunnelEndpoint dynamically overrides or clears the advertised relay and
 // STUN endpoints whenever Cloudflare Tunnel starts or stops, and broadcasts a
-// topology update if the advertised endpoints changed.
+// topology update across all active tenants if the advertised endpoints changed.
 func (s *Server) SetCFTunnelEndpoint(active bool, publicHost, relayAddr string, useTLS bool) {
 	publicHost = strings.TrimSpace(publicHost)
 	relayAddr = strings.TrimSpace(relayAddr)
@@ -70,7 +70,9 @@ func (s *Server) SetCFTunnelEndpoint(active bool, publicHost, relayAddr string, 
 	s.cfMu.Unlock()
 
 	if changed {
-		s.broadcastTopologyChange()
+		for _, rt := range s.allActiveRuntimes() {
+			rt.broadcastTopologyChange()
+		}
 	}
 }
 
@@ -112,6 +114,26 @@ func (s *Server) effectiveRelayNode() (types.RelayNode, bool) {
 	}, true
 }
 
+func (s *Server) loadCFTunnelConfig() store.CFTunnelConfig {
+	if s.platform != nil {
+		if cfg, ok := s.platform.CFTunnel(); ok {
+			return cfg
+		}
+	}
+	return s.store.CFTunnel()
+}
+
+func (s *Server) saveCFTunnelConfig(cfg store.CFTunnelConfig, audit store.AuditEntry) error {
+	if s.platform != nil {
+		if err := s.platform.SaveCFTunnel(cfg); err != nil {
+			return err
+		}
+		s.tenantRuntime.audit(audit.Actor, audit.Action, audit.Target, audit.Result, audit.Detail)
+		return nil
+	}
+	return s.store.SaveCFTunnel(cfg, audit)
+}
+
 func cftunnelSettingsFromStore(cfg store.CFTunnelConfig) cftunnel.Settings {
 	return cftunnel.Settings{
 		Mode:         cfg.Mode,
@@ -142,7 +164,7 @@ func cftunnelStatusFromStore(cfg store.CFTunnelConfig) cftunnel.Status {
 }
 
 func (a *webAdmin) mergedCFTunnelStatus() cftunnel.Status {
-	stored := a.server.store.CFTunnel()
+	stored := a.server.loadCFTunnelConfig()
 	out := cftunnelStatusFromStore(stored)
 
 	ctrl := a.server.getCFTunnelController()
@@ -229,7 +251,7 @@ func (a *webAdmin) putCFTunnel(w http.ResponseWriter, r *http.Request, s webSess
 	if r.Context().Err() != nil {
 		return
 	}
-	existing := a.server.store.CFTunnel()
+	existing := a.server.loadCFTunnelConfig()
 	token := strings.TrimSpace(req.Token)
 	if req.ClearToken {
 		token = ""
@@ -258,7 +280,7 @@ func (a *webAdmin) putCFTunnel(w http.ResponseWriter, r *http.Request, s webSess
 	if nextCfg.PublicHost != "" {
 		detail += " host=" + nextCfg.PublicHost
 	}
-	if err := a.server.store.SaveCFTunnel(nextCfg, store.AuditEntry{
+	if err := a.server.saveCFTunnelConfig(nextCfg, store.AuditEntry{
 		Actor:  actor(s),
 		Action: "cftunnel.update",
 		Target: nextCfg.Mode,
@@ -270,7 +292,7 @@ func (a *webAdmin) putCFTunnel(w http.ResponseWriter, r *http.Request, s webSess
 		return
 	}
 
-	saved := a.server.store.CFTunnel()
+	saved := a.server.loadCFTunnelConfig()
 	if ctrl == nil {
 		writeJSON(w, http.StatusOK, cftunnelStatusFromStore(saved))
 		return

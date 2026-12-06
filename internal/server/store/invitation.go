@@ -66,7 +66,7 @@ func (s *FileStore) PublishManagedInvitation(env types.OwnerAuthorization, polic
 	id types.NodeID, key types.PublicKey, now time.Time, audit ...AuditEntry,
 ) ([]types.PublicKey, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	pinned := s.data.Owner
 	if pinned == nil || pinned.Mode != OwnerManaged {
 		return nil, ErrOwnerNotConfigured

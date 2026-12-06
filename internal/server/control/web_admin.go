@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -57,9 +56,9 @@ func (s *Server) AdminHandler() http.Handler {
 	mux.HandleFunc("POST /admin/api/login", a.login)
 	mux.HandleFunc("POST /admin/api/logout", a.auth(a.logout))
 	mux.HandleFunc("POST /admin/api/password", a.auth(a.changePassword))
-	mux.HandleFunc("POST /admin/api/setup/trusted-node", a.auth(a.beginTrustedNodePairing))
-	mux.HandleFunc("POST /admin/api/setup/trusted-node/cancel", a.auth(a.cancelTrustedNodePairing))
-	mux.HandleFunc("POST /admin/api/setup/managed", a.auth(a.setupManaged))
+	mux.HandleFunc("POST /admin/api/setup/trusted-node", a.tenantAuth(a.beginTrustedNodePairing))
+	mux.HandleFunc("POST /admin/api/setup/trusted-node/cancel", a.tenantAuth(a.cancelTrustedNodePairing))
+	mux.HandleFunc("POST /admin/api/setup/managed", a.tenantAuth(a.setupManaged))
 	mux.HandleFunc("GET /admin/api/trust", a.pinned(a.downloadTrust))
 	mux.HandleFunc("PUT /admin/api/policy/active", a.pinned(a.managedApplyActivePolicy))
 	mux.HandleFunc("GET /admin/api/policy/export", a.pinned(a.exportActivePolicy))
@@ -71,6 +70,7 @@ func (s *Server) AdminHandler() http.Handler {
 	mux.HandleFunc("PUT /admin/api/nodes/{key}/member", a.pinned(a.managedUpdateMember))
 	mux.HandleFunc("POST /admin/api/nodes/{key}/revoke", a.pinned(a.revokeNode))
 
+	a.mountPlatformAdminAPI(mux)
 	a.mountConsoleAPI(mux)
 	a.mountPolicyAPI(mux)
 	s.mountDelegatedControllerAPI(mux)
@@ -147,10 +147,6 @@ func readStrict(w http.ResponseWriter, r *http.Request, limit int64, dst any) er
 	return nil
 }
 
-func (a *webAdmin) currentSession(r *http.Request) (webSession, bool) {
-	return a.sessions.get(adminSessionID(r), time.Now(), a.server.store.AdminPasswordUpdatedAt())
-}
-
 // auth requires a live session and, for state changes, the session's CSRF
 // token in a request header in addition to same-origin protection.
 func (a *webAdmin) auth(next adminHandler) http.HandlerFunc {
@@ -168,14 +164,15 @@ func (a *webAdmin) auth(next adminHandler) http.HandlerFunc {
 	}
 }
 
-// pinned additionally requires a bound owner.
+// pinned additionally requires an authorized tenant with a bound owner.
 func (a *webAdmin) pinned(next adminHandler) http.HandlerFunc {
-	return a.auth(func(w http.ResponseWriter, r *http.Request, s webSession) {
-		if _, ok := a.server.store.OwnerTrust(); !ok {
+	return a.tenantAuth(func(w http.ResponseWriter, r *http.Request, s webSession) {
+		rt := a.server.runtimeFromRequest(r)
+		if _, ok := rt.store.OwnerTrust(); !ok {
 			apiError(w, http.StatusConflict, "setup_required", "请先绑定所有者。")
 			return
 		}
-		if a.server.OwnerMode() == "trusted-node" && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		if rt.OwnerMode() == "trusted-node" && r.Method != http.MethodGet && r.Method != http.MethodHead {
 			apiError(w, http.StatusForbidden, "trusted_node_required", "The center is read-only in trusted node mode. Make changes on the trusted node.")
 			return
 		}
@@ -184,53 +181,48 @@ func (a *webAdmin) pinned(next adminHandler) http.HandlerFunc {
 }
 
 func actor(s webSession) string {
+	if s.userID != "" && s.username != "" {
+		return s.username + "@" + clientKey(s.remote)
+	}
 	return "web@" + clientKey(s.remote)
 }
 
-func (s *Server) audit(actor, action, target, result, detail string) {
-	if err := s.store.AppendAudit(store.AuditEntry{Actor: actor, Action: action, Target: target, Result: result, Detail: detail}); err != nil {
-		log.Printf("[audit] persist entry %s: %v", action, err)
+func (rt *tenantRuntime) audit(actor, action, target, result, detail string) {
+	if err := rt.store.AppendAudit(store.AuditEntry{Actor: actor, Action: action, Target: target, Result: result, Detail: detail}); err != nil {
+		log.Printf("[audit] tenant=%s persist entry %s: %v", rt.tenantID, action, err)
 	}
 }
 
 type sessionInfo struct {
-	Authenticated      bool   `json:"authenticated"`
-	SetupPending       bool   `json:"setupPending"`
-	OwnerMode          string `json:"ownerMode"`
-	PasswordConfigured bool   `json:"passwordConfigured"`
-	NodeControlURL     string `json:"nodeControlUrl,omitempty"`
-	CSRF               string `json:"csrf,omitempty"`
-	ExpiresAt          string `json:"expiresAt,omitempty"`
+	Authenticated      bool             `json:"authenticated"`
+	SetupPending       bool             `json:"setupPending"`
+	OwnerMode          string           `json:"ownerMode"`
+	PasswordConfigured bool             `json:"passwordConfigured"`
+	NodeControlURL     string           `json:"nodeControlUrl,omitempty"`
+	CSRF               string           `json:"csrf,omitempty"`
+	ExpiresAt          string           `json:"expiresAt,omitempty"`
+	MultiTenant        bool             `json:"multiTenant"`
+	StorageDriver      string           `json:"storageDriver,omitempty"`
+	ActiveTenantID     string           `json:"activeTenantId,omitempty"`
+	DefaultTenantID    string           `json:"defaultTenantId,omitempty"`
+	User               *sessionUserInfo `json:"user,omitempty"`
+	Tenants            []tenantSummary  `json:"tenants,omitempty"`
 }
 
 func (a *webAdmin) info(session *webSession) sessionInfo {
-	mode := a.server.OwnerMode()
-	out := sessionInfo{
-		SetupPending:       mode == "unbound" || mode == "trusted-node-waiting",
-		OwnerMode:          mode,
-		PasswordConfigured: a.server.store.HasAdminPassword(),
-	}
-	if session != nil {
-		out.Authenticated, out.CSRF = true, session.csrf
-		out.ExpiresAt = session.expires.UTC().Format(time.RFC3339)
-		eff := a.server.effectiveEndpoints()
-		if addr := eff.RelayAddr; out.SetupPending && addr != "" {
-			scheme := "http"
-			if eff.UseTLS {
-				scheme = "https"
-			}
-			out.NodeControlURL = (&url.URL{Scheme: scheme, Host: addr}).String()
-		}
-	}
-	return out
+	return a.infoFor(nil, session, a.server.tenantRuntime)
 }
 
 func (a *webAdmin) session(w http.ResponseWriter, r *http.Request) {
 	if s, ok := a.currentSession(r); ok {
-		writeJSON(w, http.StatusOK, a.info(&s))
+		rt, ok := a.resolveAdminTenant(w, r, s)
+		if !ok {
+			return
+		}
+		writeJSON(w, http.StatusOK, a.infoFor(r, &s, rt))
 		return
 	}
-	writeJSON(w, http.StatusOK, a.info(nil))
+	writeJSON(w, http.StatusOK, a.infoFor(r, nil, a.server.tenantRuntime))
 }
 
 func (a *webAdmin) startSession(w http.ResponseWriter, r *http.Request, passwordAt time.Time) webSession {
@@ -254,14 +246,56 @@ func (a *webAdmin) reservePasswordWork(w http.ResponseWriter, r *http.Request) b
 
 func (a *webAdmin) login(w http.ResponseWriter, r *http.Request) {
 	var req struct {
+		Username string `json:"username"`
 		Password string `json:"password"`
 	}
 	if err := readStrict(w, r, 8<<10, &req); err != nil {
 		apiError(w, http.StatusBadRequest, "bad_request", "无法读取登录信息。")
 		return
 	}
+	ctx := r.Context()
+	username := strings.TrimSpace(req.Username)
+
+	if a.server.platform != nil {
+		users, listErr := a.server.platform.ListUsers(ctx)
+		if listErr == nil && len(users) > 0 {
+			if username == "" {
+				username = "admin"
+			}
+			if !a.reservePasswordWork(w, r) {
+				return
+			}
+			user, err := a.server.platform.AuthenticateUser(ctx, username, req.Password)
+			a.logins.release()
+			if errors.Is(err, store.ErrUserDisabled) {
+				a.server.audit(username+"@"+clientKey(r.RemoteAddr), "login", "", "failure", "disabled")
+				apiError(w, http.StatusForbidden, "user_disabled", "该管理员账号已被禁用。")
+				return
+			}
+			if err != nil {
+				a.server.audit(username+"@"+clientKey(r.RemoteAddr), "login", "", "failure", "")
+				apiError(w, http.StatusUnauthorized, "bad_password", "用户名或密码不正确。")
+				return
+			}
+			session := a.startUserSession(w, r, user)
+			a.server.audit(actor(session), "login", "", "success", "")
+			rt := a.server.tenantRuntime
+			if !session.canAccessTenant(rt.tenantID) && len(session.tenantIDs) > 0 {
+				if firstRT, err := a.server.tenantRuntimeFor(session.tenantIDs[0]); err == nil {
+					rt = firstRT
+				}
+			}
+			writeJSON(w, http.StatusOK, a.infoFor(r, &session, rt))
+			return
+		}
+	}
+
 	if !a.server.store.HasAdminPassword() {
 		apiError(w, http.StatusServiceUnavailable, "no_password", "中心尚未设置管理员密码，请在中心主机上使用 -reset-admin-password 设置。")
+		return
+	}
+	if username != "" && !strings.EqualFold(username, "admin") {
+		apiError(w, http.StatusUnauthorized, "bad_password", "管理员密码不正确。")
 		return
 	}
 	if !a.reservePasswordWork(w, r) {
@@ -278,9 +312,23 @@ func (a *webAdmin) login(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusUnauthorized, "password_changed", "密码已更新，请使用新密码登录。")
 		return
 	}
+	// Lazily bootstrap the super_admin user record on upgraded SQLite platform stores.
+	if a.server.platform != nil {
+		if user, err := a.server.platform.CreateUser(ctx, "admin", req.Password, store.RoleSuperAdmin, nil); err == nil {
+			session := a.startUserSession(w, r, user)
+			a.server.audit(actor(session), "login", "", "success", "")
+			writeJSON(w, http.StatusOK, a.infoFor(r, &session, a.server.tenantRuntime))
+			return
+		} else if existing, gerr := a.server.platform.GetUserByUsername(ctx, "admin"); gerr == nil {
+			session := a.startUserSession(w, r, existing)
+			a.server.audit(actor(session), "login", "", "success", "")
+			writeJSON(w, http.StatusOK, a.infoFor(r, &session, a.server.tenantRuntime))
+			return
+		}
+	}
 	session := a.startSession(w, r, passwordAt)
 	a.server.audit(actor(session), "login", "", "success", "")
-	writeJSON(w, http.StatusOK, a.info(&session))
+	writeJSON(w, http.StatusOK, a.infoFor(r, &session, a.server.tenantRuntime))
 }
 
 func (a *webAdmin) logout(w http.ResponseWriter, r *http.Request, s webSession) {
@@ -289,7 +337,7 @@ func (a *webAdmin) logout(w http.ResponseWriter, r *http.Request, s webSession) 
 	c.MaxAge = -1
 	http.SetCookie(w, &c)
 	a.server.audit(actor(s), "logout", "", "success", "")
-	writeJSON(w, http.StatusOK, a.info(nil))
+	writeJSON(w, http.StatusOK, a.infoFor(r, nil, a.server.tenantRuntime))
 }
 
 func (a *webAdmin) changePassword(w http.ResponseWriter, r *http.Request, s webSession) {
@@ -305,6 +353,41 @@ func (a *webAdmin) changePassword(w http.ResponseWriter, r *http.Request, s webS
 		return
 	}
 	defer a.logins.release()
+
+	if a.server.platform != nil && s.userID != "" {
+		ctx := r.Context()
+		if _, err := a.server.platform.AuthenticateUser(ctx, s.username, req.Current); err != nil {
+			a.server.audit(actor(s), "password.change", s.username, "failure", "当前密码错误")
+			apiError(w, http.StatusForbidden, "bad_password", "当前密码不正确。")
+			return
+		}
+		updated, err := a.server.platform.SetUserPassword(ctx, s.userID, req.Next)
+		if errors.Is(err, store.ErrWeakPassword) {
+			apiError(w, http.StatusBadRequest, "weak_password", "新密码至少 12 个字符，最多 256 字节。")
+			return
+		} else if err != nil {
+			log.Printf("[web-admin] persist user password: %v", err)
+			apiError(w, http.StatusInternalServerError, "storage", "保存密码失败，请检查中心的存储。")
+			return
+		}
+		if s.isSuperAdmin() && strings.EqualFold(s.username, "admin") {
+			_ = a.server.store.SetAdminPassword(req.Next, store.AuditEntry{
+				Actor: actor(s), Action: "password.change", Result: "success", Detail: "已撤销其他会话",
+			})
+		} else {
+			a.server.audit(actor(s), "password.change", s.username, "success", "已撤销其他会话")
+		}
+		session := a.startUserSession(w, r, updated)
+		rt := a.server.tenantRuntime
+		if !session.canAccessTenant(rt.tenantID) && len(session.tenantIDs) > 0 {
+			if firstRT, err := a.server.tenantRuntimeFor(session.tenantIDs[0]); err == nil {
+				rt = firstRT
+			}
+		}
+		writeJSON(w, http.StatusOK, a.infoFor(r, &session, rt))
+		return
+	}
+
 	passwordAt, matched := a.server.store.CheckAdminPassword(req.Current)
 	if !matched {
 		a.server.audit(actor(s), "password.change", "", "failure", "当前密码错误")
@@ -330,7 +413,7 @@ func (a *webAdmin) changePassword(w http.ResponseWriter, r *http.Request, s webS
 		return
 	}
 	session := a.startSession(w, r, nextAt)
-	writeJSON(w, http.StatusOK, a.info(&session))
+	writeJSON(w, http.StatusOK, a.infoFor(r, &session, a.server.tenantRuntime))
 }
 
 func shortKey(k string) string {

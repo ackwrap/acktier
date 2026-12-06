@@ -31,9 +31,9 @@ func (a *webAdmin) mountConsoleAPI(mux *http.ServeMux) {
 	mux.HandleFunc("GET /admin/api/delegation", a.pinned(a.getDelegation))
 	mux.HandleFunc("PUT /admin/api/delegation", a.pinned(a.putDelegation))
 	mux.HandleFunc("DELETE /admin/api/delegation", a.pinned(a.deleteDelegation))
-	mux.HandleFunc("GET /admin/api/audit", a.auth(a.auditLog))
-	mux.HandleFunc("GET /admin/api/cftunnel", a.auth(a.getCFTunnel))
-	mux.HandleFunc("PUT /admin/api/cftunnel", a.auth(a.putCFTunnel))
+	mux.HandleFunc("GET /admin/api/audit", a.tenantAuth(a.auditLog))
+	mux.HandleFunc("GET /admin/api/cftunnel", a.superAdmin(a.getCFTunnel))
+	mux.HandleFunc("PUT /admin/api/cftunnel", a.superAdmin(a.putCFTunnel))
 	mux.HandleFunc("POST /admin/api/policy/preview-access", a.pinned(a.previewAccess))
 	mux.HandleFunc("POST /admin/api/drafts/{id}/preview-access", a.pinned(a.previewAccess))
 }
@@ -84,9 +84,11 @@ type topoLink struct {
 }
 
 func (a *webAdmin) overview(w http.ResponseWriter, r *http.Request, s webSession) {
-	st := a.server.store
+	rt := a.server.runtimeFromRequest(r)
+	st := rt.store
 	trust, _ := st.OwnerTrust()
 	_, verified, records := st.OwnerTopology()
+	records = rt.overlayPresence(records)
 	now := time.Now()
 	members := ownerMembers(verified, records)
 	online := 0
@@ -133,10 +135,17 @@ func (a *webAdmin) overview(w http.ResponseWriter, r *http.Request, s webSession
 			activeKeys++
 		}
 	}
-	relayClients, frames, bytes := a.server.relay.Stats()
+	var relayClients int
+	var frames, bytes uint64
+	if a.server.platform != nil {
+		rs := a.server.relay.TenantStats(rt.tenantID)
+		relayClients, frames, bytes = rs.ActiveSessions, rs.ForwardedFrames, rs.ForwardedBytes
+	} else {
+		relayClients, frames, bytes = a.server.relay.Stats()
+	}
 	eff := a.server.effectiveEndpoints()
 	topology := map[string]any{"nodes": nodes, "links": links}
-	if key := a.server.cfg.CenterNodeKey; inTopo[key] {
+	if key := a.server.centerNodeKeyFor(rt.tenantID); !key.IsZero() && inTopo[key] {
 		topology["centerNodeKey"] = key.String()
 		topology["centerAddress"] = eff.RelayAddr
 	}
@@ -145,8 +154,9 @@ func (a *webAdmin) overview(w http.ResponseWriter, r *http.Request, s webSession
 		audit = audit[:6]
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
+		"tenantId":       rt.tenantID,
 		"networkId":      trust.NetworkID(),
-		"ownerMode":      a.server.OwnerMode(),
+		"ownerMode":      rt.OwnerMode(),
 		"minimumVersion": trust.MinimumVersion,
 		"authorization":  authMeta(verified, now),
 		"counts": map[string]int{
@@ -162,7 +172,7 @@ func (a *webAdmin) overview(w http.ResponseWriter, r *http.Request, s webSession
 			"useTLS":           eff.UseTLS,
 			"disableRelayData": a.server.cfg.DisableRelayData,
 		},
-		"revision":    a.server.revision.Load(),
+		"revision":    rt.revision.Load(),
 		"topology":    topology,
 		"recentAudit": audit,
 		"serverTime":  now.UTC(),
@@ -217,9 +227,10 @@ func prefixStrings(ps []netip.Prefix) []string {
 	return out
 }
 
-func (a *webAdmin) nodeRows() []nodeRow {
-	_, verified, records := a.server.store.OwnerTopology()
-	inv := a.server.store.ListInventory()
+func (a *webAdmin) nodeRows(rt *tenantRuntime) []nodeRow {
+	_, verified, records := rt.store.OwnerTopology()
+	records = rt.overlayPresence(records)
+	inv := rt.store.ListInventory()
 	byKey := make(map[types.PublicKey]types.PeerNode, len(records))
 	out := make([]nodeRow, 0, len(records))
 	for _, rec := range records {
@@ -294,9 +305,9 @@ func paginate[T any](r *http.Request, items []T) map[string]any {
 	return map[string]any{"items": items[start:end], "total": len(items), "page": page, "size": size}
 }
 
-func (a *webAdmin) filteredRows(r *http.Request, keep func(nodeRow) bool) []nodeRow {
+func (a *webAdmin) filteredRows(rt *tenantRuntime, r *http.Request, keep func(nodeRow) bool) []nodeRow {
 	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
-	rows := a.nodeRows()
+	rows := a.nodeRows(rt)
 	out := make([]nodeRow, 0, len(rows))
 	for _, row := range rows {
 		if keep(row) && matchesQuery(row, q) {
@@ -307,18 +318,20 @@ func (a *webAdmin) filteredRows(r *http.Request, keep func(nodeRow) bool) []node
 }
 
 func (a *webAdmin) requests(w http.ResponseWriter, r *http.Request, s webSession) {
-	rows := a.filteredRows(r, func(row nodeRow) bool { return row.Status == "request" })
+	rt := a.server.runtimeFromRequest(r)
+	rows := a.filteredRows(rt, r, func(row nodeRow) bool { return row.Status == "request" })
 	slices.SortFunc(rows, func(x, y nodeRow) int { return y.LastSeen.Compare(x.LastSeen) })
 	writeJSON(w, http.StatusOK, paginate(r, rows))
 }
 
 func (a *webAdmin) nodes(w http.ResponseWriter, r *http.Request, s webSession) {
+	rt := a.server.runtimeFromRequest(r)
 	params := r.URL.Query()
 	status, os, tag := params.Get("status"), params.Get("os"), params.Get("tag")
 	q := strings.ToLower(strings.TrimSpace(params.Get("q")))
 	seen, route := params.Get("seen"), params.Get("route")
 	systems, tags := make(map[string]struct{}), make(map[string]struct{})
-	rows := a.nodeRows()
+	rows := a.nodeRows(rt)
 	for _, row := range rows {
 		if row.OS != "" {
 			systems[row.OS] = struct{}{}
@@ -419,8 +432,8 @@ func parseKeyParam(r *http.Request) (types.PublicKey, bool) {
 	return k, err == nil && !k.IsZero()
 }
 
-func (a *webAdmin) knownKey(k types.PublicKey) bool {
-	_, verified, records := a.server.store.OwnerTopology()
+func (a *webAdmin) knownKey(rt *tenantRuntime, k types.PublicKey) bool {
+	_, verified, records := rt.store.OwnerTopology()
 	if verified != nil && verified.Contains(k) {
 		return true
 	}
@@ -428,12 +441,14 @@ func (a *webAdmin) knownKey(k types.PublicKey) bool {
 }
 
 func (a *webAdmin) nodeDetail(w http.ResponseWriter, r *http.Request, s webSession) {
+	rt := a.server.runtimeFromRequest(r)
 	key, ok := parseKeyParam(r)
 	if !ok {
 		apiError(w, http.StatusBadRequest, "bad_key", "节点公钥格式不正确。")
 		return
 	}
-	_, verified, records := a.server.store.OwnerTopology()
+	_, verified, records := rt.store.OwnerTopology()
+	records = rt.overlayPresence(records)
 	now := time.Now()
 	names := make(map[types.PublicKey]string)
 	var signed *owner.Member
@@ -475,14 +490,14 @@ func (a *webAdmin) nodeDetail(w http.ResponseWriter, r *http.Request, s webSessi
 		return
 	}
 	var inventory *store.Inventory
-	if inv, ok := a.server.store.Inventory(key); ok {
+	if inv, ok := rt.store.Inventory(key); ok {
 		inventory = &inv
 	}
 	var unapproved, unadvertised []string
 	if signed != nil && reported != nil {
-		for _, rt := range reported.AdvertisedRoutes {
-			if !slices.ContainsFunc(signed.Routes, func(p netip.Prefix) bool { return p.String() == rt }) {
-				unapproved = append(unapproved, rt)
+		for _, rtStr := range reported.AdvertisedRoutes {
+			if !slices.ContainsFunc(signed.Routes, func(p netip.Prefix) bool { return p.String() == rtStr }) {
+				unapproved = append(unapproved, rtStr)
 			}
 		}
 		for _, p := range signed.Routes {
@@ -545,8 +560,9 @@ func validateInventory(key types.PublicKey, req inventoryRequest) (store.Invento
 }
 
 func (a *webAdmin) putInventory(w http.ResponseWriter, r *http.Request, s webSession) {
+	rt := a.server.runtimeFromRequest(r)
 	key, ok := parseKeyParam(r)
-	if !ok || !a.knownKey(key) {
+	if !ok || !a.knownKey(rt, key) {
 		apiError(w, http.StatusNotFound, "not_found", "只能为中心已知的节点公钥导入能力清单。")
 		return
 	}
@@ -560,30 +576,31 @@ func (a *webAdmin) putInventory(w http.ResponseWriter, r *http.Request, s webSes
 		apiError(w, http.StatusBadRequest, "invalid_inventory", err.Error())
 		return
 	}
-	if err := a.server.store.SetInventory(inv); err != nil {
+	if err := rt.store.SetInventory(inv); err != nil {
 		log.Printf("[web-admin] save inventory: %v", err)
 		apiError(w, http.StatusInternalServerError, "storage", "保存失败，请检查中心的存储。")
 		return
 	}
-	a.server.audit(actor(s), "inventory.import", key.String(), "success", "")
-	saved, _ := a.server.store.Inventory(key)
+	rt.audit(actor(s), "inventory.import", key.String(), "success", "")
+	saved, _ := rt.store.Inventory(key)
 	writeJSON(w, http.StatusOK, saved)
 }
 
 func (a *webAdmin) deleteInventory(w http.ResponseWriter, r *http.Request, s webSession) {
+	rt := a.server.runtimeFromRequest(r)
 	key, ok := parseKeyParam(r)
 	if !ok {
 		apiError(w, http.StatusBadRequest, "bad_key", "节点公钥格式不正确。")
 		return
 	}
-	if err := a.server.store.DeleteInventory(key); errors.Is(err, store.ErrNotFound) {
+	if err := rt.store.DeleteInventory(key); errors.Is(err, store.ErrNotFound) {
 		apiError(w, http.StatusNotFound, "not_found", "该节点没有人工导入的清单。")
 		return
 	} else if err != nil {
 		apiError(w, http.StatusInternalServerError, "storage", "删除失败，请检查中心的存储。")
 		return
 	}
-	a.server.audit(actor(s), "inventory.delete", key.String(), "success", "")
+	rt.audit(actor(s), "inventory.delete", key.String(), "success", "")
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -616,8 +633,9 @@ func keyRowOf(k types.PreAuthKey, now time.Time) keyRow {
 }
 
 func (a *webAdmin) listKeys(w http.ResponseWriter, r *http.Request, s webSession) {
+	rt := a.server.runtimeFromRequest(r)
 	now := time.Now()
-	keys := a.server.store.ListPreAuthKeys()
+	keys := rt.store.ListPreAuthKeys()
 	out := make([]keyRow, 0, len(keys))
 	for i := len(keys) - 1; i >= 0; i-- {
 		out = append(out, keyRowOf(keys[i], now))
@@ -649,19 +667,20 @@ func (req *createEnrollmentRequest) validate() (code, message string) {
 	return "", ""
 }
 
-func (s *Server) issueEnrollmentKey(req createEnrollmentRequest, actor string) (types.PreAuthKey, error) {
+func (rt *tenantRuntime) issueEnrollmentKey(req createEnrollmentRequest, actor string) (types.PreAuthKey, error) {
 	if req.Direct {
-		return s.createManagedInvitation(req, actor)
+		return rt.createManagedInvitation(req, actor)
 	}
 	detail := "单次"
 	if req.Reusable {
 		detail = "可重复"
 	}
-	return s.CreateEnrollmentKey(req.Label, req.Reusable, false, nil, time.Duration(req.TTLHours)*time.Hour,
+	return rt.CreateEnrollmentKey(req.Label, req.Reusable, false, nil, time.Duration(req.TTLHours)*time.Hour,
 		store.AuditEntry{Actor: actor, Action: "key.create", Result: "success", Detail: detail + " · " + strconv.Itoa(req.TTLHours) + "h"})
 }
 
 func (a *webAdmin) createKey(w http.ResponseWriter, r *http.Request, s webSession) {
+	rt := a.server.runtimeFromRequest(r)
 	var req createEnrollmentRequest
 	if err := readStrict(w, r, 8<<10, &req); err != nil {
 		apiError(w, http.StatusBadRequest, "bad_request", "无法读取请求。")
@@ -671,7 +690,7 @@ func (a *webAdmin) createKey(w http.ResponseWriter, r *http.Request, s webSessio
 		apiError(w, http.StatusBadRequest, code, message)
 		return
 	}
-	key, err := a.server.issueEnrollmentKey(req, actor(s))
+	key, err := rt.issueEnrollmentKey(req, actor(s))
 	if err != nil {
 		if errors.Is(err, ErrManagedOwnerDisabled) {
 			apiError(w, http.StatusForbidden, "managed_mode_required", "只有中心托管模式可签发免审批邀请。")
@@ -689,8 +708,9 @@ func (a *webAdmin) createKey(w http.ResponseWriter, r *http.Request, s webSessio
 }
 
 func (a *webAdmin) revokeKey(w http.ResponseWriter, r *http.Request, s webSession) {
+	rt := a.server.runtimeFromRequest(r)
 	id := r.PathValue("id")
-	if err := a.server.store.RevokePreAuthKey(id, store.AuditEntry{
+	if err := rt.store.RevokePreAuthKey(id, store.AuditEntry{
 		Actor: actor(s), Action: "key.revoke", Target: id, Result: "success",
 	}); errors.Is(err, store.ErrNotFound) {
 		apiError(w, http.StatusNotFound, "not_found", "找不到此申请码。")
@@ -703,11 +723,12 @@ func (a *webAdmin) revokeKey(w http.ResponseWriter, r *http.Request, s webSessio
 }
 
 func (a *webAdmin) auditLog(w http.ResponseWriter, r *http.Request, s webSession) {
-	entries := a.server.store.Audit()
+	rt := a.server.runtimeFromRequest(r)
+	entries := rt.store.Audit()
 	params := r.URL.Query()
 	q := strings.ToLower(strings.TrimSpace(params.Get("q")))
 	result := params.Get("result")
-	action, actor := params.Get("action"), params.Get("actor")
+	action, actorParam := params.Get("action"), params.Get("actor")
 	from, through := params.Get("from"), params.Get("until")
 	start, startErr := time.Parse(time.RFC3339Nano, from)
 	end, endErr := time.Parse(time.RFC3339Nano, through)
@@ -726,7 +747,7 @@ func (a *webAdmin) auditLog(w http.ResponseWriter, r *http.Request, s webSession
 		}
 	}
 	entries = slices.DeleteFunc(entries, func(e store.AuditEntry) bool {
-		if (action != "" && e.Action != action) || (actor != "" && e.Actor != actor) ||
+		if (action != "" && e.Action != action) || (actorParam != "" && e.Actor != actorParam) ||
 			(from != "" && e.At.Before(start)) || (through != "" && !e.At.Before(end)) ||
 			(result == "success" && e.Result != "success") || (result == "failure" && e.Result == "success") {
 			return true

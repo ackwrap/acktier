@@ -5,10 +5,11 @@ import 'services/center.dart';
 part 'l10n_zh.dart';
 part 'l10n_zh_exit.dart';
 part 'l10n_zh_p2p.dart';
+part 'l10n_zh_tenant.dart';
 
 String tr(BuildContext context, String text) =>
     Localizations.localeOf(context).languageCode == 'zh'
-    ? (_zh[text] ?? _zhExit[text] ?? _zhP2p[text] ?? text)
+    ? (_zh[text] ?? _zhExit[text] ?? _zhP2p[text] ?? _zhTenant[text] ?? text)
     : text;
 
 String describeFailure(BuildContext context, Object error) {
@@ -22,6 +23,11 @@ String describeFailure(BuildContext context, Object error) {
 
 const _errors = {
   'bad_password': 'The administrator password is incorrect.',
+  'bad_credentials': 'The username or password is incorrect.',
+  'forbidden': 'You do not have permission to perform this action.',
+  'tenant_not_found': 'The requested tenant could not be found.',
+  'tenant_suspended': 'This tenant is currently suspended.',
+  'tenant_quota_exceeded': 'This tenant has reached its configured quota.',
   'unauthenticated': 'Your session expired. Sign in again.',
   'invalid_address': 'Enter an HTTPS URL. HTTP is allowed only on loopback.',
   'insecure_http_disabled':

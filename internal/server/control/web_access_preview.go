@@ -81,6 +81,7 @@ func matchAccess(rules []types.FilterRule, origins []int, pkt pktutil.ParsedPack
 }
 
 func (a *webAdmin) previewAccess(w http.ResponseWriter, r *http.Request, _ webSession) {
+	rt := a.server.runtimeFromRequest(r)
 	var req struct {
 		Source      string        `json:"source"`
 		Destination string        `json:"destination"`
@@ -112,10 +113,10 @@ func (a *webAdmin) previewAccess(w http.ResponseWriter, r *http.Request, _ webSe
 		}
 	}
 
-	_, published, _ := a.server.store.OwnerTopology()
+	_, published, _ := rt.store.OwnerTopology()
 	var pubOrigins []int
 	if published != nil {
-		if pol, ok := a.server.resolveActivePolicy(published); ok {
+		if pol, ok := rt.resolveActivePolicy(published); ok {
 			if _, srcRules, err := pol.Preview(); err == nil {
 				pubOrigins = srcRules
 			}

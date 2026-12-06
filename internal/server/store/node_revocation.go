@@ -6,7 +6,7 @@ import "github.com/ackwrap/acktier/pkg/types"
 // cannot revoke its replacement, even if the node ID is unchanged.
 func (s *FileStore) RevokeNodeKey(key types.PublicKey, audit AuditEntry) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	record, ok := s.findByNodeKeyLocked(key)
 	if !ok {
 		if s.data.RetiredKeys[key.String()] {

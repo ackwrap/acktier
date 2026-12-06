@@ -28,7 +28,7 @@ func (s *FileStore) RegisterKeylessNode(req types.RegisterRequest) (StoredNode, 
 	token := "ntok_" + hashCredential("AckTier keyless node token v1\x00"+req.OwnerNetworkID+"\x00"+
 		req.KeylessProof.Recovery+req.MachineKey.String()+req.NodeKey.String())
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	owner := s.data.Owner
 	if owner == nil || (owner.Mode != OwnerTrustedNode && owner.Mode != OwnerManaged) ||
 		owner.Trust.NetworkID() != req.OwnerNetworkID {
@@ -45,8 +45,10 @@ func (s *FileStore) RegisterKeylessNode(req types.RegisterRequest) (StoredNode, 
 			continue
 		}
 		delete(s.data.Nodes, id)
+		s.unindexNodeLocked(node)
 		if err := s.commitLocked(stateChange{node: id}); err != nil {
 			s.data.Nodes[id] = node
+			s.indexNodeLocked(node)
 			return StoredNode{}, zeroKey, err
 		}
 	}

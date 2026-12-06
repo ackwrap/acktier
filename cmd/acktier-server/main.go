@@ -87,15 +87,12 @@ func readPasswordSource(passwordFile string) (string, error) {
 	return "", nil
 }
 
-func provisionAdminPassword(st *store.FileStore, passwordFile string, forceReset bool, deliverGenerated func(string) error) (generatedPassword string, changed bool, err error) {
-	if st.HasAdminPassword() && !forceReset {
-		return "", false, nil
-	}
+func resolveProvisionPassword(passwordFile string, deliverGenerated func(string) error) (targetPw, generatedPassword string, err error) {
 	explicitPw, err := readPasswordSource(passwordFile)
 	if err != nil {
-		return "", false, err
+		return "", "", err
 	}
-	targetPw := explicitPw
+	targetPw = explicitPw
 	if targetPw == "" {
 		b := make([]byte, 18)
 		_, _ = rand.Read(b)
@@ -103,9 +100,20 @@ func provisionAdminPassword(st *store.FileStore, passwordFile string, forceReset
 		generatedPassword = targetPw
 		if deliverGenerated != nil {
 			if err := deliverGenerated(generatedPassword); err != nil {
-				return "", false, err
+				return "", "", err
 			}
 		}
+	}
+	return targetPw, generatedPassword, nil
+}
+
+func provisionAdminPassword(st *store.FileStore, passwordFile string, forceReset bool, deliverGenerated func(string) error) (generatedPassword string, changed bool, err error) {
+	if st.HasAdminPassword() && !forceReset {
+		return "", false, nil
+	}
+	targetPw, genPw, err := resolveProvisionPassword(passwordFile, deliverGenerated)
+	if err != nil {
+		return "", false, err
 	}
 	action := "password.init"
 	if forceReset {
@@ -116,36 +124,131 @@ func provisionAdminPassword(st *store.FileStore, passwordFile string, forceReset
 	}); err != nil {
 		return "", false, err
 	}
-	return generatedPassword, true, nil
+	return genPw, true, nil
+}
+
+func provisionPlatformAdminPassword(ctx context.Context, ps *store.PlatformStore, st *store.FileStore, username, passwordFile string, forceReset bool, deliverGenerated func(string) error) (generatedPassword string, changed bool, err error) {
+	if strings.TrimSpace(username) == "" {
+		username = "admin"
+	}
+	hasUsers := false
+	if ps != nil {
+		if users, uerr := ps.ListUsers(ctx); uerr == nil && len(users) > 0 {
+			hasUsers = true
+		}
+	}
+	if (st.HasAdminPassword() || hasUsers) && !forceReset {
+		return "", false, nil
+	}
+	targetPw, genPw, err := resolveProvisionPassword(passwordFile, deliverGenerated)
+	if err != nil {
+		return "", false, err
+	}
+	action := "password.init"
+	if forceReset {
+		action = "password.reset"
+	}
+	if strings.EqualFold(username, "admin") {
+		if err := st.SetAdminPassword(targetPw, store.AuditEntry{
+			Actor: "local-host", Action: action, Result: "success",
+		}); err != nil {
+			return "", false, err
+		}
+	}
+	if ps != nil {
+		if err := syncBootstrapSuperAdmin(ctx, ps, username, targetPw, forceReset); err != nil {
+			return "", false, err
+		}
+	}
+	return genPw, true, nil
 }
 
 func runResetPasswordCLI(args []string) {
 	fs := flag.NewFlagSet("reset-password", flag.ExitOnError)
 	dataPath := fs.String("data", defaultCenterDB, "Path to the stopped center's SQLite database")
+	dbDriver := fs.String("db-driver", "auto", "Database driver: auto, sqlite, or postgres")
+	dbDSN := fs.String("db-dsn", "", "PostgreSQL DSN (defaults to ACKTIER_DATABASE_URL)")
+	username := fs.String("username", "admin", "Platform admin username to reset (default: admin)")
 	passwordFile := fs.String("admin-password-file", "", "Owner-only file containing the new Web admin password")
 	credsFile := fs.String("credentials-file", "", "Owner-only file to write a generated password if no password file/env is supplied")
 	_ = fs.Parse(args)
 
+	storageCfg, err := resolveStorageConfig(*dbDriver, *dbDSN, *dataPath)
+	if err != nil {
+		log.Fatalf("storage configuration error: %v", err)
+	}
 	targetCreds := *credsFile
 	if targetCreds == "" {
-		targetCreds = defaultCredentialsPath(*dataPath)
+		if storageCfg.Driver == "postgres" {
+			targetCreds = defaultCredentialsPath("")
+		} else {
+			targetCreds = defaultCredentialsPath(*dataPath)
+		}
 	}
+	if storageCfg.Driver == "postgres" {
+		if err := distinctStatePaths("", targetCreds, *passwordFile); err != nil {
+			log.Fatal(err)
+		}
+		ctx := context.Background()
+		ps, err := store.OpenPlatformStore(ctx, storageCfg)
+		if err != nil {
+			log.Fatalf("open postgres platform store: %v", err)
+		}
+		defer ps.Close()
+		genPw, _, err := provisionPlatformAdminPassword(ctx, ps, ps.DefaultTenant(), *username, *passwordFile, true, func(password string) error {
+			return saveInitialCredentials(targetCreds, password, "")
+		})
+		if err != nil {
+			log.Fatalf("reset admin password: %v", err)
+		}
+		if genPw != "" {
+			fmt.Printf("Admin password for %q reset live in PostgreSQL and written to private file: %s\n", *username, targetCreds)
+			return
+		}
+		fmt.Printf("Admin password for %q reset live in PostgreSQL. Active sessions have been invalidated.\n", *username)
+		return
+	}
+
 	if err := distinctStatePaths(*dataPath, targetCreds, *passwordFile); err != nil {
 		log.Fatal(err)
 	}
 	st, err := store.OpenExistingFileStore(*dataPath)
-	if err != nil {
+	if err == nil {
+		defer st.Close()
+		genPw, _, err := provisionAdminPassword(st, *passwordFile, true, func(password string) error {
+			return saveInitialCredentials(targetCreds, password, "")
+		})
+		if err != nil {
+			log.Fatalf("reset admin password: %v", err)
+		}
+		if genPw != "" {
+			fmt.Printf("Admin password reset and written to private file: %s\n", targetCreds)
+			return
+		}
+		fmt.Println("Admin password reset successfully. Start the center and log in with the new password.")
+		return
+	}
+	if errors.Is(err, store.ErrCenterInUse) {
 		log.Fatalf("open store: %v", err)
 	}
-	defer st.Close()
-	genPw, _, err := provisionAdminPassword(st, *passwordFile, true, func(password string) error {
+	// Fallback for SQLite databases already migrated to the v1 multi-tenant platform schema.
+	if _, statErr := os.Stat(*dataPath); statErr != nil {
+		log.Fatalf("open store: %v", err)
+	}
+	ctx := context.Background()
+	ps, perr := store.OpenPlatformStore(ctx, store.PlatformConfig{Driver: "sqlite", DSN: *dataPath})
+	if perr != nil {
+		log.Fatalf("open store: %v", err)
+	}
+	defer ps.Close()
+	genPw, _, perr := provisionPlatformAdminPassword(ctx, ps, ps.DefaultTenant(), *username, *passwordFile, true, func(password string) error {
 		return saveInitialCredentials(targetCreds, password, "")
 	})
-	if err != nil {
-		log.Fatalf("reset admin password: %v", err)
+	if perr != nil {
+		log.Fatalf("reset admin password: %v", perr)
 	}
 	if genPw != "" {
-		fmt.Printf("Admin password reset and written to private file: %s\n", targetCreds)
+		fmt.Printf("Admin password for %q reset and written to private file: %s\n", *username, targetCreds)
 		return
 	}
 	fmt.Println("Admin password reset successfully. Start the center and log in with the new password.")
@@ -187,6 +290,11 @@ func runServer() error {
 		disableRelayData   = flag.Bool("disable-relay-data", false, "Disable center data relay while preserving peer signaling")
 		allowKeylessJoin   = flag.Bool("allow-keyless-join", true, "Allow devices to request approval without an enrollment code")
 		dataPath           = flag.String("data", defaultCenterDB, "Path to persistent SQLite center state (empty for in-memory testing)")
+		dbDriver           = flag.String("db-driver", "auto", "Database driver: auto, sqlite, or postgres")
+		dbDSN              = flag.String("db-dsn", "", "PostgreSQL DSN (defaults to ACKTIER_DATABASE_URL)")
+		masterKeyFile      = flag.String("master-key-file", "", "Path to 32-byte KEK file for multi-tenant signer vault (default: master.key next to -data, or ACKTIER_MASTER_KEY env)")
+		baseDomain         = flag.String("base-domain", "", "Optional base domain for subdomain tenant routing (e.g. center.example.com)")
+		multiTenantFlag    = flag.Bool("multi-tenant", false, "Enable multi-tenant mode (auto-enabled for PostgreSQL, -base-domain, or multiple tenants)")
 		centerNodeEnabled  = flag.Bool("center-node", true, "Join new persistent networks as the first member using the system TUN")
 		passwordFile       = flag.String("admin-password-file", "", "Owner-only file containing the Web admin password (overrides ACKTIER_ADMIN_PASSWORD)")
 		resetPassword      = flag.Bool("reset-admin-password", false, "Reset the Web admin password on startup and invalidate prior sessions")
@@ -213,11 +321,23 @@ func runServer() error {
 	)
 	flag.Parse()
 	cliCFToken := strings.TrimSpace(os.Getenv("ACKTIER_CF_TUNNEL_TOKEN"))
+	explicitCenterNode := false
+	explicitMasterKeyFile := false
 	flag.Visit(func(f *flag.Flag) {
-		if f.Name == "cf-tunnel-token" {
+		switch f.Name {
+		case "cf-tunnel-token":
 			cliCFToken = strings.TrimSpace(*cfTunnelToken)
+		case "center-node":
+			explicitCenterNode = true
+		case "master-key-file":
+			explicitMasterKeyFile = true
 		}
 	})
+
+	storageCfg, err := resolveStorageConfig(*dbDriver, *dbDSN, *dataPath)
+	if err != nil {
+		log.Fatalf("storage configuration error: %v", err)
+	}
 
 	tlsSetup, err := setupServerTLS(tlsOptions{
 		certFile:      *tlsCert,
@@ -252,19 +372,23 @@ func runServer() error {
 		}
 	}
 
+	sqliteStatePath := ""
+	if storageCfg.Driver == "sqlite" {
+		sqliteStatePath = storageCfg.DSN
+	}
 	targetCreds := *credsFile
 	if targetCreds == "" {
-		targetCreds = defaultCredentialsPath(*dataPath)
+		targetCreds = defaultCredentialsPath(sqliteStatePath)
 	}
 	targetManagedSigner := strings.TrimSpace(*managedSigner)
 	if targetManagedSigner == "" {
-		targetManagedSigner = defaultManagedSignerPath(*dataPath)
+		targetManagedSigner = defaultManagedSignerPath(sqliteStatePath)
 	}
-	if err := distinctStatePaths(*dataPath, targetCreds, *passwordFile); err != nil {
+	if err := distinctStatePaths(sqliteStatePath, targetCreds, *passwordFile); err != nil {
 		log.Fatal(err)
 	}
 	if targetManagedSigner != "" {
-		if err := distinctStatePaths(*dataPath, targetManagedSigner, *passwordFile); err != nil {
+		if err := distinctStatePaths(sqliteStatePath, targetManagedSigner, *passwordFile); err != nil {
 			log.Fatal(err)
 		}
 		if err := distinctStatePaths("", targetManagedSigner, targetCreds); err != nil {
@@ -272,29 +396,53 @@ func runServer() error {
 		}
 	}
 
-	st, err := store.NewFileStore(*dataPath)
+	rootCtx, stopRoot := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stopRoot()
+
+	ps, err := store.OpenPlatformStore(rootCtx, storageCfg)
 	if err != nil {
-		log.Fatalf("failed to open store: %v", err)
+		log.Fatalf("failed to open platform store (%s): %v", storageCfg.Driver, err)
 	}
-	defer st.Close()
+	defer ps.Close()
+	st := ps.DefaultTenant()
+	if st == nil {
+		log.Fatal("platform store has no default tenant")
+	}
+
+	keyVault, vaultSummary, err := openMasterKeyVault(*masterKeyFile, sqliteStatePath, storageCfg.Driver, explicitMasterKeyFile)
+	if err != nil {
+		log.Fatalf("failed to open master key vault: %v", err)
+	}
+
+	tenants, err := ps.ListTenants(rootCtx)
+	if err != nil {
+		log.Fatalf("failed to list tenants: %v", err)
+	}
+	multiTenant := *multiTenantFlag || storageCfg.Driver == "postgres" || strings.TrimSpace(*baseDomain) != "" || len(tenants) > 1
+	centerNodeActive := *centerNodeEnabled
+	if multiTenant {
+		if !explicitCenterNode {
+			centerNodeActive = false
+		} else if centerNodeActive {
+			log.Printf("[server] warning: -center-node is bound strictly to the default tenant (%s) in multi-tenant mode", ps.DefaultTenantID())
+		}
+	}
+
 	var localNode *centerNode
 	var centerNodeKey types.PublicKey
-	if *centerNodeEnabled && *dataPath != "" {
-		localNode, err = prepareCenterNode(*dataPath)
+	if centerNodeActive && sqliteStatePath != "" {
+		localNode, err = prepareCenterNode(sqliteStatePath)
 		if err != nil {
 			log.Fatalf("failed to prepare the center node: %v", err)
 		}
 		centerNodeKey = localNode.key
 	}
-	generatedAdminPw, _, err := provisionAdminPassword(st, *passwordFile, *resetPassword, func(password string) error {
+	generatedAdminPw, _, err := provisionPlatformAdminPassword(rootCtx, ps, st, "admin", *passwordFile, *resetPassword, func(password string) error {
 		return saveInitialCredentials(targetCreds, password, "")
 	})
 	if err != nil {
 		log.Fatalf("failed to configure Web admin password: %v", err)
 	}
-
-	rootCtx, stopRoot := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stopRoot()
 
 	nodeListener, err := net.Listen("tcp", *listenAddr)
 	if err != nil {
@@ -329,8 +477,8 @@ func runServer() error {
 	}
 	cfOriginURL := fmt.Sprintf("%s://%s", originScheme, net.JoinHostPort(originHost, httpPort))
 	cfDownloadDir := filepath.Join(filepath.Dir(defaultCenterDB), "bin")
-	if *dataPath != "" {
-		cfDownloadDir = filepath.Join(filepath.Dir(*dataPath), "bin")
+	if sqliteStatePath != "" {
+		cfDownloadDir = filepath.Join(filepath.Dir(sqliteStatePath), "bin")
 	}
 
 	var advSTUNAddr, advSTUNAltAddr string
@@ -369,7 +517,16 @@ func runServer() error {
 		DisableKeylessJoin: !*allowKeylessJoin,
 		DisableRelayData:   *disableRelayData,
 		ManagedSignerPath:  targetManagedSigner,
+		Platform:           ps,
+		Vault:              keyVault,
+		BaseDomain:         strings.TrimSpace(*baseDomain),
+		MultiTenant:        multiTenant,
 	}, st)
+	defer ctrl.Close()
+	if err := ctrl.SyncTenantQuotas(rootCtx); err != nil {
+		return fmt.Errorf("load relay quotas: %w", err)
+	}
+
 	cfSvc := cftunnel.NewService(cftunnel.ServiceConfig{
 		TargetURL:        cfOriginURL,
 		Binary:           *cfBinary,
@@ -443,6 +600,10 @@ func runServer() error {
 	if useTLS {
 		scheme = "https"
 	}
+	savedCF, hasPlatformCF := ps.CFTunnel()
+	if !hasPlatformCF {
+		savedCF = st.CFTunnel()
+	}
 	if cliCFControlled {
 		settings := cftunnel.Settings{Mode: "named", Token: cliCFToken, PublicHost: advPublicHost, AutoDownload: *cfAutoDownload}
 		if *cfQuickTunnel {
@@ -451,12 +612,12 @@ func runServer() error {
 		if _, err := cfSvc.Apply(rootCtx, settings); err != nil {
 			return fmt.Errorf("failed to start Cloudflare Tunnel: %w", err)
 		}
-	} else if saved := st.CFTunnel(); saved.Mode != "off" {
+	} else if savedCF.Mode != "off" {
 		if _, err := cfSvc.Apply(rootCtx, cftunnel.Settings{
-			Mode: saved.Mode, Token: saved.Token, PublicHost: saved.PublicHost,
-			AutoDownload: saved.AutoDownload, UpdatedAt: saved.UpdatedAt,
+			Mode: savedCF.Mode, Token: savedCF.Token, PublicHost: savedCF.PublicHost,
+			AutoDownload: savedCF.AutoDownload, UpdatedAt: savedCF.UpdatedAt,
 		}); err != nil {
-			log.Printf("[cftunnel] failed to restore saved %s tunnel: %v", saved.Mode, err)
+			log.Printf("[cftunnel] failed to restore saved %s tunnel: %v", savedCF.Mode, err)
 		}
 	}
 	cfStatus := cfSvc.Status()
@@ -486,8 +647,16 @@ func runServer() error {
 	if *disableRelayData {
 		fmt.Println(" Center Relay      : signaling only")
 	}
-	if *dataPath != "" {
-		fmt.Printf(" SQLite state      : %s\n", *dataPath)
+	fmt.Printf(" Storage Driver    : %s", storageCfg.Driver)
+	if sqliteStatePath != "" {
+		fmt.Printf(" (%s)", sqliteStatePath)
+	}
+	fmt.Println()
+	if multiTenant {
+		fmt.Printf(" Multi-Tenant Mode : enabled (%d tenants, vault=%s)\n", len(tenants), vaultSummary)
+		if strings.TrimSpace(*baseDomain) != "" {
+			fmt.Printf(" Base Domain       : %s\n", strings.TrimSpace(*baseDomain))
+		}
 	}
 	if localNode != nil {
 		fmt.Printf(" Embedded node key : %s (joins when included in the signed policy)\n", centerNodeKey.String())
@@ -499,7 +668,7 @@ func runServer() error {
 	}
 	if trust, pinned := st.OwnerTrust(); pinned {
 		fmt.Printf(" Owner Network     : %s (mode=%s)\n", trust.NetworkID(), ctrl.OwnerMode())
-		if ctrl.ManagedOwnerEnabled() && targetManagedSigner != "" {
+		if ctrl.ManagedOwnerEnabled() && targetManagedSigner != "" && !multiTenant {
 			fmt.Printf(" Managed Signer    : %s (owner-only permissions)\n", targetManagedSigner)
 		}
 	} else {

@@ -21,20 +21,20 @@ var (
 // RenameManagedMember updates a signed member's DNS name in the active
 // managed policy, signs a new owner authorization snapshot, and broadcasts
 // the updated topology to all connected nodes immediately.
-func (s *Server) RenameManagedMember(nodeKey types.PublicKey, newName, actor string) (uint64, error) {
+func (rt *tenantRuntime) RenameManagedMember(nodeKey types.PublicKey, newName, actor string) (uint64, error) {
 	cleanName := strings.ToLower(strings.TrimSpace(newName))
 	if !owner.ValidMemberName(cleanName) {
 		return 0, errInvalidMemberName
 	}
 
-	s.managedMu.Lock()
-	defer s.managedMu.Unlock()
-	if s.managed == nil || s.OwnerMode() != "managed" {
+	rt.managedMu.Lock()
+	defer rt.managedMu.Unlock()
+	if rt.managed == nil || rt.OwnerMode() != "managed" {
 		return 0, ErrManagedOwnerDisabled
 	}
 
-	_, active, _ := s.store.OwnerTopology()
-	policy, err := s.managedActivePolicy(active)
+	_, active, _ := rt.store.OwnerTopology()
+	policy, err := rt.managedActivePolicy(active)
 	if err != nil {
 		return 0, err
 	}
@@ -60,11 +60,11 @@ func (s *Server) RenameManagedMember(nodeKey types.PublicKey, newName, actor str
 	policy.Members = members
 
 	now := time.Now().UTC()
-	env, err := s.signManagedPolicyLocked(policy, now)
+	env, err := rt.signManagedPolicyLocked(policy, now)
 	if err != nil {
 		return 0, err
 	}
-	verified, removed, err := s.store.PublishManagedPolicy(
+	verified, removed, err := rt.store.PublishManagedPolicy(
 		env,
 		policy,
 		active.Checkpoint,
@@ -80,11 +80,12 @@ func (s *Server) RenameManagedMember(nodeKey types.PublicKey, newName, actor str
 	if err != nil {
 		return 0, err
 	}
-	s.notifyOwnerPublication(removed)
+	rt.notifyOwnerPublication(removed)
 	return verified.Checkpoint.Version, nil
 }
 
 func (a *webAdmin) managedRenameNode(w http.ResponseWriter, r *http.Request, s webSession) {
+	rt := a.server.runtimeFromRequest(r)
 	nk, err := types.ParsePublicKey(r.PathValue("key"))
 	if err != nil {
 		apiError(w, http.StatusBadRequest, "bad_key", "节点公钥无效。")
@@ -98,7 +99,7 @@ func (a *webAdmin) managedRenameNode(w http.ResponseWriter, r *http.Request, s w
 		return
 	}
 	clean := strings.ToLower(strings.TrimSpace(req.Name))
-	version, err := a.server.RenameManagedMember(nk, clean, actor(s))
+	version, err := rt.RenameManagedMember(nk, clean, actor(s))
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrManagedOwnerDisabled):

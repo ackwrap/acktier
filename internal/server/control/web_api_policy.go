@@ -31,7 +31,8 @@ func (a *webAdmin) mountPolicyAPI(mux *http.ServeMux) {
 	})
 	a.mountPolicyRoutes(mux, delegatedPolicyPath, delegatedPolicyPath, func(handler policyHandler) http.HandlerFunc {
 		return a.server.requireDelegatedController(func(w http.ResponseWriter, r *http.Request) {
-			handler(w, r, a.server.controllerActor())
+			rt := a.server.runtimeFromRequest(r)
+			handler(w, r, rt.controllerActor())
 		})
 	})
 }
@@ -59,14 +60,15 @@ func (a *webAdmin) mountPolicyRoutes(mux *http.ServeMux, policyPath, resourcePat
 }
 
 func (a *webAdmin) activePolicy(w http.ResponseWriter, r *http.Request, _ string) {
-	_, verified, _ := a.server.store.OwnerTopology()
+	rt := a.server.runtimeFromRequest(r)
+	_, verified, _ := rt.store.OwnerTopology()
 	now := time.Now()
 	if verified == nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"hasActive":             false,
-			"ownerMode":             a.server.OwnerMode(),
+			"ownerMode":             rt.OwnerMode(),
 			"authorization":         nil,
-			"policy":                a.initialPolicy(),
+			"policy":                a.initialPolicy(rt),
 			"policySourceAvailable": true,
 			"snapshot":              nil,
 			"rules":                 []ruleView{},
@@ -74,10 +76,10 @@ func (a *webAdmin) activePolicy(w http.ResponseWriter, r *http.Request, _ string
 		return
 	}
 	snap := verified.Snapshot
-	pol, hasSource := a.server.resolveActivePolicy(verified)
+	pol, hasSource := rt.resolveActivePolicy(verified)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"hasActive":             true,
-		"ownerMode":             a.server.OwnerMode(),
+		"ownerMode":             rt.OwnerMode(),
 		"authorization":         authMeta(verified, now),
 		"policy":                pol,
 		"policySourceAvailable": hasSource,
@@ -87,6 +89,7 @@ func (a *webAdmin) activePolicy(w http.ResponseWriter, r *http.Request, _ string
 }
 
 func (a *webAdmin) validatePolicyStateless(w http.ResponseWriter, r *http.Request, _ string) {
+	rt := a.server.runtimeFromRequest(r)
 	var req struct {
 		Policy      owner.Policy `json:"policy"`
 		BaseVersion uint64       `json:"baseVersion"`
@@ -95,7 +98,7 @@ func (a *webAdmin) validatePolicyStateless(w http.ResponseWriter, r *http.Reques
 		apiError(w, http.StatusBadRequest, "invalid_json", "策略 JSON 格式无效或包含未知字段："+err.Error())
 		return
 	}
-	verified, records, policyVersion := a.server.store.OwnerPolicyTopology()
+	verified, records, policyVersion := rt.store.OwnerPolicyTopology()
 	if req.BaseVersion == 0 && verified != nil {
 		req.BaseVersion = verified.Checkpoint.Version
 	}
@@ -103,7 +106,8 @@ func (a *webAdmin) validatePolicyStateless(w http.ResponseWriter, r *http.Reques
 }
 
 func (a *webAdmin) listDrafts(w http.ResponseWriter, r *http.Request, _ string) {
-	writeJSON(w, http.StatusOK, a.server.store.DraftSummaries())
+	rt := a.server.runtimeFromRequest(r)
+	writeJSON(w, http.StatusOK, rt.store.DraftSummaries())
 }
 
 func defaultLiteralIPPort(addr string) string {
@@ -123,8 +127,8 @@ func activePolicySource(active owner.Snapshot, drafts []store.Draft) (owner.Poli
 	return owner.Policy{}, false
 }
 
-func (a *webAdmin) initialPolicy() owner.Policy {
-	trust, _ := a.server.store.OwnerTrust()
+func (a *webAdmin) initialPolicy(rt *tenantRuntime) owner.Policy {
+	trust, _ := rt.store.OwnerTrust()
 	pol := owner.InitialPolicy(trust.Overlay)
 	pol.STUNAddr = defaultLiteralIPPort(a.server.cfg.STUNAddr)
 	pol.STUNAltAddr = defaultLiteralIPPort(a.server.cfg.STUNAltAddr)
@@ -156,6 +160,7 @@ func normalizePolicySlices(p *owner.Policy) {
 }
 
 func (a *webAdmin) createDraft(w http.ResponseWriter, r *http.Request, actorID string) {
+	rt := a.server.runtimeFromRequest(r)
 	var req struct {
 		Name       string        `json:"name"`
 		Note       string        `json:"note"`
@@ -171,7 +176,7 @@ func (a *webAdmin) createDraft(w http.ResponseWriter, r *http.Request, actorID s
 		apiError(w, http.StatusBadRequest, "bad_meta", err.Error())
 		return
 	}
-	verified, records, policyVersion := a.server.store.OwnerPolicyTopology()
+	verified, records, policyVersion := rt.store.OwnerPolicyTopology()
 	var baseVer uint64
 	if verified != nil {
 		baseVer = verified.Checkpoint.Version
@@ -183,17 +188,17 @@ func (a *webAdmin) createDraft(w http.ResponseWriter, r *http.Request, actorID s
 			if verified != nil {
 				pol.Overlay = verified.Snapshot.Overlay
 			} else {
-				pol.Overlay = a.initialPolicy().Overlay
+				pol.Overlay = a.initialPolicy(rt).Overlay
 			}
 		}
 	} else if verified == nil {
-		pol = a.initialPolicy()
+		pol = a.initialPolicy(rt)
 	} else {
 		var found bool
 		if req.FromActive {
-			pol, found = a.server.store.ManagedPolicySource(baseVer)
+			pol, found = rt.store.ManagedPolicySource(baseVer)
 			if !found {
-				pol, found = activePolicySource(verified.Snapshot, a.server.store.ListDrafts())
+				pol, found = activePolicySource(verified.Snapshot, rt.store.ListDrafts())
 			}
 		}
 		if !found {
@@ -202,8 +207,8 @@ func (a *webAdmin) createDraft(w http.ResponseWriter, r *http.Request, actorID s
 			return
 		}
 		pol.AutoIPv6 = false
-		if a.server.ManagedOwnerEnabled() {
-			enabled, current := a.server.store.ManagedAutoIPv6(baseVer)
+		if rt.ManagedOwnerEnabled() {
+			enabled, current := rt.store.ManagedAutoIPv6(baseVer)
 			if !current {
 				status, code, reason := explainPublishError(store.ErrDraftBaseChanged)
 				apiError(w, status, code, reason)
@@ -214,7 +219,7 @@ func (a *webAdmin) createDraft(w http.ResponseWriter, r *http.Request, actorID s
 	}
 	normalizePolicySlices(&pol)
 
-	saved, err := a.server.store.SaveDraft(store.Draft{
+	saved, err := rt.store.SaveDraft(store.Draft{
 		Name: name, Note: note, BaseVersion: baseVer, Policy: pol,
 	})
 	if errors.Is(err, store.ErrTooManyDrafts) {
@@ -225,7 +230,7 @@ func (a *webAdmin) createDraft(w http.ResponseWriter, r *http.Request, actorID s
 		apiError(w, http.StatusInternalServerError, "storage", "保存草稿失败，请检查中心的存储。")
 		return
 	}
-	a.server.audit(actorID, "draft.create", saved.ID, "success", fmt.Sprintf("base=v%d", saved.BaseVersion))
+	rt.audit(actorID, "draft.create", saved.ID, "success", fmt.Sprintf("base=v%d", saved.BaseVersion))
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"draft":    saved,
 		"analysis": analyzePolicy(saved.Policy, saved.BaseVersion, verified, records, policyVersion),
@@ -233,7 +238,8 @@ func (a *webAdmin) createDraft(w http.ResponseWriter, r *http.Request, actorID s
 }
 
 func (a *webAdmin) getDraft(w http.ResponseWriter, r *http.Request, _ string) {
-	d, err := a.server.store.GetDraft(r.PathValue("id"))
+	rt := a.server.runtimeFromRequest(r)
+	d, err := rt.store.GetDraft(r.PathValue("id"))
 	if errors.Is(err, store.ErrNotFound) {
 		apiError(w, http.StatusNotFound, "not_found", "找不到该草稿。")
 		return
@@ -241,7 +247,7 @@ func (a *webAdmin) getDraft(w http.ResponseWriter, r *http.Request, _ string) {
 		apiError(w, http.StatusInternalServerError, "storage", "读取草稿失败。")
 		return
 	}
-	verified, records, policyVersion := a.server.store.OwnerPolicyTopology()
+	verified, records, policyVersion := rt.store.OwnerPolicyTopology()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"draft":    d,
 		"analysis": analyzePolicy(d.Policy, d.BaseVersion, verified, records, policyVersion),
@@ -274,11 +280,12 @@ func writePolicyDraftError(w http.ResponseWriter, action string, err error) {
 }
 
 func (a *webAdmin) draftAtRevision(w http.ResponseWriter, r *http.Request) (store.Draft, bool) {
+	rt := a.server.runtimeFromRequest(r)
 	revision, ok := policyDraftRevision(w, r)
 	if !ok {
 		return store.Draft{}, false
 	}
-	draft, err := a.server.store.GetDraft(r.PathValue("id"))
+	draft, err := rt.store.GetDraft(r.PathValue("id"))
 	if err == nil && !revision.IsZero() && !revision.Equal(draft.UpdatedAt) {
 		err = store.ErrDraftChanged
 	}
@@ -289,6 +296,7 @@ func (a *webAdmin) draftAtRevision(w http.ResponseWriter, r *http.Request) (stor
 }
 
 func (a *webAdmin) updateDraft(w http.ResponseWriter, r *http.Request, actorID string) {
+	rt := a.server.runtimeFromRequest(r)
 	existing, ok := a.draftAtRevision(w, r)
 	if !ok {
 		return
@@ -322,9 +330,9 @@ func (a *webAdmin) updateDraft(w http.ResponseWriter, r *http.Request, actorID s
 		existing.Policy = *req.Policy
 		normalizePolicySlices(&existing.Policy)
 	}
-	verified, records, policyVersion := a.server.store.OwnerPolicyTopology()
+	verified, records, policyVersion := rt.store.OwnerPolicyTopology()
 	if req.Rebase && verified != nil {
-		if req.ReviewedVersion == 0 && a.server.OwnerMode() != "managed" {
+		if req.ReviewedVersion == 0 && rt.OwnerMode() != "managed" {
 			// Preserve legacy offline console clients.
 			req.ReviewedVersion = verified.Checkpoint.Version
 		}
@@ -349,32 +357,34 @@ func (a *webAdmin) updateDraft(w http.ResponseWriter, r *http.Request, actorID s
 		apiError(w, http.StatusBadRequest, "invalid_policy", msg)
 		return
 	}
-	saved, err := a.server.store.UpdateDraft(existing)
+	saved, err := rt.store.UpdateDraft(existing)
 	if err != nil {
 		writePolicyDraftError(w, "update", err)
 		return
 	}
-	a.server.audit(actorID, "draft.update", saved.ID, "success", fmt.Sprintf("base=v%d valid=%t", saved.BaseVersion, analysis.Valid))
+	rt.audit(actorID, "draft.update", saved.ID, "success", fmt.Sprintf("base=v%d valid=%t", saved.BaseVersion, analysis.Valid))
 	writeJSON(w, http.StatusOK, map[string]any{"draft": saved, "analysis": analysis})
 }
 
 func (a *webAdmin) deleteDraft(w http.ResponseWriter, r *http.Request, actorID string) {
+	rt := a.server.runtimeFromRequest(r)
 	revision, ok := policyDraftRevision(w, r)
 	if !ok {
 		return
 	}
 	id := r.PathValue("id")
-	if err := a.server.store.DeleteDraftAt(id, revision); err != nil {
+	if err := rt.store.DeleteDraftAt(id, revision); err != nil {
 		writePolicyDraftError(w, "delete", err)
 		return
 	}
-	a.server.audit(actorID, "draft.delete", id, "success", "")
+	rt.audit(actorID, "draft.delete", id, "success", "")
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 // applyDraftACL replaces ONLY the ACL section of an existing draft without
 // clearing members, DNS, or approved routes (CENTER_REQUIREMENTS §4.2.1).
 func (a *webAdmin) applyDraftACL(w http.ResponseWriter, r *http.Request, actorID string) {
+	rt := a.server.runtimeFromRequest(r)
 	d, ok := a.draftAtRevision(w, r)
 	if !ok {
 		return
@@ -392,14 +402,14 @@ func (a *webAdmin) applyDraftACL(w http.ResponseWriter, r *http.Request, actorID
 		pol.ACLs = []types.ACLGrantEntry{}
 	}
 	d.Policy.ACL = pol
-	saved, err := a.server.store.UpdateDraft(d)
+	saved, err := rt.store.UpdateDraft(d)
 	if err != nil {
 		writePolicyDraftError(w, "update", err)
 		return
 	}
-	verified, records, policyVersion := a.server.store.OwnerPolicyTopology()
+	verified, records, policyVersion := rt.store.OwnerPolicyTopology()
 	analysis := analyzePolicy(saved.Policy, saved.BaseVersion, verified, records, policyVersion)
-	a.server.audit(actorID, "draft.acl", saved.ID, "success", fmt.Sprintf("rules=%d", len(pol.ACLs)))
+	rt.audit(actorID, "draft.acl", saved.ID, "success", fmt.Sprintf("rules=%d", len(pol.ACLs)))
 	writeJSON(w, http.StatusOK, map[string]any{"draft": saved, "analysis": analysis})
 }
 
@@ -414,6 +424,7 @@ type addMemberRequest struct {
 }
 
 func (a *webAdmin) addDraftMember(w http.ResponseWriter, r *http.Request, actorID string) {
+	rt := a.server.runtimeFromRequest(r)
 	d, ok := a.draftAtRevision(w, r)
 	if !ok {
 		return
@@ -460,20 +471,20 @@ func (a *webAdmin) addDraftMember(w http.ResponseWriter, r *http.Request, actorI
 		}
 		cand.Tags = append(cand.Tags, t)
 	}
-	for _, rt := range req.Routes {
-		rt = strings.TrimSpace(rt)
-		if rt == "" {
+	for _, rtStr := range req.Routes {
+		rtStr = strings.TrimSpace(rtStr)
+		if rtStr == "" {
 			continue
 		}
-		p, pErr := netip.ParsePrefix(rt)
+		p, pErr := netip.ParsePrefix(rtStr)
 		if pErr != nil || p != p.Masked() || d.Policy.Overlay.OverlapsOrSpecial(p) {
-			apiError(w, http.StatusBadRequest, "bad_route", fmt.Sprintf("子网或出口路由 %q 不合法。", rt))
+			apiError(w, http.StatusBadRequest, "bad_route", fmt.Sprintf("子网或出口路由 %q 不合法。", rtStr))
 			return
 		}
 		cand.Routes = append(cand.Routes, p)
 	}
 
-	verified, records, policyVersion := a.server.store.OwnerPolicyTopology()
+	verified, records, policyVersion := rt.store.OwnerPolicyTopology()
 	var recNode *types.PeerNode
 	for i := range records {
 		if records[i].Node.NodeKey == nk && !records[i].Node.KeyRevoked {
@@ -493,12 +504,12 @@ func (a *webAdmin) addDraftMember(w http.ResponseWriter, r *http.Request, actorI
 		return
 	}
 	d.Policy.Members = testPol.Members
-	saved, err := a.server.store.UpdateDraft(d)
+	saved, err := rt.store.UpdateDraft(d)
 	if err != nil {
 		writePolicyDraftError(w, "update", err)
 		return
 	}
-	a.server.audit(actorID, "draft.add_member", saved.ID, "success", fmt.Sprintf("%s (%s)", member.Name, shortKey(nk.String())))
+	rt.audit(actorID, "draft.add_member", saved.ID, "success", fmt.Sprintf("%s (%s)", member.Name, shortKey(nk.String())))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"draft":    saved,
 		"member":   member,
@@ -507,6 +518,7 @@ func (a *webAdmin) addDraftMember(w http.ResponseWriter, r *http.Request, actorI
 }
 
 func (a *webAdmin) removeDraftMember(w http.ResponseWriter, r *http.Request, actorID string) {
+	rt := a.server.runtimeFromRequest(r)
 	d, ok := a.draftAtRevision(w, r)
 	if !ok {
 		return
@@ -528,13 +540,13 @@ func (a *webAdmin) removeDraftMember(w http.ResponseWriter, r *http.Request, act
 		return
 	}
 	d.Policy.Members = kept
-	saved, err := a.server.store.UpdateDraft(d)
+	saved, err := rt.store.UpdateDraft(d)
 	if err != nil {
 		writePolicyDraftError(w, "remove member", err)
 		return
 	}
-	verified, records, policyVersion := a.server.store.OwnerPolicyTopology()
-	a.server.audit(actorID, "draft.remove_member", saved.ID, "success", shortKey(nk.String()))
+	verified, records, policyVersion := rt.store.OwnerPolicyTopology()
+	rt.audit(actorID, "draft.remove_member", saved.ID, "success", shortKey(nk.String()))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"draft":    saved,
 		"analysis": analyzePolicy(saved.Policy, saved.BaseVersion, verified, records, policyVersion),
@@ -542,11 +554,12 @@ func (a *webAdmin) removeDraftMember(w http.ResponseWriter, r *http.Request, act
 }
 
 func (a *webAdmin) exportDraft(w http.ResponseWriter, r *http.Request, actorID string) {
+	rt := a.server.runtimeFromRequest(r)
 	d, ok := a.draftAtRevision(w, r)
 	if !ok {
 		return
 	}
-	verified, records, policyVersion := a.server.store.OwnerPolicyTopology()
+	verified, records, policyVersion := rt.store.OwnerPolicyTopology()
 	analysis := analyzePolicy(d.Policy, d.BaseVersion, verified, records, policyVersion)
 	if !analysis.Valid {
 		apiError(w, http.StatusConflict, "invalid_draft", "草稿存在校验错误，请先修复后再导出待签 policy.json。")
@@ -557,7 +570,7 @@ func (a *webAdmin) exportDraft(w http.ResponseWriter, r *http.Request, actorID s
 		apiError(w, http.StatusInternalServerError, "encode", "序列化草稿失败。")
 		return
 	}
-	a.server.audit(actorID, "draft.export", d.ID, "success", fmt.Sprintf("base=v%d members=%d", d.BaseVersion, len(d.Policy.Members)))
+	rt.audit(actorID, "draft.export", d.ID, "success", fmt.Sprintf("base=v%d members=%d", d.BaseVersion, len(d.Policy.Members)))
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-policy.json"`, d.ID))
 	w.WriteHeader(http.StatusOK)
@@ -592,14 +605,15 @@ func explainPublishError(err error) (int, string, string) {
 }
 
 func (a *webAdmin) previewAuthorization(w http.ResponseWriter, r *http.Request, _ string) {
+	rt := a.server.runtimeFromRequest(r)
 	var env types.OwnerAuthorization
 	if err := readStrict(w, r, owner.MaxEnvelope, &env); err != nil {
 		apiError(w, http.StatusBadRequest, "invalid_envelope", "文件不是合法的 authorization.json（请勿上传 signer.json 或未签名的草稿）。")
 		return
 	}
-	_, active, _ := a.server.store.OwnerTopology()
+	_, active, _ := rt.store.OwnerTopology()
 	now := time.Now()
-	next, idempotent, err := a.server.store.PreviewOwner(env, now)
+	next, idempotent, err := rt.store.PreviewOwner(env, now)
 	resp := map[string]any{
 		"valid":      err == nil,
 		"idempotent": idempotent,
@@ -619,29 +633,30 @@ func (a *webAdmin) previewAuthorization(w http.ResponseWriter, r *http.Request, 
 }
 
 func (a *webAdmin) publishAuthorization(w http.ResponseWriter, r *http.Request, actorID string) {
+	rt := a.server.runtimeFromRequest(r)
 	var env types.OwnerAuthorization
 	if err := readStrict(w, r, owner.MaxEnvelope, &env); err != nil {
 		apiError(w, http.StatusBadRequest, "invalid_envelope", "文件不是合法的 authorization.json。")
 		return
 	}
 	now := time.Now()
-	next, idempotent, err := a.server.store.PreviewOwner(env, now)
+	next, idempotent, err := rt.store.PreviewOwner(env, now)
 	if err != nil {
 		status, code, reason := explainPublishError(err)
 		target := ""
 		if next != nil {
 			target = fmt.Sprintf("v%d", next.Checkpoint.Version)
 		}
-		a.server.audit(actorID, "authorization.publish", target, "failure", code)
+		rt.audit(actorID, "authorization.publish", target, "failure", code)
 		apiError(w, status, code, reason)
 		return
 	}
-	version, err := a.server.publishOwner(env, store.AuditEntry{
+	version, err := rt.publishOwner(env, store.AuditEntry{
 		Actor: actorID, Action: "authorization.publish", Result: "success",
 	})
 	if err != nil {
 		status, code, reason := explainPublishError(err)
-		a.server.audit(actorID, "authorization.publish", fmt.Sprintf("v%d", next.Checkpoint.Version), "failure", code)
+		rt.audit(actorID, "authorization.publish", fmt.Sprintf("v%d", next.Checkpoint.Version), "failure", code)
 		apiError(w, status, code, reason)
 		return
 	}
@@ -665,13 +680,14 @@ type publicationSummary struct {
 }
 
 func (a *webAdmin) authorizationHistory(w http.ResponseWriter, r *http.Request, _ string) {
-	_, active, _ := a.server.store.OwnerTopology()
+	rt := a.server.runtimeFromRequest(r)
+	_, active, _ := rt.store.OwnerTopology()
 	var activeVer uint64
 	if active != nil {
 		activeVer = active.Checkpoint.Version
 	}
 	now := time.Now()
-	recs := a.server.store.Publications()
+	recs := rt.store.Publications()
 	out := make([]publicationSummary, 0, len(recs))
 	for _, rec := range recs {
 		out = append(out, publicationSummary{
@@ -685,13 +701,14 @@ func (a *webAdmin) authorizationHistory(w http.ResponseWriter, r *http.Request, 
 }
 
 func (a *webAdmin) authorizationByVersion(w http.ResponseWriter, r *http.Request, _ string) {
+	rt := a.server.runtimeFromRequest(r)
 	ver, err := strconv.ParseUint(r.PathValue("version"), 10, 64)
 	if err != nil || ver == 0 {
 		apiError(w, http.StatusBadRequest, "bad_version", "版本号无效。")
 		return
 	}
-	_, active, _ := a.server.store.OwnerTopology()
-	for _, rec := range a.server.store.Publications() {
+	_, active, _ := rt.store.OwnerTopology()
+	for _, rec := range rt.store.Publications() {
 		if rec.Version != ver {
 			continue
 		}

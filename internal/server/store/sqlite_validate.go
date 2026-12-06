@@ -66,7 +66,11 @@ func (s *FileStore) validatePersistentState() error {
 	if err := s.restoreOwner(); err != nil {
 		return fmt.Errorf("restore owner authorization: %w", err)
 	}
-	return s.verifyPublicationHistory()
+	if err := s.verifyPublicationHistory(); err != nil {
+		return err
+	}
+	s.rebuildIndexesLocked()
+	return nil
 }
 
 func (s *FileStore) verifyPublicationHistory() error {

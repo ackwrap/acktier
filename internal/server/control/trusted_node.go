@@ -22,12 +22,13 @@ func trustedNodePairingHash(code string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (a *webAdmin) beginTrustedNodePairing(w http.ResponseWriter, _ *http.Request, s webSession) {
+func (a *webAdmin) beginTrustedNodePairing(w http.ResponseWriter, r *http.Request, s webSession) {
+	rt := a.server.runtimeFromRequest(r)
 	var raw [24]byte
 	_, _ = rand.Read(raw[:])
 	code := base64.RawURLEncoding.EncodeToString(raw[:])
 	expires := time.Now().UTC().Add(trustedNodePairingTTL)
-	if err := a.server.store.BeginTrustedNodePairing(trustedNodePairingHash(code), expires,
+	if err := rt.store.BeginTrustedNodePairing(trustedNodePairingHash(code), expires,
 		store.AuditEntry{Actor: actor(s), Action: "owner.wait_for_trusted_node", Result: "success"}); err != nil {
 		if errors.Is(err, store.ErrOwnerAlreadySet) {
 			apiError(w, http.StatusConflict, "already_bound", "The center already has a signing mode.")
@@ -39,8 +40,9 @@ func (a *webAdmin) beginTrustedNodePairing(w http.ResponseWriter, _ *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{"code": code, "expiresAt": expires})
 }
 
-func (a *webAdmin) cancelTrustedNodePairing(w http.ResponseWriter, _ *http.Request, s webSession) {
-	err := a.server.store.CancelTrustedNodePairing(
+func (a *webAdmin) cancelTrustedNodePairing(w http.ResponseWriter, r *http.Request, s webSession) {
+	rt := a.server.runtimeFromRequest(r)
+	err := rt.store.CancelTrustedNodePairing(
 		store.AuditEntry{Actor: actor(s), Action: "owner.cancel_trusted_node_pairing", Result: "success"})
 	switch {
 	case errors.Is(err, store.ErrOwnerAlreadySet):
@@ -48,11 +50,11 @@ func (a *webAdmin) cancelTrustedNodePairing(w http.ResponseWriter, _ *http.Reque
 	case err != nil:
 		apiError(w, http.StatusInternalServerError, "storage", "Could not cancel the pending pairing.")
 	default:
-		writeJSON(w, http.StatusOK, a.info(&s))
+		writeJSON(w, http.StatusOK, a.infoFor(r, &s, rt))
 	}
 }
 
-func (s *Server) requireTrustedPairCode(w http.ResponseWriter, r *http.Request) (string, bool) {
+func (rt *tenantRuntime) requireTrustedPairCode(w http.ResponseWriter, r *http.Request) (string, bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !adminTransportOK(r) {
 		writeError(w, http.StatusForbidden, "trusted node pairing requires HTTPS or local loopback HTTP")
@@ -61,7 +63,7 @@ func (s *Server) requireTrustedPairCode(w http.ResponseWriter, r *http.Request) 
 	code := r.Header.Get(owner.TrustedNodePairCodeHeader)
 	if len(code) == base64.RawURLEncoding.EncodedLen(24) {
 		hash := trustedNodePairingHash(code)
-		if s.store.TrustedNodePairingAllowed(hash, time.Now()) {
+		if rt.store.TrustedNodePairingAllowed(hash, time.Now()) {
 			return hash, true
 		}
 	}
@@ -70,18 +72,26 @@ func (s *Server) requireTrustedPairCode(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleTrustedNodePairChallenge(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireTrustedPairCode(w, r); ok {
+	rt, ok := s.resolvePairingTenant(w, r)
+	if !ok {
+		return
+	}
+	if _, ok := rt.requireTrustedPairCode(w, r); ok {
 		writeJSON(w, http.StatusOK, owner.AdminChallenge{
-			Challenge:     s.controller.issue(),
+			Challenge:     rt.controller.issue(),
 			STUNAddr:      defaultLiteralIPPort(s.cfg.STUNAddr),
 			STUNAltAddr:   defaultLiteralIPPort(s.cfg.STUNAltAddr),
-			CenterNodeKey: s.cfg.CenterNodeKey,
+			CenterNodeKey: s.centerNodeKeyFor(rt.tenantID),
 		})
 	}
 }
 
 func (s *Server) handleTrustedNodePair(w http.ResponseWriter, r *http.Request) {
-	hash, ok := s.requireTrustedPairCode(w, r)
+	rt, ok := s.resolvePairingTenant(w, r)
+	if !ok {
+		return
+	}
+	hash, ok := rt.requireTrustedPairCode(w, r)
 	if !ok {
 		return
 	}
@@ -95,22 +105,23 @@ func (s *Server) handleTrustedNodePair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	proof, parsed := owner.ParseAdminProof(r.Header.Get("Authorization"))
-	challenge, valid := s.controller.check(proof.Challenge)
+	challenge, valid := rt.controller.check(proof.Challenge)
 	if !parsed || !valid || sha256.Sum256(raw) != proof.BodyHash ||
-		!proof.Verify(req.Trust.PublicKey, req.Trust.NetworkID(), r.Method, r.URL.RequestURI()) || !s.controller.consume(challenge) {
+		!proof.Verify(req.Trust.PublicKey, req.Trust.NetworkID(), r.Method, r.URL.RequestURI()) || !rt.controller.consume(challenge) {
 		writeError(w, http.StatusUnauthorized, "a fresh trusted node pairing signature is required")
 		return
 	}
-	s.managedMu.Lock()
-	defer s.managedMu.Unlock()
-	if !s.cfg.CenterNodeKey.IsZero() {
+	rt.managedMu.Lock()
+	defer rt.managedMu.Unlock()
+	centerKey := s.centerNodeKeyFor(rt.tenantID)
+	if !centerKey.IsZero() {
 		v, err := owner.Verify(req.Trust, req.Authorization)
-		if err != nil || !v.HasFirstCenterNode(s.cfg.CenterNodeKey) {
+		if err != nil || !v.HasFirstCenterNode(centerKey) {
 			writeError(w, http.StatusBadRequest, "initial authorization must include the center node at the first overlay IPv4; update the trusted node before pairing")
 			return
 		}
 	}
-	version, err := s.store.PairTrustedNode(hash, req.Trust, req.Authorization, time.Now())
+	version, err := rt.store.PairTrustedNode(hash, req.Trust, req.Authorization, time.Now())
 	switch {
 	case errors.Is(err, store.ErrTrustedNodePairing):
 		writeError(w, http.StatusForbidden, "invalid, expired or used pairing code")
@@ -119,7 +130,7 @@ func (s *Server) handleTrustedNodePair(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, "could not persist trusted node binding")
 	default:
-		s.notifyOwnerPublication(nil)
+		rt.notifyOwnerPublication(nil)
 		writeJSON(w, http.StatusOK, map[string]uint64{"version": version})
 	}
 }

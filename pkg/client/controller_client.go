@@ -22,6 +22,10 @@ import (
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
+// ControllerNetworkIDHeader carries the target network ID so single-origin
+// multi-tenant centers can resolve the tenant before verifying the request signature.
+const ControllerNetworkIDHeader = "X-AckTier-Network-ID"
+
 // ControllerClient authenticates to the center's delegated management listener
 // using per-request Ed25519 challenge signatures (never sharing Web passwords,
 // browser cookies, node tokens, or the owner's policy-signing root key).
@@ -209,14 +213,37 @@ func (c *ControllerClient) challenge(ctx context.Context) (owner.AdminChallenge,
 	return c.requestChallenge(ctx, c.managementPath(owner.AdminChallengePath), "")
 }
 
+func appendNetworkIDQuery(rawURL, networkID string) (string, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "", err
+	}
+	if id := strings.TrimSpace(networkID); id != "" {
+		q := u.Query()
+		q.Set("networkId", id)
+		u.RawQuery = q.Encode()
+	}
+	return u.String(), nil
+}
+
 func (c *ControllerClient) requestChallenge(ctx context.Context, path, pairingCode string) (owner.AdminChallenge, error) {
 	var ch owner.AdminChallenge
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+	reqURL := c.baseURL + path
+	if pairingCode == "" && c.networkID != "" {
+		var err error
+		reqURL, err = appendNetworkIDQuery(reqURL, c.networkID)
+		if err != nil {
+			return ch, err
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
 		return ch, err
 	}
 	if pairingCode != "" {
 		req.Header.Set(owner.TrustedNodePairCodeHeader, pairingCode)
+	} else if c.networkID != "" {
+		req.Header.Set(ControllerNetworkIDHeader, c.networkID)
 	}
 	resp, err := c.httpCli.Do(req)
 	if err != nil {
@@ -270,6 +297,9 @@ func (c *ControllerClient) doSigned(ctx context.Context, method, path string, re
 		return err
 	}
 	req.Header.Set("Authorization", authHdr)
+	if netID != "" {
+		req.Header.Set(ControllerNetworkIDHeader, netID)
+	}
 	if len(raw) > 0 {
 		req.Header.Set("Content-Type", "application/json")
 	}

@@ -19,10 +19,15 @@ import (
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
+// AdminTenantIDHeader scopes admin API requests to a specific tenant on
+// single-origin multi-tenant centers.
+const AdminTenantIDHeader = "X-AckTier-Tenant-ID"
+
 // AdminClient is a typed Go SDK for managing an `acktier-server` Control Plane programmatically.
 type AdminClient struct {
 	serverURL         string
 	adminToken        string
+	tenantID          string
 	httpClient        *http.Client
 	customHTTP        bool
 	allowInsecureHTTP bool
@@ -46,6 +51,23 @@ func NewAdminClient(serverURL, adminToken string, httpCli *http.Client) *AdminCl
 		httpClient: securehttp.NoRedirects(httpCli),
 		customHTTP: custom,
 	}
+}
+
+// SetTenant scopes subsequent admin requests to a specific tenant on
+// single-origin multi-tenant centers via the X-AckTier-Tenant-ID header.
+// Passing an empty string clears the tenant header.
+func (a *AdminClient) SetTenant(tenantID string) {
+	if a != nil {
+		a.tenantID = strings.TrimSpace(tenantID)
+	}
+}
+
+// Tenant returns the configured tenant ID sent via X-AckTier-Tenant-ID.
+func (a *AdminClient) Tenant() string {
+	if a == nil {
+		return ""
+	}
+	return a.tenantID
 }
 
 // ConfigureTLS sets a custom Root CA PEM file and/or insecure-http lab toggle on AdminClient.
@@ -217,6 +239,14 @@ func (a *AdminClient) doJSON(ctx context.Context, method, path string, reqBody a
 		}
 		bodyReader = bytes.NewReader(raw)
 	}
+	if a.tenantID != "" {
+		if a.tenantID == "." || a.tenantID == ".." || strings.ContainsAny(a.tenantID, `/\`) {
+			return fmt.Errorf("invalid tenant ID %q", a.tenantID)
+		}
+		// Legacy centers silently ignore tenant headers. A dedicated route
+		// ensures they reject scoped requests before executing a mutation.
+		path = strings.Replace(path, "/api/v1/admin/", "/api/v1/tenants/"+url.PathEscape(a.tenantID)+"/admin/", 1)
+	}
 	req, err := http.NewRequestWithContext(ctx, method, a.serverURL+path, bodyReader)
 	if err != nil {
 		return err
@@ -226,6 +256,9 @@ func (a *AdminClient) doJSON(ctx context.Context, method, path string, reqBody a
 	}
 	if a.adminToken != "" {
 		req.Header.Set("Authorization", "Bearer "+a.adminToken)
+	}
+	if a.tenantID != "" {
+		req.Header.Set(AdminTenantIDHeader, a.tenantID)
 	}
 	resp, err := a.httpClient.Do(req)
 	if err != nil {

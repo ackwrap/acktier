@@ -84,7 +84,7 @@ func openSQLite(path string, existingOnly bool) (_ *FileStore, err error) {
 			_ = b.close()
 		}
 	}()
-	st := &FileStore{data: emptySnapshot()}
+	st := newFileStore(DefaultTenantID, nil)
 	if err := b.openStore(st, fresh); err != nil {
 		return nil, sqliteError(err)
 	}
@@ -154,6 +154,12 @@ func (b *sqliteState) transact(run func(*sql.Tx) error) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+func (b *sqliteState) reload(st *FileStore) error {
+	return b.transact(func(tx *sql.Tx) error {
+		return readSQLite(tx, st)
+	})
 }
 
 func (b *sqliteState) openStore(st *FileStore, fresh bool) error {

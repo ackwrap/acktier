@@ -50,14 +50,15 @@ type storedAuthKey struct {
 }
 
 type snapshot struct {
-	NextNodeID  types.NodeID
-	Nodes       map[types.NodeID]StoredNode
-	PreAuthKeys map[string]storedAuthKey
-	RetiredKeys map[string]bool
-	ACLPolicy   types.ACLPolicy
-	FilterRules []types.FilterRule
-	DNS         types.DNSConfig
-	Owner       *storedOwner
+	backendVersion string // Committed tenant snapshot used for optimistic SQL writes.
+	NextNodeID     types.NodeID
+	Nodes          map[types.NodeID]StoredNode
+	PreAuthKeys    map[string]storedAuthKey
+	RetiredKeys    map[string]bool
+	ACLPolicy      types.ACLPolicy
+	FilterRules    []types.FilterRule
+	DNS            types.DNSConfig
+	Owner          *storedOwner
 
 	AdminPassword *PasswordHash
 	Delegation    *ControllerDelegation
@@ -68,13 +69,124 @@ type snapshot struct {
 	Inventory     map[string]Inventory
 }
 
+// tenantBackend abstracts persistence for a single tenant FileStore inside
+// PlatformStore (SQLite WAL, PostgreSQL, or in-memory hook).
+type tenantBackend interface {
+	save(data *snapshot, change stateChange) error
+	load(st *FileStore) (bool, error)
+	notify(kind string)
+}
+
 // FileStore coordinates mutations under one lock and persists them to SQLite
-// when a database is configured.
+// or a PlatformStore backend when configured.
 type FileStore struct {
-	mu     sync.RWMutex
-	data   snapshot
-	owner  ownerPublication
-	sqlite *sqliteState
+	mu                   sync.RWMutex
+	tenantID             string
+	data                 snapshot
+	byNodeKey            map[types.PublicKey]types.NodeID
+	owner                ownerPublication
+	sqlite               *sqliteState
+	backend              tenantBackend
+	pendingNotifications []string
+	refreshAfterWrite    bool
+}
+
+func newFileStore(tenantID string, backend tenantBackend) *FileStore {
+	if tenantID == "" {
+		tenantID = DefaultTenantID
+	}
+	return &FileStore{
+		tenantID:  tenantID,
+		data:      emptySnapshot(),
+		byNodeKey: make(map[types.PublicKey]types.NodeID),
+		backend:   backend,
+	}
+}
+
+// nextMonotonicTime returns a UTC timestamp aligned to microsecond precision
+// (matching PostgreSQL TIMESTAMPTZ) that is strictly greater than prev.
+func nextMonotonicTime(prev, now time.Time) time.Time {
+	now = now.UTC().Truncate(time.Microsecond)
+	if !prev.IsZero() {
+		prevU := prev.UTC().Truncate(time.Microsecond)
+		if !now.After(prevU) {
+			return prevU.Add(time.Microsecond)
+		}
+	}
+	return now
+}
+
+// TenantID returns the tenant identifier this FileStore belongs to.
+func (s *FileStore) TenantID() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.tenantID == "" {
+		return DefaultTenantID
+	}
+	return s.tenantID
+}
+
+// Reload refreshes this FileStore's in-memory snapshot from its underlying
+// persistent backend. It is a no-op for pure in-memory stores.
+func (s *FileStore) Reload() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reloadLocked()
+}
+
+func (s *FileStore) reloadLocked() error {
+	if s.backend != nil {
+		temp := newFileStore(s.tenantID, nil)
+		loaded, err := s.backend.load(temp)
+		if err != nil {
+			return err
+		}
+		if loaded {
+			s.data = temp.data
+			s.owner = temp.owner
+			s.byNodeKey = temp.byNodeKey
+		}
+		return nil
+	}
+	if s.sqlite != nil {
+		temp := newFileStore(s.tenantID, nil)
+		if err := s.sqlite.reload(temp); err != nil {
+			return err
+		}
+		s.data = temp.data
+		s.owner = temp.owner
+		s.byNodeKey = temp.byNodeKey
+		return nil
+	}
+	return nil
+}
+
+func (s *FileStore) rebuildIndexesLocked() {
+	idx := make(map[types.PublicKey]types.NodeID, len(s.data.Nodes))
+	for id, sn := range s.data.Nodes {
+		if !sn.Node.NodeKey.IsZero() {
+			idx[sn.Node.NodeKey] = id
+		}
+	}
+	s.byNodeKey = idx
+}
+
+func (s *FileStore) indexNodeLocked(sn StoredNode) {
+	if s.byNodeKey == nil {
+		s.byNodeKey = make(map[types.PublicKey]types.NodeID, len(s.data.Nodes))
+	}
+	if !sn.Node.NodeKey.IsZero() {
+		s.byNodeKey[sn.Node.NodeKey] = sn.Node.ID
+	}
+}
+
+func (s *FileStore) unindexNodeLocked(sn StoredNode) {
+	if s.byNodeKey == nil || sn.Node.NodeKey.IsZero() {
+		return
+	}
+	if id, ok := s.byNodeKey[sn.Node.NodeKey]; ok && id == sn.Node.ID {
+		delete(s.byNodeKey, sn.Node.NodeKey)
+	}
 }
 
 func emptySnapshot() snapshot {
@@ -94,7 +206,7 @@ func emptySnapshot() snapshot {
 // in-memory store for tests and temporary runs.
 func NewFileStore(path string) (*FileStore, error) {
 	if path == "" {
-		return &FileStore{data: emptySnapshot()}, nil
+		return newFileStore(DefaultTenantID, nil), nil
 	}
 	return openSQLite(path, false)
 }
@@ -148,10 +260,33 @@ func (s *FileStore) allocateUniqueNameLocked(desiredHostname string, nodeID type
 }
 
 func (s *FileStore) saveLocked(change stateChange) error {
+	if s.backend != nil {
+		if err := s.backend.save(&s.data, change); err != nil {
+			s.refreshAfterWrite = errors.Is(err, ErrTenantStateChanged)
+			return err
+		}
+		s.pendingNotifications = append(s.pendingNotifications, changeKind(change))
+		return nil
+	}
 	if s.sqlite != nil {
 		return s.sqlite.save(&s.data, change)
 	}
 	return nil
+}
+
+// Finish caller-side rollbacks and publication updates before exposing events.
+func (s *FileStore) finishWrite() {
+	if s.refreshAfterWrite {
+		s.refreshAfterWrite = false
+		// If reload fails too, the DB check still prevents stale writes.
+		_ = s.reloadLocked()
+	}
+	events := s.pendingNotifications
+	s.pendingNotifications = nil
+	s.mu.Unlock()
+	for _, kind := range events {
+		s.backend.notify(kind)
+	}
 }
 
 func randomHex(nBytes int) string {
@@ -171,7 +306,7 @@ func (s *FileStore) RegisterNode(req types.RegisterRequest, token string,
 	allocate func() (netip.Addr, netip.Addr, error), release func(netip.Addr),
 ) (sn StoredNode, oldKey types.PublicKey, err error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	return s.registerNodeLocked(req, token, allocate, release, false)
 }
 
@@ -215,7 +350,7 @@ func (s *FileStore) registerNodeLocked(req types.RegisterRequest, token string,
 			if pak.Direct && s.owner.verified != nil && s.owner.verified.Contains(req.NodeKey) {
 				return StoredNode{}, oldKey, ErrInvalidAuthKey
 			}
-			v4, v6, err = allocate()
+				v4, v6, err = s.allocateNodeAddressLocked(allocate)
 			if err != nil {
 				return StoredNode{}, oldKey, err
 			}
@@ -332,7 +467,7 @@ func (s *FileStore) authenticateNodeLocked(key types.PublicKey, token string) (S
 // The callback updates metadata only and returns whether it changed the record.
 func (s *FileStore) UpdateAuthenticatedNode(key types.PublicKey, token string, update func(*types.PeerNode) bool) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	sn, ok := s.authenticateNodeLocked(key, token)
 	if !ok {
 		return ErrNodeAuth
@@ -347,7 +482,7 @@ func (s *FileStore) UpdateAuthenticatedNode(key types.PublicKey, token string, u
 // node stays out of topology until it registers a different key with the new token.
 func (s *FileStore) RekeyNode(id types.NodeID, machineKey, nodeKey types.PublicKey) (StoredNode, types.PublicKey, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	sn, ok := s.data.Nodes[id]
 	if !ok {
 		return StoredNode{}, types.PublicKey{}, ErrNotFound
@@ -395,7 +530,12 @@ func (s *FileStore) saveNodeChangeLocked(sn StoredNode, retire types.PublicKey, 
 	id := sn.Node.ID
 	change.node = id
 	prev, existed := s.data.Nodes[id]
+	change.addsActiveNode = !sn.Node.KeyRevoked && (!existed || prev.Node.KeyRevoked)
+	if existed {
+		s.unindexNodeLocked(prev)
+	}
 	s.data.Nodes[id] = sn
+	s.indexNodeLocked(sn)
 	retiredKey := retire.String()
 	alreadyRetired := s.data.RetiredKeys[retiredKey]
 	if !retire.IsZero() {
@@ -403,8 +543,10 @@ func (s *FileStore) saveNodeChangeLocked(sn StoredNode, retire types.PublicKey, 
 		change.retiredKey = retiredKey
 	}
 	if err := s.commitLocked(change, audit...); err != nil {
+		s.unindexNodeLocked(sn)
 		if existed {
 			s.data.Nodes[id] = prev
+			s.indexNodeLocked(prev)
 		} else {
 			delete(s.data.Nodes, id)
 		}
@@ -419,7 +561,7 @@ func (s *FileStore) saveNodeChangeLocked(sn StoredNode, retire types.PublicKey, 
 // RenameNode allows an administrator to explicitly assign a unique DNS name to an existing node.
 func (s *FileStore) RenameNode(id types.NodeID, newName string) (StoredNode, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	sn, ok := s.data.Nodes[id]
 	if !ok {
 		return StoredNode{}, ErrNotFound
@@ -434,7 +576,7 @@ func (s *FileStore) RenameNode(id types.NodeID, newName string) (StoredNode, err
 
 func (s *FileStore) SetApprovedRoutes(id types.NodeID, routes []netip.Prefix) (StoredNode, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	sn, ok := s.data.Nodes[id]
 	if !ok {
 		return StoredNode{}, ErrNotFound
@@ -453,6 +595,17 @@ func (s *FileStore) findByMachineKeyLocked(mk types.PublicKey) (StoredNode, bool
 }
 
 func (s *FileStore) findByNodeKeyLocked(nk types.PublicKey) (StoredNode, bool) {
+	if nk.IsZero() {
+		return StoredNode{}, false
+	}
+	if s.byNodeKey != nil {
+		if id, ok := s.byNodeKey[nk]; ok {
+			if sn, exists := s.data.Nodes[id]; exists && sn.Node.NodeKey == nk {
+				return sn, true
+			}
+		}
+		return StoredNode{}, false
+	}
 	for _, sn := range s.data.Nodes {
 		if sn.Node.NodeKey == nk {
 			return sn, true
@@ -491,17 +644,19 @@ func (s *FileStore) listNodesLocked() []StoredNode {
 
 func (s *FileStore) DeleteNode(id types.NodeID) (StoredNode, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	sn, ok := s.data.Nodes[id]
 	if !ok {
 		return StoredNode{}, ErrNotFound
 	}
 	delete(s.data.Nodes, id)
+	s.unindexNodeLocked(sn)
 	retiredKey := sn.Node.NodeKey.String()
 	alreadyRetired := s.data.RetiredKeys[retiredKey]
 	s.data.RetiredKeys[retiredKey] = true
 	if err := s.saveLocked(stateChange{node: id, retiredKey: retiredKey}); err != nil {
 		s.data.Nodes[id] = sn
+		s.indexNodeLocked(sn)
 		if !alreadyRetired {
 			delete(s.data.RetiredKeys, retiredKey)
 		}
@@ -516,7 +671,7 @@ func (s *FileStore) CreatePreAuthKey(label string, reusable, ephemeral bool, tag
 
 func (s *FileStore) createPreAuthKey(pak types.PreAuthKey, ttl time.Duration, audit ...AuditEntry) (types.PreAuthKey, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	if ttl <= 0 {
 		ttl = 24 * time.Hour
 	}
@@ -580,7 +735,7 @@ func (s *FileStore) ListPreAuthKeys() []types.PreAuthKey {
 
 func (s *FileStore) RevokePreAuthKey(id string, audit ...AuditEntry) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	pak, ok := s.data.PreAuthKeys[id]
 	if !ok {
 		return ErrNotFound
@@ -603,7 +758,7 @@ func (s *FileStore) GetACLPolicy() types.ACLPolicy {
 
 func (s *FileStore) SetACLPolicy(pol types.ACLPolicy) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	prev := s.data.ACLPolicy
 	s.data.ACLPolicy = pol
 	if err := s.saveLocked(stateChange{unsignedPolicy: true}); err != nil {
@@ -615,7 +770,7 @@ func (s *FileStore) SetACLPolicy(pol types.ACLPolicy) error {
 
 func (s *FileStore) SetDNSConfig(dnsCfg types.DNSConfig) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	prev := s.data.DNS
 	s.data.DNS = dnsCfg
 	if err := s.saveLocked(stateChange{unsignedPolicy: true}); err != nil {

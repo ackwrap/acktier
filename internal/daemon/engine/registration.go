@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/ackwrap/acktier/internal/daemon/state"
@@ -68,8 +69,25 @@ func (e *Engine) fetchOwnerTrust(ctx context.Context, server string) (*owner.Tru
 	return &trust, nil
 }
 
+func keylessChallengeURL(server, ownerNetworkID string) (string, error) {
+	u, err := url.Parse(server + enrollmentproof.ChallengePath)
+	if err != nil {
+		return "", err
+	}
+	if id := strings.TrimSpace(ownerNetworkID); id != "" {
+		q := u.Query()
+		q.Set("ownerNetworkId", id)
+		u.RawQuery = q.Encode()
+	}
+	return u.String(), nil
+}
+
 func (e *Engine) prepareKeylessProof(ctx context.Context, server string, req *types.RegisterRequest, cur state.ConfigState) error {
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, server+enrollmentproof.ChallengePath, nil)
+	challengeURL, err := keylessChallengeURL(server, req.OwnerNetworkID)
+	if err != nil {
+		return err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, challengeURL, nil)
 	if err != nil {
 		return err
 	}

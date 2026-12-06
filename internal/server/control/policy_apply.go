@@ -20,16 +20,16 @@ const activePolicySourceRequired = "The active policy source is unavailable. Imp
 
 // resolveActivePolicy returns the source of the verified snapshot, or a
 // display-only projection when the source is unavailable.
-func (s *Server) resolveActivePolicy(verified *owner.Verified) (owner.Policy, bool) {
+func (rt *tenantRuntime) resolveActivePolicy(verified *owner.Verified) (owner.Policy, bool) {
 	if verified == nil {
 		return owner.Policy{}, false
 	}
-	if s.OwnerMode() == "managed" {
-		if pol, err := s.managedActivePolicy(verified); err == nil {
+	if rt.OwnerMode() == "managed" {
+		if pol, err := rt.managedActivePolicy(verified); err == nil {
 			normalizePolicySlices(&pol)
 			return pol, true
 		}
-	} else if pol, ok := activePolicySource(verified.Snapshot, s.store.ListDrafts()); ok {
+	} else if pol, ok := activePolicySource(verified.Snapshot, rt.store.ListDrafts()); ok {
 		normalizePolicySlices(&pol)
 		return pol, true
 	}
@@ -50,14 +50,14 @@ func (s *Server) resolveActivePolicy(verified *owner.Verified) (owner.Policy, bo
 
 // ApplyManagedPolicy validates, signs, persists, and immediately broadcasts a
 // new owner.Policy in managed owner mode without creating intermediate drafts.
-func (s *Server) ApplyManagedPolicy(pol owner.Policy, baseVersion uint64, replace bool, action, actorID string) (*owner.Verified, owner.Policy, error) {
-	s.managedMu.Lock()
-	defer s.managedMu.Unlock()
-	if s.managed == nil || s.OwnerMode() != "managed" {
+func (rt *tenantRuntime) ApplyManagedPolicy(pol owner.Policy, baseVersion uint64, replace bool, action, actorID string) (*owner.Verified, owner.Policy, error) {
+	rt.managedMu.Lock()
+	defer rt.managedMu.Unlock()
+	if rt.managed == nil || rt.OwnerMode() != "managed" {
 		return nil, owner.Policy{}, ErrManagedOwnerDisabled
 	}
 
-	verified, records, policyVer := s.store.OwnerPolicyTopology()
+	verified, records, policyVer := rt.store.OwnerPolicyTopology()
 	var base owner.Checkpoint
 	if verified != nil {
 		base = verified.Checkpoint
@@ -66,7 +66,7 @@ func (s *Server) ApplyManagedPolicy(pol owner.Policy, baseVersion uint64, replac
 		return nil, owner.Policy{}, store.ErrOwnerChanged
 	}
 	if verified != nil && !replace {
-		if _, err := s.managedActivePolicy(verified); err != nil {
+		if _, err := rt.managedActivePolicy(verified); err != nil {
 			return nil, owner.Policy{}, err
 		}
 	}
@@ -77,7 +77,7 @@ func (s *Server) ApplyManagedPolicy(pol owner.Policy, baseVersion uint64, replac
 		if verified != nil && verified.Snapshot.Overlay != (types.Overlay{}) {
 			pol.Overlay = verified.Snapshot.Overlay
 		} else {
-			pol.Overlay = s.managed.overlay
+			pol.Overlay = rt.managed.overlay
 		}
 	}
 
@@ -91,7 +91,7 @@ func (s *Server) ApplyManagedPolicy(pol owner.Policy, baseVersion uint64, replac
 	}
 
 	now := time.Now().UTC()
-	env, err := s.signManagedPolicyLocked(pol, now)
+	env, err := rt.signManagedPolicyLocked(pol, now)
 	if err != nil {
 		return nil, owner.Policy{}, err
 	}
@@ -101,7 +101,7 @@ func (s *Server) ApplyManagedPolicy(pol owner.Policy, baseVersion uint64, replac
 	} else if auditAction == "" {
 		auditAction = "policy.apply"
 	}
-	next, removed, err := s.store.PublishManagedPolicy(env, pol, base, now, store.AuditEntry{
+	next, removed, err := rt.store.PublishManagedPolicy(env, pol, base, now, store.AuditEntry{
 		Actor:  actorID,
 		Action: auditAction,
 		Result: "success",
@@ -109,24 +109,24 @@ func (s *Server) ApplyManagedPolicy(pol owner.Policy, baseVersion uint64, replac
 	if err != nil {
 		return nil, owner.Policy{}, err
 	}
-	s.notifyOwnerPublication(removed)
+	rt.notifyOwnerPublication(removed)
 	return next, pol, nil
 }
 
 // UpdateManagedMemberRoutes updates a signed member's approved routes in the
 // active managed policy, signs a new snapshot, and broadcasts it immediately.
-func (s *Server) UpdateManagedMemberRoutes(nodeKey types.PublicKey, routes []netip.Prefix, baseVersion uint64, actorID string) (uint64, error) {
-	s.managedMu.Lock()
-	defer s.managedMu.Unlock()
-	if s.managed == nil || s.OwnerMode() != "managed" {
+func (rt *tenantRuntime) UpdateManagedMemberRoutes(nodeKey types.PublicKey, routes []netip.Prefix, baseVersion uint64, actorID string) (uint64, error) {
+	rt.managedMu.Lock()
+	defer rt.managedMu.Unlock()
+	if rt.managed == nil || rt.OwnerMode() != "managed" {
 		return 0, ErrManagedOwnerDisabled
 	}
 
-	_, active, _ := s.store.OwnerTopology()
+	_, active, _ := rt.store.OwnerTopology()
 	if active == nil || active.Checkpoint.Version != baseVersion {
 		return 0, store.ErrOwnerChanged
 	}
-	pol, err := s.managedActivePolicy(active)
+	pol, err := rt.managedActivePolicy(active)
 	if err != nil {
 		return 0, err
 	}
@@ -155,11 +155,11 @@ func (s *Server) UpdateManagedMemberRoutes(nodeKey types.PublicKey, routes []net
 	pol.Members = members
 
 	now := time.Now().UTC()
-	env, err := s.signManagedPolicyLocked(pol, now)
+	env, err := rt.signManagedPolicyLocked(pol, now)
 	if err != nil {
 		return 0, err
 	}
-	next, removed, err := s.store.PublishManagedPolicy(env, pol, active.Checkpoint, now, store.AuditEntry{
+	next, removed, err := rt.store.PublishManagedPolicy(env, pol, active.Checkpoint, now, store.AuditEntry{
 		Actor:  actorID,
 		Action: "member.routes",
 		Target: nodeKey.String(),
@@ -169,7 +169,7 @@ func (s *Server) UpdateManagedMemberRoutes(nodeKey types.PublicKey, routes []net
 	if err != nil {
 		return 0, err
 	}
-	s.notifyOwnerPublication(removed)
+	rt.notifyOwnerPublication(removed)
 	return next.Checkpoint.Version, nil
 }
 
@@ -184,7 +184,8 @@ func readPolicyBaseVersion(w http.ResponseWriter, raw *json.Number) (uint64, boo
 }
 
 func (a *webAdmin) managedApplyActivePolicy(w http.ResponseWriter, r *http.Request, s webSession) {
-	if !a.server.ManagedOwnerEnabled() {
+	rt := a.server.runtimeFromRequest(r)
+	if !rt.ManagedOwnerEnabled() {
 		apiError(w, http.StatusConflict, "managed_mode_required", managedOnlyMessage)
 		return
 	}
@@ -206,7 +207,7 @@ func (a *webAdmin) managedApplyActivePolicy(w http.ResponseWriter, r *http.Reque
 		apiError(w, http.StatusBadRequest, "invalid_policy", "Include the complete policy before applying.")
 		return
 	}
-	next, savedPol, err := a.server.ApplyManagedPolicy(*req.Policy, base, req.Replace, req.Action, actor(s))
+	next, savedPol, err := rt.ApplyManagedPolicy(*req.Policy, base, req.Replace, req.Action, actor(s))
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrManagedOwnerDisabled):
@@ -236,24 +237,25 @@ func (a *webAdmin) managedApplyActivePolicy(w http.ResponseWriter, r *http.Reque
 }
 
 func (a *webAdmin) exportActivePolicy(w http.ResponseWriter, r *http.Request, s webSession) {
-	_, verified, _ := a.server.store.OwnerTopology()
+	rt := a.server.runtimeFromRequest(r)
+	_, verified, _ := rt.store.OwnerTopology()
 	var pol owner.Policy
 	if verified != nil {
 		var hasSource bool
-		pol, hasSource = a.server.resolveActivePolicy(verified)
+		pol, hasSource = rt.resolveActivePolicy(verified)
 		if !hasSource {
 			apiError(w, http.StatusConflict, "policy_source_required", activePolicySourceRequired)
 			return
 		}
 	} else {
-		pol = a.initialPolicy()
+		pol = a.initialPolicy(rt)
 	}
 	raw, err := json.MarshalIndent(pol, "", "  ")
 	if err != nil {
 		apiError(w, http.StatusInternalServerError, "encode", "Could not serialize policy.json.")
 		return
 	}
-	a.server.audit(actor(s), "policy.export", "", "success", "")
+	rt.audit(actor(s), "policy.export", "", "success", "")
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="policy.json"`)
 	w.WriteHeader(http.StatusOK)
@@ -261,6 +263,7 @@ func (a *webAdmin) exportActivePolicy(w http.ResponseWriter, r *http.Request, s 
 }
 
 func (a *webAdmin) managedUpdateNodeRoutes(w http.ResponseWriter, r *http.Request, s webSession) {
+	rt := a.server.runtimeFromRequest(r)
 	nk, err := types.ParsePublicKey(r.PathValue("key"))
 	if err != nil {
 		apiError(w, http.StatusBadRequest, "bad_key", "Invalid node public key.")
@@ -291,7 +294,7 @@ func (a *webAdmin) managedUpdateNodeRoutes(w http.ResponseWriter, r *http.Reques
 		}
 		parsed = append(parsed, pfx.Masked())
 	}
-	version, err := a.server.UpdateManagedMemberRoutes(nk, parsed, base, actor(s))
+	version, err := rt.UpdateManagedMemberRoutes(nk, parsed, base, actor(s))
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrManagedOwnerDisabled):

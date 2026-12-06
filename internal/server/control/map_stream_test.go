@@ -881,8 +881,11 @@ func TestMapStreamOfflineGraceSuppressesTransientDisconnects(t *testing.T) {
 		return cancel, resp
 	}
 	isOnline := func() bool {
-		got, ok := st.AuthenticateNode(nk.Public(), sn.NodeToken)
-		return ok && got.Node.Online
+		if _, ok := st.AuthenticateNode(nk.Public(), sn.NodeToken); !ok {
+			return false
+		}
+		p, ok := srv.Presence().Get(store.DefaultTenantID, nk.Public())
+		return ok && p.Online
 	}
 
 	cancel1, resp1 := openStream()

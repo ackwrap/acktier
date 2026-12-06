@@ -132,9 +132,9 @@ Usage:
   Trusted node & center administration commands:
     acktierd node-key [--state <path>]
     acktierd trusted-node pair|join-local|requests|nodes|prepare-member|apply|renew|watch|key-create|key-list|key-revoke [flags]
-    acktierd key create --server <https-url> --admin-token <token> [--tls-ca <ca.pem>] [--reusable] [--label <name>]
-    acktierd route approve --server <https-url> --admin-token <token> [--tls-ca <ca.pem>] --node <id> --routes <cidr,...>
-    acktierd acl set --server <https-url> --admin-token <token> [--tls-ca <ca.pem>] --file <policy.json>
+    acktierd key create --server <https-url> --admin-token <token> [--tenant <id>] [--tls-ca <ca.pem>] [--reusable] [--label <name>]
+    acktierd route approve --server <https-url> --admin-token <token> [--tenant <id>] [--tls-ca <ca.pem>] --node <id> --routes <cidr,...>
+    acktierd acl set --server <https-url> --admin-token <token> [--tenant <id>] [--tls-ca <ca.pem>] --file <policy.json>
 
 Daemon flags:`)
 	fs, _ := newDaemonFlagSet()
@@ -495,28 +495,44 @@ func optionalBoolFlag(fs *flag.FlagSet, name string, value *bool) *bool {
 	return selected
 }
 
-func buildAdminClient(serverURL, token, tlsCA string, insecureHTTP bool) *client.AdminClient {
+type adminCommonFlags struct {
+	serverURL    *string
+	token        *string
+	tlsCA        *string
+	tenant       *string
+	insecureHTTP *bool
+}
+
+func bindAdminCommonFlags(fs *flag.FlagSet) adminCommonFlags {
+	return adminCommonFlags{
+		serverURL:    fs.String("server", "http://127.0.0.1:8080", "Control Server URL"),
+		token:        fs.String("admin-token", os.Getenv("ACKTIER_ADMIN_TOKEN"), "Admin Bearer Token"),
+		tlsCA:        fs.String("tls-ca", os.Getenv("ACKTIER_TLS_CA"), "Optional Root CA PEM file"),
+		tenant:       fs.String("tenant", os.Getenv("ACKTIER_TENANT"), "Optional target tenant ID or slug for multi-tenant centers"),
+		insecureHTTP: fs.Bool("insecure-http", false, "Allow plaintext HTTP on non-loopback server (lab testing only)"),
+	}
+}
+
+func buildAdminClient(serverURL, token, tlsCA, tenant string, insecureHTTP bool) *client.AdminClient {
 	ac := client.NewAdminClient(serverURL, token, nil)
 	if err := ac.ConfigureTLS(tlsCA, insecureHTTP); err != nil {
 		fatalf("%v", err)
 	}
+	ac.SetTenant(tenant)
 	return ac
 }
 
 func runAdminKey(args []string) {
 	if len(args) == 0 || args[0] != "create" {
-		fatalf("usage: acktierd key create --server <url> --admin-token <token> [--tls-ca <ca.pem>] [--reusable] [--label <name>]")
+		fatalf("usage: acktierd key create --server <url> --admin-token <token> [--tenant <id>] [--tls-ca <ca.pem>] [--reusable] [--label <name>]")
 	}
 	fs := flag.NewFlagSet("key create", flag.ExitOnError)
-	serverURL := fs.String("server", "http://127.0.0.1:8080", "Control Server URL")
-	token := fs.String("admin-token", os.Getenv("ACKTIER_ADMIN_TOKEN"), "Admin Bearer Token")
-	tlsCA := fs.String("tls-ca", os.Getenv("ACKTIER_TLS_CA"), "Optional Root CA PEM file")
-	insecureHTTP := fs.Bool("insecure-http", false, "Allow plaintext HTTP on non-loopback server (lab testing only)")
+	common := bindAdminCommonFlags(fs)
 	reusable := fs.Bool("reusable", true, "Allow multiple nodes to use this key")
 	label := fs.String("label", "cli-key", "Key label")
 	_ = fs.Parse(args[1:])
 
-	ac := buildAdminClient(*serverURL, *token, *tlsCA, *insecureHTTP)
+	ac := buildAdminClient(*common.serverURL, *common.token, *common.tlsCA, *common.tenant, *common.insecureHTTP)
 	pak, err := ac.CreatePreAuthKey(context.Background(), client.CreateKeyOptions{
 		Label:    *label,
 		Reusable: *reusable,
@@ -530,13 +546,10 @@ func runAdminKey(args []string) {
 
 func runAdminRoute(args []string) {
 	if len(args) == 0 || args[0] != "approve" {
-		fatalf("usage: acktierd route approve --server <url> --admin-token <token> [--tls-ca <ca.pem>] --node <id> --routes <cidr,...>")
+		fatalf("usage: acktierd route approve --server <url> --admin-token <token> [--tenant <id>] [--tls-ca <ca.pem>] --node <id> --routes <cidr,...>")
 	}
 	fs := flag.NewFlagSet("route approve", flag.ExitOnError)
-	serverURL := fs.String("server", "http://127.0.0.1:8080", "Control Server URL")
-	token := fs.String("admin-token", os.Getenv("ACKTIER_ADMIN_TOKEN"), "Admin Bearer Token")
-	tlsCA := fs.String("tls-ca", os.Getenv("ACKTIER_TLS_CA"), "Optional Root CA PEM file")
-	insecureHTTP := fs.Bool("insecure-http", false, "Allow plaintext HTTP on non-loopback server (lab testing only)")
+	common := bindAdminCommonFlags(fs)
 	nodeID := fs.Uint64("node", 0, "Target Node ID")
 	routesCSV := fs.String("routes", "", "Comma-separated CIDRs to approve")
 	_ = fs.Parse(args[1:])
@@ -553,7 +566,7 @@ func runAdminRoute(args []string) {
 			pfxs = append(pfxs, pfx)
 		}
 	}
-	ac := buildAdminClient(*serverURL, *token, *tlsCA, *insecureHTTP)
+	ac := buildAdminClient(*common.serverURL, *common.token, *common.tlsCA, *common.tenant, *common.insecureHTTP)
 	if _, err := ac.ApproveRoutes(context.Background(), types.NodeID(*nodeID), pfxs); err != nil {
 		fatalf("%v", err)
 	}
@@ -562,13 +575,10 @@ func runAdminRoute(args []string) {
 
 func runAdminACL(args []string) {
 	if len(args) == 0 || args[0] != "set" {
-		fatalf("usage: acktierd acl set --server <url> --admin-token <token> [--tls-ca <ca.pem>] --file <policy.json>")
+		fatalf("usage: acktierd acl set --server <url> --admin-token <token> [--tenant <id>] [--tls-ca <ca.pem>] --file <policy.json>")
 	}
 	fs := flag.NewFlagSet("acl set", flag.ExitOnError)
-	serverURL := fs.String("server", "http://127.0.0.1:8080", "Control Server URL")
-	token := fs.String("admin-token", os.Getenv("ACKTIER_ADMIN_TOKEN"), "Admin Bearer Token")
-	tlsCA := fs.String("tls-ca", os.Getenv("ACKTIER_TLS_CA"), "Optional Root CA PEM file")
-	insecureHTTP := fs.Bool("insecure-http", false, "Allow plaintext HTTP on non-loopback server (lab testing only)")
+	common := bindAdminCommonFlags(fs)
 	filePath := fs.String("file", "", "Path to ACL policy JSON file")
 	_ = fs.Parse(args[1:])
 	raw, err := os.ReadFile(*filePath)
@@ -579,7 +589,7 @@ func runAdminACL(args []string) {
 	if err := json.Unmarshal(raw, &pol); err != nil {
 		fatalf("parse policy json: %v", err)
 	}
-	ac := buildAdminClient(*serverURL, *token, *tlsCA, *insecureHTTP)
+	ac := buildAdminClient(*common.serverURL, *common.token, *common.tlsCA, *common.tenant, *common.insecureHTTP)
 	if _, err := ac.SetACL(context.Background(), pol); err != nil {
 		fatalf("%v", err)
 	}

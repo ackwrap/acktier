@@ -8,9 +8,19 @@ import { languageRef, setLanguage, t } from '../lib/i18n.js';
 const props = defineProps({
   session: { type: Object, required: true },
   theme: { type: String, default: 'light' },
+  embedded: { type: Boolean, default: false },
+  tenant: { type: Object, default: null },
 });
 
 const emit = defineEmits(['session-updated', 'logout', 'toggle-theme']);
+
+const tenantLabel = computed(() => {
+  const item = props.tenant;
+  if (!item) return '';
+  return item.name && item.slug && item.name !== item.slug
+    ? `${item.name} (${item.slug})`
+    : (item.name || item.slug || item.id || '');
+});
 
 const waiting = computed(() => props.session?.ownerMode === 'trusted-node-waiting');
 const nodeControlUrl = computed(() => props.session?.nodeControlUrl || '');
@@ -130,8 +140,8 @@ async function cancelPairing() {
 </script>
 
 <template>
-  <div class="setup-page">
-    <header class="topbar">
+  <div :class="embedded ? 'setup-embedded' : 'setup-page'">
+    <header v-if="!embedded" class="topbar">
       <div class="topbar-inner">
         <div class="brand-lockup">
           <AckTierLogo :size="30" />
@@ -152,11 +162,14 @@ async function cancelPairing() {
       </div>
     </header>
 
-    <main class="workspace setup-main">
+    <main :class="embedded ? 'setup-main setup-main-embedded' : 'workspace setup-main'">
       <section class="sheet pane-block setup-card">
         <div class="setup-head">
           <div>
-            <h2 class="sec-heading">{{ t('AckTier center setup') }}</h2>
+            <div class="setup-title-row">
+              <h2 class="sec-heading">{{ t('AckTier center setup') }}</h2>
+              <span v-if="tenantLabel" class="mini-chip">{{ t('Tenant: {0}', tenantLabel) }}</span>
+            </div>
             <p class="sec-desc" role="status">{{ setupStatus }}</p>
           </div>
           <span class="pill-warn">{{ t('Signing mode locks after binding') }}</span>
@@ -257,9 +270,12 @@ async function cancelPairing() {
 
 <style scoped>
 .setup-page { min-height: 100vh; display: flex; flex-direction: column; }
+.setup-embedded { width: 100%; display: flex; justify-content: center; }
 .setup-main { max-width: 780px; width: 100%; }
+.setup-main-embedded { margin-inline: auto; padding-block: 6px; }
 .setup-card { display: flex; flex-direction: column; gap: 16px; padding: 22px 24px; }
 .setup-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.setup-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .pill-warn {
   padding: 3px 10px; border-radius: 999px; font-size: 0.74rem; font-weight: 700;
   background: color-mix(in srgb, var(--status-warn) 16%, transparent); color: var(--status-warn);

@@ -119,17 +119,21 @@ func (s *Server) serveControllerChallenge(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusForbidden, "management API requires HTTPS or local loopback HTTP")
 		return
 	}
-	trust, pinned := s.store.OwnerTrust()
+	rt, ok := s.resolveControllerTenant(w, r)
+	if !ok {
+		return
+	}
+	trust, pinned := rt.store.OwnerTrust()
 	if !pinned {
 		writeError(w, http.StatusServiceUnavailable, "bind the owner in /admin/ before using the management API")
 		return
 	}
-	if s.controllerKey(trust, trustedNode) == "" {
+	if rt.controllerKey(trust, trustedNode) == "" {
 		writeError(w, http.StatusForbidden, "this signed management API is disabled")
 		return
 	}
 	writeJSON(w, http.StatusOK, owner.AdminChallenge{
-		Challenge: s.controller.issue(),
+		Challenge: rt.controller.issue(),
 		NetworkID: trust.NetworkID(),
 	})
 }
@@ -138,8 +142,8 @@ func (s *Server) requireDelegatedController(next http.HandlerFunc) http.HandlerF
 	return s.requireSignedController(next, false)
 }
 
-func (s *Server) controllerKey(trust owner.Trust, trustedNode bool) string {
-	if s.OwnerMode() == "trusted-node" {
+func (rt *tenantRuntime) controllerKey(trust owner.Trust, trustedNode bool) string {
+	if rt.OwnerMode() == "trusted-node" {
 		if trustedNode {
 			return trust.PublicKey
 		}
@@ -148,7 +152,7 @@ func (s *Server) controllerKey(trust owner.Trust, trustedNode bool) string {
 	if trustedNode {
 		return ""
 	}
-	if deleg := s.store.ControllerDelegation(); deleg.Enabled {
+	if deleg := rt.store.ControllerDelegation(); deleg.Enabled {
 		return deleg.PublicKey
 	}
 	return ""
@@ -160,18 +164,22 @@ func (s *Server) requireSignedController(next http.HandlerFunc, trustedNode bool
 			writeError(w, http.StatusForbidden, "management API requires HTTPS or local loopback HTTP")
 			return
 		}
-		trust, pinned := s.store.OwnerTrust()
+		rt, ok := s.resolveControllerTenant(w, r)
+		if !ok {
+			return
+		}
+		trust, pinned := rt.store.OwnerTrust()
 		if !pinned {
 			writeError(w, http.StatusServiceUnavailable, "owner setup is required")
 			return
 		}
-		key := s.controllerKey(trust, trustedNode)
+		key := rt.controllerKey(trust, trustedNode)
 		if key == "" {
 			writeError(w, http.StatusForbidden, "this signed management API is disabled")
 			return
 		}
 		proof, parsed := owner.ParseAdminProof(r.Header.Get("Authorization"))
-		challenge, valid := s.controller.check(proof.Challenge)
+		challenge, valid := rt.controller.check(proof.Challenge)
 		if !parsed || !valid || !proof.Verify(key, trust.NetworkID(), r.Method, r.URL.RequestURI()) {
 			writeError(w, http.StatusUnauthorized, "a fresh signature from the configured authority is required")
 			return
@@ -192,20 +200,20 @@ func (s *Server) requireSignedController(next http.HandlerFunc, trustedNode bool
 				return
 			}
 		}
-		if sha256.Sum256(raw) != proof.BodyHash || !s.controller.consume(challenge) {
+		if sha256.Sum256(raw) != proof.BodyHash || !rt.controller.consume(challenge) {
 			writeError(w, http.StatusUnauthorized, "invalid request body or expired or replayed challenge")
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(raw))
-		next(w, r)
+		next(w, r.WithContext(withTenantRuntime(r.Context(), rt)))
 	}
 }
 
-func (s *Server) controllerActor() string {
-	if s.OwnerMode() == "trusted-node" {
+func (rt *tenantRuntime) controllerActor() string {
+	if rt.OwnerMode() == "trusted-node" {
 		return "trusted-node"
 	}
-	deleg := s.store.ControllerDelegation()
+	deleg := rt.store.ControllerDelegation()
 	if len(deleg.PublicKey) >= 12 {
 		return "controller:" + deleg.PublicKey[:12]
 	}
@@ -213,10 +221,12 @@ func (s *Server) controllerActor() string {
 }
 
 func (s *Server) handleControllerPublication(w http.ResponseWriter, r *http.Request) {
-	s.serveOwnerPublication(w, r, s.controllerActor())
+	rt := s.runtimeFromRequest(r)
+	s.serveOwnerPublication(w, r, rt.controllerActor())
 }
 
 func (s *Server) handleControllerCreateKey(w http.ResponseWriter, r *http.Request) {
+	rt := s.runtimeFromRequest(r)
 	var req createEnrollmentRequest
 	if err := readStrict(w, r, 8<<10, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid enrollment key request")
@@ -230,7 +240,7 @@ func (s *Server) handleControllerCreateKey(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, message)
 		return
 	}
-	key, err := s.issueEnrollmentKey(req, s.controllerActor())
+	key, err := rt.issueEnrollmentKey(req, rt.controllerActor())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not save enrollment key")
 		return
@@ -239,9 +249,10 @@ func (s *Server) handleControllerCreateKey(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleControllerRevokeKey(w http.ResponseWriter, r *http.Request) {
+	rt := s.runtimeFromRequest(r)
 	id := r.PathValue("id")
-	if err := s.store.RevokePreAuthKey(id, store.AuditEntry{
-		Actor: s.controllerActor(), Action: "key.revoke", Target: id, Result: "success",
+	if err := rt.store.RevokePreAuthKey(id, store.AuditEntry{
+		Actor: rt.controllerActor(), Action: "key.revoke", Target: id, Result: "success",
 	}); errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "enrollment key not found")
 		return
@@ -253,10 +264,12 @@ func (s *Server) handleControllerRevokeKey(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleControllerListDrafts(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.store.ListDrafts())
+	rt := s.runtimeFromRequest(r)
+	writeJSON(w, http.StatusOK, rt.store.ListDrafts())
 }
 
 func (s *Server) handleControllerCreateDraft(w http.ResponseWriter, r *http.Request) {
+	rt := s.runtimeFromRequest(r)
 	var req struct {
 		Name   string       `json:"name"`
 		Note   string       `json:"note"`
@@ -271,23 +284,24 @@ func (s *Server) handleControllerCreateDraft(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	_, verified, _ := s.store.OwnerTopology()
+	_, verified, _ := rt.store.OwnerTopology()
 	var base uint64
 	if verified != nil {
 		base = verified.Checkpoint.Version
 	}
 	normalizePolicySlices(&req.Policy)
-	saved, err := s.store.SaveDraft(store.Draft{Name: name, Note: note, BaseVersion: base, Policy: req.Policy})
+	saved, err := rt.store.SaveDraft(store.Draft{Name: name, Note: note, BaseVersion: base, Policy: req.Policy})
 	if err != nil {
 		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
-	s.audit(s.controllerActor(), "draft.create", saved.ID, "success", fmt.Sprintf("base=v%d", base))
+	rt.audit(rt.controllerActor(), "draft.create", saved.ID, "success", fmt.Sprintf("base=v%d", base))
 	writeJSON(w, http.StatusCreated, saved)
 }
 
 func (s *Server) handleControllerGetDraft(w http.ResponseWriter, r *http.Request) {
-	d, err := s.store.GetDraft(r.PathValue("id"))
+	rt := s.runtimeFromRequest(r)
+	d, err := rt.store.GetDraft(r.PathValue("id"))
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "draft not found")
 		return
@@ -299,7 +313,8 @@ func (s *Server) handleControllerGetDraft(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleControllerPutDraft(w http.ResponseWriter, r *http.Request) {
-	d, err := s.store.GetDraft(r.PathValue("id"))
+	rt := s.runtimeFromRequest(r)
+	d, err := rt.store.GetDraft(r.PathValue("id"))
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "draft not found")
 		return
@@ -324,35 +339,38 @@ func (s *Server) handleControllerPutDraft(w http.ResponseWriter, r *http.Request
 		d.Policy = *req.Policy
 		normalizePolicySlices(&d.Policy)
 	}
-	saved, err := s.store.SaveDraft(d)
+	saved, err := rt.store.SaveDraft(d)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not save draft")
 		return
 	}
-	s.audit(s.controllerActor(), "draft.update", saved.ID, "success", "")
+	rt.audit(rt.controllerActor(), "draft.update", saved.ID, "success", "")
 	writeJSON(w, http.StatusOK, saved)
 }
 
 func (s *Server) handleControllerDeleteDraft(w http.ResponseWriter, r *http.Request) {
+	rt := s.runtimeFromRequest(r)
 	id := r.PathValue("id")
-	if err := s.store.DeleteDraft(id); errors.Is(err, store.ErrNotFound) {
+	if err := rt.store.DeleteDraft(id); errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "draft not found")
 		return
 	} else if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not delete draft")
 		return
 	}
-	s.audit(s.controllerActor(), "draft.delete", id, "success", "")
+	rt.audit(rt.controllerActor(), "draft.delete", id, "success", "")
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 // --- Web Console Delegation Management (/admin/api/delegation) ---
 
 func (a *webAdmin) getDelegation(w http.ResponseWriter, r *http.Request, s webSession) {
-	writeJSON(w, http.StatusOK, a.server.store.ControllerDelegation())
+	rt := a.server.runtimeFromRequest(r)
+	writeJSON(w, http.StatusOK, rt.store.ControllerDelegation())
 }
 
 func (a *webAdmin) putDelegation(w http.ResponseWriter, r *http.Request, s webSession) {
+	rt := a.server.runtimeFromRequest(r)
 	var ct owner.ControllerTrust
 	if err := readStrict(w, r, owner.MaxTrust, &ct); err != nil {
 		apiError(w, http.StatusBadRequest, "invalid_controller_trust",
@@ -363,22 +381,23 @@ func (a *webAdmin) putDelegation(w http.ResponseWriter, r *http.Request, s webSe
 		apiError(w, http.StatusBadRequest, "bad_label", "备注最多 64 个字符。")
 		return
 	}
-	saved, err := a.server.store.EnableControllerDelegation(ct)
+	saved, err := rt.store.EnableControllerDelegation(ct)
 	if err != nil {
-		a.server.audit(actor(s), "delegation.enable", shortKey(ct.PublicKey), "failure", err.Error())
+		rt.audit(actor(s), "delegation.enable", shortKey(ct.PublicKey), "failure", err.Error())
 		apiError(w, http.StatusBadRequest, "invalid_delegation", "无法启用委托："+err.Error())
 		return
 	}
-	a.server.audit(actor(s), "delegation.enable", shortKey(saved.PublicKey), "success", saved.Label)
+	rt.audit(actor(s), "delegation.enable", shortKey(saved.PublicKey), "success", saved.Label)
 	writeJSON(w, http.StatusOK, saved)
 }
 
 func (a *webAdmin) deleteDelegation(w http.ResponseWriter, r *http.Request, s webSession) {
-	prev := a.server.store.ControllerDelegation()
-	if err := a.server.store.DisableControllerDelegation(); err != nil {
+	rt := a.server.runtimeFromRequest(r)
+	prev := rt.store.ControllerDelegation()
+	if err := rt.store.DisableControllerDelegation(); err != nil {
 		apiError(w, http.StatusInternalServerError, "storage", "无法保存取消委托设置。")
 		return
 	}
-	a.server.audit(actor(s), "delegation.disable", shortKey(prev.PublicKey), "success", "原控制端 API 凭据已立即失效")
-	writeJSON(w, http.StatusOK, a.server.store.ControllerDelegation())
+	rt.audit(actor(s), "delegation.disable", shortKey(prev.PublicKey), "success", "原控制端 API 凭据已立即失效")
+	writeJSON(w, http.StatusOK, rt.store.ControllerDelegation())
 }

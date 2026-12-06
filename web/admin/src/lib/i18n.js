@@ -2,8 +2,14 @@ import { ref } from 'vue';
 import { chineseMessages } from '../i18n/messages_zh_cn.js';
 import { aclChineseMessages } from '../i18n/acl_messages_zh_cn.js';
 import { extraChineseMessages } from '../i18n/extra_messages_zh_cn.js';
+import { tenantChineseMessages } from '../i18n/tenant_messages_zh_cn.js';
 
-const allChineseMessages = { ...chineseMessages, ...aclChineseMessages, ...extraChineseMessages };
+const allChineseMessages = {
+  ...chineseMessages,
+  ...aclChineseMessages,
+  ...extraChineseMessages,
+  ...tenantChineseMessages,
+};
 
 const STORAGE_KEY = 'acktier-console-language';
 const SUPPORTED = new Set(['en', 'zh-CN']);

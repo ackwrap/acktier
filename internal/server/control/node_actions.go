@@ -20,25 +20,28 @@ import (
 // active sessions and rejecting future registrations for that key) and, when
 // running in center-managed signing mode, also removes the node from the
 // active signed policy and broadcasts the updated snapshot immediately.
-func (s *Server) RevokeAndRemoveNode(nodeKey types.PublicKey, actorID string) (bool, uint64, error) {
-	s.managedMu.Lock()
-	defer s.managedMu.Unlock()
+func (rt *tenantRuntime) RevokeAndRemoveNode(nodeKey types.PublicKey, actorID string) (bool, uint64, error) {
+	rt.managedMu.Lock()
+	defer rt.managedMu.Unlock()
 
-	_, active, _ := s.store.OwnerTopology()
-	if active == nil || !active.Contains(nodeKey) || s.OwnerMode() != "managed" {
-		if err := s.store.RevokeNodeKey(nodeKey, store.AuditEntry{
+	_, active, _ := rt.store.OwnerTopology()
+	if active == nil || !active.Contains(nodeKey) || rt.OwnerMode() != "managed" {
+		if err := rt.store.RevokeNodeKey(nodeKey, store.AuditEntry{
 			Actor: actorID, Action: "node.revoke", Target: nodeKey.String(), Result: "success",
 		}); err != nil {
 			return false, 0, err
 		}
-		s.disconnectNodeSessions(nodeKey)
-		s.broadcastTopologyChange()
+		rt.disconnectNodeSessions(nodeKey)
+		if rt.server.presence != nil {
+			rt.server.presence.Delete(rt.tenantID, nodeKey)
+		}
+		rt.broadcastTopologyChange()
 		return false, 0, nil
 	}
-	if s.managed == nil {
+	if rt.managed == nil {
 		return false, 0, ErrManagedOwnerDisabled
 	}
-	pol, err := s.managedActivePolicy(active)
+	pol, err := rt.managedActivePolicy(active)
 	if err != nil {
 		return false, 0, err
 	}
@@ -54,11 +57,11 @@ func (s *Server) RevokeAndRemoveNode(nodeKey types.PublicKey, actorID string) (b
 	pol.Members = slices.Delete(slices.Clone(pol.Members), idx, idx+1)
 
 	now := time.Now().UTC()
-	env, err := s.signManagedPolicyLocked(pol, now)
+	env, err := rt.signManagedPolicyLocked(pol, now)
 	if err != nil {
 		return false, 0, err
 	}
-	next, removed, err := s.store.PublishManagedRemoval(env, pol, active.Checkpoint, nodeKey, now, store.AuditEntry{
+	next, removed, err := rt.store.PublishManagedRemoval(env, pol, active.Checkpoint, nodeKey, now, store.AuditEntry{
 		Actor:  actorID,
 		Action: "member.revoke_remove",
 		Target: nodeKey.String(),
@@ -68,26 +71,29 @@ func (s *Server) RevokeAndRemoveNode(nodeKey types.PublicKey, actorID string) (b
 	if err != nil {
 		return false, 0, err
 	}
-	s.disconnectNodeSessions(nodeKey)
-	s.notifyOwnerPublication(removed)
+	rt.disconnectNodeSessions(nodeKey)
+	if rt.server.presence != nil {
+		rt.server.presence.Delete(rt.tenantID, nodeKey)
+	}
+	rt.notifyOwnerPublication(removed)
 	return true, next.Checkpoint.Version, nil
 }
 
 // UpdateManagedMember updates a signed member's name, overlay IPv4/IPv6, ACL
 // tags, and approved routes in the active managed policy in a single atomic
 // sign-and-broadcast step.
-func (s *Server) UpdateManagedMember(nodeKey types.PublicKey, patch owner.Member, baseVersion uint64, actorID string) (owner.Member, uint64, error) {
-	s.managedMu.Lock()
-	defer s.managedMu.Unlock()
-	if s.managed == nil || s.OwnerMode() != "managed" {
+func (rt *tenantRuntime) UpdateManagedMember(nodeKey types.PublicKey, patch owner.Member, baseVersion uint64, actorID string) (owner.Member, uint64, error) {
+	rt.managedMu.Lock()
+	defer rt.managedMu.Unlock()
+	if rt.managed == nil || rt.OwnerMode() != "managed" {
 		return owner.Member{}, 0, ErrManagedOwnerDisabled
 	}
 
-	verified, records, policyVer := s.store.OwnerPolicyTopology()
+	verified, records, policyVer := rt.store.OwnerPolicyTopology()
 	if verified == nil || verified.Checkpoint.Version != baseVersion {
 		return owner.Member{}, 0, store.ErrOwnerChanged
 	}
-	pol, err := s.managedActivePolicy(verified)
+	pol, err := rt.managedActivePolicy(verified)
 	if err != nil {
 		return owner.Member{}, 0, err
 	}
@@ -122,11 +128,11 @@ func (s *Server) UpdateManagedMember(nodeKey types.PublicKey, patch owner.Member
 	}
 
 	now := time.Now().UTC()
-	env, err := s.signManagedPolicyLocked(pol, now)
+	env, err := rt.signManagedPolicyLocked(pol, now)
 	if err != nil {
 		return owner.Member{}, 0, err
 	}
-	next, removed, err := s.store.PublishManagedPolicy(env, pol, verified.Checkpoint, now, store.AuditEntry{
+	next, removed, err := rt.store.PublishManagedPolicy(env, pol, verified.Checkpoint, now, store.AuditEntry{
 		Actor:  actorID,
 		Action: "member.update",
 		Target: nodeKey.String(),
@@ -136,17 +142,18 @@ func (s *Server) UpdateManagedMember(nodeKey types.PublicKey, patch owner.Member
 	if err != nil {
 		return owner.Member{}, 0, err
 	}
-	s.notifyOwnerPublication(removed)
+	rt.notifyOwnerPublication(removed)
 	return cur, next.Checkpoint.Version, nil
 }
 
 func (a *webAdmin) revokeNode(w http.ResponseWriter, r *http.Request, s webSession) {
+	rt := a.server.runtimeFromRequest(r)
 	nk, err := types.ParsePublicKey(r.PathValue("key"))
 	if err != nil {
 		apiError(w, http.StatusBadRequest, "bad_key", "Invalid node public key.")
 		return
 	}
-	removedFromPolicy, version, err := a.server.RevokeAndRemoveNode(nk, actor(s))
+	removedFromPolicy, version, err := rt.RevokeAndRemoveNode(nk, actor(s))
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrManagedOwnerDisabled):
@@ -176,6 +183,7 @@ func (a *webAdmin) revokeNode(w http.ResponseWriter, r *http.Request, s webSessi
 }
 
 func (a *webAdmin) managedUpdateMember(w http.ResponseWriter, r *http.Request, s webSession) {
+	rt := a.server.runtimeFromRequest(r)
 	nk, err := types.ParsePublicKey(r.PathValue("key"))
 	if err != nil {
 		apiError(w, http.StatusBadRequest, "bad_key", "Invalid node public key.")
@@ -224,8 +232,8 @@ func (a *webAdmin) managedUpdateMember(w http.ResponseWriter, r *http.Request, s
 			patch.Tags = append(patch.Tags, clean)
 		}
 	}
-	for _, rt := range req.Routes {
-		if clean := strings.TrimSpace(rt); clean != "" {
+	for _, rtStr := range req.Routes {
+		if clean := strings.TrimSpace(rtStr); clean != "" {
 			pfx, err := netip.ParsePrefix(clean)
 			if err != nil || pfx.Addr().Zone() != "" || pfx.Addr().Is4In6() {
 				apiError(w, http.StatusBadRequest, "invalid_route", fmt.Sprintf("Invalid route CIDR: %s", clean))
@@ -235,7 +243,7 @@ func (a *webAdmin) managedUpdateMember(w http.ResponseWriter, r *http.Request, s
 		}
 	}
 
-	updated, version, err := a.server.UpdateManagedMember(nk, patch, base, actor(s))
+	updated, version, err := rt.UpdateManagedMember(nk, patch, base, actor(s))
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrManagedOwnerDisabled):

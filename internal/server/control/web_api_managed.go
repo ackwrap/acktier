@@ -16,6 +16,7 @@ import (
 const managedOnlyMessage = "Center-managed signing is required."
 
 func (a *webAdmin) setupManaged(w http.ResponseWriter, r *http.Request, s webSession) {
+	rt := a.server.runtimeFromRequest(r)
 	var req struct {
 		Confirm        bool   `json:"confirm"`
 		IPv4Pool       string `json:"ipv4Pool"`
@@ -47,22 +48,22 @@ func (a *webAdmin) setupManaged(w http.ResponseWriter, r *http.Request, s webSes
 		}
 	}
 
-	trust, version, err := a.server.InitializeManagedOwner(ipv4, lastSubnet, actor(s))
+	trust, version, err := rt.InitializeManagedOwner(ipv4, lastSubnet, actor(s))
 	switch {
 	case errors.Is(err, store.ErrOwnerAlreadySet):
-		a.server.audit(actor(s), "owner.bind_managed", "", "failure", "already_bound")
+		rt.audit(actor(s), "owner.bind_managed", "", "failure", "already_bound")
 		apiError(w, http.StatusConflict, "already_bound", "The center already has a signing mode.")
 		return
 	case errors.Is(err, ErrManagedSignerExists):
-		a.server.audit(actor(s), "owner.bind_managed", "", "failure", "signer_exists")
+		rt.audit(actor(s), "owner.bind_managed", "", "failure", "signer_exists")
 		apiError(w, http.StatusConflict, "signer_exists", "A managed signer file already exists on the center. Check its storage before setup.")
 		return
 	case errors.Is(err, ErrManagedSetupOverlay):
 		apiError(w, http.StatusConflict, "invalid_overlay", "Managed setup is incomplete. Retry with the same address pool settings.")
 		return
 	case err != nil:
-		log.Printf("[web-admin] initialize managed owner: %v", err)
-		a.server.audit(actor(s), "owner.bind_managed", "", "failure", err.Error())
+		log.Printf("[web-admin] tenant=%s initialize managed owner: %v", rt.tenantID, err)
+		rt.audit(actor(s), "owner.bind_managed", "", "failure", err.Error())
 		if strings.Contains(err.Error(), "pool") || strings.Contains(err.Error(), "subnet") || strings.Contains(err.Error(), "overlay") {
 			apiError(w, http.StatusBadRequest, "invalid_overlay", "The overlay address pool is invalid.")
 			return
@@ -80,11 +81,12 @@ func (a *webAdmin) setupManaged(w http.ResponseWriter, r *http.Request, s webSes
 }
 
 func (a *webAdmin) downloadTrust(w http.ResponseWriter, r *http.Request, s webSession) {
-	if a.server.OwnerMode() == "trusted-node" {
+	rt := a.server.runtimeFromRequest(r)
+	if rt.OwnerMode() == "trusted-node" {
 		apiError(w, http.StatusForbidden, "trusted_node_required", "Get trust.json directly from the trusted node.")
 		return
 	}
-	trust, ok := a.server.ExportCurrentTrust()
+	trust, ok := rt.ExportCurrentTrust()
 	if !ok {
 		apiError(w, http.StatusConflict, "setup_required", "The center has not finished setup.")
 		return
@@ -94,7 +96,7 @@ func (a *webAdmin) downloadTrust(w http.ResponseWriter, r *http.Request, s webSe
 		apiError(w, http.StatusInternalServerError, "encode", "Could not serialize trust.json.")
 		return
 	}
-	a.server.audit(actor(s), "trust.download", trust.NetworkID(), "success", fmt.Sprintf("minVersion=v%d", trust.MinimumVersion))
+	rt.audit(actor(s), "trust.download", trust.NetworkID(), "success", fmt.Sprintf("minVersion=v%d", trust.MinimumVersion))
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="trust.json"`)
 	w.WriteHeader(http.StatusOK)
@@ -102,7 +104,8 @@ func (a *webAdmin) downloadTrust(w http.ResponseWriter, r *http.Request, s webSe
 }
 
 func (a *webAdmin) managedPublishDraft(w http.ResponseWriter, r *http.Request, s webSession) {
-	if !a.server.ManagedOwnerEnabled() {
+	rt := a.server.runtimeFromRequest(r)
+	if !rt.ManagedOwnerEnabled() {
 		apiError(w, http.StatusConflict, "managed_mode_required", managedOnlyMessage)
 		return
 	}
@@ -114,7 +117,7 @@ func (a *webAdmin) managedPublishDraft(w http.ResponseWriter, r *http.Request, s
 	if !ok {
 		return
 	}
-	verified, records, policyVersion := a.server.store.OwnerPolicyTopology()
+	verified, records, policyVersion := rt.store.OwnerPolicyTopology()
 	analysis := analyzePolicy(d.Policy, d.BaseVersion, verified, records, policyVersion)
 	if analysis.BaseStale {
 		status, code, reason := explainPublishError(store.ErrDraftBaseChanged)
@@ -125,14 +128,14 @@ func (a *webAdmin) managedPublishDraft(w http.ResponseWriter, r *http.Request, s
 		apiError(w, http.StatusConflict, "invalid_draft", "Fix the draft validation errors before publishing.")
 		return
 	}
-	next, err := a.server.ManagedPublishDraft(d, actor(s))
+	next, err := rt.ManagedPublishDraft(d, actor(s))
 	if err != nil {
 		if errors.Is(err, ErrManagedOwnerDisabled) {
 			apiError(w, http.StatusConflict, "managed_mode_required", managedOnlyMessage)
 			return
 		}
 		status, code, reason := explainPublishError(err)
-		a.server.audit(actor(s), "authorization.managed_publish", d.ID, "failure", code)
+		rt.audit(actor(s), "authorization.managed_publish", d.ID, "failure", code)
 		apiError(w, status, code, reason)
 		return
 	}
@@ -144,18 +147,19 @@ func (a *webAdmin) managedPublishDraft(w http.ResponseWriter, r *http.Request, s
 }
 
 func (a *webAdmin) managedRenewAuthorization(w http.ResponseWriter, r *http.Request, s webSession) {
-	if !a.server.ManagedOwnerEnabled() {
+	rt := a.server.runtimeFromRequest(r)
+	if !rt.ManagedOwnerEnabled() {
 		apiError(w, http.StatusConflict, "managed_mode_required", managedOnlyMessage)
 		return
 	}
-	version, next, renewed, err := a.server.RenewManagedAuthorization(actor(s), true)
+	version, next, renewed, err := rt.RenewManagedAuthorization(actor(s), true)
 	if err != nil {
 		if errors.Is(err, ErrManagedOwnerDisabled) {
 			apiError(w, http.StatusConflict, "managed_mode_required", managedOnlyMessage)
 			return
 		}
 		status, code, reason := explainPublishError(err)
-		a.server.audit(actor(s), "authorization.managed_renew", "", "failure", code)
+		rt.audit(actor(s), "authorization.managed_renew", "", "failure", code)
 		apiError(w, status, code, reason)
 		return
 	}

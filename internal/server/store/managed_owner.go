@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/ackwrap/acktier/internal/owner"
@@ -15,7 +16,7 @@ func (s *FileStore) PrepareManagedOwner(trust owner.Trust) error {
 		return err
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	prev := s.data.Owner
 	if prev != nil && prev.Mode != OwnerManagedPending {
 		return ErrOwnerAlreadySet
@@ -32,7 +33,7 @@ func (s *FileStore) PrepareManagedOwner(trust owner.Trust) error {
 // the caller has verified its local signer against the pinned trust.
 func (s *FileStore) AdoptLegacyManagedOwner(trust owner.Trust) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	prev := s.data.Owner
 	if prev == nil || prev.Mode != OwnerLegacy || prev.Trust != trust {
 		return ErrOwnerAlreadySet
@@ -61,7 +62,7 @@ func (s *FileStore) CompleteManagedOwner(trust owner.Trust, env types.OwnerAutho
 		return 0, err
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	pending := s.data.Owner
 	if pending == nil || pending.Mode != OwnerManagedPending || pending.Trust != trust {
 		return 0, ErrOwnerAlreadySet
@@ -75,8 +76,13 @@ func (s *FileStore) CompleteManagedOwner(trust owner.Trust, env types.OwnerAutho
 	for draft.ID == "" || s.data.Drafts[draft.ID].ID != "" {
 		draft.ID = "draft_" + randomHex(6)
 	}
-	draft.CreatedAt, draft.valid = now.UTC(), true
-	pinned := &storedOwner{Trust: trust, Mode: OwnerManaged}
+	draft.CreatedAt, draft.valid = nextMonotonicTime(time.Time{}, now), true
+	pinned := &storedOwner{
+		Trust:              trust,
+		Mode:               OwnerManaged,
+		EncryptedSignerKey: slices.Clone(pending.EncryptedSignerKey),
+		Revision:           pending.Revision,
+	}
 	next, _, err := s.publishOwnerLocked(pinned, env, now, publicationUpdate{draft: &draft}, audit...)
 	if err != nil {
 		return 0, err
@@ -86,7 +92,7 @@ func (s *FileStore) CompleteManagedOwner(trust owner.Trust, env types.OwnerAutho
 
 func (s *FileStore) PublishManagedDraft(env types.OwnerAuthorization, id string, revision, now time.Time, audit ...AuditEntry) (*owner.Verified, []types.PublicKey, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	pinned := s.data.Owner
 	if pinned == nil || pinned.Mode != OwnerManaged || s.owner.verified == nil {
 		return nil, nil, ErrOwnerNotConfigured
@@ -103,7 +109,7 @@ func (s *FileStore) PublishManagedDraft(env types.OwnerAuthorization, id string,
 
 func (s *FileStore) PublishManagedRenewal(env types.OwnerAuthorization, base owner.Checkpoint, now time.Time, audit ...AuditEntry) (*owner.Verified, []types.PublicKey, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	pinned := s.data.Owner
 	if pinned == nil || pinned.Mode != OwnerManaged {
 		return nil, nil, ErrOwnerNotConfigured
@@ -119,7 +125,7 @@ func (s *FileStore) PublishManagedRenewal(env types.OwnerAuthorization, base own
 // such as one-click member rename).
 func (s *FileStore) PublishManagedPolicy(env types.OwnerAuthorization, policy owner.Policy, base owner.Checkpoint, now time.Time, audit ...AuditEntry) (*owner.Verified, []types.PublicKey, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	pinned := s.data.Owner
 	if pinned == nil || pinned.Mode != OwnerManaged {
 		return nil, nil, ErrOwnerNotConfigured
@@ -143,7 +149,7 @@ func (s *FileStore) PublishManagedRemoval(env types.OwnerAuthorization, policy o
 		return nil, nil, ErrOwnerInvalid
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	pinned := s.data.Owner
 	if pinned == nil || pinned.Mode != OwnerManaged {
 		return nil, nil, ErrOwnerNotConfigured
@@ -163,7 +169,7 @@ func (s *FileStore) PublishManagedApproval(env types.OwnerAuthorization, policy 
 	id types.NodeID, key types.PublicKey, now time.Time, audit AuditEntry,
 ) (*owner.Verified, []types.PublicKey, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	pinned := s.data.Owner
 	if pinned == nil || pinned.Mode != OwnerManaged {
 		return nil, nil, ErrOwnerNotConfigured

@@ -15,17 +15,17 @@ var errManagedPolicySource = errors.New("active policy source is unavailable")
 
 // managedActivePolicy loads only the source of the verified publication.
 // Mutations hold managedMu while loading and using this source.
-func (s *Server) managedActivePolicy(active *owner.Verified) (owner.Policy, error) {
+func (rt *tenantRuntime) managedActivePolicy(active *owner.Verified) (owner.Policy, error) {
 	if active == nil {
 		return owner.Policy{}, errManagedPolicySource
 	}
 	version := active.Checkpoint.Version
-	policy, ok := s.store.ManagedPolicySource(version)
+	policy, ok := rt.store.ManagedPolicySource(version)
 	if !ok {
 		// Databases created before policy sources were retained alongside
 		// publications can still use the existing matching draft.
-		history := s.store.Publications()
-		drafts := slices.DeleteFunc(s.store.ListDrafts(), func(d store.Draft) bool {
+		history := rt.store.Publications()
+		drafts := slices.DeleteFunc(rt.store.ListDrafts(), func(d store.Draft) bool {
 			return !slices.ContainsFunc(history, func(p store.PublicationRecord) bool {
 				return d.BaseVersion == p.Version && d.UpdatedAt.Equal(p.PublishedAt)
 			})
@@ -35,7 +35,7 @@ func (s *Server) managedActivePolicy(active *owner.Verified) (owner.Policy, erro
 			return owner.Policy{}, errManagedPolicySource
 		}
 	}
-	enabled, current := s.store.ManagedAutoIPv6(version)
+	enabled, current := rt.store.ManagedAutoIPv6(version)
 	if !current {
 		return owner.Policy{}, store.ErrOwnerChanged
 	}
@@ -44,17 +44,17 @@ func (s *Server) managedActivePolicy(active *owner.Verified) (owner.Policy, erro
 	return policy, nil
 }
 
-func (s *Server) createManagedInvitation(req createEnrollmentRequest, actor string) (types.PreAuthKey, error) {
-	s.managedMu.Lock()
-	defer s.managedMu.Unlock()
-	if s.managed == nil || s.OwnerMode() != "managed" {
+func (rt *tenantRuntime) createManagedInvitation(req createEnrollmentRequest, actor string) (types.PreAuthKey, error) {
+	rt.managedMu.Lock()
+	defer rt.managedMu.Unlock()
+	if rt.managed == nil || rt.OwnerMode() != "managed" {
 		return types.PreAuthKey{}, ErrManagedOwnerDisabled
 	}
-	_, active, _ := s.store.OwnerTopology()
-	if _, err := s.managedActivePolicy(active); err != nil {
+	_, active, _ := rt.store.OwnerTopology()
+	if _, err := rt.managedActivePolicy(active); err != nil {
 		return types.PreAuthKey{}, err
 	}
-	trust, ok := s.ExportCurrentTrust()
+	trust, ok := rt.ExportCurrentTrust()
 	if !ok {
 		return types.PreAuthKey{}, ErrManagedOwnerDisabled
 	}
@@ -62,7 +62,7 @@ func (s *Server) createManagedInvitation(req createEnrollmentRequest, actor stri
 	if err != nil {
 		return types.PreAuthKey{}, err
 	}
-	key, err := s.store.CreateInvitation(req.Label, time.Duration(req.TTLHours)*time.Hour,
+	key, err := rt.store.CreateInvitation(req.Label, time.Duration(req.TTLHours)*time.Hour,
 		store.AuditEntry{Actor: actor, Action: "invitation.create", Result: "success"})
 	if err != nil {
 		return types.PreAuthKey{}, err
@@ -73,32 +73,32 @@ func (s *Server) createManagedInvitation(req createEnrollmentRequest, actor stri
 
 // redeemManagedInvitation is retried on registration with the original claim.
 // A signing or storage failure leaves an ordinary waiting registration map.
-func (s *Server) redeemManagedInvitation(node store.StoredNode) bool {
+func (rt *tenantRuntime) redeemManagedInvitation(node store.StoredNode) bool {
 	if !node.InvitePending {
 		return false
 	}
-	s.managedMu.Lock()
-	defer s.managedMu.Unlock()
-	if s.managed == nil {
+	rt.managedMu.Lock()
+	defer rt.managedMu.Unlock()
+	if rt.managed == nil {
 		return false
 	}
 	id, key := node.Node.ID, node.Node.NodeKey
-	current, ok := s.store.PendingInvitation(id, key, time.Now())
+	current, ok := rt.store.PendingInvitation(id, key, time.Now())
 	if !ok {
 		return false
 	}
-	if err := s.publishManagedInvitation(current); err != nil {
+	if err := rt.publishManagedInvitation(current); err != nil {
 		if !errors.Is(err, store.ErrInvitationUnavailable) {
-			log.Printf("[control] could not redeem invitation %s for node %d: %v", current.InviteID, id, err)
+			log.Printf("[control] tenant=%s could not redeem invitation %s for node %d: %v", rt.tenantID, current.InviteID, id, err)
 		}
 		return false
 	}
 	return true
 }
 
-func (s *Server) publishManagedInvitation(node store.StoredNode) error {
-	_, active, _ := s.store.OwnerTopology()
-	policy, err := s.managedActivePolicy(active)
+func (rt *tenantRuntime) publishManagedInvitation(node store.StoredNode) error {
+	_, active, _ := rt.store.OwnerTopology()
+	policy, err := rt.managedActivePolicy(active)
 	if err != nil {
 		return err
 	}
@@ -107,17 +107,17 @@ func (s *Server) publishManagedInvitation(node store.StoredNode) error {
 		return err
 	}
 	policy.Members = append(slices.Clone(policy.Members), member)
-	env, err := s.signManagedPolicyLocked(policy, time.Now().UTC())
+	env, err := rt.signManagedPolicyLocked(policy, time.Now().UTC())
 	if err != nil {
 		return err
 	}
-	removed, err := s.store.PublishManagedInvitation(env, policy, active.Checkpoint, node.Node.ID,
+	removed, err := rt.store.PublishManagedInvitation(env, policy, active.Checkpoint, node.Node.ID,
 		node.Node.NodeKey, time.Now().UTC(),
 		store.AuditEntry{Actor: "managed-center", Action: "invitation.redeem", Target: node.InviteID,
 			Result: "success", Detail: node.Node.NodeKey.String()})
 	if err != nil {
 		return err
 	}
-	s.notifyOwnerPublication(removed)
+	rt.notifyOwnerPublication(removed)
 	return nil
 }

@@ -1,7 +1,6 @@
 <script setup>
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import CopyPill from '../components/CopyPill.vue';
-import CloudflareTunnelPanel from '../components/CloudflareTunnelPanel.vue';
 import EnrollmentKeysPanel from '../components/EnrollmentKeysPanel.vue';
 import { api, confirmAction, downloadFile, fmtTime, setSessionCSRF, toast } from '../lib/api.js';
 import { readPublicArtifact } from '../lib/artifacts.js';
@@ -9,10 +8,19 @@ import { languageRef, setLanguage, t } from '../lib/i18n.js';
 
 const props = defineProps({
   session: { type: Object, required: true },
+  activeTenant: { type: Object, default: null },
   refreshGlobal: { type: Function, required: true },
 });
 
 const emit = defineEmits(['logout']);
+
+const tenantName = computed(() => {
+  const item = props.activeTenant;
+  if (!item) return '';
+  return item.name && item.slug && item.name !== item.slug
+    ? `${item.name} (${item.slug})`
+    : (item.name || item.slug || item.id || '');
+});
 
 // Controller API delegation
 const delegation = ref(null);
@@ -95,10 +103,13 @@ onMounted(loadDelegation);
 
 <template>
   <div class="sec-studio">
-    <!-- Top Unified Center Overview Card -->
+    <!-- Top Unified Overview Card -->
     <section class="sheet pane-block sec-overview-card">
       <div class="ov-head">
-        <h2 class="sec-heading">{{ t('Center overview') }}</h2>
+        <div class="title-row">
+          <h2 class="sec-heading">{{ session.multiTenant ? t('Tenant overview') : t('Center overview') }}</h2>
+          <span v-if="tenantName && session.multiTenant" class="mini-chip">{{ tenantName }}</span>
+        </div>
         <div class="ov-actions">
           <div class="seg-control lang-seg" role="group" :aria-label="t('Language')">
             <button type="button" class="seg-option" :class="{ active: languageRef === 'zh-CN' }" @click="setLanguage('zh-CN')">简体中文</button>
@@ -123,15 +134,15 @@ onMounted(loadDelegation);
           </span>
         </div>
         <div class="ov-tile">
-          <span class="ov-k">Argon2id</span>
-          <span class="state-pill ok">{{ t('Active') }}</span>
+          <span class="ov-k">{{ t('Account') }}</span>
+          <span class="state-pill ok">
+            {{ session.user?.username || 'admin' }} · Argon2id
+          </span>
         </div>
       </div>
     </section>
 
     <EnrollmentKeysPanel :is-managed="session.ownerMode === 'managed'" @changed="refreshGlobal" />
-
-    <CloudflareTunnelPanel @changed="refreshGlobal" />
 
     <!-- Bottom Equal-Height Split Row -->
     <div class="sec-bottom-grid">

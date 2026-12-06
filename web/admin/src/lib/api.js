@@ -5,6 +5,42 @@ import { translateCenterMessage } from '../i18n/center_messages.js';
 let csrfToken = '';
 let onUnauthenticated = null;
 
+const TENANT_STORAGE_KEY = 'acktier-console-tenant';
+const GLOBAL_ADMIN_ROUTES = new Set(['login', 'logout', 'password', 'tenants', 'users', 'cftunnel']);
+
+function readStoredTenantId() {
+  if (typeof window === 'undefined') return '';
+  try {
+    return String(window.localStorage.getItem(TENANT_STORAGE_KEY) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export const activeTenantId = ref(readStoredTenantId());
+
+export function getActiveTenantId() {
+  return activeTenantId.value;
+}
+
+export function setActiveTenantId(id) {
+  const next = String(id || '').trim();
+  activeTenantId.value = next;
+  if (typeof window === 'undefined') return;
+  try {
+    if (next) window.localStorage.setItem(TENANT_STORAGE_KEY, next);
+    else window.localStorage.removeItem(TENANT_STORAGE_KEY);
+  } catch {
+    // ignore storage restriction
+  }
+}
+
+function isGlobalAdminPath(path) {
+  const clean = String(path || '').replace(/^\/+/, '').split('?')[0];
+  const root = clean.split('/')[0];
+  return GLOBAL_ADMIN_ROUTES.has(root);
+}
+
 export function setSessionCSRF(token) {
   csrfToken = token || '';
 }
@@ -59,17 +95,22 @@ export function settleConfirm(result) {
   if (fn) fn(Boolean(result));
 }
 
-export async function api(path, { method = 'GET', body, headers = {}, signal } = {}) {
+export async function api(path, { method = 'GET', body, headers = {}, signal, tenantId } = {}) {
+  const cleanPath = String(path || '').replace(/^\/+/, '');
   const reqHeaders = { ...headers };
   if (method !== 'GET' && method !== 'HEAD' && csrfToken) {
     reqHeaders['X-CSRF-Token'] = csrfToken;
+  }
+  const effectiveTenant = tenantId !== undefined ? String(tenantId || '').trim() : activeTenantId.value;
+  if (effectiveTenant && !isGlobalAdminPath(cleanPath) && !reqHeaders['X-AckTier-Tenant-ID']) {
+    reqHeaders['X-AckTier-Tenant-ID'] = effectiveTenant;
   }
   let payload;
   if (body !== undefined) {
     reqHeaders['Content-Type'] = 'application/json';
     payload = JSON.stringify(body);
   }
-  const resp = await fetch('/admin/api/' + path.replace(/^\/+/, ''), {
+  const resp = await fetch('/admin/api/' + cleanPath, {
     method,
     headers: reqHeaders,
     body: payload,
@@ -80,7 +121,7 @@ export async function api(path, { method = 'GET', body, headers = {}, signal } =
   const data = isJSON ? await resp.json().catch(() => null) : await resp.text();
   signal?.throwIfAborted();
   if (!resp.ok) {
-    if (resp.status === 401 && path !== 'login' && onUnauthenticated) {
+    if (resp.status === 401 && cleanPath !== 'login' && onUnauthenticated) {
       onUnauthenticated();
     }
     const msg = data?.error?.message || (typeof data === 'string' && data) || translateMessage('Request failed (HTTP {0})', resp.status);
@@ -93,7 +134,16 @@ export async function api(path, { method = 'GET', body, headers = {}, signal } =
 }
 
 export async function downloadFile(path, fallbackName) {
-  const resp = await fetch('/admin/api/' + path.replace(/^\/+/, ''), { credentials: 'same-origin' });
+  const cleanPath = String(path || '').replace(/^\/+/, '');
+  let requestUrl = '/admin/api/' + cleanPath;
+  const reqHeaders = {};
+  const tid = activeTenantId.value;
+  if (tid && !isGlobalAdminPath(cleanPath)) {
+    reqHeaders['X-AckTier-Tenant-ID'] = tid;
+    const sep = requestUrl.includes('?') ? '&' : '?';
+    requestUrl += `${sep}tenantId=${encodeURIComponent(tid)}`;
+  }
+  const resp = await fetch(requestUrl, { credentials: 'same-origin', headers: reqHeaders });
   if (!resp.ok) {
     const data = await resp.json().catch(() => null);
     throw new Error(translateCenterMessage(data?.error?.message) || translateMessage('Export failed (HTTP {0})', resp.status));

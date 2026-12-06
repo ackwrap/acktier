@@ -28,6 +28,7 @@ type PasswordHash struct {
 	Time      uint32    `json:"time"`
 	Memory    uint32    `json:"memoryKiB"`
 	Threads   uint8     `json:"threads"`
+	Revision  uint64    `json:"revision,omitempty"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
@@ -74,15 +75,19 @@ func (s *FileStore) setAdminPassword(password string, previous *time.Time, audit
 	}
 	next := hashPassword(password)
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	prev := s.data.AdminPassword
 	if previous != nil && (prev == nil || !prev.UpdatedAt.Equal(*previous)) {
 		return time.Time{}, ErrPasswordChanged
 	}
-	next.UpdatedAt = time.Now().UTC()
-	if prev != nil && !next.UpdatedAt.After(prev.UpdatedAt) {
-		next.UpdatedAt = prev.UpdatedAt.Add(time.Nanosecond)
+	var prevAt time.Time
+	var prevRev uint64
+	if prev != nil {
+		prevAt = prev.UpdatedAt
+		prevRev = prev.Revision
 	}
+	next.UpdatedAt = nextMonotonicTime(prevAt, time.Now())
+	next.Revision = prevRev + 1
 	s.data.AdminPassword = &next
 	if err := s.commitLocked(stateChange{password: true}, audit...); err != nil {
 		s.data.AdminPassword = prev

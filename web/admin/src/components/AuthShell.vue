@@ -12,6 +12,7 @@ const props = defineProps({
 
 const emit = defineEmits(['authenticated', 'toggle-theme']);
 
+const username = ref('');
 const password = ref('');
 const showPassword = ref(false);
 const busy = ref(false);
@@ -28,7 +29,10 @@ async function submitLogin() {
   busy.value = true;
   errorText.value = '';
   try {
-    const next = await api('login', { method: 'POST', body: { password: password.value } });
+    const next = await api('login', {
+      method: 'POST',
+      body: { username: username.value.trim(), password: password.value },
+    });
     password.value = '';
     emit('authenticated', next);
   } catch (err) {
@@ -74,6 +78,21 @@ async function submitLogin() {
         <div v-if="errorText" class="auth-callout err" role="alert">{{ errorText }}</div>
 
         <form class="auth-form" @submit.prevent="submitLogin">
+          <div class="field-group">
+            <label class="field-label" for="login-username">{{ t('Username') }}</label>
+            <input
+              id="login-username"
+              v-model="username"
+              type="text"
+              name="username"
+              autocomplete="username"
+              maxlength="128"
+              class="field-input"
+              placeholder="admin"
+            />
+            <span class="field-hint">{{ t('Leave blank for the default admin account.') }}</span>
+          </div>
+
           <div class="field-group">
             <label class="field-label" for="current-password">{{ t('Administrator password') }}</label>
             <div class="pw-row">
@@ -143,6 +162,7 @@ async function submitLogin() {
 .auth-head { display: flex; flex-direction: column; gap: 2px; }
 .auth-title { margin: 0; font-size: 1.15rem; font-weight: 700; color: var(--text-main); }
 .auth-form { display: flex; flex-direction: column; gap: 14px; }
+.field-hint { font-size: 0.74rem; color: var(--text-dim); margin-top: 2px; }
 .pw-row { display: flex; gap: 8px; }
 .pw-row .field-input { flex: 1; min-width: 0; }
 .auth-submit { width: 100%; height: 38px; }

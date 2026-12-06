@@ -15,6 +15,7 @@ type CFTunnelConfig struct {
 	Token        string    `json:"token,omitempty"`
 	PublicHost   string    `json:"publicHost,omitempty"`
 	AutoDownload bool      `json:"autoDownload"`
+	Revision     uint64    `json:"revision,omitempty"`
 	UpdatedAt    time.Time `json:"updatedAt,omitzero"`
 }
 
@@ -70,12 +71,16 @@ func (s *FileStore) SaveCFTunnel(cfg CFTunnelConfig, audit ...AuditEntry) error 
 		return err
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishWrite()
 	prev := s.data.CFTunnel
-	clean.UpdatedAt = time.Now().UTC()
-	if prev != nil && !clean.UpdatedAt.After(prev.UpdatedAt) {
-		clean.UpdatedAt = prev.UpdatedAt.Add(time.Nanosecond)
+	var prevAt time.Time
+	var prevRev uint64
+	if prev != nil {
+		prevAt = prev.UpdatedAt
+		prevRev = prev.Revision
 	}
+	clean.UpdatedAt = nextMonotonicTime(prevAt, time.Now())
+	clean.Revision = prevRev + 1
 	s.data.CFTunnel = &clean
 	if err := s.commitLocked(stateChange{cfTunnel: true}, audit...); err != nil {
 		s.data.CFTunnel = prev

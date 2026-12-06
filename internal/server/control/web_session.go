@@ -6,9 +6,12 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ackwrap/acktier/internal/server/store"
 )
 
 const (
@@ -22,11 +25,27 @@ const (
 )
 
 type webSession struct {
-	csrf       string
-	passwordAt time.Time
-	lastSeen   time.Time
-	expires    time.Time
-	remote     string
+	csrf        string
+	passwordAt  time.Time
+	lastSeen    time.Time
+	expires     time.Time
+	remote      string
+	userID      string
+	username    string
+	role        string
+	tenantIDs   []string
+	passwordGen uint64
+}
+
+func (s webSession) isSuperAdmin() bool {
+	return s.role == "" || s.role == store.RoleSuperAdmin
+}
+
+func (s webSession) canAccessTenant(tenantID string) bool {
+	if s.isSuperAdmin() {
+		return true
+	}
+	return slices.Contains(s.tenantIDs, tenantID)
 }
 
 type webSessions struct {
@@ -35,17 +54,38 @@ type webSessions struct {
 }
 
 func (s *webSessions) create(now, passwordAt time.Time, remote string) (string, webSession) {
+	return s.createWithSession(now, webSession{
+		passwordAt: passwordAt,
+		remote:     remote,
+		role:       store.RoleSuperAdmin,
+	})
+}
+
+func (s *webSessions) createForUser(now time.Time, user store.UserRecord, remote string) (string, webSession) {
+	return s.createWithSession(now, webSession{
+		remote:      remote,
+		userID:      user.ID,
+		username:    user.Username,
+		role:        user.Role,
+		tenantIDs:   slices.Clone(user.TenantIDs),
+		passwordGen: user.PasswordGen,
+	})
+}
+
+func (s *webSessions) createWithSession(now time.Time, session webSession) (string, webSession) {
 	id := rand.Text()
-	session := webSession{csrf: rand.Text(), passwordAt: passwordAt, lastSeen: now, expires: now.Add(adminSessionLifetime), remote: remote}
+	session.csrf = rand.Text()
+	session.lastSeen = now
+	session.expires = now.Add(adminSessionLifetime)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	oldestID := ""
 	var oldest time.Time
-	for id, current := range s.live {
+	for sid, current := range s.live {
 		if !s.validLocked(current, now) {
-			delete(s.live, id)
+			delete(s.live, sid)
 		} else if oldestID == "" || current.lastSeen.Before(oldest) {
-			oldestID, oldest = id, current.lastSeen
+			oldestID, oldest = sid, current.lastSeen
 		}
 	}
 	if len(s.live) >= maxAdminSessions {
@@ -59,7 +99,7 @@ func (s *webSessions) validLocked(session webSession, now time.Time) bool {
 	return now.Before(session.expires) && now.Sub(session.lastSeen) < adminSessionIdle
 }
 
-// get returns a live session for the exact password generation that was verified.
+// get returns a live legacy session for the exact password generation that was verified.
 func (s *webSessions) get(id string, now, passwordAt time.Time) (webSession, bool) {
 	if id == "" {
 		return webSession{}, false
@@ -71,6 +111,27 @@ func (s *webSessions) get(id string, now, passwordAt time.Time) (webSession, boo
 		return webSession{}, false
 	}
 	if !s.validLocked(session, now) || !session.passwordAt.Equal(passwordAt) {
+		delete(s.live, id)
+		return webSession{}, false
+	}
+	session.lastSeen = now
+	s.live[id] = session
+	return session, true
+}
+
+// getRaw returns a live non-expired session without checking legacy passwordAt,
+// allowing RBAC callers to validate user.PasswordGen against PlatformStore.
+func (s *webSessions) getRaw(id string, now time.Time) (webSession, bool) {
+	if id == "" {
+		return webSession{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session, ok := s.live[id]
+	if !ok {
+		return webSession{}, false
+	}
+	if !s.validLocked(session, now) {
 		delete(s.live, id)
 		return webSession{}, false
 	}

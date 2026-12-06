@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log"
 	"net/netip"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -72,8 +71,8 @@ func (s *Server) managedRenewTick() time.Duration {
 }
 
 // OwnerMode reports the persisted signing mode (legacy records report external).
-func (s *Server) OwnerMode() string {
-	_, mode := s.store.OwnerSetup()
+func (rt *tenantRuntime) OwnerMode() string {
+	_, mode := rt.store.OwnerSetup()
 	switch mode {
 	case store.OwnerUnbound, store.OwnerManagedPending:
 		return "unbound"
@@ -88,79 +87,45 @@ func (s *Server) OwnerMode() string {
 	}
 }
 
-// ManagedOwnerEnabled reports whether this center holds a local signing key.
-func (s *Server) ManagedOwnerEnabled() bool {
-	s.managedMu.Lock()
-	defer s.managedMu.Unlock()
-	return s.managed != nil
+// ManagedOwnerEnabled reports whether this tenant holds a local/vault signing key.
+func (rt *tenantRuntime) ManagedOwnerEnabled() bool {
+	rt.managedMu.Lock()
+	defer rt.managedMu.Unlock()
+	return rt.managed != nil
 }
 
-// LoadManagedSigner validates a committed managed center's local key. An
-// unbound or pending center continues to present the setup wizard.
+// LoadManagedSigner validates committed managed signers for the default tenant
+// and, in multi-tenant mode, all active tenants in PlatformStore.
 func (s *Server) LoadManagedSigner() error {
-	s.managedMu.Lock()
-	defer s.managedMu.Unlock()
-	pinned, mode := s.store.OwnerSetup()
-	if mode != store.OwnerManaged && mode != store.OwnerLegacy {
-		return nil
-	}
-	path := s.cfg.ManagedSignerPath
-	if path == "" {
-		if mode == store.OwnerManaged {
-			return errors.New("managed owner has no signer path; restore its original signer and set -managed-signer")
-		}
-		return nil
-	}
-	state, priv, err := readManagedSignerFile(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			if mode != store.OwnerManaged {
-				return nil
-			}
-			return fmt.Errorf("managed owner signer is missing; restore the original key at %s: %w", path, err)
-		}
+	if err := s.tenantRuntime.loadManagedSigner(); err != nil {
 		return err
 	}
-	if pinned.PublicKey != owner.NewTrust(priv.Public().(ed25519.PublicKey), 1).PublicKey {
-		return errors.New("managed signer key does not match the pinned owner trust")
+	if s.platform == nil {
+		return nil
 	}
-	_, active, _ := s.store.OwnerTopology()
-	if mode == store.OwnerLegacy {
-		if err := s.store.AdoptLegacyManagedOwner(pinned); err != nil {
-			return err
-		}
-		if active == nil {
-			return nil // Resume the legacy partial setup with the same key.
-		}
+	tenants, err := s.platform.ListTenants(context.Background())
+	if err != nil {
+		return err
 	}
-	lastVer := state.LastVersion
-	overlay := state.Overlay
-	if active != nil {
-		if active.Checkpoint.Version > lastVer {
-			lastVer = active.Checkpoint.Version
+	defID := s.defaultTenantID()
+	for _, rec := range tenants {
+		s.applyTenantQuota(rec)
+		if rec.ID == defID || rec.Status != store.TenantStatusActive {
+			continue
 		}
-		if overlay == (types.Overlay{}) {
-			overlay = active.Snapshot.Overlay
+		if _, err := s.tenantRuntimeFor(rec.ID); err != nil {
+			log.Printf("[managed-owner] preload tenant %s: %v", rec.ID, err)
 		}
-	}
-	if overlay == (types.Overlay{}) {
-		overlay = pinned.Overlay
-	}
-	s.managed = &managedOwnerSigner{
-		path:        path,
-		key:         priv,
-		lastVersion: lastVer,
-		overlay:     overlay,
 	}
 	return nil
 }
 
-// InitializeManagedOwner prepares or resumes a local key and publishes the
-// initial trust, authorization and draft together.
-func (s *Server) InitializeManagedOwner(ipv4 netip.Prefix, ipv4Last netip.Addr, actor string) (owner.Trust, uint64, error) {
-	s.managedMu.Lock()
-	defer s.managedMu.Unlock()
-	trust, mode := s.store.OwnerSetup()
+// InitializeManagedOwner prepares or resumes a local/vault key and publishes the
+// initial trust, authorization and draft together for this tenant.
+func (rt *tenantRuntime) InitializeManagedOwner(ipv4 netip.Prefix, ipv4Last netip.Addr, actor string) (owner.Trust, uint64, error) {
+	rt.managedMu.Lock()
+	defer rt.managedMu.Unlock()
+	trust, mode := rt.store.OwnerSetup()
 	if mode != store.OwnerUnbound && mode != store.OwnerManagedPending {
 		return owner.Trust{}, 0, store.ErrOwnerAlreadySet
 	}
@@ -183,19 +148,19 @@ func (s *Server) InitializeManagedOwner(ipv4 netip.Prefix, ipv4Last netip.Addr, 
 	if mode == store.OwnerManagedPending && overlay != trust.Overlay {
 		return owner.Trust{}, 0, ErrManagedSetupOverlay
 	}
-	trust, priv, err := s.prepareManagedSigner(trust, mode, overlay)
+	trust, priv, err := rt.prepareManagedSignerLocked(trust, mode, overlay)
 	if err != nil {
 		return owner.Trust{}, 0, err
 	}
 
 	pol := owner.InitialPolicy(overlay)
-	pol.STUNAddr = defaultLiteralIPPort(s.cfg.STUNAddr)
-	pol.STUNAltAddr = defaultLiteralIPPort(s.cfg.STUNAltAddr)
-	if err := pol.IncludeCenterNode(s.cfg.CenterNodeKey); err != nil {
+	pol.STUNAddr = defaultLiteralIPPort(rt.server.cfg.STUNAddr)
+	pol.STUNAltAddr = defaultLiteralIPPort(rt.server.cfg.STUNAltAddr)
+	if err := pol.IncludeCenterNode(rt.server.centerNodeKeyFor(rt.tenantID)); err != nil {
 		return owner.Trust{}, 0, err
 	}
 	now := time.Now().UTC()
-	snap, err := pol.Snapshot(1, now.Add(s.managedValidFor()))
+	snap, err := pol.Snapshot(1, now.Add(rt.server.managedValidFor()))
 	if err != nil {
 		return owner.Trust{}, 0, err
 	}
@@ -204,7 +169,7 @@ func (s *Server) InitializeManagedOwner(ipv4 netip.Prefix, ipv4Last netip.Addr, 
 		return owner.Trust{}, 0, err
 	}
 
-	ver, err := s.store.CompleteManagedOwner(trust, env, store.Draft{
+	ver, err := rt.store.CompleteManagedOwner(trust, env, store.Draft{
 		Name:   "Initial managed policy",
 		Policy: pol,
 	}, now,
@@ -214,60 +179,28 @@ func (s *Server) InitializeManagedOwner(ipv4 netip.Prefix, ipv4Last netip.Addr, 
 	if err != nil {
 		return owner.Trust{}, 0, fmt.Errorf("commit initial managed authorization: %w", err)
 	}
-	s.managed = &managedOwnerSigner{path: s.cfg.ManagedSignerPath, key: priv, lastVersion: ver, overlay: overlay}
-	s.notifyOwnerPublication(nil)
+	path := ""
+	if rt.server.vault == nil {
+		path = rt.legacySignerPath()
+	}
+	rt.managed = &managedOwnerSigner{path: path, key: priv, lastVersion: ver, overlay: overlay}
+	rt.notifyOwnerPublication(nil)
 	return trust, ver, nil
-}
-
-func (s *Server) prepareManagedSigner(trust owner.Trust, mode store.OwnerMode, overlay types.Overlay) (owner.Trust, ed25519.PrivateKey, error) {
-	path := s.cfg.ManagedSignerPath
-	if path != "" {
-		state, key, err := readManagedSignerFile(path)
-		if err == nil {
-			derived := owner.NewTrust(key.Public().(ed25519.PublicKey), 1)
-			if mode != store.OwnerManagedPending || state.LastVersion != 1 || state.Overlay != overlay || derived.PublicKey != trust.PublicKey {
-				return owner.Trust{}, nil, ErrManagedSignerExists
-			}
-			return trust, key, nil
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return owner.Trust{}, nil, err
-		}
-	}
-	pub, key, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		return owner.Trust{}, nil, err
-	}
-	trust = owner.NewTrust(pub, 1)
-	trust.Overlay = overlay
-	if err := s.store.PrepareManagedOwner(trust); err != nil {
-		return owner.Trust{}, nil, err
-	}
-	if path != "" {
-		state := managedSignerState{Seed: key.Seed(), LastVersion: 1, Overlay: overlay}
-		if err := writeManagedSignerFile(path, state, secfile.WriteNewPrivate); err != nil {
-			if errors.Is(err, os.ErrExist) {
-				return owner.Trust{}, nil, ErrManagedSignerExists
-			}
-			return owner.Trust{}, nil, fmt.Errorf("persist managed signer: %w", err)
-		}
-	}
-	return trust, key, nil
 }
 
 // signManagedPolicyLocked reserves a version before handing the signature to
 // a managed action that commits against a verified policy base.
-func (s *Server) signManagedPolicyLocked(policy owner.Policy, now time.Time) (types.OwnerAuthorization, error) {
-	version := s.nextManagedVersionLocked()
-	snapshot, err := policy.Snapshot(version, now.Add(s.managedValidFor()))
+func (rt *tenantRuntime) signManagedPolicyLocked(policy owner.Policy, now time.Time) (types.OwnerAuthorization, error) {
+	version := rt.nextManagedVersionLocked()
+	snapshot, err := policy.Snapshot(version, now.Add(rt.server.managedValidFor()))
 	if err != nil {
 		return types.OwnerAuthorization{}, fmt.Errorf("%w: %v", store.ErrOwnerInvalid, err)
 	}
-	env, err := owner.Sign(snapshot, s.managed.key, now)
+	env, err := owner.Sign(snapshot, rt.managed.key, now)
 	if err != nil {
 		return types.OwnerAuthorization{}, err
 	}
-	if err := s.reserveManagedVersionLocked(version, snapshot.Overlay); err != nil {
+	if err := rt.reserveManagedVersionLocked(version, snapshot.Overlay); err != nil {
 		return types.OwnerAuthorization{}, err
 	}
 	return env, nil
@@ -275,88 +208,88 @@ func (s *Server) signManagedPolicyLocked(policy owner.Policy, now time.Time) (ty
 
 // ManagedPublishDraft signs the reviewed revision and commits it only if the
 // draft and policy base are still current.
-func (s *Server) ManagedPublishDraft(draft store.Draft, actor string) (*owner.Verified, error) {
-	s.managedMu.Lock()
-	defer s.managedMu.Unlock()
-	if s.managed == nil {
+func (rt *tenantRuntime) ManagedPublishDraft(draft store.Draft, actor string) (*owner.Verified, error) {
+	rt.managedMu.Lock()
+	defer rt.managedMu.Unlock()
+	if rt.managed == nil {
 		return nil, ErrManagedOwnerDisabled
 	}
 	pol := draft.Policy
 	if pol.Overlay == (types.Overlay{}) {
-		_, active, _ := s.store.OwnerTopology()
+		_, active, _ := rt.store.OwnerTopology()
 		if active != nil {
 			pol.Overlay = active.Snapshot.Overlay
 		} else {
-			pol.Overlay = s.managed.overlay
+			pol.Overlay = rt.managed.overlay
 		}
 	}
-	nextVer := s.nextManagedVersionLocked()
+	nextVer := rt.nextManagedVersionLocked()
 	now := time.Now().UTC()
-	snap, err := pol.Snapshot(nextVer, now.Add(s.managedValidFor()))
+	snap, err := pol.Snapshot(nextVer, now.Add(rt.server.managedValidFor()))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", store.ErrOwnerInvalid, err)
 	}
-	env, err := owner.Sign(snap, s.managed.key, now)
+	env, err := owner.Sign(snap, rt.managed.key, now)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.reserveManagedVersionLocked(nextVer, snap.Overlay); err != nil {
+	if err := rt.reserveManagedVersionLocked(nextVer, snap.Overlay); err != nil {
 		return nil, err
 	}
-	next, removed, err := s.store.PublishManagedDraft(env, draft.ID, draft.UpdatedAt, now, store.AuditEntry{
+	next, removed, err := rt.store.PublishManagedDraft(env, draft.ID, draft.UpdatedAt, now, store.AuditEntry{
 		Actor: actor, Action: "authorization.managed_publish", Result: "success",
 	})
 	if err != nil {
 		return nil, err
 	}
-	s.notifyOwnerPublication(removed)
+	rt.notifyOwnerPublication(removed)
 	return next, nil
 }
 
 // RenewManagedAuthorization re-signs the currently active snapshot unchanged
 // with a fresh expiry window. When force is false, it renews only when the
 // remaining lifetime is at or below ManagedRenewBefore (or already expired).
-func (s *Server) RenewManagedAuthorization(actor string, force bool) (uint64, *owner.Verified, bool, error) {
-	s.managedMu.Lock()
-	defer s.managedMu.Unlock()
-	if s.managed == nil {
+func (rt *tenantRuntime) RenewManagedAuthorization(actor string, force bool) (uint64, *owner.Verified, bool, error) {
+	rt.managedMu.Lock()
+	defer rt.managedMu.Unlock()
+	if rt.managed == nil {
 		return 0, nil, false, ErrManagedOwnerDisabled
 	}
-	_, active, _ := s.store.OwnerTopology()
+	_, active, _ := rt.store.OwnerTopology()
 	if active == nil {
 		return 0, nil, false, nil
 	}
 	now := time.Now().UTC()
-	if !force && active.Snapshot.ExpiresAt.Sub(now) > s.managedRenewBefore() {
+	if !force && active.Snapshot.ExpiresAt.Sub(now) > rt.server.managedRenewBefore() {
 		return active.Checkpoint.Version, active, false, nil
 	}
-	nextVer := s.nextManagedVersionLocked()
+	nextVer := rt.nextManagedVersionLocked()
 	snap := active.Snapshot
 	snap.Version = nextVer
-	snap.ExpiresAt = now.Add(s.managedValidFor())
-	env, err := owner.Sign(snap, s.managed.key, now)
+	snap.ExpiresAt = now.Add(rt.server.managedValidFor())
+	env, err := owner.Sign(snap, rt.managed.key, now)
 	if err != nil {
 		return 0, nil, false, err
 	}
-	if err := s.reserveManagedVersionLocked(nextVer, snap.Overlay); err != nil {
+	if err := rt.reserveManagedVersionLocked(nextVer, snap.Overlay); err != nil {
 		return 0, nil, false, err
 	}
-	next, removed, err := s.store.PublishManagedRenewal(env, active.Checkpoint, now, store.AuditEntry{
+	next, removed, err := rt.store.PublishManagedRenewal(env, active.Checkpoint, now, store.AuditEntry{
 		Actor: actor, Action: "authorization.managed_renew", Result: "success",
 	})
 	if err != nil {
 		return 0, nil, false, err
 	}
-	s.notifyOwnerPublication(removed)
+	rt.notifyOwnerPublication(removed)
 	return next.Checkpoint.Version, next, true, nil
 }
 
-// StartManagedRenewalLoop periodically checks whether a managed authorization
-// is approaching expiration and renews it automatically.
+// StartManagedRenewalLoop periodically checks whether any active managed tenant's
+// authorization is approaching expiration and renews it automatically.
 func (s *Server) StartManagedRenewalLoop(ctx context.Context) {
 	tick := s.managedRenewTick()
 	go func() {
-		s.tryManagedAutoRenew()
+		s.tryManagedAutoRenewAll(ctx)
 		ticker := time.NewTicker(tick)
 		defer ticker.Stop()
 		for {
@@ -364,33 +297,58 @@ func (s *Server) StartManagedRenewalLoop(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				s.tryManagedAutoRenew()
+				s.tryManagedAutoRenewAll(ctx)
 			}
 		}
 	}()
 }
 
-func (s *Server) tryManagedAutoRenew() {
-	if !s.ManagedOwnerEnabled() {
+func (s *Server) tryManagedAutoRenewAll(ctx context.Context) {
+	if s.platform == nil {
+		s.tenantRuntime.tryManagedAutoRenew()
 		return
 	}
-	ver, _, renewed, err := s.RenewManagedAuthorization("center-auto-renew", false)
+	tenants, err := s.platform.ListTenants(ctx)
 	if err != nil {
-		log.Printf("[managed-owner] automatic authorization renewal failed: %v", err)
+		log.Printf("[managed-owner] list tenants for auto-renew: %v", err)
+		return
+	}
+	for _, rec := range tenants {
+		if ctx.Err() != nil {
+			return
+		}
+		if rec.Status != store.TenantStatusActive {
+			continue
+		}
+		rt, err := s.tenantRuntimeFor(rec.ID)
+		if err != nil {
+			continue
+		}
+		rt.tryManagedAutoRenew()
+	}
+}
+
+func (rt *tenantRuntime) tryManagedAutoRenew() {
+	if !rt.ManagedOwnerEnabled() {
+		return
+	}
+	ver, _, renewed, err := rt.RenewManagedAuthorization("center-auto-renew", false)
+	if err != nil {
+		log.Printf("[managed-owner] tenant=%s automatic authorization renewal failed: %v", rt.tenantID, err)
 		return
 	}
 	if renewed {
-		log.Printf("[managed-owner] automatically renewed signed authorization to v%d", ver)
+		log.Printf("[managed-owner] tenant=%s automatically renewed signed authorization to v%d", rt.tenantID, ver)
 	}
 }
 
 // ExportCurrentTrust returns the public trust.json for provisioning nodes.
-func (s *Server) ExportCurrentTrust() (owner.Trust, bool) {
-	trust, ok := s.store.OwnerTrust()
+func (rt *tenantRuntime) ExportCurrentTrust() (owner.Trust, bool) {
+	trust, ok := rt.store.OwnerTrust()
 	if !ok {
 		return owner.Trust{}, false
 	}
-	_, active, _ := s.store.OwnerTopology()
+	_, active, _ := rt.store.OwnerTopology()
 	if active != nil {
 		if active.Checkpoint.Version > trust.MinimumVersion {
 			trust.MinimumVersion = active.Checkpoint.Version
@@ -402,29 +360,29 @@ func (s *Server) ExportCurrentTrust() (owner.Trust, bool) {
 	return trust, true
 }
 
-func (s *Server) nextManagedVersionLocked() uint64 {
-	ver := s.managed.lastVersion
-	if trust, ok := s.store.OwnerTrust(); ok && trust.MinimumVersion > 1 && trust.MinimumVersion-1 > ver {
+func (rt *tenantRuntime) nextManagedVersionLocked() uint64 {
+	ver := rt.managed.lastVersion
+	if trust, ok := rt.store.OwnerTrust(); ok && trust.MinimumVersion > 1 && trust.MinimumVersion-1 > ver {
 		ver = trust.MinimumVersion - 1
 	}
-	if _, active, _ := s.store.OwnerTopology(); active != nil && active.Checkpoint.Version > ver {
+	if _, active, _ := rt.store.OwnerTopology(); active != nil && active.Checkpoint.Version > ver {
 		ver = active.Checkpoint.Version
 	}
 	return ver + 1
 }
 
-func (s *Server) reserveManagedVersionLocked(version uint64, overlay types.Overlay) error {
-	if s.managed.path != "" {
-		if err := writeManagedSignerFile(s.managed.path, managedSignerState{
-			Seed:        s.managed.key.Seed(),
+func (rt *tenantRuntime) reserveManagedVersionLocked(version uint64, overlay types.Overlay) error {
+	if rt.managed.path != "" {
+		if err := writeManagedSignerFile(rt.managed.path, managedSignerState{
+			Seed:        rt.managed.key.Seed(),
 			LastVersion: version,
 			Overlay:     overlay,
 		}, secfile.WritePrivate); err != nil {
 			return fmt.Errorf("persist managed signer version: %w", err)
 		}
 	}
-	s.managed.lastVersion = version
-	s.managed.overlay = overlay
+	rt.managed.lastVersion = version
+	rt.managed.overlay = overlay
 	return nil
 }
 

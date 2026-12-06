@@ -138,31 +138,34 @@ func TestRelayDisconnectIfSessionExpiredDoesNotCloseReconnectedSession(t *testin
 	defer cNew1.Close()
 	defer cNew2.Close()
 
+	keyDef := sessionKey{tenantID: DefaultTenantID, nodeKey: pub}
 	oldSess := &clientSession{
-		nodeKey: pub,
-		conn:    cOld2,
-		sendCh:  make(chan queuedFrame, 4),
-		done:    make(chan struct{}),
+		tenantID: DefaultTenantID,
+		nodeKey:  pub,
+		conn:     cOld2,
+		sendCh:   make(chan queuedFrame, 4),
+		done:     make(chan struct{}),
 	}
 	oldSess.setExpiresAt(now.Add(-time.Second))
 
 	newSess := &clientSession{
-		nodeKey: pub,
-		conn:    cNew2,
-		sendCh:  make(chan queuedFrame, 4),
-		done:    make(chan struct{}),
+		tenantID: DefaultTenantID,
+		nodeKey:  pub,
+		conn:     cNew2,
+		sendCh:   make(chan queuedFrame, 4),
+		done:     make(chan struct{}),
 	}
 	newSess.setExpiresAt(now.Add(time.Hour))
 
 	// Install newSess as the currently active session, then attempt stale cleanup of oldSess.
 	srv.mu.Lock()
-	srv.sessions[pub] = newSess
+	srv.sessions[keyDef] = newSess
 	srv.mu.Unlock()
 
-	srv.disconnectIfSessionExpired(pub, oldSess, now)
+	srv.disconnectIfSessionExpired(keyDef, oldSess, now)
 
 	srv.mu.RLock()
-	cur := srv.sessions[pub]
+	cur := srv.sessions[keyDef]
 	srv.mu.RUnlock()
 	if cur != newSess {
 		t.Fatal("stale expired session cleanup removed freshly reconnected session")
@@ -175,10 +178,10 @@ func TestRelayDisconnectIfSessionExpiredDoesNotCloseReconnectedSession(t *testin
 
 	// Now expire newSess and verify cleanup DOES remove and close it when pointer matches.
 	newSess.setExpiresAt(now.Add(-time.Second))
-	srv.disconnectIfSessionExpired(pub, newSess, now)
+	srv.disconnectIfSessionExpired(keyDef, newSess, now)
 
 	srv.mu.RLock()
-	_, stillPresent := srv.sessions[pub]
+	_, stillPresent := srv.sessions[keyDef]
 	srv.mu.RUnlock()
 	if stillPresent {
 		t.Fatal("expected expired matching session to be removed")

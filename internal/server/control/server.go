@@ -5,7 +5,6 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -14,13 +13,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
-	"github.com/ackwrap/acktier/internal/server/acl"
 	"github.com/ackwrap/acktier/internal/server/ipam"
+	"github.com/ackwrap/acktier/internal/server/presence"
 	"github.com/ackwrap/acktier/internal/server/relay"
 	"github.com/ackwrap/acktier/internal/server/store"
+	"github.com/ackwrap/acktier/internal/server/vault"
 	"github.com/ackwrap/acktier/pkg/protocol"
 	"github.com/ackwrap/acktier/pkg/types"
 )
@@ -51,6 +50,12 @@ type Config struct {
 	ManagedValidFor    time.Duration // Default validity for center-managed signed snapshots (default 7d).
 	ManagedRenewBefore time.Duration // Renew active managed snapshot when remaining TTL <= this (default 48h).
 	ManagedRenewTick   time.Duration // Background renewal check interval (default 10m).
+
+	// Optional multi-tenant platform settings (nil/zero keeps single-tenant mode).
+	Platform    *store.PlatformStore
+	Vault       *vault.Vault
+	BaseDomain  string
+	MultiTenant bool
 }
 
 type subscriber struct {
@@ -85,85 +90,77 @@ func (sub *subscriber) close() {
 }
 
 // Server coordinates authentication, IPAM, NetMap distribution, Admin API, and Relay upgrades.
+// It embeds the default tenant's runtime so single-tenant callers and tests work unchanged.
 type Server struct {
-	cfg        Config
-	store      *store.FileStore
-	ipam       *ipam.Allocator
-	relay      *relay.Server
-	controller *controllerAuth
-	keyless    *keylessJoinAuth
-	revision   atomic.Uint64
+	cfg Config
+	*tenantRuntime
 
-	managedMu sync.Mutex
-	managed   *managedOwnerSigner
+	platform *store.PlatformStore
+	vault    *vault.Vault
+	presence *presence.Store
+	relay    *relay.Server
+
+	tenantsMu    sync.RWMutex
+	tenants      map[string]*tenantRuntime
+	unsubChanges func()
 
 	cfUpdateMu sync.Mutex // serialize read/merge/persist/apply of admin updates
 	cfMu       sync.RWMutex
 	cfOverride *cfEndpointOverride
 	cfTunnel   CFTunnelController
 
-	broadcastMu        sync.Mutex
-	broadcastSchedMu   sync.Mutex
-	broadcastTimer     *time.Timer
 	broadcastCoalesce  time.Duration
-	subMu              sync.RWMutex
-	subscribers        map[uint64]*subscriber
-	nodeSubscribers    map[types.NodeID]uint64
-	nodeLiveStreams    map[types.NodeID]int
-	offlineTimers      map[types.NodeID]*offlineGraceEntry
 	offlineGracePeriod time.Duration
-	liveStreams        int
-	pendingStreams     int
-	nextSubID          uint64
 	maxMapStreams      int
 	maxDrainingStreams int
 	maxPendingStreams  int
 
-	hbMu            sync.Mutex
-	hbStates        map[types.PublicKey]*nodeHeartbeatState
 	hbMinInterval   time.Duration
 	hbBurst         float64
 	hbPersistWindow time.Duration
-	hbPersistCount  atomic.Uint64
-	broadcastCount  atomic.Uint64
 }
 
 func NewServer(cfg Config, st *store.FileStore) *Server {
-	// Signed policy controls IPv6 allocation. Legacy registrations get IPv4 only.
-	alloc := ipam.NewAllocator(ipam.DefaultIPv4Prefix, netip.Prefix{})
-	for _, sn := range st.ListNodes() {
-		alloc.Reserve(sn.Node.IPv4)
+	if st == nil && cfg.Platform != nil {
+		st = cfg.Platform.DefaultTenant()
+	}
+	defaultTID := store.DefaultTenantID
+	if cfg.Platform != nil {
+		defaultTID = cfg.Platform.DefaultTenantID()
+	} else if st != nil {
+		defaultTID = st.TenantID()
 	}
 
 	s := &Server{
 		cfg:                cfg,
-		store:              st,
-		ipam:               alloc,
-		controller:         newControllerAuth(),
-		subscribers:        make(map[uint64]*subscriber),
-		nodeSubscribers:    make(map[types.NodeID]uint64),
-		nodeLiveStreams:    make(map[types.NodeID]int),
-		offlineTimers:      make(map[types.NodeID]*offlineGraceEntry),
+		platform:           cfg.Platform,
+		vault:              cfg.Vault,
+		presence:           presence.New(),
+		tenants:            make(map[string]*tenantRuntime),
 		offlineGracePeriod: defaultOfflineGrace,
-		hbStates:           make(map[types.PublicKey]*nodeHeartbeatState),
 		hbMinInterval:      500 * time.Millisecond,
 		hbBurst:            4,
 		hbPersistWindow:    30 * time.Second,
 		broadcastCoalesce:  50 * time.Millisecond,
 	}
-	s.revision.Store(1)
-	if !cfg.DisableKeylessJoin || !cfg.CenterNodeKey.IsZero() {
-		s.keyless = &keylessJoinAuth{challenges: newControllerAuth()}
-	}
+	defRT := newTenantRuntime(s, defaultTID, st)
+	s.tenantRuntime = defRT
+	s.tenants[defaultTID] = defRT
+
 	s.relay = relay.NewServer(func(key types.PublicKey, token string) bool {
-		return !s.ownerSetupPending() && s.authenticateNodeToken(key, token) && s.store.OwnerAllowsRelay(key, time.Now())
+		return !defRT.ownerSetupPending() && defRT.authenticateNodeToken(key, token) && defRT.store.OwnerAllowsRelay(key, time.Now())
 	}, cfg.DisableRelayData)
 	s.relay.SetAuthExpiry(func(key types.PublicKey, token string, now time.Time) (time.Time, bool) {
-		if s.ownerSetupPending() || !s.authenticateNodeToken(key, token) {
+		if defRT.ownerSetupPending() || !defRT.authenticateNodeToken(key, token) {
 			return time.Time{}, false
 		}
-		return s.store.OwnerRelayExpiry(key, now)
+		return defRT.store.OwnerRelayExpiry(key, now)
 	})
+	s.wireRelayMultiTenant()
+
+	if s.platform != nil {
+		s.unsubChanges = s.platform.SubscribeTenantChanges(s.handleTenantChangeNotification)
+	}
 	return s
 }
 
@@ -178,8 +175,8 @@ func secretEqual(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
-func (s *Server) authenticateNodeToken(nodeKey types.PublicKey, token string) bool {
-	_, ok := s.store.AuthenticateNode(nodeKey, token)
+func (rt *tenantRuntime) authenticateNodeToken(nodeKey types.PublicKey, token string) bool {
+	_, _, ok := rt.authenticateNodeForTenant(nodeKey, token)
 	return ok
 }
 
@@ -191,15 +188,24 @@ func (s *Server) Handler() http.Handler {
 
 	// Public health check
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		rt := s.tenantRuntime
+		if s.platform != nil {
+			if subRT, _, matched, ok := s.resolveHostSubdomain(w, r); matched {
+				if !ok {
+					return
+				}
+				rt = subRT
+			}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok": true, "revision": s.revision.Load(), "ownerSetupRequired": s.ownerSetupPending(),
+			"ok": true, "revision": rt.revision.Load(), "ownerSetupRequired": rt.ownerSetupPending(),
 		})
 	})
 
 	// Relay connection upgrade endpoint
 	mux.HandleFunc("GET /relay", s.afterOwnerSetup(s.handleRelayUpgrade))
 
-	// Node Control Plane endpoints
+	// Node Control Plane endpoints (each resolves its tenant before checking owner setup)
 	mux.HandleFunc("POST /api/v1/node/register", s.afterOwnerSetup(s.handleNodeRegister))
 	s.mountKeylessJoin(mux)
 	mux.HandleFunc("POST /api/v1/node/heartbeat", s.afterOwnerSetup(s.handleNodeHeartbeat))
@@ -208,22 +214,7 @@ func (s *Server) Handler() http.Handler {
 
 	if !s.cfg.RequireOwner {
 		// Legacy / non-owner test mode Admin API endpoints
-		mux.HandleFunc("GET /api/v1/admin/status", s.requireAdmin(s.handleAdminStatus))
-		mux.HandleFunc("GET /api/v1/admin/nodes", s.requireAdmin(s.handleAdminListNodes))
-		mux.HandleFunc("DELETE /api/v1/admin/nodes/{id}", s.requireAdmin(s.legacyPolicyOnly(s.handleAdminDeleteNode)))
-		mux.HandleFunc("POST /api/v1/admin/nodes/{id}/rekey", s.requireAdmin(s.legacyPolicyOnly(s.handleAdminRekeyNode)))
-		mux.HandleFunc("POST /api/v1/admin/nodes/{id}/rename", s.requireAdmin(s.legacyPolicyOnly(s.handleAdminRenameNode)))
-		mux.HandleFunc("POST /api/v1/admin/nodes/{id}/routes/approve", s.requireAdmin(s.legacyPolicyOnly(s.handleAdminApproveRoutes)))
-		mux.HandleFunc("GET /api/v1/admin/keys", s.requireAdmin(s.handleAdminListKeys))
-		mux.HandleFunc("POST /api/v1/admin/keys", s.requireAdmin(s.handleAdminCreateKey))
-		mux.HandleFunc("DELETE /api/v1/admin/keys/{id}", s.requireAdmin(s.handleAdminRevokeKey))
-		mux.HandleFunc("GET /api/v1/admin/acl", s.requireAdmin(s.legacyPolicyOnly(s.handleAdminGetACL)))
-		mux.HandleFunc("PUT /api/v1/admin/acl", s.requireAdmin(s.legacyPolicyOnly(s.handleAdminPutACL)))
-		mux.HandleFunc("PUT /api/v1/admin/dns", s.requireAdmin(s.legacyPolicyOnly(s.handleAdminPutDNS)))
-		mux.HandleFunc("GET /api/v1/admin/owner/requests", s.requireAdmin(s.handleOwnerRequests))
-		mux.HandleFunc("DELETE /api/v1/admin/owner/requests/{key}", s.requireAdmin(s.handleRejectOwnerRequest))
-		mux.HandleFunc("PUT /api/v1/admin/owner/authorization", s.requireAdmin(s.handleOwnerPublication))
-		mux.HandleFunc("GET /api/v1/admin/owner/authorization", s.requireAdmin(s.handleGetOwnerPublication))
+		s.mountBearerAdmin(mux)
 	}
 
 	return mux
@@ -231,7 +222,11 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.OwnerMode() == "trusted-node" {
+		rt, ok := s.resolveControllerTenant(w, r)
+		if !ok {
+			return
+		}
+		if rt.OwnerMode() == "trusted-node" {
 			writeError(w, http.StatusForbidden, "trusted node signature required")
 			return
 		}
@@ -240,7 +235,11 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, "invalid admin token")
 			return
 		}
-		next(w, r)
+		if !s.adminTenantMatches(r, rt.tenantID) {
+			writeTenantNotFoundError(w)
+			return
+		}
+		next(w, r.WithContext(withTenantRuntime(r.Context(), rt)))
 	}
 }
 
@@ -313,66 +312,110 @@ func sanitizeEndpoints(in []types.Endpoint, overlay types.Overlay) []types.Endpo
 	return out
 }
 
-func (s *Server) disconnectNodeSessions(nodeKey types.PublicKey) {
-	s.relay.Disconnect(nodeKey)
-	s.subMu.Lock()
-	s.cancelOfflineTimerByKeyLocked(nodeKey)
+func (rt *tenantRuntime) disconnectNodeSessions(nodeKey types.PublicKey) {
+	rt.server.relay.DisconnectTenantNode(rt.tenantID, nodeKey)
+	if rt.server.presence != nil {
+		rt.server.presence.SetOffline(rt.tenantID, nodeKey, time.Now().UTC())
+	}
+	rt.subMu.Lock()
+	rt.cancelOfflineTimerByKeyLocked(nodeKey)
 	var targets []*subscriber
-	for id, sub := range s.subscribers {
+	for id, sub := range rt.subscribers {
 		if sub.nodeKey == nodeKey {
-			targets = append(targets, s.removeSubscriberLocked(id))
+			targets = append(targets, rt.removeSubscriberLocked(id))
 		}
 	}
-	s.subMu.Unlock()
+	rt.subMu.Unlock()
 	for _, sub := range targets {
 		sub.close()
 	}
 }
 
 func (s *Server) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
+	if s.platform == nil && s.tenantRuntime.ownerSetupPending() {
+		writeError(w, http.StatusServiceUnavailable, "center setup is required; configure the owner in /admin/")
+		return
+	}
+	if subRT, _, matched, ok := s.resolveHostSubdomain(w, r); matched {
+		if !ok {
+			return
+		}
+		if subRT.ownerSetupPending() {
+			writeError(w, http.StatusServiceUnavailable, "center setup is required; configure the owner in /admin/")
+			return
+		}
+	}
 	var req types.RegisterRequest
 	if err := decodeBoundedJSON(w, r, maxControlJSONBytes, &req); err != nil {
+		if s.tenantRuntime.ownerSetupPending() {
+			writeError(w, http.StatusServiceUnavailable, "center setup is required; configure the owner in /admin/")
+			return
+		}
 		writeError(w, http.StatusBadRequest, "invalid or oversized json body")
+		return
+	}
+	token := extractBearer(r)
+	rt, _, ok := s.resolveNodeTenant(w, r, req.OwnerNetworkID, req.AuthKey, token)
+	if !ok {
+		return
+	}
+	if rt.ownerSetupPending() {
+		writeError(w, http.StatusServiceUnavailable, "center setup is required; configure the owner in /admin/")
 		return
 	}
 	if req.MachineKey.IsZero() || req.NodeKey.IsZero() {
 		writeError(w, http.StatusBadRequest, "machineKey and nodeKey are required")
 		return
 	}
-	if req.NodeKey == s.cfg.CenterNodeKey && r.Context().Value(centerNodeRequest{}) == nil {
+	centerKey := s.centerNodeKeyFor(rt.tenantID)
+	if !centerKey.IsZero() && req.NodeKey == centerKey && r.Context().Value(centerNodeRequest{}) == nil {
 		writeError(w, http.StatusForbidden, "the center node may only register through its local listener")
 		return
 	}
-	if !s.checkOwnerNetwork(w, req.OwnerNetworkID) {
+	if !rt.checkOwnerNetwork(w, req.OwnerNetworkID) {
 		return
 	}
-	token := extractBearer(r)
+	rawToken := token
+	if token != "" {
+		if tag, unwrapped, tagged := unwrapTenantToken(token); tagged {
+			tagRec, err := s.resolveTenantByTag(r.Context(), tag)
+			if err != nil || tagRec.ID != rt.tenantID {
+				writeError(w, http.StatusForbidden, store.ErrNodeAuth.Error())
+				return
+			}
+			rawToken = unwrapped
+		}
+	}
 	keyless := req.KeylessProof != nil
-	if keyless && !s.checkKeylessJoin(w, r, req, token) {
+	if keyless && !rt.checkKeylessJoin(w, r, req, rawToken) {
 		return
 	}
 	if len(req.AdvertisedRoutes) > maxRoutesPerNode {
 		req.AdvertisedRoutes = req.AdvertisedRoutes[:maxRoutesPerNode]
 	}
 	req.TransportPorts = sanitizeTransportPorts(req.TransportPorts)
-	req.Endpoints = sanitizeEndpoints(req.Endpoints, s.store.Overlay())
+	req.Endpoints = sanitizeEndpoints(req.Endpoints, rt.store.Overlay())
 	req.Hostname = types.NormalizeHostname(req.Hostname)
 	req.OS = types.NormalizeHostname(req.OS)
-	if !s.checkRegistrationKey(w, &req) {
+	if !rt.checkRegistrationKey(w, &req) {
 		return
 	}
 	var sn store.StoredNode
 	var oldKey types.PublicKey
 	var err error
 	if keyless {
-		sn, oldKey, err = s.store.RegisterKeylessNode(req)
+		sn, oldKey, err = rt.store.RegisterKeylessNode(req)
 	} else {
-		sn, oldKey, err = s.store.RegisterNode(req, token, s.ipam.Allocate, s.ipam.Release)
+		sn, oldKey, err = rt.store.RegisterNode(req, rawToken, rt.ipam.Allocate, rt.ipam.Release)
 	}
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrNodeAuth), errors.Is(err, store.ErrKeyRequired):
 			writeError(w, http.StatusForbidden, err.Error())
+		case errors.Is(err, store.ErrTenantNodeQuota):
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error(), "code": "tenant_quota_exceeded"})
+		case errors.Is(err, store.ErrTenantStateChanged):
+			writeError(w, http.StatusConflict, err.Error())
 		case errors.Is(err, store.ErrKeyConflict):
 			writeError(w, http.StatusConflict, err.Error())
 		case errors.Is(err, store.ErrInvalidAuthKey):
@@ -387,48 +430,52 @@ func (s *Server) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !oldKey.IsZero() {
-		s.disconnectNodeSessions(oldKey)
+		rt.disconnectNodeSessions(oldKey)
+		if s.presence != nil {
+			s.presence.Delete(rt.tenantID, oldKey)
+		}
 	}
+	rt.seedPresenceFromNode(sn.Node, true, time.Now().UTC())
 	if req.OwnerNetworkID != "" {
-		log.Printf("[control] registered coordination record #%d (%s)", sn.Node.ID, sn.Node.Name)
+		log.Printf("[control] tenant=%s registered coordination record #%d (%s)", rt.tenantID, sn.Node.ID, sn.Node.Name)
 	} else {
-		log.Printf("[control] registered node #%d (%s) -> %s", sn.Node.ID, sn.Node.Name, sn.Node.IPv4)
+		log.Printf("[control] tenant=%s registered node #%d (%s) -> %s", rt.tenantID, sn.Node.ID, sn.Node.Name, sn.Node.IPv4)
 	}
 
-	if !s.redeemManagedInvitation(sn) && s.isOwnerApproved(sn.Node.NodeKey) {
-		s.broadcastTopologyChange()
+	if !rt.redeemManagedInvitation(sn) && rt.isOwnerApproved(sn.Node.NodeKey) {
+		rt.broadcastTopologyChange()
 	}
-	nm, ok := s.buildNetMapFor(sn.Node.ID)
+	nm, ok := rt.buildNetMapFor(sn.Node.ID)
 	if !ok || nm.Self.NodeKey != req.NodeKey {
 		writeError(w, http.StatusForbidden, "node registration no longer current")
 		return
 	}
 	writeJSON(w, http.StatusOK, types.RegisterResponse{
-		NodeToken: sn.NodeToken,
+		NodeToken: s.wrapNodeToken(rt.tenantID, sn.NodeToken),
 		NetMap:    nm,
 	})
 }
 
-func (s *Server) isOwnerApproved(key types.PublicKey) bool {
-	return s.store.OwnerAllowsRelay(key, time.Now())
+func (rt *tenantRuntime) isOwnerApproved(key types.PublicKey) bool {
+	return rt.store.OwnerAllowsRelay(key, time.Now())
 }
 
-func (s *Server) allowHeartbeat(key types.PublicKey, now time.Time) (allowed bool, shouldPersistLastSeen bool) {
-	s.hbMu.Lock()
-	defer s.hbMu.Unlock()
-	minInt := s.hbMinInterval
-	burst := s.hbBurst
+func (rt *tenantRuntime) allowHeartbeat(key types.PublicKey, now time.Time) (allowed bool, shouldPersistLastSeen bool) {
+	rt.hbMu.Lock()
+	defer rt.hbMu.Unlock()
+	minInt := rt.server.hbMinInterval
+	burst := rt.server.hbBurst
 	if burst <= 0 {
 		burst = 4
 	}
-	persistWin := s.hbPersistWindow
+	persistWin := rt.server.hbPersistWindow
 	if persistWin <= 0 {
 		persistWin = 30 * time.Second
 	}
-	st := s.hbStates[key]
+	st := rt.hbStates[key]
 	if st == nil {
 		st = &nodeHeartbeatState{tokens: burst, lastRefill: now}
-		s.hbStates[key] = st
+		rt.hbStates[key] = st
 	}
 	if minInt > 0 {
 		elapsed := now.Sub(st.lastRefill)
@@ -448,16 +495,29 @@ func (s *Server) allowHeartbeat(key types.PublicKey, now time.Time) (allowed boo
 	return true, shouldPersistLastSeen
 }
 
-func (s *Server) markHeartbeatPersisted(key types.PublicKey, now time.Time) {
-	s.hbMu.Lock()
-	if st := s.hbStates[key]; st != nil {
+func (rt *tenantRuntime) markHeartbeatPersisted(key types.PublicKey, now time.Time) {
+	rt.hbMu.Lock()
+	if st := rt.hbStates[key]; st != nil {
 		st.lastPersist = now
 	}
-	s.hbMu.Unlock()
-	s.hbPersistCount.Add(1)
+	rt.hbMu.Unlock()
+	rt.hbPersistCount.Add(1)
 }
 
 func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
+	if s.platform == nil && s.tenantRuntime.ownerSetupPending() {
+		writeError(w, http.StatusServiceUnavailable, "center setup is required; configure the owner in /admin/")
+		return
+	}
+	if subRT, _, matched, ok := s.resolveHostSubdomain(w, r); matched {
+		if !ok {
+			return
+		}
+		if subRT.ownerSetupPending() {
+			writeError(w, http.StatusServiceUnavailable, "center setup is required; configure the owner in /admin/")
+			return
+		}
+	}
 	// Reject unauthenticated callers BEFORE decoding large request bodies if header is absent!
 	bearer := extractBearer(r)
 	if bearer == "" {
@@ -469,23 +529,32 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid or oversized json")
 		return
 	}
-	if !s.checkOwnerNetwork(w, req.OwnerNetworkID) {
+	rt, _, ok := s.resolveNodeTenant(w, r, req.OwnerNetworkID, "", bearer)
+	if !ok {
+		return
+	}
+	if rt.ownerSetupPending() {
+		writeError(w, http.StatusServiceUnavailable, "center setup is required; configure the owner in /admin/")
+		return
+	}
+	if !rt.checkOwnerNetwork(w, req.OwnerNetworkID) {
 		return
 	}
 	// Authenticate before consuming rate-limit budget so unauthenticated traffic cannot starve real nodes.
-	if !s.authenticateNodeToken(req.NodeKey, bearer) {
+	sn, rawToken, authed := rt.authenticateNodeForTenant(req.NodeKey, bearer)
+	if !authed {
 		writeError(w, http.StatusUnauthorized, "unauthorized node")
 		return
 	}
 	now := time.Now().UTC()
-	allowed, persistLastSeen := s.allowHeartbeat(req.NodeKey, now)
+	allowed, persistLastSeen := rt.allowHeartbeat(req.NodeKey, now)
 	if !allowed {
 		writeError(w, http.StatusTooManyRequests, "heartbeat rate limit exceeded")
 		return
 	}
 
 	cleanPorts := sanitizeTransportPorts(req.TransportPorts)
-	cleanEps := sanitizeEndpoints(req.Endpoints, s.store.Overlay())
+	cleanEps := sanitizeEndpoints(req.Endpoints, rt.store.Overlay())
 	links := req.Links
 	if len(links) > maxLinksPerNode {
 		links = links[:maxLinksPerNode]
@@ -500,61 +569,79 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 	mapPath, ctrlRelay := reportedMapPath(req.ControlMapPath, req.ControlViaRelay)
 
-	var nodeID types.NodeID
+	// Seed ephemeral fields from durable node on first heartbeat after restart/direct store registration.
+	rt.ensurePresenceSeeded(sn.Node)
+
 	var changed bool
-	var persisted bool
-	err := s.store.UpdateAuthenticatedNode(req.NodeKey, bearer, func(node *types.PeerNode) bool {
-		nodeID = node.ID
-		portsChanged := req.TransportPorts != nil && !transportPortsEqual(node.TransportPorts, cleanPorts)
-		changed = !node.Online || node.CanRelay != req.CanRelay || node.MeshSourceRoute != req.MeshSourceRoute || portsChanged ||
-			node.PreferredRelayID != req.PreferredRelayID ||
-			!endpointsEqual(node.Endpoints, cleanEps) || !linksEquivalent(node.Links, links)
+	var metaChanged bool
+	rt.subMu.Lock()
+	s.presence.Update(rt.tenantID, req.NodeKey, func(p *presence.NodePresence) bool {
+		portsChanged := req.TransportPorts != nil && !transportPortsEqual(p.TransportPorts, cleanPorts)
+		changed = !p.Online || p.CanRelay != req.CanRelay || p.MeshSourceRoute != req.MeshSourceRoute || portsChanged ||
+			p.PreferredRelayID != req.PreferredRelayID ||
+			!endpointsEqual(p.Endpoints, cleanEps) || !linksEquivalent(p.Links, links)
+		metaChanged = changed || p.NAT != natReport || p.ControlViaRelay != ctrlRelay || p.ControlMapPath != mapPath
+
 		if req.TransportPorts != nil {
-			node.TransportPorts = cleanPorts
+			p.TransportPorts = cleanPorts
 		}
-		node.Endpoints = cleanEps
+		p.Endpoints = cleanEps
 		if links != nil {
-			node.Links = links
+			p.Links = links
 		}
-		if routes != nil {
-			node.AdvertisedRoutes = routes
-		}
-		node.CanRelay = req.CanRelay
-		node.MeshSourceRoute = req.MeshSourceRoute
-		node.PreferredRelayID = req.PreferredRelayID
-		node.Online = true
-		node.LastSeen = now
-		persisted = changed || persistLastSeen || node.NAT != natReport || node.ControlViaRelay != ctrlRelay || node.ControlMapPath != mapPath
-		node.NAT = natReport
-		node.ControlViaRelay = ctrlRelay
-		node.ControlMapPath = mapPath
-		return persisted
+		p.CanRelay = req.CanRelay
+		p.MeshSourceRoute = req.MeshSourceRoute
+		p.PreferredRelayID = req.PreferredRelayID
+		p.Online = true
+		p.LastSeen = now
+		p.NAT = natReport
+		p.ControlViaRelay = ctrlRelay
+		p.ControlMapPath = mapPath
+		p.UpdatedAt = now
+		return true
 	})
-	if err != nil {
-		if errors.Is(err, store.ErrNodeAuth) {
-			writeError(w, http.StatusUnauthorized, "unauthorized node")
-		} else {
-			writeError(w, http.StatusInternalServerError, "could not persist heartbeat")
+	if nodeID := sn.Node.ID; nodeID != 0 {
+		rt.cancelOfflineTimerLocked(nodeID)
+		if rt.nodeSubscribers[nodeID] == 0 && s.offlineGracePeriod > 0 {
+			rt.scheduleNodeOfflineLocked(nodeID, req.NodeKey)
 		}
-		return
 	}
-	if persisted {
-		s.markHeartbeatPersisted(req.NodeKey, now)
-	}
-	if nodeID != 0 {
-		s.subMu.Lock()
-		s.cancelOfflineTimerLocked(nodeID)
-		if s.nodeSubscribers[nodeID] == 0 && s.offlineGracePeriod > 0 {
-			s.scheduleNodeOfflineLocked(nodeID, req.NodeKey, bearer)
+	rt.subMu.Unlock()
+
+	// Only write to durable SQLite/PG store if AdvertisedRoutes actually changed!
+	routesChanged := routes != nil && !prefixesEqual(sn.Node.AdvertisedRoutes, routes)
+	if routesChanged {
+		var wrote bool
+		err := rt.store.UpdateAuthenticatedNode(req.NodeKey, rawToken, func(node *types.PeerNode) bool {
+			if prefixesEqual(node.AdvertisedRoutes, routes) {
+				return false
+			}
+			node.AdvertisedRoutes = routes
+			wrote = true
+			return true
+		})
+		if err != nil {
+			if errors.Is(err, store.ErrNodeAuth) {
+				writeError(w, http.StatusUnauthorized, "unauthorized node")
+			} else {
+				writeError(w, http.StatusInternalServerError, "could not persist heartbeat")
+			}
+			return
 		}
-		s.subMu.Unlock()
+		if wrote {
+			rt.hbDurableWriteCount.Add(1)
+		}
+	}
+
+	if metaChanged || persistLastSeen || routesChanged {
+		rt.markHeartbeatPersisted(req.NodeKey, now)
 	}
 
 	// Only approved nodes participate in fleet topology; coalesce rapid heartbeat bursts.
-	if changed && s.isOwnerApproved(req.NodeKey) {
-		s.scheduleTopologyBroadcast()
+	if changed && rt.isOwnerApproved(req.NodeKey) {
+		rt.scheduleTopologyBroadcast()
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "revision": s.revision.Load()})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "revision": rt.revision.Load()})
 }
 
 func endpointsEqual(a, b []types.Endpoint) bool {
@@ -600,6 +687,21 @@ func linksEquivalent(oldLinks, newLinks []types.PeerLink) bool {
 }
 
 func (s *Server) handleRelayUpgrade(w http.ResponseWriter, r *http.Request) {
+	if s.platform != nil {
+		if rt, _, matched, ok := s.resolveHostSubdomain(w, r); matched {
+			if !ok {
+				return
+			}
+			if rt.ownerSetupPending() {
+				writeError(w, http.StatusServiceUnavailable, "center setup is required; configure the owner in /admin/")
+				return
+			}
+		}
+	} else if s.tenantRuntime.ownerSetupPending() {
+		writeError(w, http.StatusServiceUnavailable, "center setup is required; configure the owner in /admin/")
+		return
+	}
+
 	upgrade := strings.TrimSpace(r.Header.Get("Upgrade"))
 	useWebSocket := strings.EqualFold(upgrade, "websocket")
 	var wsAccept string
@@ -667,275 +769,6 @@ type bufferedConn struct {
 
 func (bc *bufferedConn) Read(p []byte) (int, error) {
 	return bc.r.Read(p)
-}
-
-// --- Admin Handlers ---
-
-func (s *Server) handleAdminStatus(w http.ResponseWriter, r *http.Request) {
-	nodes := s.store.ListNodes()
-	onlineCount := 0
-	for _, n := range nodes {
-		if n.Node.Online {
-			onlineCount++
-		}
-	}
-	relayClients, relayFrames, relayBytes := s.relay.Stats()
-	writeJSON(w, http.StatusOK, map[string]any{
-		"totalNodes":           len(nodes),
-		"onlineNodes":          onlineCount,
-		"revision":             s.revision.Load(),
-		"relayConnectedNodes":  relayClients,
-		"relayForwardedFrames": relayFrames,
-		"relayForwardedBytes":  relayBytes,
-	})
-}
-
-func (s *Server) handleAdminListNodes(w http.ResponseWriter, r *http.Request) {
-	if _, locked := s.store.OwnerTrust(); locked {
-		_, verified, records := s.store.OwnerTopology()
-		writeJSON(w, http.StatusOK, ownerMembers(verified, records))
-		return
-	}
-	stored := s.store.ListNodes()
-	nodes := make([]types.PeerNode, 0, len(stored))
-	for _, sn := range stored {
-		n := sn.Node
-		n.AllowedIPs = buildAllowedIPs(n)
-		nodes = append(nodes, n)
-	}
-	writeJSON(w, http.StatusOK, nodes)
-}
-
-func (s *Server) handleAdminDeleteNode(w http.ResponseWriter, r *http.Request) {
-	idNum, err := strconv.ParseUint(r.PathValue("id"), 10, 64)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid node id")
-		return
-	}
-	deleted, err := s.store.DeleteNode(types.NodeID(idNum))
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "node not found")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	// Immediately kick active Relay and MapStream connections for the revoked node!
-	s.disconnectNodeSessions(deleted.Node.NodeKey)
-	s.ipam.Release(deleted.Node.IPv4)
-	s.broadcastTopologyChange()
-	writeJSON(w, http.StatusOK, map[string]any{"deleted": idNum})
-}
-
-// handleAdminRekeyNode provides an administrator-authenticated recovery flow to rotate a node's NodeToken
-// (and optionally replace its NodeKey/MachineKey) without allowing ordinary PreAuthKeys to hijack nodes.
-func (s *Server) handleAdminRekeyNode(w http.ResponseWriter, r *http.Request) {
-	idNum, err := strconv.ParseUint(r.PathValue("id"), 10, 64)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid node id")
-		return
-	}
-	var req struct {
-		MachineKey types.PublicKey `json:"machineKey,omitempty"`
-		NodeKey    types.PublicKey `json:"nodeKey,omitempty"`
-	}
-	if r.ContentLength != 0 {
-		if err := decodeBoundedJSON(w, r, maxControlJSONBytes, &req); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid json")
-			return
-		}
-	}
-
-	sn, oldKey, err := s.store.RekeyNode(types.NodeID(idNum), req.MachineKey, req.NodeKey)
-	if err != nil {
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-			writeError(w, http.StatusNotFound, "node not found")
-		case errors.Is(err, store.ErrKeyConflict):
-			writeError(w, http.StatusConflict, err.Error())
-		default:
-			writeError(w, http.StatusInternalServerError, "could not persist node rekey")
-		}
-		return
-	}
-	s.disconnectNodeSessions(oldKey)
-	s.broadcastTopologyChange()
-	writeJSON(w, http.StatusOK, map[string]any{
-		"nodeId":    sn.Node.ID,
-		"nodeToken": sn.NodeToken,
-		"node":      sn.Node,
-	})
-}
-
-func (s *Server) handleAdminRenameNode(w http.ResponseWriter, r *http.Request) {
-	idNum, err := strconv.ParseUint(r.PathValue("id"), 10, 64)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid node id")
-		return
-	}
-	var req struct {
-		Name string `json:"name"`
-	}
-	if err := decodeBoundedJSON(w, r, maxControlJSONBytes, &req); err != nil || strings.TrimSpace(req.Name) == "" {
-		writeError(w, http.StatusBadRequest, "valid name is required")
-		return
-	}
-	sn, err := s.store.RenameNode(types.NodeID(idNum), req.Name)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "node not found")
-			return
-		}
-		if errors.Is(err, store.ErrNameConflict) {
-			writeError(w, http.StatusConflict, err.Error())
-			return
-		}
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	s.broadcastTopologyChange()
-	writeJSON(w, http.StatusOK, sn.Node)
-}
-
-func (s *Server) handleAdminApproveRoutes(w http.ResponseWriter, r *http.Request) {
-	idNum, err := strconv.ParseUint(r.PathValue("id"), 10, 64)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid node id")
-		return
-	}
-	var req struct {
-		Routes []netip.Prefix `json:"routes"`
-	}
-	if err := decodeBoundedJSON(w, r, maxControlJSONBytes, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid json")
-		return
-	}
-	if len(req.Routes) > maxRoutesPerNode {
-		writeError(w, http.StatusBadRequest, "too many routes")
-		return
-	}
-	normalized := make([]netip.Prefix, 0, len(req.Routes))
-	for _, rt := range req.Routes {
-		if !rt.IsValid() {
-			writeError(w, http.StatusBadRequest, "invalid route prefix")
-			return
-		}
-		if types.OverlapsOverlayOrSpecial(rt) {
-			writeError(w, http.StatusBadRequest, fmt.Sprintf("route %s is mapped or overlaps protected address space", rt))
-			return
-		}
-		normalized = append(normalized, rt.Masked())
-	}
-
-	sn, err := s.store.SetApprovedRoutes(types.NodeID(idNum), normalized)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "node not found")
-		} else {
-			writeError(w, http.StatusInternalServerError, "could not persist route approvals")
-		}
-		return
-	}
-	sn.Node.AllowedIPs = buildAllowedIPs(sn.Node)
-	s.broadcastTopologyChange()
-	writeJSON(w, http.StatusOK, sn.Node)
-}
-
-func (s *Server) handleAdminListKeys(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.store.ListPreAuthKeys())
-}
-
-func (s *Server) handleAdminCreateKey(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Label      string   `json:"label"`
-		Reusable   bool     `json:"reusable"`
-		Ephemeral  bool     `json:"ephemeral"`
-		Tags       []string `json:"tags"`
-		TTLSeconds int64    `json:"ttlSeconds"`
-		Direct     bool     `json:"direct"`
-	}
-	if r.ContentLength != 0 {
-		if err := decodeBoundedJSON(w, r, maxControlJSONBytes, &req); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid json")
-			return
-		}
-	}
-	if req.Direct {
-		writeError(w, http.StatusForbidden, "one-time invitations require a managed signing administrator")
-		return
-	}
-	ttl := 24 * time.Hour
-	if req.TTLSeconds > 0 {
-		ttl = time.Duration(req.TTLSeconds) * time.Second
-	}
-	pak, err := s.CreateEnrollmentKey(req.Label, req.Reusable, req.Ephemeral, req.Tags, ttl)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusCreated, pak)
-}
-
-func (s *Server) handleAdminRevokeKey(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if err := s.store.RevokePreAuthKey(id); err != nil {
-		writeError(w, http.StatusNotFound, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"revoked": id})
-}
-
-func (s *Server) handleAdminGetACL(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.store.GetACLPolicy())
-}
-
-func (s *Server) handleAdminPutACL(w http.ResponseWriter, r *http.Request) {
-	var pol types.ACLPolicy
-	if err := decodeBoundedJSON(w, r, maxACLJSONBytes, &pol); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid or oversized acl policy json")
-		return
-	}
-	if err := acl.Validate(pol); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if len(pol.ACLs) > 0 {
-		records := s.store.ListNodes()
-		peers := make([]types.PeerNode, 0, len(records))
-		for _, record := range records {
-			if !record.Node.KeyRevoked {
-				peers = append(peers, record.Node)
-			}
-		}
-		if _, err := acl.Compile(pol, peers); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-	}
-	if err := s.store.SetACLPolicy(pol); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	s.broadcastTopologyChange()
-	writeJSON(w, http.StatusOK, pol)
-}
-
-func (s *Server) handleAdminPutDNS(w http.ResponseWriter, r *http.Request) {
-	var cfg types.DNSConfig
-	if err := decodeBoundedJSON(w, r, maxControlJSONBytes, &cfg); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid dns config json")
-		return
-	}
-	if cfg.MagicDNSSuffix == "" {
-		cfg.MagicDNSSuffix = "ack.internal"
-	}
-	if err := s.store.SetDNSConfig(cfg); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	s.broadcastTopologyChange()
-	writeJSON(w, http.StatusOK, cfg)
 }
 
 func reportedMapPath(path, relay string) (string, string) {

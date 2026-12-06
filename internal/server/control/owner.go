@@ -11,17 +11,21 @@ import (
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
-func (s *Server) ownerSetupPending() bool {
-	if !s.cfg.RequireOwner {
+func (rt *tenantRuntime) ownerSetupPending() bool {
+	if !rt.server.cfg.RequireOwner {
 		return false
 	}
-	_, pinned := s.store.OwnerTrust()
+	_, pinned := rt.store.OwnerTrust()
 	return !pinned
 }
 
 func (s *Server) afterOwnerSetup(next http.HandlerFunc) http.HandlerFunc {
+	// A shared listener must resolve the request's tenant before this check.
+	if s.platform != nil {
+		return next
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.ownerSetupPending() {
+		if s.runtimeFromRequest(r).ownerSetupPending() {
 			writeError(w, http.StatusServiceUnavailable, "center setup is required; configure the owner in /admin/")
 			return
 		}
@@ -29,8 +33,8 @@ func (s *Server) afterOwnerSetup(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func (s *Server) checkOwnerNetwork(w http.ResponseWriter, got string) bool {
-	trust, locked := s.store.OwnerTrust()
+func (rt *tenantRuntime) checkOwnerNetwork(w http.ResponseWriter, got string) bool {
+	trust, locked := rt.store.OwnerTrust()
 	want := ""
 	if locked {
 		want = trust.NetworkID()
@@ -44,7 +48,8 @@ func (s *Server) checkOwnerNetwork(w http.ResponseWriter, got string) bool {
 
 func (s *Server) legacyPolicyOnly(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, locked := s.store.OwnerTrust(); locked || s.cfg.RequireOwner {
+		rt := s.runtimeFromRequest(r)
+		if _, locked := rt.store.OwnerTrust(); locked || s.cfg.RequireOwner {
 			writeError(w, http.StatusForbidden, "publish an owner-signed authorization to change network policy")
 			return
 		}
@@ -79,8 +84,9 @@ func transportPortsEqual(a, b types.TransportPorts) bool {
 
 // Keep a stream available to the coordination identity even after the owner
 // withdraws its membership, so it can learn the signed revocation.
-func (s *Server) buildOwnerNetMap(selfID types.NodeID, networkID string, revision uint64) (types.NetMap, bool) {
-	env, verified, nodes := s.store.OwnerTopology()
+func (rt *tenantRuntime) buildOwnerNetMap(selfID types.NodeID, networkID string, revision uint64) (types.NetMap, bool) {
+	env, verified, nodes := rt.store.OwnerTopology()
+	nodes = rt.overlayPresence(nodes)
 	nm := types.NetMap{
 		OwnerNetworkID: networkID, OwnerAuthorization: env,
 		Revision: revision, UpdatedAt: time.Now().UTC(),
@@ -103,16 +109,19 @@ func (s *Server) buildOwnerNetMap(selfID types.NodeID, networkID string, revisio
 }
 
 func (s *Server) handleOwnerRequests(w http.ResponseWriter, r *http.Request) {
-	if _, locked := s.store.OwnerTrust(); !locked {
+	rt := s.runtimeFromRequest(r)
+	if _, locked := rt.store.OwnerTrust(); !locked {
 		writeError(w, http.StatusConflict, "owner mode is not configured")
 		return
 	}
-	_, verified, nodes := s.store.OwnerTopology()
+	_, verified, nodes := rt.store.OwnerTopology()
+	nodes = rt.overlayPresence(nodes)
 	writeJSON(w, http.StatusOK, ownerRequests(verified, nodes))
 }
 
 func (s *Server) handleRejectOwnerRequest(w http.ResponseWriter, r *http.Request) {
-	if _, locked := s.store.OwnerTrust(); !locked {
+	rt := s.runtimeFromRequest(r)
+	if _, locked := rt.store.OwnerTrust(); !locked {
 		writeError(w, http.StatusConflict, "owner mode is not configured")
 		return
 	}
@@ -121,13 +130,13 @@ func (s *Server) handleRejectOwnerRequest(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "invalid node key")
 		return
 	}
-	_, verified, _ := s.store.OwnerTopology()
+	_, verified, _ := rt.store.OwnerTopology()
 	if verified != nil && verified.Contains(nodeKey) {
 		writeError(w, http.StatusConflict, "cannot reject an authorized member; remove them from the policy instead")
 		return
 	}
-	if err := s.store.RevokeNodeKey(nodeKey, store.AuditEntry{
-		Actor: s.controllerActor(), Action: "request.reject", Target: nodeKey.String(), Result: "success",
+	if err := rt.store.RevokeNodeKey(nodeKey, store.AuditEntry{
+		Actor: rt.controllerActor(), Action: "request.reject", Target: nodeKey.String(), Result: "success",
 	}); errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "join request not found")
 		return
@@ -135,8 +144,11 @@ func (s *Server) handleRejectOwnerRequest(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusInternalServerError, "could not reject join request")
 		return
 	}
-	s.disconnectNodeSessions(nodeKey)
-	s.broadcastTopologyChange()
+	rt.disconnectNodeSessions(nodeKey)
+	if s.presence != nil {
+		s.presence.Delete(rt.tenantID, nodeKey)
+	}
+	rt.broadcastTopologyChange()
 	writeJSON(w, http.StatusOK, map[string]string{"rejected": nodeKey.String()})
 }
 
@@ -180,7 +192,8 @@ func ownerMembers(verified *owner.Verified, records []store.StoredNode) []types.
 }
 
 func (s *Server) handleGetOwnerPublication(w http.ResponseWriter, r *http.Request) {
-	env, _, _ := s.store.OwnerTopology()
+	rt := s.runtimeFromRequest(r)
+	env, _, _ := rt.store.OwnerTopology()
 	if env == nil {
 		writeError(w, http.StatusNotFound, "no owner authorization published")
 		return
@@ -193,6 +206,7 @@ func (s *Server) handleOwnerPublication(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) serveOwnerPublication(w http.ResponseWriter, r *http.Request, actor string) {
+	rt := s.runtimeFromRequest(r)
 	var env types.OwnerAuthorization
 	body := http.MaxBytesReader(w, r.Body, owner.MaxEnvelope)
 	if err := owner.DecodeJSON(body, &env); err != nil {
@@ -203,10 +217,10 @@ func (s *Server) serveOwnerPublication(w http.ResponseWriter, r *http.Request, a
 	if actor != "" {
 		audit = []store.AuditEntry{{Actor: actor, Action: "authorization.publish", Result: "success"}}
 	}
-	version, err := s.publishOwner(env, audit...)
+	version, err := rt.publishOwner(env, audit...)
 	if err != nil && actor != "" {
 		_, code, _ := explainPublishError(err)
-		s.audit(actor, "authorization.publish", "", "failure", code)
+		rt.audit(actor, "authorization.publish", "", "failure", code)
 	}
 	switch {
 	case errors.Is(err, owner.ErrRollback), errors.Is(err, store.ErrOwnerNotConfigured):
@@ -222,23 +236,23 @@ func (s *Server) serveOwnerPublication(w http.ResponseWriter, r *http.Request, a
 	writeJSON(w, http.StatusOK, map[string]uint64{"version": version})
 }
 
-func (s *Server) publishOwner(env types.OwnerAuthorization, audit ...store.AuditEntry) (uint64, error) {
+func (rt *tenantRuntime) publishOwner(env types.OwnerAuthorization, audit ...store.AuditEntry) (uint64, error) {
 	// Serialize signed uploads with managed publication and renewal, including
 	// relay updates, so an earlier revocation cannot overtake a later approval.
-	s.managedMu.Lock()
-	defer s.managedMu.Unlock()
-	version, removed, err := s.store.PublishOwner(env, time.Now(), audit...)
+	rt.managedMu.Lock()
+	defer rt.managedMu.Unlock()
+	version, removed, err := rt.store.PublishOwner(env, time.Now(), audit...)
 	if err != nil {
 		return 0, err
 	}
-	s.notifyOwnerPublication(removed)
+	rt.notifyOwnerPublication(removed)
 	return version, nil
 }
 
-func (s *Server) notifyOwnerPublication(removed []types.PublicKey) {
+func (rt *tenantRuntime) notifyOwnerPublication(removed []types.PublicKey) {
 	for _, key := range removed {
-		s.relay.Disconnect(key)
+		rt.server.relay.DisconnectTenantNode(rt.tenantID, key)
 	}
-	s.relay.RefreshAuthorizations(s.store.OwnerRelayExpiry)
-	s.broadcastTopologyChange()
+	rt.server.relay.RefreshTenantAuthorizations(rt.tenantID)
+	rt.broadcastTopologyChange()
 }

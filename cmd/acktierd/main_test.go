@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"flag"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -12,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ackwrap/acktier/pkg/client"
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
@@ -66,7 +69,7 @@ func TestDaemonFlagSetAndUsage(t *testing.T) {
 	var buf bytes.Buffer
 	printUsage(&buf)
 	out := buf.String()
-	for _, want := range []string{"acktierd [daemon]", "acktierd up", "acktierd trusted-node", "-hostname", "-tun"} {
+	for _, want := range []string{"acktierd [daemon]", "acktierd up", "acktierd trusted-node", "--tenant", "-hostname", "-tun"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("usage missing %q:\n%s", want, out)
 		}
@@ -252,6 +255,69 @@ func TestManualDownCancelsAutoUpRetryAndInFlightAttempt(t *testing.T) {
 		handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK || !sawExitedBeforeDown.Load() {
 			t.Fatalf("expected in-flight auto-up attempt to abort before down handler ran (status=%d exited=%v)", rec.Code, sawExitedBeforeDown.Load())
+		}
+	})
+}
+
+func TestAdminCommonFlagsTenantAndEnv(t *testing.T) {
+	t.Run("defaults to ACKTIER_TENANT env var", func(t *testing.T) {
+		t.Setenv("ACKTIER_TENANT", "env-tenant")
+		fs := flag.NewFlagSet("key create", flag.ContinueOnError)
+		common := bindAdminCommonFlags(fs)
+		if err := fs.Parse([]string{"--server", "http://127.0.0.1:8080", "--admin-token", "tok"}); err != nil {
+			t.Fatalf("parse flags: %v", err)
+		}
+		if *common.tenant != "env-tenant" {
+			t.Fatalf("tenant = %q, want %q", *common.tenant, "env-tenant")
+		}
+	})
+
+	t.Run("--tenant overrides ACKTIER_TENANT and sets X-AckTier-Tenant-ID", func(t *testing.T) {
+		t.Setenv("ACKTIER_TENANT", "env-tenant")
+		var gotTenant string
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotTenant = r.Header.Get(client.AdminTenantIDHeader)
+			_ = json.NewEncoder(w).Encode([]types.PeerNode{})
+		}))
+		defer ts.Close()
+
+		fs := flag.NewFlagSet("route approve", flag.ContinueOnError)
+		common := bindAdminCommonFlags(fs)
+		if err := fs.Parse([]string{"--server", ts.URL, "--admin-token", "tok", "--tenant", "acme"}); err != nil {
+			t.Fatalf("parse flags: %v", err)
+		}
+		ac := buildAdminClient(*common.serverURL, *common.token, *common.tlsCA, *common.tenant, *common.insecureHTTP)
+		if ac.Tenant() != "acme" {
+			t.Fatalf("ac.Tenant() = %q, want %q", ac.Tenant(), "acme")
+		}
+		if _, err := ac.ListNodes(context.Background()); err != nil {
+			t.Fatalf("ListNodes failed: %v", err)
+		}
+		if gotTenant != "acme" {
+			t.Fatalf("received %s = %q, want %q", client.AdminTenantIDHeader, gotTenant, "acme")
+		}
+	})
+
+	t.Run("empty tenant omits X-AckTier-Tenant-ID", func(t *testing.T) {
+		t.Setenv("ACKTIER_TENANT", "")
+		var hasTenantHeader bool
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, hasTenantHeader = r.Header[http.CanonicalHeaderKey(client.AdminTenantIDHeader)]
+			_ = json.NewEncoder(w).Encode([]types.PeerNode{})
+		}))
+		defer ts.Close()
+
+		fs := flag.NewFlagSet("acl set", flag.ContinueOnError)
+		common := bindAdminCommonFlags(fs)
+		if err := fs.Parse([]string{"--server", ts.URL, "--admin-token", "tok"}); err != nil {
+			t.Fatalf("parse flags: %v", err)
+		}
+		ac := buildAdminClient(*common.serverURL, *common.token, *common.tlsCA, *common.tenant, *common.insecureHTTP)
+		if _, err := ac.ListNodes(context.Background()); err != nil {
+			t.Fatalf("ListNodes failed: %v", err)
+		}
+		if hasTenantHeader {
+			t.Fatalf("expected %s header to be omitted when tenant is empty", client.AdminTenantIDHeader)
 		}
 	})
 }
