@@ -287,7 +287,7 @@ func New(opts Options) (*Engine, error) {
 				RootCAs:    rootPool,
 			},
 		}
-		httpCli = &http.Client{Transport: defaultControlTransport}
+		httpCli = &http.Client{Transport: controlTransport{defaultControlTransport}}
 	}
 
 	e := &Engine{
@@ -622,6 +622,9 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 		return nil, fmt.Errorf("peer %q not found or has no approved default route", requestedExit)
 	}
 	if err := e.stateMgr.Update(func(s *state.ConfigState) {
+		if state.NormalizeServerOrigin(s.ServerURL) != normOrigin {
+			s.ControlRelays = nil
+		}
 		s.ServerURL = serverURL
 		if normOrigin != "" && regResp.NodeToken != "" {
 			s.NodeTokens[normOrigin] = regResp.NodeToken

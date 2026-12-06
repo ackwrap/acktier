@@ -2,10 +2,14 @@ package engine
 
 import (
 	"context"
+	"encoding/pem"
 	"errors"
 	"net"
+	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,8 +31,20 @@ func TestControlProxyHotFailoverAndColdBootRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := control.NewServer(control.Config{}, st)
-	ts := httptest.NewServer(srv.Handler())
+	handler := srv.Handler()
+	var relaySockets, receivedViaRelay sync.Map
+	var ccsAuth atomic.Value
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := relaySockets.Load(r.RemoteAddr); ok && r.Header.Get("Authorization") == ccsAuth.Load() {
+			receivedViaRelay.Store(r.URL.Path, true)
+		}
+		handler.ServeHTTP(w, r)
+	}))
 	defer ts.Close()
+	caFile := filepath.Join(t.TempDir(), "center.pem")
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ts.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
 
 	startNode := func(name, statePath string, canRelay bool, blockDirect *atomic.Bool) *Engine {
 		t.Helper()
@@ -42,9 +58,19 @@ func TestControlProxyHotFailoverAndColdBootRecovery(t *testing.T) {
 		}
 		var dialer net.Dialer
 		opts := Options{
-			State:   mgr,
-			TUN:     tun.NewMemoryDevice(name, tun.DefaultMTU),
-			UDPConn: udpConn,
+			State:     mgr,
+			TUN:       tun.NewMemoryDevice(name, tun.DefaultMTU),
+			UDPConn:   udpConn,
+			TLSCAFile: caFile,
+		}
+		if canRelay {
+			opts.ControlDial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				conn, err := dialer.DialContext(ctx, network, addr)
+				if err == nil {
+					relaySockets.Store(conn.LocalAddr().String(), true)
+				}
+				return conn, err
+			}
 		}
 		if blockDirect != nil {
 			opts.ControlDial = func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -147,7 +173,19 @@ func TestControlProxyHotFailoverAndColdBootRecovery(t *testing.T) {
 
 	// Phase 2: Cold-boot recovery — shut down ccs completely while direct dial stays blocked,
 	// then boot a brand-new Engine instance from ccsState; it MUST register via cached cn2rak!
+	ccsAuth.Store("Bearer " + ccs.stateMgr.TokenForServer(ts.URL))
 	if err := ccs.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stale, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stale.Close()
+	if err := ccs.stateMgr.Update(func(s *state.ConfigState) {
+		r := &s.ControlRelays[0]
+		r.Endpoints = append([]types.Endpoint{{Proto: types.ProtoUDP, Addr: stale.LocalAddr().String()}}, r.Endpoints...)
+	}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -187,6 +225,12 @@ func TestControlProxyHotFailoverAndColdBootRecovery(t *testing.T) {
 		st := ccsRebooted.Status()
 		t.Fatalf("post-cold-boot map stream did not receive peer-4 via cn2rak: ControlViaRelay=%q peers=%d", st.ControlViaRelay, len(st.Peers))
 	}
+	ccsRebooted.sendHeartbeatOnce(t.Context(), ts.URL, ccsRebooted.stateMgr.TokenForServer(ts.URL))
+	for _, path := range []string{"/api/v1/node/register", "/api/v1/node/heartbeat", "/api/v1/node/map/stream"} {
+		if _, ok := receivedViaRelay.Load(path); !ok {
+			t.Fatalf("center never received authenticated ccs request %s from a cn2rak socket", path)
+		}
+	}
 
 	// Phase 4: Direct recovery — unblock direct control path, expire relay preference,
 	// bounce map stream, and verify automatic recovery to direct control plane.
@@ -209,4 +253,42 @@ func TestControlProxyHotFailoverAndColdBootRecovery(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("expected direct recovery, still ControlViaRelay=%q", ccsRebooted.Status().ControlViaRelay)
+}
+
+func TestControlRelayCacheIsScopedAndClearedOnWithdrawal(t *testing.T) {
+	mgr, err := state.LoadOrCreate("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relayKey := types.PublicKey{9}
+	if err := mgr.Update(func(s *state.ConfigState) {
+		s.ServerURL = "https://old.example.test"
+		s.ControlRelays = []state.ControlRelayEntry{{NodeKey: relayKey, Name: "previous relay"}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	directErr := errors.New("direct unreachable")
+	e, err := New(Options{State: mgr, TUN: tun.NewMemoryDevice("cache-test", 1280),
+		ControlDial: func(context.Context, string, string) (net.Conn, error) { return nil, directErr },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://new.example.test/api/v1/node/register", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.httpClient.Do(req); !errors.Is(err, directErr) {
+		t.Fatalf("foreign center dial = %v, want direct failure", err)
+	}
+	if e.hasControlBootstrap() {
+		t.Fatal("attempt to contact new center activated old relay")
+	}
+	e.cacheControlRelays(types.NetMap{Self: types.PeerNode{ID: 1}})
+	if len(mgr.Get().ControlRelays) != 0 {
+		t.Fatal("withdrawn relay survived the new authorized map")
+	}
 }

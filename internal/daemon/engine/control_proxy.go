@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"net"
+	"net/http"
 	"net/url"
 	"slices"
 	"sort"
@@ -43,6 +44,17 @@ func controlHostPort(u *url.URL) string {
 		}
 	}
 	return net.JoinHostPort(host, port)
+}
+
+// The relay opens its own center. Only reuse it for requests to the same origin,
+// including during registration when a node is switching between centers.
+type controlOriginKey struct{}
+
+type controlTransport struct{ *http.Transport }
+
+func (t controlTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	origin := state.NormalizeServerOrigin(req.URL.Scheme + "://" + req.URL.Host)
+	return t.Transport.RoundTrip(req.WithContext(context.WithValue(req.Context(), controlOriginKey{}, origin)))
 }
 
 func (e *Engine) initCtrlProxy() {
@@ -136,11 +148,15 @@ func (e *Engine) sendBootstrapDirect(ctx context.Context, raw types.Endpoint, wi
 }
 
 func (e *Engine) sendBootstrapWire(peerKey types.PublicKey, wire []byte) {
+	kind, _, _, _ := protocol.ParseHeader(wire)
+	handshake := kind == protocol.PacketHandshakeInit
+	var tried types.Endpoint
 	if ep, _, ok := e.selector.BestEndpoint(peerKey); ok && ep.Addr != "" {
+		tried = ep
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		err := e.sendBootstrapDirect(ctx, ep, wire)
 		cancel()
-		if err == nil {
+		if err == nil && !handshake {
 			return
 		}
 	}
@@ -149,13 +165,15 @@ func (e *Engine) sendBootstrapWire(peerKey types.PublicKey, wire []byte) {
 	eps := append([]types.Endpoint(nil), entry.Endpoints...)
 	e.ctrlMu.Unlock()
 	for _, ep := range eps {
-		if ep.Addr == "" {
+		if ep.Addr == "" || ep == tried {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		err := e.sendBootstrapDirect(ctx, ep, wire)
 		cancel()
-		if err == nil {
+		// A successful UDP write cannot prove that a cached address still reaches
+		// the relay. Probe the other candidates until the handshake authenticates one.
+		if err == nil && !handshake {
 			return
 		}
 	}
@@ -286,7 +304,9 @@ func (e *Engine) flushBootstrapQueued(peerKey types.PublicKey, queued [][]byte) 
 }
 
 func (e *Engine) dialControlContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	if network != "tcp" && network != "tcp4" && network != "tcp6" {
+	origin, _ := ctx.Value(controlOriginKey{}).(string)
+	if origin == "" || origin != state.NormalizeServerOrigin(e.stateMgr.Get().ServerURL) ||
+		(network != "tcp" && network != "tcp4" && network != "tcp6") {
 		return e.directControlDial(ctx, network, addr)
 	}
 
@@ -366,7 +386,7 @@ func (e *Engine) controlRelayCandidates() []controlRelayCandidate {
 				continue
 			}
 			pr.mu.RLock()
-			canRelay := pr.meta.CanRelay && (pr.meta.Online || !pr.meta.KeyRevoked)
+			canRelay := pr.meta.CanRelay && !pr.meta.KeyRevoked
 			online := pr.meta.Online
 			name := pr.meta.Name
 			hasEps := len(pr.meta.Endpoints) > 0
@@ -459,7 +479,7 @@ func (e *Engine) dialControlViaRelay(ctx context.Context) (net.Conn, error) {
 }
 
 func (e *Engine) cacheControlRelays(nm types.NetMap) {
-	if nm.Self.ID == 0 || len(nm.Peers) == 0 {
+	if nm.Self.ID == 0 {
 		return
 	}
 	selfKey := e.cryptoMgr.LocalPublicKey()
@@ -504,9 +524,6 @@ func (e *Engine) cacheControlRelays(nm types.NetMap) {
 			hasEp: hasVerified,
 		})
 	}
-	if len(list) == 0 {
-		return
-	}
 	sort.Slice(list, func(i, j int) bool {
 		if list[i].hasEp != list[j].hasEp {
 			return list[i].hasEp
@@ -526,9 +543,11 @@ func (e *Engine) cacheControlRelays(nm types.NetMap) {
 	if controlRelaysEqual(e.stateMgr.Get().ControlRelays, next) {
 		return
 	}
-	_ = e.stateMgr.Update(func(s *state.ConfigState) {
+	if err := e.stateMgr.Update(func(s *state.ConfigState) {
 		s.ControlRelays = next
-	})
+	}); err != nil {
+		log.Printf("[engine] persist control relay cache: %v", err)
+	}
 }
 
 func controlRelaysEqual(a, b []state.ControlRelayEntry) bool {
