@@ -40,6 +40,7 @@ async function checkView(source) {
     let allowLanAccess = true;
     let exitBypass = [];
     let exitSystemRoutes = false;
+    let exitAvailability = 'online';
     const exitWrites = result.exitWrites = [];
     const rpc = { declare: ({ method }) => async (...args) => {
       if (method === 'set_exit_node') {
@@ -67,13 +68,14 @@ async function checkView(source) {
           state: 'Running',
           networkAuthorized: true,
           exitNode, allowLanAccess, exitBypass, exitSystemRoutes,
+          exitNodeWarning: exitAvailability === 'online' ? '' : 'Selected exit is unavailable. Captured traffic is blocked until it returns or the exit is changed.',
           centerNodeKey: 'nodekey:center',
           serverUrl: 'https://center.example.test:15662',
           relayConnected: true,
           centerRelayRttMs: 5.1,
-          peers: [{
+          peers: exitAvailability === 'missing' ? [] : [{
             name: 'measured-peer', nodeKey: 'peer-key', nodePublicKey: 'nodekey:center', ipv4: '100.64.0.2',
-            online: true, activePath: direct ? 'direct-udp' : '', rttMillis: direct ? 37 : 0, lossRate: 0,
+            online: exitAvailability === 'online', activePath: direct ? 'direct-udp' : '', rttMillis: direct ? 37 : 0, lossRate: 0,
             rxBytes: 500_000 * trafficPolls, txBytes: 250_000 * trafficPolls,
           }],
         } };
@@ -215,6 +217,12 @@ async function checkView(source) {
     exitSystemRoutes = true;
     root.querySelector('.cmd-apply').click();
     await waitFor(() => [...root.querySelectorAll('.toast-item:not(.err)')].some(el => el.textContent.includes('Exit node updated')));
+    exitAvailability = 'offline';
+    await waitFor(() => root.querySelector('.exit-warn-banner'));
+    result.offlineExitLabel = select.selectedOptions[0]?.textContent.trim();
+    exitAvailability = 'missing';
+    await waitFor(() => ![...select.options].some(option => option.textContent.includes('100.64.0.2')));
+    result.missingExitValue = select.value;
     document.documentElement.lang = 'zh-cn';
     (await button('配置')).click();
     (await button('删除本机组网配置')).click();
@@ -287,6 +295,8 @@ try {
   assert.equal(result.localThemeControl, false);
   assert.equal(result.followedSystem, true);
   assert.equal(result.prematureExitSuccess, false);
+  assert.match(result.offlineExitLabel, /^measured-peer \(100\.64\.0\.2\)/);
+  assert.equal(result.missingExitValue, 'measured-peer');
   assert.deepEqual(result.exitWrites, [
     ['measured-peer', true, null],
     ['measured-peer', false, null],

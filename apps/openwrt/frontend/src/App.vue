@@ -105,7 +105,7 @@ const stateLabel = computed(() =>
 
 const peerMetrics = computed(() => summarizePeers(status.value?.peers || []));
 
-const exitCandidates = computed(() => (status.value?.peers || []).filter((p) => p.online));
+const exitCandidates = computed(() => (status.value?.peers || []).filter((p) => p.online || p.name === selectedExit.value));
 
 const transportList = computed(() => {
   const map = status.value?.activeProtocols || {};
@@ -623,6 +623,7 @@ onBeforeUnmount(() => {
                 <span class="cmd-label">{{ t.exitBarLabel }}</span>
                 <select v-model="selectedExit" class="field-select cmd-select num" :aria-label="t.exitBarLabel" :disabled="busyAction || savingConfig" @change="handleSetExit()">
                   <option value="">{{ t.exitNone }}</option>
+                  <option v-if="selectedExit && !exitCandidates.some(p => p.name === selectedExit)" :value="selectedExit">{{ selectedExit }}</option>
                   <option v-for="p in exitCandidates" :key="p.name" :value="p.name">
                     {{ p.name }} ({{ p.ipv4 }}) · {{ formatPeerRtt(p) }}
                   </option>
