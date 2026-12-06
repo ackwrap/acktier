@@ -11,6 +11,7 @@ const maxForwardCacheEntries = 256
 
 type forwardRouteKey struct {
 	dst, excludeA, excludeB types.PublicKey
+	maxHops                 int
 }
 
 type forwardRouteResult struct {
@@ -27,11 +28,11 @@ type forwardRouteCache struct {
 	oldest  int
 }
 
-func (s *routeSnapshot) lookupForwardExcluding(self, dst, excludeA, excludeB types.PublicKey) (Route, bool) {
+func (s *routeSnapshot) lookupForwardExcluding(self, dst, excludeA, excludeB types.PublicKey, maxHops int) (Route, bool) {
 	if bytes.Compare(excludeA[:], excludeB[:]) > 0 {
 		excludeA, excludeB = excludeB, excludeA
 	}
-	key := forwardRouteKey{dst: dst, excludeA: excludeA, excludeB: excludeB}
+	key := forwardRouteKey{dst: dst, excludeA: excludeA, excludeB: excludeB, maxHops: maxHops}
 	cache := &s.forward
 	cache.mu.RLock()
 	result, cached := cache.entries[key]
@@ -45,7 +46,7 @@ func (s *routeSnapshot) lookupForwardExcluding(self, dst, excludeA, excludeB typ
 	if result, cached := cache.entries[key]; cached {
 		return result.route, result.found
 	}
-	rt, ok := shortestRouteExcluding(self, dst, s.adj, s.canTransit, excludeA, excludeB)
+	rt, ok := shortestRouteExcluding(self, dst, s.adj, s.canTransit, excludeA, excludeB, maxHops)
 	if cache.entries == nil {
 		cache.entries = make(map[forwardRouteKey]forwardRouteResult)
 	}

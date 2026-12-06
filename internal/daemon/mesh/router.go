@@ -624,17 +624,18 @@ func (r *Router) Lookup(dst types.PublicKey) (Route, bool) {
 	return rt, ok
 }
 
-// LookupForward returns a loop-free route to dst for transit forwarding that avoids sending
-// back through excludeA or excludeB (e.g. frame.Source and frame.Previous). If the hysteresis-retained
-// incumbent points back to the sender/previous hop, it immediately selects from remaining valid paths.
+// LookupForward returns a loop-free route to dst within maxHops that avoids
+// excludeA and excludeB (e.g. frame.Source and frame.Previous). It skips any
+// precomputed route that does not meet these constraints.
 // The returned Hops slice is read-only.
-func (r *Router) LookupForward(dst, excludeA, excludeB types.PublicKey) (Route, bool) {
+func (r *Router) LookupForward(dst, excludeA, excludeB types.PublicKey, maxHops int) (Route, bool) {
 	snapshot := r.current.Load()
-	if snapshot == nil || dst.IsZero() || dst == excludeA || dst == excludeB {
+	if snapshot == nil || maxHops <= 0 || dst.IsZero() || dst == excludeA || dst == excludeB {
 		return Route{}, false
 	}
-	avoidsExcluded := func(hops []types.PublicKey) bool {
-		if len(hops) == 0 {
+	maxHops = min(maxHops, MaxMeshHops)
+	usable := func(hops []types.PublicKey) bool {
+		if len(hops) == 0 || len(hops) > maxHops {
 			return false
 		}
 		for _, h := range hops {
@@ -644,13 +645,13 @@ func (r *Router) LookupForward(dst, excludeA, excludeB types.PublicKey) (Route, 
 		}
 		return true
 	}
-	if rt, ok := snapshot.routes[dst]; ok && avoidsExcluded(rt.Hops) {
+	if rt, ok := snapshot.routes[dst]; ok && usable(rt.Hops) {
 		return rt, true
 	}
-	if rawRt, ok := snapshot.rawRoutes[dst]; ok && avoidsExcluded(rawRt.Hops) {
+	if rawRt, ok := snapshot.rawRoutes[dst]; ok && usable(rawRt.Hops) {
 		return rawRt, true
 	}
-	return snapshot.lookupForwardExcluding(r.selfKey, dst, excludeA, excludeB)
+	return snapshot.lookupForwardExcluding(r.selfKey, dst, excludeA, excludeB, maxHops)
 }
 
 func shortestRouteExcluding(
@@ -658,6 +659,7 @@ func shortestRouteExcluding(
 	adj map[types.PublicKey][]edge,
 	canTransit map[types.PublicKey]bool,
 	excludeA, excludeB types.PublicKey,
+	maxHops int,
 ) (Route, bool) {
 	if len(adj) == 0 {
 		return Route{}, false
@@ -678,7 +680,7 @@ func shortestRouteExcluding(
 
 	for pq.Len() > 0 {
 		cur := heap.Pop(pq).(dijkstraItem)
-		if len(cur.path) >= MaxMeshHops {
+		if len(cur.path) >= maxHops {
 			continue
 		}
 		if cur.node != self && !canTransit[cur.node] {
@@ -714,7 +716,7 @@ func shortestRouteExcluding(
 				}
 				continue
 			}
-			if nextHops < MaxMeshHops && canTransit[e.to] {
+			if nextHops < maxHops && canTransit[e.to] {
 				heap.Push(pq, dijkstraItem{node: e.to, cost: newCost, path: newPath})
 			}
 		}

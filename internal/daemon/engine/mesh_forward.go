@@ -115,14 +115,14 @@ func (e *Engine) handleIncomingMeshBind(pkt []byte, srcEp types.Endpoint, srcMod
 }
 
 func (e *Engine) nextHopForMeshFrame(frame protocol.MeshForward) (types.PublicKey, types.Endpoint, bool) {
-	if frame.Target == frame.Previous || frame.Target == frame.Source {
+	if frame.TTL == 0 || frame.Target == frame.Previous || frame.Target == frame.Source {
 		return types.PublicKey{}, types.Endpoint{}, false
 	}
 	if ep, ok := e.meshHopEndpoint(frame.Target); ok {
 		return frame.Target, ep, true
 	}
 	lookup := func() (types.PublicKey, types.Endpoint, bool) {
-		rt, ok := e.meshRouter.LookupForward(frame.Target, frame.Source, frame.Previous)
+		rt, ok := e.meshRouter.LookupForward(frame.Target, frame.Source, frame.Previous, int(frame.TTL))
 		if !ok {
 			return types.PublicKey{}, types.Endpoint{}, false
 		}

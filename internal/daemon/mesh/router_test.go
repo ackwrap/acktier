@@ -352,13 +352,13 @@ func TestLookupForwardBypassesIncumbentPointingBackToSourceOrPrevious(t *testing
 
 	// 1s later (inside 12s hold-down!), D improves to 12+12+1.5 = 25.5ms, so Source A switches to Relay B.
 	// Even while B's local Lookup(C) still retains incumbent kSourceA during hold-down,
-	// LookupForward(C, kSourceA, kSourceA) MUST immediately forward via kRelayD instead of dropping!
+	// Transit forwarding MUST immediately use kRelayD instead of dropping.
 	now = now.Add(time.Second)
 	selfLinks[1].RTTMillis = 12
 	peers[1].Links[0].RTTMillis = 12
 	r.Recompute(selfLinks, peers)
 
-	fwd, ok := r.LookupForward(kTargetC, kSourceA, kSourceA)
+	fwd, ok := r.LookupForward(kTargetC, kSourceA, kSourceA, mesh.MaxMeshHops)
 	if !ok || fwd.NextHop != kRelayD {
 		t.Fatalf("LookupForward failed to bypass incumbent pointing back to sender: got %+v ok=%v, want kRelayD", fwd, ok)
 	}

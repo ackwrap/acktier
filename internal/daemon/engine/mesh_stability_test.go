@@ -260,6 +260,38 @@ func TestTransitNextHopBypassesIncumbentPointingBackToSource(t *testing.T) {
 	}
 }
 
+func TestTransitNextHopRespectsRemainingTTL(t *testing.T) {
+	self, source, cheap := types.PublicKey{1}, types.PublicKey{2}, types.PublicKey{3}
+	middle, backup, target := types.PublicKey{4}, types.PublicKey{5}, types.PublicKey{6}
+	e := &Engine{meshRouter: mesh.NewRouter(self), selector: transport.NewSelector()}
+	e.selector.RecordRx(cheap, types.Endpoint{Proto: types.ProtoUDP, Addr: "192.0.2.3:41641"}, 5*time.Millisecond)
+	e.selector.RecordRx(backup, types.Endpoint{Proto: types.ProtoUDP, Addr: "192.0.2.5:41641"}, 25*time.Millisecond)
+	e.meshRouter.Recompute(
+		[]types.PeerLink{{Target: cheap, RTTMillis: 5}, {Target: backup, RTTMillis: 25}},
+		[]types.PeerNode{
+			{NodeKey: cheap, Online: true, CanRelay: true, Links: []types.PeerLink{{Target: middle, RTTMillis: 5}}},
+			{NodeKey: middle, Online: true, CanRelay: true, Links: []types.PeerLink{{Target: target, RTTMillis: 5}}},
+			{NodeKey: backup, Online: true, CanRelay: true, Links: []types.PeerLink{{Target: target, RTTMillis: 10}}},
+			{NodeKey: target, Online: true},
+		},
+	)
+	frame := protocol.MeshForward{Source: source, Previous: source, Target: target}
+	check := func(ttl byte, want types.PublicKey) {
+		t.Helper()
+		frame.TTL = ttl
+		if next, _, _, _, ok := e.advanceMeshHop(frame); ok != !want.IsZero() || next != want {
+			t.Fatalf("with TTL %d, got next peer %v (ok=%v), want %v", ttl, next, ok, want)
+		}
+	}
+	check(2, backup)
+	check(3, cheap)
+	check(1, types.PublicKey{})
+
+	e.selector.RecordRx(target, types.Endpoint{Proto: types.ProtoUDP, Addr: "192.0.2.6:41641"}, 45*time.Millisecond)
+	check(1, target)
+	check(0, types.PublicKey{})
+}
+
 func TestTransitNextHopRefreshesGraphAfterLocalEndpointFailure(t *testing.T) {
 	self, source, preferred, backup, target := types.PublicKey{1}, types.PublicKey{2}, types.PublicKey{3}, types.PublicKey{4}, types.PublicKey{5}
 	hub := transport.NewHub()
