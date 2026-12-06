@@ -10,7 +10,10 @@ const (
 	// MeshFlagSourceRoute marks PacketMeshForward, PacketMeshBound, and PacketMeshFast
 	// frames that carry remaining downstream hop/protocol directives right after the fixed header.
 	MeshFlagSourceRoute byte = 0x80
-	meshHopTTLMask      byte = 0x7F
+	// MeshFlagReturnRoute marks frames carrying the traversed reverse hop/protocol trail
+	// so the destination can return replies along the same hops and transport protocols.
+	MeshFlagReturnRoute byte = 0x40
+	meshHopTTLMask      byte = 0x3F
 
 	MaxSourceRouteHops = 4
 
@@ -157,4 +160,57 @@ func decodeSourceRoute(src []byte, target types.PublicKey) ([]MeshRouteHop, int,
 		out[i] = MeshRouteHop{Peer: peer, Proto: proto}
 	}
 	return out, off, nil
+}
+
+func meshRoutesWireSize(route, ret []MeshRouteHop, source, target types.PublicKey) (int, int, error) {
+	routeLen, err := MeshSourceRouteWireSize(route, target)
+	if err != nil {
+		return 0, 0, err
+	}
+	retLen, err := MeshSourceRouteWireSize(ret, source)
+	if err != nil {
+		return 0, 0, err
+	}
+	return routeLen, retLen, nil
+}
+
+func encodeMeshRoutesInto(dst []byte, route, ret []MeshRouteHop, source, target types.PublicKey) (int, error) {
+	off := 0
+	if len(route) > 0 {
+		n, err := encodeSourceRouteInto(dst[off:], route, target)
+		if err != nil {
+			return 0, err
+		}
+		off += n
+	}
+	if len(ret) > 0 {
+		n, err := encodeSourceRouteInto(dst[off:], ret, source)
+		if err != nil {
+			return 0, err
+		}
+		off += n
+	}
+	return off, nil
+}
+
+func decodeMeshRoutes(src []byte, hasRoute, hasReturn bool, source, target types.PublicKey) ([]MeshRouteHop, []MeshRouteHop, int, error) {
+	var route, ret []MeshRouteHop
+	off := 0
+	if hasRoute {
+		r, n, err := decodeSourceRoute(src[off:], target)
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		route = r
+		off += n
+	}
+	if hasReturn {
+		r, n, err := decodeSourceRoute(src[off:], source)
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		ret = r
+		off += n
+	}
+	return route, ret, off, nil
 }

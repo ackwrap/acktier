@@ -12,12 +12,18 @@ import (
 // destination node via either Peer Mesh or Center Relay into parallel batch AEAD
 // decryption and WritePacketBatch / async tunWriteLoop (enabling Linux GRO and
 // WinTUN batch writes on multi-hop paths).
-func (e *Engine) deliverRelayedInnerBatch(srcMode incomingSource, srcs []types.PublicKey, inners [][]byte, lease *time.Time) {
+func (e *Engine) deliverRelayedInnerBatch(srcMode incomingSource, srcs []types.PublicKey, inners [][]byte, returns []returnRoute, lease *time.Time) {
 	if len(inners) == 0 || lease == nil || !time.Now().Before(*lease) {
 		return
 	}
+	retAt := func(i int) returnRoute {
+		if i < len(returns) {
+			return returns[i]
+		}
+		return returnRoute{}
+	}
 	if len(inners) == 1 {
-		e.handleIncomingWirePacket(inners[0], types.Endpoint{}, srcMode, srcs[0], 0)
+		e.handleIncomingWirePacketWithReturn(inners[0], types.Endpoint{}, srcMode, srcs[0], retAt(0), 0)
 		return
 	}
 	writer, _ := e.tunDev.(tun.PacketBatchWriter)
@@ -47,7 +53,7 @@ func (e *Engine) deliverRelayedInnerBatch(srcMode incomingSource, srcs []types.P
 			}
 			e.cryptoMgr.OpenPacketBatchInto(inners, dsts[:len(inners)], peers[:len(inners)], plains[:len(inners)], errs[:len(inners)])
 			for i := range inners {
-				if plain := e.acceptDecryptedInboundData(peers[i], plains[i], errs[i], types.Endpoint{}, srcMode, srcs[i]); plain != nil {
+				if plain := e.acceptDecryptedInboundDataWithReturn(peers[i], plains[i], errs[i], types.Endpoint{}, srcMode, srcs[i], retAt(i), nil); plain != nil {
 					end := protocol.DataHeaderSize + len(plain)
 					rxBatch.packets[rxBatch.count] = rxBatch.bufs[i][:end:end]
 					rxBatch.count++
@@ -121,7 +127,7 @@ func (e *Engine) deliverRelayedInnerBatch(srcMode incomingSource, srcs []types.P
 					rxBatch = tunWriteBatchPool.Get().(*tunWriteBatch)
 				}
 				slot := &rxBatch.bufs[rxBatch.count]
-				if plain := e.acceptInboundDataInto(slot[protocol.DataHeaderSize:protocol.DataHeaderSize], pkt, types.Endpoint{}, srcMode, srcs[i]); plain != nil {
+				if plain := e.acceptInboundDataIntoWithReturn(slot[protocol.DataHeaderSize:protocol.DataHeaderSize], pkt, types.Endpoint{}, srcMode, srcs[i], retAt(i)); plain != nil {
 					end := protocol.DataHeaderSize + len(plain)
 					rxBatch.packets[rxBatch.count] = slot[:end:end]
 					rxBatch.count++
@@ -132,7 +138,7 @@ func (e *Engine) deliverRelayedInnerBatch(srcMode incomingSource, srcs []types.P
 				continue
 			}
 			if asyncWrite {
-				if plain := e.acceptInboundData(pkt, types.Endpoint{}, srcMode, srcs[i]); plain != nil {
+				if plain := e.acceptInboundDataWithReturn(pkt, types.Endpoint{}, srcMode, srcs[i], retAt(i)); plain != nil {
 					if rxBatch == nil {
 						rxBatch = tunWriteBatchPool.Get().(*tunWriteBatch)
 					}
@@ -146,7 +152,7 @@ func (e *Engine) deliverRelayedInnerBatch(srcMode incomingSource, srcs []types.P
 				}
 				continue
 			}
-			if plain := e.acceptInboundData(pkt, types.Endpoint{}, srcMode, srcs[i]); plain != nil {
+			if plain := e.acceptInboundDataWithReturn(pkt, types.Endpoint{}, srcMode, srcs[i], retAt(i)); plain != nil {
 				end := protocol.DataHeaderSize + len(plain)
 				incoming[count] = pkt[:end:end]
 				count++
@@ -157,7 +163,7 @@ func (e *Engine) deliverRelayedInnerBatch(srcMode incomingSource, srcs []types.P
 			continue
 		}
 		flushTUN()
-		e.handleIncomingWirePacket(pkt, types.Endpoint{}, srcMode, srcs[i], 0)
+		e.handleIncomingWirePacketWithReturn(pkt, types.Endpoint{}, srcMode, srcs[i], retAt(i), 0)
 	}
 	flushTUN()
 }

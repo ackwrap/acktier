@@ -7,9 +7,53 @@ import (
 	"time"
 
 	"github.com/ackwrap/acktier/internal/daemon/flowtrack"
+	"github.com/ackwrap/acktier/internal/daemon/mesh"
 	"github.com/ackwrap/acktier/internal/daemon/pktutil"
+	"github.com/ackwrap/acktier/pkg/protocol"
 	"github.com/ackwrap/acktier/pkg/types"
 )
+
+type returnRoute struct {
+	direct   types.Endpoint
+	meshLen  uint8
+	meshHops [mesh.MaxMeshHops]types.PeerRouteHop
+}
+
+func directReturnRoute(ep types.Endpoint) returnRoute {
+	if ep.Proto == "" {
+		return returnRoute{}
+	}
+	return returnRoute{direct: ep}
+}
+
+func meshReturnRoute(src, prev types.PublicKey, prevProto types.TransportProto, trail []protocol.MeshRouteHop) returnRoute {
+	if prev.IsZero() || prev == src || prevProto == "" {
+		return returnRoute{}
+	}
+	var out returnRoute
+	out.meshHops[0] = types.PeerRouteHop{Target: prev, Proto: prevProto}
+	n := 1
+	for _, h := range trail {
+		if n >= mesh.MaxMeshHops {
+			return returnRoute{}
+		}
+		target := h.Peer
+		if target.IsZero() {
+			target = src
+		}
+		out.meshHops[n] = types.PeerRouteHop{Target: target, Proto: h.Proto}
+		n++
+		if target == src {
+			break
+		}
+	}
+	out.meshLen = uint8(n)
+	return out
+}
+
+func (r returnRoute) hasDirect() bool { return r.direct.Proto != "" }
+func (r returnRoute) hasMesh() bool   { return r.meshLen > 0 }
+func (r returnRoute) active() bool    { return r.direct.Proto != "" || r.meshLen > 0 }
 
 type returnFlowKey struct {
 	peer              *peerRuntime
@@ -20,7 +64,7 @@ type returnFlowKey struct {
 
 type returnFlowPath struct {
 	initiated bool
-	endpoint  types.Endpoint
+	route     returnRoute
 }
 
 type returnPathTable struct {
@@ -57,7 +101,7 @@ func returnKey(peer *peerRuntime, pkt pktutil.ParsedPacket, inbound bool) (retur
 
 // Observe only accepted inbound traffic. The initiating side keeps using its
 // selector, so a healthy but slower return path cannot freeze its choice.
-func (t *returnPathTable) observe(peer *peerRuntime, pkt pktutil.ParsedPacket, ep types.Endpoint) {
+func (t *returnPathTable) observe(peer *peerRuntime, pkt pktutil.ParsedPacket, route returnRoute) {
 	key, ok := returnKey(peer, pkt, true)
 	if !ok {
 		return
@@ -65,13 +109,13 @@ func (t *returnPathTable) observe(peer *peerRuntime, pkt pktutil.ParsedPacket, e
 	now := time.Now()
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if old, ok := t.flows.Lookup(key, now, true); ok && (old.initiated || old.endpoint == ep) {
+	if old, ok := t.flows.Lookup(key, now, true); ok && (old.initiated || old.route == route) {
 		return
 	}
-	t.flows.Record(key, returnFlowPath{endpoint: ep}, now, flowtrack.IdleTimeout(key.proto))
+	t.flows.Record(key, returnFlowPath{route: route}, now, flowtrack.IdleTimeout(key.proto))
 }
 
-func (t *returnPathTable) outbound(peer *peerRuntime, pkt pktutil.ParsedPacket) types.Endpoint {
+func (t *returnPathTable) outbound(peer *peerRuntime, pkt pktutil.ParsedPacket) returnRoute {
 	key, ok := returnKey(peer, pkt, false)
 	if !ok {
 		if quoted, quotedOK := pkt.ICMPErrorQuote(); quotedOK {
@@ -79,7 +123,7 @@ func (t *returnPathTable) outbound(peer *peerRuntime, pkt pktutil.ParsedPacket) 
 		}
 	}
 	if !ok {
-		return types.Endpoint{}
+		return returnRoute{}
 	}
 	now := time.Now()
 	t.mu.Lock()
@@ -90,13 +134,13 @@ func (t *returnPathTable) outbound(peer *peerRuntime, pkt pktutil.ParsedPacket) 
 		found = false
 	}
 	if found {
-		return path.endpoint
+		return path.route
 	}
 	switch pkt.Proto {
 	case pktutil.ProtoTCP, pktutil.ProtoUDP, pktutil.ProtoGRE:
 		t.flows.Record(key, returnFlowPath{initiated: true}, now, flowtrack.IdleTimeout(key.proto))
 	}
-	return types.Endpoint{}
+	return returnRoute{}
 }
 
 // A direct reply uses a verified endpoint of the received transport. Never
@@ -117,10 +161,85 @@ func (e *Engine) returnEndpoint(pr *peerRuntime, observed types.Endpoint) types.
 	return types.Endpoint{}
 }
 
-func (e *Engine) sendDataBatch(pr *peerRuntime, wire [][]byte, flows []uint64, reply types.Endpoint) {
-	if reply.Proto == "" || !e.pinnedPeerRelay(pr.nodeKey).IsZero() {
+// resolveReturnMeshPlan validates an observed inbound mesh path and builds a
+// symmetric reverse source-routed plan preserving each hop's transport protocol.
+func (e *Engine) resolveReturnMeshPlan(dstPeer types.PublicKey, reply returnRoute) (outboundMeshPlan, bool) {
+	n := int(reply.meshLen)
+	if n <= 0 || n > mesh.MaxMeshHops {
+		return outboundMeshPlan{}, false
+	}
+	if !e.pinnedPeerRelay(dstPeer).IsZero() || e.peerDirectOnly(dstPeer) || e.manualPeerTransport(dstPeer) != "" {
+		return outboundMeshPlan{}, false
+	}
+	selfKey := e.cryptoMgr.LocalPublicKey()
+	seen := make(map[types.PublicKey]bool, n+1)
+	seen[selfKey] = true
+
+	hops := reply.meshHops[:n]
+	for i, hop := range hops {
+		if hop.Target.IsZero() || seen[hop.Target] {
+			return outboundMeshPlan{}, false
+		}
+		seen[hop.Target] = true
+		if hop.Target == dstPeer {
+			if i == 0 || i != n-1 {
+				return outboundMeshPlan{}, false
+			}
+			continue
+		}
+		pr := e.getPeerRuntime(hop.Target)
+		if pr == nil {
+			return outboundMeshPlan{}, false
+		}
+		pr.mu.RLock()
+		canRelay := pr.meta.Online && pr.meta.CanRelay
+		hasSR := pr.meta.MeshSourceRoute
+		pr.mu.RUnlock()
+		if !canRelay || (i+1 < n && !hasSR) {
+			return outboundMeshPlan{}, false
+		}
+	}
+
+	first := hops[0]
+	ep, ok := e.meshHopEndpointWithProto(first.Target, first.Proto)
+	if !ok {
+		e.probePeerProtoCandidates(first.Target, first.Proto)
+		return outboundMeshPlan{}, false
+	}
+	plan := outboundMeshPlan{
+		nextHop:  first.Target,
+		proto:    first.Proto,
+		endpoint: ep,
+		route:    mesh.Route{Destination: dstPeer, NextHop: first.Target},
+	}
+	if n > 1 {
+		plan.remaining = make([]protocol.MeshRouteHop, n-1)
+		for i, hop := range hops[1:] {
+			peer := hop.Target
+			if peer == dstPeer {
+				peer = types.PublicKey{}
+			}
+			plan.remaining[i] = protocol.MeshRouteHop{Peer: peer, Proto: hop.Proto}
+		}
+	}
+	return plan, true
+}
+
+func (e *Engine) sendDataBatch(pr *peerRuntime, wire [][]byte, flows []uint64, reply returnRoute) {
+	if !reply.active() || !e.pinnedPeerRelay(pr.nodeKey).IsZero() {
 		e.sendWireBatch(pr, wire, flows)
-	} else if ep := e.returnEndpoint(pr, reply); ep.Proto != "" {
+		return
+	}
+	if reply.hasMesh() {
+		if plan, ok := e.resolveReturnMeshPlan(pr.nodeKey, reply); ok {
+			if _, err := e.sendViaPeerMeshPlan(pr.nodeKey, plan, wire); err == nil {
+				return
+			}
+		}
+		e.sendWireBatch(pr, wire, flows)
+		return
+	}
+	if ep := e.returnEndpoint(pr, reply.direct); ep.Proto != "" {
 		e.sendWireBatchOnPath(context.Background(), pr, wire, pathDecisionDirect, ep, true)
 	}
 }

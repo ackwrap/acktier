@@ -8,6 +8,7 @@ import 'peer_transport_control.dart';
 import 'shared.dart';
 import 'theme.dart';
 
+part 'peer_relay_hops_panel.dart';
 part 'peer_relay_widgets.dart';
 
 class PeerRelayControl extends StatefulWidget {
@@ -268,19 +269,42 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
     await _commitRelayChain('${next.first['peer']}', next);
   }
 
-  Future<void> _addTransitHop(String hopKey) async {
-    if (_saving ||
-        hopKey.isEmpty ||
-        _relayHops.isEmpty ||
-        _relayHops.length >= 4) {
+  Future<void> _setTransitHopSlot(int slotIndex, String hopKey) async {
+    if (_saving || slotIndex < 0 || slotIndex > 2) return;
+    final targetKey = widget.peer['nodePublicKey'] as String;
+    if (slotIndex == 0) {
+      if (hopKey.isEmpty) {
+        await _selectRelay('auto');
+      } else {
+        await _selectRelay(hopKey);
+      }
       return;
     }
-    final next = [
-      ..._relayHops.sublist(0, _relayHops.length - 1),
-      {'peer': hopKey, 'protocol': 'auto'},
-      _relayHops.last,
-    ];
-    await _commitRelayChain('${next.first['peer']}', next);
+    if (_relayHops.length < 2) return;
+    final transit = _relayHops
+        .sublist(0, _relayHops.length - 1)
+        .map((h) => {...h})
+        .toList();
+    final dest = {..._relayHops.last, 'peer': targetKey};
+    if (hopKey.isEmpty) {
+      final kept = transit.take(slotIndex).toList();
+      await _commitRelayChain('${kept.first['peer']}', [...kept, dest]);
+      return;
+    }
+    if (slotIndex < transit.length) {
+      transit[slotIndex] = {
+        'peer': hopKey,
+        'protocol': transit[slotIndex]['protocol'] ?? 'auto',
+      };
+      for (var i = transit.length - 1; i > slotIndex; i--) {
+        if (transit[i]['peer'] == hopKey) transit.removeAt(i);
+      }
+    } else if (slotIndex == transit.length) {
+      transit.add({'peer': hopKey, 'protocol': 'auto'});
+    } else {
+      return;
+    }
+    await _commitRelayChain('${transit.first['peer']}', [...transit, dest]);
   }
 
   Future<void> _removeTransitHop(int hopIndex) async {
@@ -354,19 +378,21 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
     return list;
   }
 
-  List<Json> _addableTransitPeers(String targetKey) {
-    if (_relayHops.isEmpty || _relayHops.length >= 4) return const [];
-    final used = <String>{
-      targetKey,
-      for (final h in _relayHops) '${h['peer'] ?? ''}',
-    };
-    return [
-      for (final c in widget.peers)
-        if (c['nodePublicKey'] is String &&
-            !used.contains(c['nodePublicKey']) &&
-            _relayAvailable(c))
-          c,
-    ];
+  String _candidateDropdownLabel(BuildContext context, Json candidate) {
+    final name = deviceNameWithAlias(
+      candidate,
+      '${candidate['name'] ?? candidate['ipv4'] ?? candidate['nodePublicKey']}',
+    );
+    final parts = <String>[name];
+    final ip = '${candidate['ipv4'] ?? ''}'.trim();
+    if (ip.isNotEmpty) parts.add(ip);
+    final rtt = _positiveRtt(candidate['rttMillis']);
+    if (candidate['online'] == true && rtt != null) {
+      parts.add('${rtt.toStringAsFixed(1)} ms');
+    } else if (!_relayAvailable(candidate)) {
+      parts.add(tr(context, 'Selected relay unavailable'));
+    }
+    return parts.join(' · ');
   }
 
   bool _relayAvailable(Json candidate) =>
@@ -432,9 +458,6 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
         ? tr(context, 'Force direct')
         : peerTransportNames[_directTransport] ?? _directTransport;
     final candidates = _sortedCandidates(key);
-    final addablePeers = supportsSourceRoute
-        ? _addableTransitPeers(key)
-        : const <Json>[];
     final missingSelected =
         _selectedRelay != 'auto' &&
         !widget.peers.any((p) => p['nodePublicKey'] == _selectedRelay);
@@ -542,9 +565,9 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
         _PeerPathDiagram(
           path: path,
           maxHeight: maxDiagramHeight,
-          controlledHopCount: isPinned && supportsSourceRoute
-              ? _relayHops.length
-              : 0,
+          configuredHopKeys: isPinned && supportsSourceRoute
+              ? [for (final h in _relayHops) '${h['peer'] ?? ''}']
+              : const [],
           emptyLabel: awaitingPath
               ? 'Waiting for route'
               : widget.peer['activePath'] == 'unavailable-peer-relay'
@@ -571,7 +594,12 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
                 const _StepBadge(number: '1'),
                 Expanded(
                   child: Text(
-                    tr(context, 'First-hop relay'),
+                    tr(
+                      context,
+                      isPinned && supportsSourceRoute
+                          ? 'Relay route (Hops 1–3)'
+                          : 'First-hop relay',
+                    ),
                     style: theme.textTheme.titleSmall,
                   ),
                 ),
@@ -622,6 +650,17 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
                       ),
                   ],
                 ),
+              )
+            else if (isPinned && supportsSourceRoute)
+              _RelayHopSlotsPanel(
+                key: ValueKey('peer-relay-$key'),
+                targetKey: key,
+                relayHops: _relayHops,
+                candidates: candidates,
+                saving: _saving,
+                onSelectAuto: () => _selectRelay('auto'),
+                onSelectHopSlot: _setTransitHopSlot,
+                candidateLabel: (c) => _candidateDropdownLabel(context, c),
               )
             else ...[
               ConstrainedBox(
@@ -698,47 +737,6 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
                   ),
                 ),
               ),
-              if (isPinned && addablePeers.isNotEmpty)
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: PopupMenuButton<String>(
-                    enabled: !_saving,
-                    onSelected: _addTransitHop,
-                    itemBuilder: (context) => [
-                      for (final extra in addablePeers)
-                        PopupMenuItem<String>(
-                          value: '${extra['nodePublicKey']}',
-                          child: Text(
-                            deviceNameWithAlias(
-                              extra,
-                              '${extra['name'] ?? extra['ipv4'] ?? extra['nodePublicKey']}',
-                            ),
-                          ),
-                        ),
-                    ],
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 4),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        spacing: 4,
-                        children: [
-                          Icon(
-                            Icons.add_circle_outline,
-                            size: 15,
-                            color: palette.teal,
-                          ),
-                          Text(
-                            tr(context, 'Add transit hop'),
-                            style: theme.textTheme.labelMedium?.copyWith(
-                              color: palette.teal,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
             ],
           ],
         ),
@@ -854,7 +852,7 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
           tr(
             context,
             isPinned && supportsSourceRoute
-                ? 'Per-hop relays and protocols are source-routed from this device and apply only to traffic sent from here.'
+                ? 'Per-hop relays and protocols are source-routed from this device; return traffic follows the same path and protocols by default.'
                 : 'Each relay chooses its next hop automatically. The displayed downstream route is estimated from node reports.',
           ),
           style: theme.textTheme.bodySmall?.copyWith(color: palette.muted),

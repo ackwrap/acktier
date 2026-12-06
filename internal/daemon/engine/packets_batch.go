@@ -10,7 +10,6 @@ import (
 	"github.com/ackwrap/acktier/internal/daemon/pktutil"
 	"github.com/ackwrap/acktier/internal/daemon/tun"
 	"github.com/ackwrap/acktier/pkg/protocol"
-	"github.com/ackwrap/acktier/pkg/types"
 )
 
 type outboundBatchCache struct {
@@ -33,7 +32,7 @@ type outboundFrame struct {
 	peer  *peerRuntime
 	wire  []byte
 	flow  uint64
-	reply types.Endpoint
+	reply returnRoute
 }
 
 type outboundBatch struct {
@@ -138,7 +137,7 @@ func (e *Engine) tunReadLoop() {
 	var wireOut [maxOutboundBatch][]byte
 	var peers [maxOutboundBatch]*peerRuntime
 	var flows [maxOutboundBatch]uint64
-	var replies [maxOutboundBatch]types.Endpoint
+	var replies [maxOutboundBatch]returnRoute
 	smallRead := e.tunDev.MTU() <= outboundWireBufSize-64
 
 	for {
@@ -304,13 +303,13 @@ func (e *Engine) routeOutboundPacket(pkt []byte) (*peerRuntime, uint64) {
 	return peer, flow
 }
 
-func (e *Engine) routeOutboundPacketCached(pkt []byte, cache *outboundBatchCache) (*peerRuntime, uint64, types.Endpoint) {
+func (e *Engine) routeOutboundPacketCached(pkt []byte, cache *outboundBatchCache) (*peerRuntime, uint64, returnRoute) {
 	if len(pkt) < 20 || !e.isRunning() || e.handleMagicDNS(pkt) {
-		return nil, 0, types.Endpoint{}
+		return nil, 0, returnRoute{}
 	}
 	parsed, ok := e.pktFilter.ParseAllowedOutbound(pkt)
 	if !ok {
-		return nil, 0, types.Endpoint{}
+		return nil, 0, returnRoute{}
 	}
 	var (
 		peer    *peerRuntime
@@ -328,17 +327,17 @@ func (e *Engine) routeOutboundPacketCached(pkt []byte, cache *outboundBatchCache
 		}
 	}
 	if peer == nil {
-		return nil, 0, types.Endpoint{}
+		return nil, 0, returnRoute{}
 	}
 	reply := e.returnPaths.outbound(peer, parsed)
 	if !e.pinnedPeerRelay(peer.nodeKey).IsZero() {
-		reply = types.Endpoint{}
+		reply = returnRoute{}
 	}
 	isSYN := parsed.Proto == pktutil.ProtoTCP && parsed.TCPFlags&pktutil.TCPFlagSYN != 0
 	if isSYN || len(pkt) > tun.MinPathMTU {
 		var effMTU int
-		if reply.Proto != "" {
-			ep := e.returnEndpoint(peer, reply)
+		if reply.hasDirect() {
+			ep := e.returnEndpoint(peer, reply.direct)
 			effMTU = e.pathMTUForDecision(peer, pathDecisionDirect, ep, e.tunDev.MTU())
 		} else if cache != nil && cache.lastMTUPeer == peer {
 			effMTU = cache.lastMTU
@@ -356,7 +355,7 @@ func (e *Engine) routeOutboundPacketCached(pkt []byte, cache *outboundBatchCache
 			if ptb := pktutil.BuildPacketTooBig(pkt, effMTU); len(ptb) > 0 {
 				_ = e.tunDev.WritePacket(ptb)
 			}
-			return nil, 0, types.Endpoint{}
+			return nil, 0, returnRoute{}
 		}
 	}
 	if viaExit {

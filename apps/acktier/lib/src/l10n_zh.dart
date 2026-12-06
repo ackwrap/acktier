@@ -310,6 +310,9 @@ const _zh = {
   'Local routing': '本机选路',
   'No path reported': '暂无线路',
   'First-hop relay': '首跳中继',
+  'Relay route (Hops 1–3)': '中继路线（第 1–3 跳）',
+  'Direct to destination': '直达终点（不经此跳）',
+  'Select Hop {0} first': '需先选择第 {0} 跳中继',
   'First-hop protocol': '首跳协议',
   'Per-hop protocols': '逐跳协议',
   'Hop {0}': '第 {0} 跳',
@@ -317,8 +320,8 @@ const _zh = {
   'Source-routed': '本机可控',
   'Add transit hop': '添加下一跳中继',
   'Remove hop': '移除此跳',
-  'Per-hop relays and protocols are source-routed from this device and apply only to traffic sent from here.':
-      '各跳节点与传输协议由本机源路由指定，仅对本机发出的流量生效。',
+  'Per-hop relays and protocols are source-routed from this device; return traffic follows the same path and protocols by default.':
+      '各跳节点与传输协议由本机源路由指定；对端回程流量默认沿相同路径与协议返回。',
   'Each relay chooses its next hop automatically. The displayed downstream route is estimated from node reports.':
       '各中继自动选择下一跳；所示后续线路根据节点上报推算。',
   'Selected relay unavailable': '指定中继不可用',
@@ -521,6 +524,7 @@ const _zh = {
   'Adds public Internet access through approved exits and DNS for this device. Existing ACL rules still apply.':
       '为选中的设备放行经已批准出口访问公网，并放行此出口的 DNS。现有 ACL 规则仍然生效。',
   'Add to draft': '加入草稿',
+  'Apply & publish': '应用并发布',
   'Check the selected devices and any conflicting host aliases in the draft.':
       '请检查草稿中的设备是否有变更，或主机别名是否与设备公钥或地址冲突。',
   'IPv4 exit added to draft. Review and publish it to apply.':

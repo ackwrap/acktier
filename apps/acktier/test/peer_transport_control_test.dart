@@ -673,6 +673,13 @@ void main() {
                   'canRelay': true,
                   'peerTransport': 'auto',
                 },
+                {
+                  'nodePublicKey': 'key-e',
+                  'name': 'Node E',
+                  'online': true,
+                  'canRelay': true,
+                  'peerTransport': 'auto',
+                },
               ],
               listeners: const {'tcp': '0.0.0.0:41642'},
               onSelected: (_, _) async {},
@@ -714,16 +721,31 @@ void main() {
         {'peer': 'key-c', 'protocol': 'hy2'},
       ]);
 
-      // Add transit hop Node D to build Node A → Node B → Node D → Node C.
-      await tester.ensureVisible(find.text('Add transit hop'));
+      // Directly select Hop 2 (Node D) and Hop 3 (Node E) to build Node A → B → D → E → C.
+      final slot1 = find.byKey(const ValueKey('peer-hop-slot-1'));
+      await tester.ensureVisible(slot1);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Add transit hop'));
+      await tester.tap(slot1);
       await tester.pumpAndSettle();
       await tester.tap(find.text('Node D').last);
       await tester.pumpAndSettle();
       expect(savedChain?.$3, [
         {'peer': 'key-b', 'protocol': 'tcp'},
         {'peer': 'key-d', 'protocol': 'auto'},
+        {'peer': 'key-c', 'protocol': 'hy2'},
+      ]);
+
+      final slot2 = find.byKey(const ValueKey('peer-hop-slot-2'));
+      await tester.ensureVisible(slot2);
+      await tester.pumpAndSettle();
+      await tester.tap(slot2);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Node E').last);
+      await tester.pumpAndSettle();
+      expect(savedChain?.$3, [
+        {'peer': 'key-b', 'protocol': 'tcp'},
+        {'peer': 'key-d', 'protocol': 'auto'},
+        {'peer': 'key-e', 'protocol': 'auto'},
         {'peer': 'key-c', 'protocol': 'hy2'},
       ]);
     },

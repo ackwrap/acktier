@@ -80,6 +80,20 @@ func (e *Engine) acceptInboundData(pkt []byte, srcEp types.Endpoint, srcMode inc
 	return e.acceptInboundDataCached(pkt, srcEp, srcMode, relaySrc, nil)
 }
 
+func (e *Engine) acceptInboundDataWithReturn(pkt []byte, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey, meshRet returnRoute) []byte {
+	var (
+		peerKey types.PublicKey
+		plainIP []byte
+		err     error
+	)
+	if e.acceptsBorrowed {
+		peerKey, plainIP, err = e.cryptoMgr.OpenPacketInPlace(pkt)
+	} else {
+		peerKey, plainIP, err = e.cryptoMgr.OpenPacket(pkt)
+	}
+	return e.acceptDecryptedInboundDataWithReturn(peerKey, plainIP, err, srcEp, srcMode, relaySrc, meshRet, nil)
+}
+
 func (e *Engine) acceptInboundDataCached(pkt []byte, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey, cache *inboundBatchCache) []byte {
 	var (
 		peerKey types.PublicKey
@@ -96,8 +110,12 @@ func (e *Engine) acceptInboundDataCached(pkt []byte, srcEp types.Endpoint, srcMo
 
 // acceptInboundDataInto decrypts one independently authenticated frame directly into dst.
 func (e *Engine) acceptInboundDataInto(dst, pkt []byte, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey) []byte {
+	return e.acceptInboundDataIntoWithReturn(dst, pkt, srcEp, srcMode, relaySrc, returnRoute{})
+}
+
+func (e *Engine) acceptInboundDataIntoWithReturn(dst, pkt []byte, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey, meshRet returnRoute) []byte {
 	peerKey, plainIP, err := e.cryptoMgr.OpenPacketInto(dst, pkt)
-	return e.acceptDecryptedInboundData(peerKey, plainIP, err, srcEp, srcMode, relaySrc)
+	return e.acceptDecryptedInboundDataWithReturn(peerKey, plainIP, err, srcEp, srcMode, relaySrc, meshRet, nil)
 }
 
 func (e *Engine) acceptInboundDataIntoCached(dst, pkt []byte, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey, cache *inboundBatchCache) []byte {
@@ -110,6 +128,10 @@ func (e *Engine) acceptDecryptedInboundData(peerKey types.PublicKey, plainIP []b
 }
 
 func (e *Engine) acceptDecryptedInboundDataCached(peerKey types.PublicKey, plainIP []byte, err error, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey, cache *inboundBatchCache) []byte {
+	return e.acceptDecryptedInboundDataWithReturn(peerKey, plainIP, err, srcEp, srcMode, relaySrc, returnRoute{}, cache)
+}
+
+func (e *Engine) acceptDecryptedInboundDataWithReturn(peerKey types.PublicKey, plainIP []byte, err error, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey, meshRet returnRoute, cache *inboundBatchCache) []byte {
 	if !e.allowPeerTransport(peerKey, srcEp, srcMode) {
 		return nil
 	}
@@ -129,15 +151,17 @@ func (e *Engine) acceptDecryptedInboundDataCached(peerKey types.PublicKey, plain
 	if pr == nil {
 		return nil
 	}
-	var reply types.Endpoint
+	var reply returnRoute
 	if srcMode == sourceDirect {
-		reply = srcEp
+		reply = directReturnRoute(srcEp)
 		if cache != nil {
 			cache.directEP = srcEp
 			cache.directBytes += uint64(len(plainIP))
 		} else {
 			e.selector.RecordPathTraffic(peerKey, srcEp, 0, uint64(len(plainIP)))
 		}
+	} else if srcMode == sourcePeerRelay {
+		reply = meshRet
 	}
 	if e.handleExitDNSFrame(pr, peerKey, plainIP, reply) {
 		return nil

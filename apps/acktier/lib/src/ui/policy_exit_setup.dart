@@ -97,6 +97,7 @@ Future<Set<String>?> showIPv4ExitSetup(
   BuildContext context, {
   required Json gateway,
   required List<Json> members,
+  bool immediatePublish = false,
 }) {
   final selected = <String>{};
   final devices = members.where((member) {
@@ -156,7 +157,12 @@ Future<Set<String>?> showIPv4ExitSetup(
             onPressed: selected.isEmpty
                 ? null
                 : () => Navigator.pop(context, selected),
-            child: Text(tr(context, 'Add to draft')),
+            child: Text(
+              tr(
+                context,
+                immediatePublish ? 'Apply & publish' : 'Add to draft',
+              ),
+            ),
           ),
         ],
       ),

@@ -20,6 +20,7 @@ class StudioMembersTab extends StatelessWidget {
     this.deviceRecords,
     this.confirmRevocation = false,
     this.compactWorkbench = false,
+    this.immediatePublish = false,
   });
 
   final Json Function() readDraft;
@@ -27,6 +28,7 @@ class StudioMembersTab extends StatelessWidget {
   final Widget? deviceRecords;
   final bool confirmRevocation;
   final bool compactWorkbench;
+  final bool immediatePublish;
 
   Future<void> _setUpExit(BuildContext context, Json member) async {
     final draft = readDraft();
@@ -34,6 +36,7 @@ class StudioMembersTab extends StatelessWidget {
       context,
       gateway: member,
       members: readPolicyMembers(draft),
+      immediatePublish: immediatePublish,
     );
     if (!context.mounted || selected == null) return;
     final next = identical(readDraft(), draft)
@@ -46,10 +49,12 @@ class StudioMembersTab extends StatelessWidget {
       );
     } else if (!identical(next, draft)) {
       mutatePolicy((policy) => policy.addAll(next));
-      showNotice(
-        context,
-        'IPv4 exit added to draft. Review and publish it to apply.',
-      );
+      if (!immediatePublish) {
+        showNotice(
+          context,
+          'IPv4 exit added to draft. Review and publish it to apply.',
+        );
+      }
     }
   }
 

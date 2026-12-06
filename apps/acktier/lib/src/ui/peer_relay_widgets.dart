@@ -325,14 +325,14 @@ class _PeerPathDiagram extends StatelessWidget {
     required this.path,
     required this.emptyLabel,
     required this.firstHopEditable,
-    this.controlledHopCount = 0,
+    this.configuredHopKeys = const [],
     this.maxHeight = 260,
   });
 
   final List<Json> path;
   final String emptyLabel;
   final bool firstHopEditable;
-  final int controlledHopCount;
+  final List<String> configuredHopKeys;
   final double maxHeight;
 
   @override
@@ -496,16 +496,21 @@ class _PeerPathDiagram extends StatelessWidget {
                     for (final (index, hop) in path.indexed)
                       Builder(
                         builder: (context) {
-                          final isPinnedChain = controlledHopCount > 0;
+                          final isPinnedChain = configuredHopKeys.isNotEmpty;
+                          final configuredProto =
+                              '${hop['configuredProtocol'] ?? ''}'.trim();
+                          final hopToKey = '${hop['toKey'] ?? ''}'.trim();
                           final controlled = isPinnedChain
-                              ? index < controlledHopCount
+                              ? (configuredProto.isNotEmpty ||
+                                    (index < configuredHopKeys.length &&
+                                        (hopToKey.isEmpty ||
+                                            hopToKey ==
+                                                configuredHopKeys[index])))
                               : index == 0;
                           final hint = isPinnedChain
                               ? tr(
                                   context,
-                                  index < controlledHopCount
-                                      ? 'Source-routed'
-                                      : 'Auto hop',
+                                  controlled ? 'Source-routed' : 'Auto hop',
                                 )
                               : (index == 0
                                     ? (firstHopEditable

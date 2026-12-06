@@ -203,10 +203,13 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
           ? inspectTrustedFilesOnDisk(widget.identity.directory)
           : null;
       if (!mounted || request != _metadataRequest) return;
-      final policy = snap?.policy ?? widget.initialPolicy;
-      final version = snap?.policy == null
-          ? widget.identity.version
-          : snap!.version;
+      final hasSnapPolicy = snap?.policy != null;
+      final policy = hasSnapPolicy
+          ? snap!.policy
+          : (discardDraft || widget.identity.version > _draftVersion)
+          ? widget.initialPolicy
+          : null;
+      final version = hasSnapPolicy ? snap!.version : widget.identity.version;
       setState(() {
         if (snap != null) {
           if (snap.version > 0) _activeVersion = snap.version;
@@ -275,7 +278,25 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
     });
   }
 
-  Future<void> _publish({bool skipConfirm = false}) async {
+  void _commitImmediatePolicy(void Function(Json policy) fn) {
+    if (_busy) return;
+    final canImmediate =
+        !_dirty && (_node != null || widget.onPublishOverride != null);
+    if (!canImmediate) {
+      _mutatePolicy(fn);
+      return;
+    }
+    final previous = deepCloneJson(_working);
+    setState(() {
+      fn(_working);
+      _rawJson.text = prettyJson(_working);
+      _dirty = true;
+      _error = null;
+    });
+    unawaited(_publish(skipConfirm: true, rollback: previous));
+  }
+
+  Future<void> _publish({bool skipConfirm = false, Json? rollback}) async {
     final node = _node;
     final publish = widget.onPublishOverride;
     if (_busy || (node == null && publish == null)) return;
@@ -326,7 +347,17 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
       widget.onPolicyPublished?.call();
       if (mounted) showNotice(context, 'Published');
     } catch (error) {
-      if (mounted) setState(() => _error = error);
+      if (mounted) {
+        setState(() {
+          if (rollback != null) {
+            _working = deepCloneJson(rollback);
+            _rawJson.text = prettyJson(_working);
+            _syncControllers();
+            _dirty = false;
+          }
+          _error = error;
+        });
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -608,12 +639,13 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                               tr(context, _dirty ? 'Discard draft' : 'Reload'),
                             ),
                           ),
-                          CockpitActionButton(
-                            label: tr(context, 'Publish network policy'),
-                            icon: Icons.verified_user_outlined,
-                            compact: true,
-                            onPressed: canPublish ? _publish : null,
-                          ),
+                          if (_dirty || _tabs.index == 3 || _tabs.index == 4)
+                            CockpitActionButton(
+                              label: tr(context, 'Publish network policy'),
+                              icon: Icons.verified_user_outlined,
+                              compact: true,
+                              onPressed: canPublish ? _publish : null,
+                            ),
                         ],
                       ),
                     ],
@@ -638,11 +670,12 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                 compactWorkbench: true,
                 query: _aclQuery,
                 onQueryChanged: (v) => setState(() => _aclQuery = v),
-                mutatePolicy: _mutatePolicy,
+                mutatePolicy: _commitImmediatePolicy,
               ),
               StudioMembersTab(
                 readDraft: () => _working,
-                mutatePolicy: _mutatePolicy,
+                mutatePolicy: _commitImmediatePolicy,
+                immediatePublish: canPublish && !_dirty,
                 confirmRevocation: true,
                 compactWorkbench: true,
                 deviceRecords: node == null

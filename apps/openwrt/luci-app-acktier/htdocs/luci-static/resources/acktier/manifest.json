@@ -94,7 +94,7 @@
     ]
   },
   "src/components/PeerMatrixTable.vue": {
-    "file": "chunks/PeerMatrixTable-CXifOSuj.js",
+    "file": "chunks/PeerMatrixTable-BoIdoiUp.js",
     "name": "PeerMatrixTable",
     "src": "src/components/PeerMatrixTable.vue",
     "isDynamicEntry": true,
@@ -106,7 +106,7 @@
     ]
   },
   "src/components/TrustedPolicyStudio.vue": {
-    "file": "chunks/TrustedPolicyStudio-B5L02xuA.js",
+    "file": "chunks/TrustedPolicyStudio-BfNtiIqR.js",
     "name": "TrustedPolicyStudio",
     "src": "src/components/TrustedPolicyStudio.vue",
     "isDynamicEntry": true,
@@ -118,7 +118,7 @@
     ]
   },
   "src/main.js": {
-    "file": "app-CGMnaygR.js",
+    "file": "app-tF8N7Inf.js",
     "name": "main",
     "src": "src/main.js",
     "isEntry": true,
@@ -143,7 +143,7 @@
     ]
   },
   "style.css": {
-    "file": "app-CHtMbMj0.css",
+    "file": "app-C4b8SCL3.css",
     "src": "style.css"
   }
 }

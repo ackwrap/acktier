@@ -22,7 +22,6 @@ const props = defineProps({
 const emit = defineEmits(['set-peer-transport', 'set-peer-relay']);
 const uid = useId();
 const dialogRef = ref(null);
-const nextHopSelect = ref('');
 let pressedOutside = false;
 
 function isOutsideDialog(event, dialog) {
@@ -178,14 +177,44 @@ const editableHopRows = computed(() => {
   });
 });
 
-const addableTransitCandidates = computed(() => {
+const transitHopSlots = computed(() => {
   const target = props.peer;
   const hops = configuredHops.value;
-  if (!target || !hops.length || hops.length >= 4) return [];
-  const used = new Set(hops.map((h) => h.peer));
-  used.add(target.nodePublicKey);
-  return props.peers.filter((c) => c.nodePublicKey && !used.has(c.nodePublicKey) && relayAvailable(c));
+  if (!target || hops.length < 2) return [];
+  const transit = hops.slice(0, -1);
+  return [0, 1, 2].map((idx) => {
+    const cur = idx < transit.length ? transit[idx].peer : '';
+    const used = new Set([target.nodePublicKey]);
+    transit.forEach((h, i) => {
+      if (i !== idx && h.peer) used.add(h.peer);
+    });
+    const options = candidates.value.filter((c) => !used.has(c.nodePublicKey) && (relayAvailable(c) || c.nodePublicKey === cur));
+    const hasCur = Boolean(cur && options.some((c) => c.nodePublicKey === cur));
+    return {
+      idx,
+      value: cur,
+      isFirst: idx === 0,
+      enabled: idx === 0 || idx <= transit.length,
+      label: (props.t.peerRelayRoleTransitHop || 'Hop {0} relay').replace('{0}', String(idx + 1)),
+      noneLabel: idx > transit.length
+        ? (props.t.peerRelayNeedPrevHop || 'Select Hop {0} first').replace('{0}', String(idx))
+        : (props.t.peerRelayDirectDest || 'Direct to destination'),
+      options,
+      hasCur,
+    };
+  });
 });
+
+function candidateOptionLabel(candidate) {
+  const parts = [candidate.name || candidate.ipv4 || candidate.nodePublicKey];
+  if (candidate.ipv4 && candidate.name) parts.push(candidate.ipv4);
+  if (candidate.online && Number(candidate.rttMillis) > 0) {
+    parts.push(formatPeerRtt(candidate));
+  } else if (!relayAvailable(candidate)) {
+    parts.push(props.t.peerRelayUnavailable || 'Unavailable');
+  }
+  return parts.join(' · ');
+}
 
 const firstHop = computed(() => {
   const target = props.peer;
@@ -268,13 +297,18 @@ function hopOptionProtocols(hopIndex) {
 }
 
 function isHopControlled(index) {
-  if (isPinnedRelay.value) return index < configuredHops.value.length;
+  const hop = displayPathHops.value[index];
+  if (isPinnedRelay.value) {
+    if (hop?.configuredProtocol) return true;
+    const cfg = configuredHops.value;
+    return index < cfg.length && (!hop?.toKey || hop.toKey === cfg[index].peer);
+  }
   return index === 0 && firstHopEditable.value;
 }
 
 function hopHintText(index) {
   if (isPinnedRelay.value) {
-    return index < configuredHops.value.length
+    return isHopControlled(index)
       ? (props.t.peerRelayHopPinned || props.t.peerRelayHopEditable)
       : props.t.peerRelayHopAuto;
   }
@@ -342,17 +376,31 @@ function selectHopProtocol(hopIndex, protocol) {
   emitRelayChain(next);
 }
 
-function addTransitHop() {
-  const addKey = nextHopSelect.value;
-  nextHopSelect.value = '';
+function setTransitHopSlot(slotIndex, hopKey) {
   const hops = configuredHops.value;
-  if (!addKey || !props.peer || props.transportBusy || !hops.length || hops.length >= 4) return;
-  const next = [
-    ...hops.slice(0, -1),
-    { peer: addKey, protocol: 'auto' },
-    hops[hops.length - 1],
-  ];
-  emitRelayChain(next);
+  if (!props.peer || props.transportBusy || slotIndex < 0 || slotIndex > 2) return;
+  if (slotIndex === 0) {
+    selectRelay(hopKey || 'auto');
+    return;
+  }
+  if (hops.length < 2) return;
+  const transit = hops.slice(0, -1).map((h) => ({ ...h }));
+  const dest = { ...hops[hops.length - 1], peer: props.peer.nodePublicKey };
+  if (!hopKey) {
+    emitRelayChain([...transit.slice(0, slotIndex), dest]);
+    return;
+  }
+  if (slotIndex < transit.length) {
+    transit[slotIndex] = { peer: hopKey, protocol: transit[slotIndex].protocol || 'auto' };
+    for (let i = transit.length - 1; i > slotIndex; i--) {
+      if (transit[i].peer === hopKey) transit.splice(i, 1);
+    }
+  } else if (slotIndex === transit.length) {
+    transit.push({ peer: hopKey, protocol: 'auto' });
+  } else {
+    return;
+  }
+  emitRelayChain([...transit, dest]);
 }
 
 function removeTransitHop(hopIndex) {
@@ -462,7 +510,7 @@ function unlockDirectLink() {
             <div class="relay-sec-head">
               <h2 :id="`${uid}-step1-heading`" class="relay-step-title">
                 <span class="relay-step-num" aria-hidden="true">1</span>
-                {{ t.peerRelaySelection }}
+                {{ isPinnedRelay ? (t.peerRelayRouteHops || t.peerRelaySelection) : t.peerRelaySelection }}
               </h2>
               <span v-if="transportBusy" class="relay-saving-tag">{{ t.configSaving }}</span>
             </div>
@@ -479,6 +527,53 @@ function unlockDirectLink() {
                 {{ t.peerRelayUnlockDirect }}
               </button>
             </div>
+
+            <template v-else-if="isPinnedRelay">
+              <div class="relay-hop-slot-list">
+                <button
+                  type="button"
+                  role="radio"
+                  class="relay-option-card"
+                  aria-checked="false"
+                  :disabled="transportBusy"
+                  @click="selectRelay('auto')"
+                >
+                  <span class="relay-radio-dot" aria-hidden="true"></span>
+                  <span class="relay-option-main">
+                    <strong>{{ t.peerTransportAuto }}</strong>
+                    <small>{{ t.peerRelayAutoHint }}</small>
+                  </span>
+                </button>
+
+                <div
+                  v-for="slot in transitHopSlots"
+                  :key="slot.idx"
+                  class="relay-hop-slot-card"
+                  :class="{ active: Boolean(slot.value) }"
+                >
+                  <label :for="`${uid}-hop-slot-${slot.idx}`" class="relay-hop-step-pill">{{ slot.label }}</label>
+                  <select
+                    :id="`${uid}-hop-slot-${slot.idx}`"
+                    :value="slot.value"
+                    class="relay-hop-slot-select"
+                    :disabled="transportBusy || !slot.enabled"
+                    @change="(ev) => setTransitHopSlot(slot.idx, ev.target.value)"
+                  >
+                    <option v-if="!slot.isFirst" value="">{{ slot.noneLabel }}</option>
+                    <option v-if="slot.value && !slot.hasCur" :value="slot.value">
+                      {{ t.peerRelayUnavailable }} ({{ slot.value.slice(0, 12) }})
+                    </option>
+                    <option
+                      v-for="cand in slot.options"
+                      :key="cand.nodePublicKey"
+                      :value="cand.nodePublicKey"
+                    >
+                      {{ candidateOptionLabel(cand) }}
+                    </option>
+                  </select>
+                </div>
+              </div>
+            </template>
 
             <template v-else>
               <div
@@ -552,26 +647,6 @@ function unlockDirectLink() {
                 <p v-if="!candidates.length && !missingSelectedRelay" class="relay-empty-hint">
                   {{ t.peerRelayNoCandidates }}
                 </p>
-              </div>
-
-              <div v-if="isPinnedRelay && addableTransitCandidates.length" class="relay-add-hop-row">
-                <label :for="`${uid}-add-hop`" class="relay-add-hop-label">{{ t.peerRelayAddHop }}</label>
-                <select
-                  :id="`${uid}-add-hop`"
-                  v-model="nextHopSelect"
-                  class="relay-add-hop-select"
-                  :disabled="transportBusy"
-                  @change="addTransitHop"
-                >
-                  <option value="">+ {{ t.peerRelayAddHop }}…</option>
-                  <option
-                    v-for="extra in addableTransitCandidates"
-                    :key="extra.nodePublicKey"
-                    :value="extra.nodePublicKey"
-                  >
-                    {{ extra.name || extra.ipv4 }}
-                  </option>
-                </select>
               </div>
             </template>
           </div>

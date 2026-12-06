@@ -191,8 +191,8 @@ func (e *Engine) reencodeMeshRelayFrame(rawPkt []byte, inType protocol.PacketTyp
 	frame.Previous = e.cryptoMgr.LocalPublicKey()
 	frame.SentAt = time.Now().Unix()
 	if pr := e.getPeerRuntime(next); pr != nil && pr.meshFastTxReady.Load() {
-		inPlace := inType == protocol.PacketMeshFast && len(frame.Route) == 0 &&
-			len(rawPkt) >= protocol.HeaderMinSize && rawPkt[3]&protocol.MeshFlagSourceRoute == 0
+		inPlace := inType == protocol.PacketMeshFast && len(frame.Route) == 0 && len(frame.Return) == 0 &&
+			len(rawPkt) >= protocol.HeaderMinSize && rawPkt[3]&(protocol.MeshFlagSourceRoute|protocol.MeshFlagReturnRoute) == 0
 		if inPlace {
 			dst = rawPkt
 		}
@@ -215,6 +215,16 @@ func (e *Engine) sendViaPeerMeshBatch(dstPeer types.PublicKey, innerPkts [][]byt
 	plan, _, ok := e.resolveOutboundMeshPlan(dstPeer)
 	if !ok {
 		return 0, errors.New("no multi-hop peer route available")
+	}
+	return e.sendViaPeerMeshPlan(dstPeer, plan, innerPkts)
+}
+
+func (e *Engine) sendViaPeerMeshPlan(dstPeer types.PublicKey, plan outboundMeshPlan, innerPkts [][]byte) (int, error) {
+	if len(innerPkts) == 0 {
+		return 0, nil
+	}
+	if !e.isRunning() {
+		return 0, errors.New("data plane is not authorized")
 	}
 	nextHop := plan.nextHop
 	localPub := e.cryptoMgr.LocalPublicKey()
@@ -392,14 +402,16 @@ func (e *Engine) handleSlowInboundBatch(pkts [][]byte, srcEp types.Endpoint, con
 	relayCount := 0
 	var meshLocalSrcs [maxInboundBatch]types.PublicKey
 	var meshLocalInners [maxInboundBatch][]byte
+	var meshLocalReturns [maxInboundBatch]returnRoute
 	meshLocalCount := 0
 	var meshCache meshRelayBatchCache
 	flushMeshLocal := func() {
 		if meshLocalCount == 0 {
 			return
 		}
-		e.deliverRelayedInnerBatch(sourcePeerRelay, meshLocalSrcs[:meshLocalCount], meshLocalInners[:meshLocalCount], lease)
+		e.deliverRelayedInnerBatch(sourcePeerRelay, meshLocalSrcs[:meshLocalCount], meshLocalInners[:meshLocalCount], meshLocalReturns[:meshLocalCount], lease)
 		clear(meshLocalInners[:meshLocalCount])
+		clear(meshLocalReturns[:meshLocalCount])
 		meshLocalCount = 0
 	}
 	flushRelay := func() {
@@ -510,12 +522,13 @@ func (e *Engine) handleSlowInboundBatch(pkts [][]byte, srcEp types.Endpoint, con
 		flushTUN()
 		switch pType {
 		case protocol.PacketMeshCircuitData, protocol.PacketMeshBound, protocol.PacketMeshFast, protocol.PacketMeshForward:
-			item, relayOK, localSrc, localInner, localOK := e.processInboundMeshFrameCached(
+			item, relayOK, localSrc, localInner, localRet, localOK := e.processInboundMeshFrameCached(
 				pkt, pType, srcEp, sourceDirect, connID, lease, &meshCache,
 			)
 			if localOK {
 				meshLocalSrcs[meshLocalCount] = localSrc
 				meshLocalInners[meshLocalCount] = localInner
+				meshLocalReturns[meshLocalCount] = localRet
 				meshLocalCount++
 				if meshLocalCount == maxInboundBatch {
 					flushMeshLocal()
@@ -549,7 +562,7 @@ func (e *Engine) handleSlowInboundBatch(pkts [][]byte, srcEp types.Endpoint, con
 // verified PacketData into WritePacketBatch / tunWriteLoop just like direct UDP/TCP bursts.
 func (e *Engine) handleCenterRelayedBatch(srcs []types.PublicKey, inners [][]byte) {
 	lease := e.controlUntil.Load()
-	e.deliverRelayedInnerBatch(sourceCenterRelay, srcs, inners, lease)
+	e.deliverRelayedInnerBatch(sourceCenterRelay, srcs, inners, nil, lease)
 }
 
 func (e *Engine) flushRelayForwardBatch(items []queuedRelayFrame) {
@@ -623,6 +636,7 @@ func (e *Engine) retryRelayFrameFallback(frame protocol.MeshForward, lease *time
 		return
 	}
 	frame.Route = remRoute
+	frame.Return = nil
 	wire, connID, circuitExp, err := e.encodeMeshHopCached(nil, nextPeer, ep, frame, lease, true, nil)
 	if err != nil || !e.isLeaseActive(lease) {
 		return

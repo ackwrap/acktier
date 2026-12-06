@@ -489,8 +489,13 @@ func (e *Engine) encodeRelayItemZeroCopy(
 	if err != nil {
 		return nil, 0, time.Time{}, err
 	}
+	retLen, err := protocol.MeshSourceRouteWireSize(item.frame.Return, item.frame.Source)
+	if err != nil {
+		return nil, 0, time.Time{}, err
+	}
+	extLen := routeLen + retLen
 	if connID, ok := e.hub.BoundStreamTxConnID(item.ep, item.nextPeer); ok {
-		boundHdr := protocol.MeshBoundHeaderSize + routeLen
+		boundHdr := protocol.MeshBoundHeaderSize + extLen
 		dst := scratch
 		if boundHdr <= meshRelayHeadroom {
 			dst = pb[meshRelayHeadroom-boundHdr:]
@@ -512,7 +517,7 @@ func (e *Engine) encodeRelayItemZeroCopy(
 		pr = e.getPeerRuntime(item.nextPeer)
 	}
 	if pr != nil && pr.meshFastTxReady.Load() {
-		fastHdr := 116 + routeLen
+		fastHdr := 116 + extLen
 		dst := scratch
 		if fastHdr <= meshRelayHeadroom {
 			dst = pb[meshRelayHeadroom-fastHdr:]
@@ -638,7 +643,7 @@ func (e *Engine) encodeMeshCircuitCached(
 	ep.IsLAN = false
 	key := meshCircuitKey{
 		peer: next, ep: ep, connID: connID,
-		route: protocol.NewMeshCircuitRoute(frame.Source, frame.Target, frame.TTL, frame.Route),
+		route: protocol.NewMeshCircuitRoute(frame.Source, frame.Target, frame.TTL, frame.Route, frame.Return...),
 	}
 	var (
 		id    protocol.MeshCircuitID
@@ -720,10 +725,48 @@ func (e *Engine) encodeMeshHopCached(
 // so the caller can batch-decrypt and batch-write to TUN; if this node is a transit hop
 // it copies Inner once into a pooled headroom buffer (preserving original frame.Previous)
 // and defers circuit selection and zero-copy header encoding to dequeue/send time.
+func (e *Engine) appendMeshReturnTrail(
+	source, prev types.PublicKey, inProto types.TransportProto,
+	existing []protocol.MeshRouteHop, nextPeer types.PublicKey, cache *meshRelayBatchCache,
+) []protocol.MeshRouteHop {
+	if inProto == "" || len(existing) >= protocol.MaxSourceRouteHops-1 {
+		return nil
+	}
+	var nextPR *peerRuntime
+	if cache != nil {
+		nextPR = cache.peer(e, nextPeer)
+	} else {
+		nextPR = e.getPeerRuntime(nextPeer)
+	}
+	if nextPR == nil {
+		return nil
+	}
+	nextPR.mu.RLock()
+	supported := nextPR.meta.MeshSourceRoute
+	nextPR.mu.RUnlock()
+	if !supported {
+		return nil
+	}
+	peer := prev
+	if peer == source {
+		peer = types.PublicKey{}
+	} else {
+		for _, h := range existing {
+			if h.Peer == peer {
+				return nil
+			}
+		}
+	}
+	out := make([]protocol.MeshRouteHop, 0, len(existing)+1)
+	out = append(out, protocol.MeshRouteHop{Peer: peer, Proto: inProto})
+	out = append(out, existing...)
+	return out
+}
+
 func (e *Engine) processInboundMeshFrameCached(
 	pkt []byte, pType protocol.PacketType, srcEp types.Endpoint, srcMode incomingSource, srcConnID uint64,
 	lease *time.Time, cache *meshRelayBatchCache,
-) (item queuedRelayFrame, relayOK bool, localSrc types.PublicKey, localInner []byte, localOK bool) {
+) (item queuedRelayFrame, relayOK bool, localSrc types.PublicKey, localInner []byte, localRet returnRoute, localOK bool) {
 	if srcMode != sourceDirect {
 		return
 	}
@@ -748,7 +791,8 @@ func (e *Engine) processInboundMeshFrameCached(
 		}
 		frame = protocol.MeshForward{
 			Previous: circuit.key.peer, Source: circuit.key.route.Source, Target: circuit.key.route.Target,
-			TTL: circuit.key.route.TTL, Route: circuit.key.route.SourceRoute(), Inner: cd.Inner,
+			TTL: circuit.key.route.TTL, Route: circuit.key.route.SourceRoute(),
+			Return: circuit.key.route.ReturnRoute(), Inner: cd.Inner,
 		}
 	case protocol.PacketMeshBound:
 		boundPeer, ok := e.hub.BoundStreamRxPeer(srcEp, srcConnID)
@@ -784,7 +828,8 @@ func (e *Engine) processInboundMeshFrameCached(
 		e.onAuthenticatedInboundDirectRx(hop, frame.Previous, srcEp)
 	}
 	if frame.Target == e.cryptoMgr.LocalPublicKey() {
-		return queuedRelayFrame{}, false, frame.Source, frame.Inner, true
+		ret := meshReturnRoute(frame.Source, frame.Previous, srcEp.Proto, frame.Return)
+		return queuedRelayFrame{}, false, frame.Source, frame.Inner, ret, true
 	}
 	if frame.TTL <= 1 {
 		return
@@ -836,6 +881,7 @@ func (e *Engine) processInboundMeshFrameCached(
 		frame.Route = remRoute
 	}
 	ownedInner, pb := cloneRelayInnerOwned(frame.Inner)
+	frame.Return = e.appendMeshReturnTrail(frame.Source, frame.Previous, srcEp.Proto, frame.Return, nextPeer, cache)
 	frame.Inner = ownedInner
 	retryFrame.Inner = ownedInner
 	return queuedRelayFrame{
@@ -846,5 +892,5 @@ func (e *Engine) processInboundMeshFrameCached(
 		retryFrame:  retryFrame,
 		poolBuf:     pb,
 		lease:       lease,
-	}, true, types.PublicKey{}, nil, false
+	}, true, types.PublicKey{}, nil, returnRoute{}, false
 }

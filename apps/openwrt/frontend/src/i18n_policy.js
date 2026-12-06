@@ -75,6 +75,9 @@ export const policyMessages = {
     exitWarnNotApproved: '所选出口节点未获批通告默认公网路由（0.0.0.0/0 或 ::/0）。',
     exitWarnUnavailable: '当前所选出口节点不可用，被接管的流量在出口恢复或切换前将被阻断。',
     exitWarnConnecting: '尚未建立通往所选出口节点的可用路径。',
+    peerRelayRouteHops: '中继路线（第 1–3 跳）',
+    peerRelayDirectDest: '直达终点（不经此跳）',
+    peerRelayNeedPrevHop: '需先选择第 {0} 跳中继',
   },
   en: {
     keySubtitle: 'An enrollment key permits a join request. Approving signs and distributes data-plane access immediately.',
@@ -152,5 +155,8 @@ export const policyMessages = {
     exitWarnNotApproved: 'Selected exit node is not approved to advertise default Internet routes.',
     exitWarnUnavailable: 'Selected exit is unavailable. Captured traffic is blocked until it returns or the exit is changed.',
     exitWarnConnecting: 'No confirmed path to the selected exit.',
+    peerRelayRouteHops: 'Relay route (Hops 1–3)',
+    peerRelayDirectDest: 'Direct to destination',
+    peerRelayNeedPrevHop: 'Select Hop {0} first',
   },
 };

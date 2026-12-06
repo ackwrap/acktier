@@ -113,7 +113,7 @@ func TestInboundPacketBatchVerifiesEveryFrame(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := e.returnPaths.outbound(pr, reply); got != want {
+		if got := e.returnPaths.outbound(pr, reply); got.direct != want {
 			t.Fatalf("reply from port %d: got %v, want %v", port, got, want)
 		}
 	}

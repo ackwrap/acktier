@@ -468,4 +468,47 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  testWidgets(
+    'TrustedAclStudio publishes ACL rule changes in one step without secondary publish click',
+    (tester) async {
+      final driver = _FakeTrustedDriver(
+        expiresAt: DateTime.now().add(const Duration(days: 7)),
+      );
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.binding.setSurfaceSize(const Size(1280, 900));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: TrustedAclStudio(
+              identity: const TrustedNodeIdentity(
+                directory: '/fake/trusted',
+                version: 2,
+                centerUrl: 'https://mesh.example.com:8443',
+              ),
+              centerUrl: 'https://mesh.example.com:8443',
+              driver: driver,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Clean ACL tab does not show a redundant Publish network policy button.
+      expect(find.text('Publish network policy'), findsNothing);
+
+      // Adding an ACL rule publishes immediately in one step without secondary publish click.
+      await tester.tap(find.text('Add ACL rule'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Allow full mesh'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(driver.published, hasLength(1));
+      expect(find.text('Published'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 }

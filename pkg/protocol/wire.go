@@ -448,6 +448,7 @@ type MeshForward struct {
 	SentAt                   int64
 	Sequence                 uint64
 	Route                    []MeshRouteHop
+	Return                   []MeshRouteHop
 	Inner                    []byte
 }
 
@@ -460,18 +461,22 @@ func EncodeMeshForward(frame MeshForward, next types.PublicKey, sign func([]byte
 // EncodeMeshForwardWithSigner gives sign the recipient and the full frame
 // before its tag separately. The signer must authenticate recipient || frame.
 func EncodeMeshForwardWithSigner(frame MeshForward, next types.PublicKey, sign func(types.PublicKey, []byte) ([ControlAuthTagSize]byte, error)) ([]byte, error) {
-	routeLen, err := MeshSourceRouteWireSize(frame.Route, frame.Target)
+	routeLen, retLen, err := meshRoutesWireSize(frame.Route, frame.Return, frame.Source, frame.Target)
 	if err != nil {
 		return nil, err
 	}
-	if len(frame.Inner) > MaxFrameSize-meshForwardHeaderSize-routeLen-ControlAuthTagSize {
+	extLen := routeLen + retLen
+	if len(frame.Inner) > MaxFrameSize-meshForwardHeaderSize-extLen-ControlAuthTagSize {
 		return nil, ErrFrameTooLarge
 	}
-	bodyLen := meshForwardHeaderSize + routeLen + len(frame.Inner)
+	bodyLen := meshForwardHeaderSize + extLen + len(frame.Inner)
 	out := make([]byte, bodyLen+ControlAuthTagSize)
 	flags := frame.TTL & meshHopTTLMask
 	if routeLen > 0 {
 		flags |= MeshFlagSourceRoute
+	}
+	if retLen > 0 {
+		flags |= MeshFlagReturnRoute
 	}
 	WriteHeader(out, PacketMeshForward, flags)
 	copy(out[4:36], frame.Previous[:])
@@ -479,12 +484,12 @@ func EncodeMeshForwardWithSigner(frame MeshForward, next types.PublicKey, sign f
 	copy(out[68:100], frame.Target[:])
 	binary.BigEndian.PutUint64(out[100:108], uint64(frame.SentAt))
 	binary.BigEndian.PutUint64(out[108:116], frame.Sequence)
-	if routeLen > 0 {
-		if _, err := encodeSourceRouteInto(out[meshForwardHeaderSize:meshForwardHeaderSize+routeLen], frame.Route, frame.Target); err != nil {
+	if extLen > 0 {
+		if _, err := encodeMeshRoutesInto(out[meshForwardHeaderSize:meshForwardHeaderSize+extLen], frame.Route, frame.Return, frame.Source, frame.Target); err != nil {
 			return nil, err
 		}
 	}
-	copy(out[meshForwardHeaderSize+routeLen:bodyLen], frame.Inner)
+	copy(out[meshForwardHeaderSize+extLen:bodyLen], frame.Inner)
 	tag, err := sign(next, out[:bodyLen])
 	if err != nil {
 		return nil, err
@@ -512,6 +517,7 @@ func DecodeMeshForwardWithVerifier(pkt []byte, verify func(types.PublicKey, []by
 	}
 	ttl := rawFlags & meshHopTTLMask
 	hasRoute := (rawFlags & MeshFlagSourceRoute) != 0
+	hasReturn := (rawFlags & MeshFlagReturnRoute) != 0
 	if pType != PacketMeshForward || ttl == 0 || ttl > DefaultHopTTL ||
 		len(pkt) < meshForwardHeaderSize+HeaderMinSize+ControlAuthTagSize || len(pkt) > MaxFrameSize {
 		return frame, ErrShortPacket
@@ -532,8 +538,8 @@ func DecodeMeshForwardWithVerifier(pkt []byte, verify func(types.PublicKey, []by
 	frame.SentAt = int64(binary.BigEndian.Uint64(pkt[100:108]))
 	frame.Sequence = binary.BigEndian.Uint64(pkt[108:116])
 	innerStart := meshForwardHeaderSize
-	if hasRoute {
-		route, n, decErr := decodeSourceRoute(pkt[meshForwardHeaderSize:end], frame.Target)
+	if hasRoute || hasReturn {
+		route, ret, n, decErr := decodeMeshRoutes(pkt[meshForwardHeaderSize:end], hasRoute, hasReturn, frame.Source, frame.Target)
 		if decErr != nil {
 			return MeshForward{}, decErr
 		}
@@ -542,6 +548,7 @@ func DecodeMeshForwardWithVerifier(pkt []byte, verify func(types.PublicKey, []by
 			return MeshForward{}, ErrShortPacket
 		}
 		frame.Route = route
+		frame.Return = ret
 	}
 	frame.Inner = pkt[innerStart:end]
 	return frame, nil
@@ -559,11 +566,12 @@ const (
 
 // EncodeMeshBoundInto encodes a compact PacketMeshBound frame for an authenticated HY2/AnyTLS stream.
 func EncodeMeshBoundInto(dst []byte, frame MeshForward) ([]byte, error) {
-	routeLen, err := MeshSourceRouteWireSize(frame.Route, frame.Target)
+	routeLen, retLen, err := meshRoutesWireSize(frame.Route, frame.Return, frame.Source, frame.Target)
 	if err != nil {
 		return nil, err
 	}
-	hdrLen := MeshBoundHeaderSize + routeLen
+	extLen := routeLen + retLen
+	hdrLen := MeshBoundHeaderSize + extLen
 	total := hdrLen + len(frame.Inner)
 	if total > MaxFrameSize {
 		return nil, ErrFrameTooLarge
@@ -581,11 +589,14 @@ func EncodeMeshBoundInto(dst []byte, frame MeshForward) ([]byte, error) {
 	if routeLen > 0 {
 		flags |= MeshFlagSourceRoute
 	}
+	if retLen > 0 {
+		flags |= MeshFlagReturnRoute
+	}
 	WriteHeader(out, PacketMeshBound, flags)
 	copy(out[4:36], frame.Source[:])
 	copy(out[36:68], frame.Target[:])
-	if routeLen > 0 {
-		if _, err := encodeSourceRouteInto(out[MeshBoundHeaderSize:hdrLen], frame.Route, frame.Target); err != nil {
+	if extLen > 0 {
+		if _, err := encodeMeshRoutesInto(out[MeshBoundHeaderSize:hdrLen], frame.Route, frame.Return, frame.Source, frame.Target); err != nil {
 			return nil, err
 		}
 	}
@@ -601,6 +612,7 @@ func DecodeMeshBound(pkt []byte, boundPeer types.PublicKey) (MeshForward, error)
 	}
 	ttl := rawFlags & meshHopTTLMask
 	hasRoute := (rawFlags & MeshFlagSourceRoute) != 0
+	hasReturn := (rawFlags & MeshFlagReturnRoute) != 0
 	if pType != PacketMeshBound || ttl == 0 || ttl > DefaultHopTTL ||
 		len(pkt) < MeshBoundHeaderSize+HeaderMinSize || len(pkt) > MaxFrameSize {
 		return frame, ErrShortPacket
@@ -614,8 +626,8 @@ func DecodeMeshBound(pkt []byte, boundPeer types.PublicKey) (MeshForward, error)
 		return frame, ErrControlUnauth
 	}
 	innerStart := MeshBoundHeaderSize
-	if hasRoute {
-		route, n, decErr := decodeSourceRoute(pkt[MeshBoundHeaderSize:], frame.Target)
+	if hasRoute || hasReturn {
+		route, ret, n, decErr := decodeMeshRoutes(pkt[MeshBoundHeaderSize:], hasRoute, hasReturn, frame.Source, frame.Target)
 		if decErr != nil {
 			return MeshForward{}, decErr
 		}
@@ -624,6 +636,7 @@ func DecodeMeshBound(pkt []byte, boundPeer types.PublicKey) (MeshForward, error)
 			return MeshForward{}, ErrShortPacket
 		}
 		frame.Route = route
+		frame.Return = ret
 	}
 	frame.Inner = pkt[innerStart:]
 	return frame, nil
@@ -632,11 +645,12 @@ func DecodeMeshBound(pkt []byte, boundPeer types.PublicKey) (MeshForward, error)
 // EncodeMeshFastInto encodes a PacketMeshFast frame authenticated over the full frame
 // with a directional per-boot AES-256-GMAC tag.
 func EncodeMeshFastInto(dst []byte, frame MeshForward, next types.PublicKey, sign func(next types.PublicKey, sentAt int64, seq uint64, fullFrame []byte) ([ControlAuthTagSize]byte, error)) ([]byte, error) {
-	routeLen, err := MeshSourceRouteWireSize(frame.Route, frame.Target)
+	routeLen, retLen, err := meshRoutesWireSize(frame.Route, frame.Return, frame.Source, frame.Target)
 	if err != nil {
 		return nil, err
 	}
-	hdrLen := meshForwardHeaderSize + routeLen
+	extLen := routeLen + retLen
+	hdrLen := meshForwardHeaderSize + extLen
 	bodyLen := hdrLen + len(frame.Inner)
 	total := bodyLen + ControlAuthTagSize
 	if total > MaxFrameSize {
@@ -655,14 +669,17 @@ func EncodeMeshFastInto(dst []byte, frame MeshForward, next types.PublicKey, sig
 	if routeLen > 0 {
 		flags |= MeshFlagSourceRoute
 	}
+	if retLen > 0 {
+		flags |= MeshFlagReturnRoute
+	}
 	WriteHeader(out, PacketMeshFast, flags)
 	copy(out[4:36], frame.Previous[:])
 	copy(out[36:68], frame.Source[:])
 	copy(out[68:100], frame.Target[:])
 	binary.BigEndian.PutUint64(out[100:108], uint64(frame.SentAt))
 	binary.BigEndian.PutUint64(out[108:116], frame.Sequence)
-	if routeLen > 0 {
-		if _, err := encodeSourceRouteInto(out[meshForwardHeaderSize:hdrLen], frame.Route, frame.Target); err != nil {
+	if extLen > 0 {
+		if _, err := encodeMeshRoutesInto(out[meshForwardHeaderSize:hdrLen], frame.Route, frame.Return, frame.Source, frame.Target); err != nil {
 			return nil, err
 		}
 	}
@@ -676,7 +693,7 @@ func EncodeMeshFastInto(dst []byte, frame MeshForward, next types.PublicKey, sig
 
 // ReencodeMeshFastInPlace updates hop metadata and recomputes the full-frame GMAC tag directly in pkt with zero payload copy.
 func ReencodeMeshFastInPlace(pkt []byte, frame MeshForward, next types.PublicKey, sign func(next types.PublicKey, sentAt int64, seq uint64, fullFrame []byte) ([ControlAuthTagSize]byte, error)) ([]byte, error) {
-	if len(frame.Route) != 0 || (len(pkt) >= HeaderMinSize && pkt[3]&MeshFlagSourceRoute != 0) {
+	if len(frame.Route) != 0 || len(frame.Return) != 0 || (len(pkt) >= HeaderMinSize && pkt[3]&(MeshFlagSourceRoute|MeshFlagReturnRoute) != 0) {
 		return EncodeMeshFastInto(nil, frame, next, sign)
 	}
 	if len(pkt) < meshForwardHeaderSize+HeaderMinSize+ControlAuthTagSize {
@@ -704,6 +721,7 @@ func DecodeMeshFastWithVerifier(pkt []byte, verify func(previous types.PublicKey
 	}
 	ttl := rawFlags & meshHopTTLMask
 	hasRoute := (rawFlags & MeshFlagSourceRoute) != 0
+	hasReturn := (rawFlags & MeshFlagReturnRoute) != 0
 	if pType != PacketMeshFast || ttl == 0 || ttl > DefaultHopTTL ||
 		len(pkt) < meshForwardHeaderSize+HeaderMinSize+ControlAuthTagSize || len(pkt) > MaxFrameSize {
 		return frame, ErrShortPacket
@@ -724,8 +742,8 @@ func DecodeMeshFastWithVerifier(pkt []byte, verify func(previous types.PublicKey
 		return frame, ErrControlUnauth
 	}
 	innerStart := meshForwardHeaderSize
-	if hasRoute {
-		route, n, decErr := decodeSourceRoute(pkt[meshForwardHeaderSize:end], frame.Target)
+	if hasRoute || hasReturn {
+		route, ret, n, decErr := decodeMeshRoutes(pkt[meshForwardHeaderSize:end], hasRoute, hasReturn, frame.Source, frame.Target)
 		if decErr != nil {
 			return MeshForward{}, decErr
 		}
@@ -734,6 +752,7 @@ func DecodeMeshFastWithVerifier(pkt []byte, verify func(previous types.PublicKey
 			return MeshForward{}, ErrShortPacket
 		}
 		frame.Route = route
+		frame.Return = ret
 	}
 	frame.Inner = pkt[innerStart:end]
 	return frame, nil

@@ -46,7 +46,7 @@ func (e *Engine) sendPlainPacketToOverlay(plainPkt []byte) {
 	e.encryptAndDispatchToPeer(pr, plainPkt, e.returnPaths.outbound(pr, parsed))
 }
 
-func (e *Engine) encryptAndDispatchToPeer(pr *peerRuntime, pkt []byte, reply types.Endpoint) {
+func (e *Engine) encryptAndDispatchToPeer(pr *peerRuntime, pkt []byte, reply returnRoute) {
 	if wirePkt := e.sealOutboundPacket(nil, pr, pkt); wirePkt != nil {
 		e.sendDataBatch(pr, [][]byte{wirePkt}, nil, reply)
 	}
@@ -114,7 +114,7 @@ func (e *Engine) flushQueuedPackets(pr *peerRuntime, peerKey types.PublicKey, qu
 		}
 		if wirePkt, err := e.cryptoMgr.SealPacket(peerKey, ipPkt); err == nil {
 			pr.txBytes.Add(uint64(len(ipPkt)))
-			var reply types.Endpoint
+			var reply returnRoute
 			if parsed, parseErr := pktutil.Parse(ipPkt); parseErr == nil {
 				reply = e.returnPaths.outbound(pr, parsed)
 			}
@@ -147,6 +147,10 @@ func (e *Engine) handleCenterRelayedPacket(src types.PublicKey, inner []byte) {
 }
 
 func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey, connID uint64) {
+	e.handleIncomingWirePacketWithReturn(pkt, srcEp, srcMode, relaySrc, returnRoute{}, connID)
+}
+
+func (e *Engine) handleIncomingWirePacketWithReturn(pkt []byte, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey, meshRet returnRoute, connID uint64) {
 	lease := e.controlUntil.Load()
 	if lease == nil || !time.Now().Before(*lease) {
 		return
@@ -158,9 +162,9 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 
 	switch pType {
 	case protocol.PacketMeshCircuitData, protocol.PacketMeshBound, protocol.PacketMeshFast, protocol.PacketMeshForward:
-		item, relayOK, localSrc, localInner, localOK := e.processInboundMeshFrameCached(pkt, pType, srcEp, srcMode, connID, lease, nil)
+		item, relayOK, localSrc, localInner, localRet, localOK := e.processInboundMeshFrameCached(pkt, pType, srcEp, srcMode, connID, lease, nil)
 		if localOK {
-			e.handleIncomingWirePacket(localInner, types.Endpoint{}, sourcePeerRelay, localSrc, 0)
+			e.handleIncomingWirePacketWithReturn(localInner, types.Endpoint{}, sourcePeerRelay, localSrc, localRet, 0)
 		} else if relayOK {
 			e.relayQueues.enqueueFrames(e, item.nextPeer, []queuedRelayFrame{item})
 		}
@@ -201,7 +205,7 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 			_ = e.sendPeerPacket(context.Background(), srcEp, ackPkt)
 			e.onAuthenticatedInboundDirectRx(pr, peerKey, srcEp)
 		} else {
-			e.sendReplyOverMeshOrRelay(peerKey, ackPkt, srcMode)
+			e.sendReplyOverMeshReturn(peerKey, ackPkt, srcMode, meshRet)
 		}
 		e.flushQueuedPackets(pr, peerKey, queued)
 
@@ -230,7 +234,7 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 		e.flushQueuedPackets(pr, peerKey, queued)
 
 	case protocol.PacketData:
-		if plainIP := e.acceptInboundData(pkt, srcEp, srcMode, relaySrc); plainIP != nil {
+		if plainIP := e.acceptInboundDataWithReturn(pkt, srcEp, srcMode, relaySrc, meshRet); plainIP != nil {
 			if srcMode == sourceDirect && connID != 0 {
 				e.hub.MarkStreamAuthenticated(srcEp, connID)
 			}
@@ -319,7 +323,7 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 			_ = e.sendPeerPacket(context.Background(), srcEp, pong)
 			e.maybeSendMeshBind(pr, sender, srcEp)
 		} else if !relaySrc.IsZero() {
-			e.sendReplyOverMeshOrRelay(sender, pong, srcMode)
+			e.sendReplyOverMeshReturn(sender, pong, srcMode, meshRet)
 		}
 
 	case protocol.PacketNATProbeReply:

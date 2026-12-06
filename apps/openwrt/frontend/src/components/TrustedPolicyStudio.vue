@@ -681,7 +681,7 @@ onMounted(loadTrustedState);
                 <button type="button" class="btn-link" @click="copyTrustJson">{{ t.tnExportTrust }}</button>
                 <button type="button" class="btn-link" :disabled="dirty || publishing || renewing" @click="handleRenew">{{ t.tnRenew }}</button>
                 <button v-if="dirty && publishedBaseline" type="button" class="btn-link danger" @click="discardChanges">{{ t.polDiscardBtn }}</button>
-                <button type="button" class="btn btn-primary btn-sm" :disabled="publishing || !hasSignedVersion" @click="handlePublish">
+                <button v-if="dirty" type="button" class="btn btn-primary btn-sm" :disabled="publishing || !hasSignedVersion" @click="handlePublish">
                   {{ publishing ? t.tnPublishing : t.tnPublish }}
                 </button>
               </div>

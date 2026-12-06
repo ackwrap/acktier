@@ -12,6 +12,7 @@ import (
 	"github.com/ackwrap/acktier/internal/daemon/pktutil"
 	"github.com/ackwrap/acktier/internal/daemon/state"
 	"github.com/ackwrap/acktier/internal/daemon/tun"
+	"github.com/ackwrap/acktier/pkg/protocol"
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
@@ -70,7 +71,7 @@ func TestDirectEchoReplyKeepsReceivedTransport(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		e.returnPaths.observe(pr, req, arrival)
+		e.returnPaths.observe(pr, req, directReturnRoute(arrival))
 		reply, ok := pktutil.BuildICMPEchoReply(req)
 		if !ok {
 			t.Fatal("could not build Echo reply")
@@ -111,20 +112,93 @@ func TestFlowInitiatorCanStillChangePaths(t *testing.T) {
 	}
 	udp := types.Endpoint{Proto: types.ProtoUDP, Addr: "192.0.2.2:15662"}
 	hy2 := types.Endpoint{Proto: types.ProtoHY2, Addr: "192.0.2.2:15663"}
-	if paths.outbound(pr, request).Proto != "" {
+	if paths.outbound(pr, request).active() {
 		t.Fatal("locally initiated flow did not go through normal selection")
 	}
-	paths.observe(pr, response, hy2)
-	if paths.outbound(pr, request).Proto != "" {
+	paths.observe(pr, response, directReturnRoute(hy2))
+	if paths.outbound(pr, request).active() {
 		t.Fatal("a reply pinned the locally initiated flow")
 	}
 	paths.reset()
-	paths.observe(pr, response, hy2)
-	if got := paths.outbound(pr, request); got != hy2 {
+	paths.observe(pr, response, directReturnRoute(hy2))
+	if got := paths.outbound(pr, request); got.direct != hy2 {
 		t.Fatalf("responding flow used %v, want %v", got, hy2)
 	}
-	paths.observe(pr, response, udp)
-	if got := paths.outbound(pr, request); got != udp {
+	paths.observe(pr, response, directReturnRoute(udp))
+	if got := paths.outbound(pr, request); got.direct != udp {
 		t.Fatalf("responding flow did not follow the protocol change: %v", got)
+	}
+}
+
+func TestMeshReturnPathMirrorsMultiHopProtocols(t *testing.T) {
+	st, err := state.LoadOrCreate("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(Options{State: st, TUN: tun.NewMemoryDevice("mesh-return", 1280)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	until := time.Now().Add(time.Minute)
+	e.controlUntil.Store(&until)
+
+	srcA := types.PublicKey{10}
+	r1 := types.PublicKey{11}
+	r2 := types.PublicKey{12}
+	prA := &peerRuntime{nodeKey: srcA}
+	prR1 := &peerRuntime{nodeKey: r1, meta: types.PeerNode{NodeKey: r1, Online: true, CanRelay: true, MeshSourceRoute: true}}
+	prR2 := &peerRuntime{nodeKey: r2, meta: types.PeerNode{NodeKey: r2, Online: true, CanRelay: true, MeshSourceRoute: true}}
+	e.mu.Lock()
+	e.peersByKey[srcA] = prA
+	e.peersByKey[r1] = prR1
+	e.peersByKey[r2] = prR2
+	e.mu.Unlock()
+
+	r2UDP := types.Endpoint{Proto: types.ProtoUDP, Addr: "192.0.2.22:41641"}
+	r2HY2 := types.Endpoint{Proto: types.ProtoHY2, Addr: "192.0.2.22:41643"}
+	ud := &replyRecorder{proto: types.ProtoUDP}
+	hd := &replyRecorder{proto: types.ProtoHY2}
+	e.hub.Register(ud)
+	e.hub.Register(hd)
+	e.selector.RecordRx(r2, r2UDP, 2*time.Millisecond)
+	e.selector.RecordRx(r2, r2HY2, 25*time.Millisecond)
+
+	// Inbound packet traversed A --(TCP)--> R1 --(UDP)--> R2 --(HY2)--> C.
+	trail := []protocol.MeshRouteHop{
+		{Peer: r1, Proto: types.ProtoUDP},
+		{Proto: types.ProtoTCP},
+	}
+	ret := meshReturnRoute(srcA, r2, types.ProtoHY2, trail)
+	if !ret.hasMesh() || ret.meshLen != 3 {
+		t.Fatalf("unexpected meshReturnRoute: %+v", ret)
+	}
+	plan, ok := e.resolveReturnMeshPlan(srcA, ret)
+	if !ok {
+		t.Fatal("resolveReturnMeshPlan failed")
+	}
+	if plan.nextHop != r2 || plan.proto != types.ProtoHY2 || plan.endpoint != r2HY2 {
+		t.Fatalf("unexpected first return hop: %+v", plan)
+	}
+	if len(plan.remaining) != 2 ||
+		plan.remaining[0].Peer != r1 || plan.remaining[0].Proto != types.ProtoUDP ||
+		!plan.remaining[1].Peer.IsZero() || plan.remaining[1].Proto != types.ProtoTCP {
+		t.Fatalf("unexpected remaining return hops: %+v", plan.remaining)
+	}
+
+	// Verify returnPathTable records and replays the mesh return route for the reply flow.
+	local, remote := netip.MustParseAddr("10.77.77.5"), netip.MustParseAddr("10.77.77.1")
+	req, err := pktutil.Parse(pktutil.BuildUDPPacket(remote, local, 55000, 8080, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := pktutil.Parse(pktutil.BuildUDPPacket(local, remote, 8080, 55000, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.returnPaths.observe(prA, req, ret)
+	got := e.returnPaths.outbound(prA, resp)
+	if got != ret {
+		t.Fatalf("returnPaths.outbound = %+v, want %+v", got, ret)
 	}
 }

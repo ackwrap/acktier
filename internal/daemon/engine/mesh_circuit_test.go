@@ -397,15 +397,15 @@ func TestMeshCircuitDataRejectsTamperedAndReplayedFramesAtRelay(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encodeMeshCircuitDataFrame (hop): %v", err)
 	}
-	if _, relayOK, _, _, _ := b.processInboundMeshFrameCached(wireHop, protocol.PacketMeshCircuitData, srcEp, sourceDirect, 0, nil, nil); !relayOK {
+	if _, relayOK, _, _, _, _ := b.processInboundMeshFrameCached(wireHop, protocol.PacketMeshCircuitData, srcEp, sourceDirect, 0, nil, nil); !relayOK {
 		t.Fatal("valid hop-authenticated circuit frame was rejected by relay B")
 	}
-	if _, relayOK, _, _, _ := b.processInboundMeshFrameCached(wireHop, protocol.PacketMeshCircuitData, srcEp, sourceDirect, 0, nil, nil); relayOK {
+	if _, relayOK, _, _, _, _ := b.processInboundMeshFrameCached(wireHop, protocol.PacketMeshCircuitData, srcEp, sourceDirect, 0, nil, nil); relayOK {
 		t.Fatal("duplicate hop-authenticated circuit frame MUST NOT enter relay queue")
 	}
 	tamperedHop := bytes.Clone(wireHop)
 	tamperedHop[protocol.MeshCircuitHeaderSize] ^= 0xff
-	if _, relayOK, _, _, _ := b.processInboundMeshFrameCached(tamperedHop, protocol.PacketMeshCircuitData, srcEp, sourceDirect, 0, nil, nil); relayOK {
+	if _, relayOK, _, _, _, _ := b.processInboundMeshFrameCached(tamperedHop, protocol.PacketMeshCircuitData, srcEp, sourceDirect, 0, nil, nil); relayOK {
 		t.Fatal("tampered hop-authenticated circuit frame MUST NOT enter relay queue")
 	}
 
@@ -423,15 +423,15 @@ func TestMeshCircuitDataRejectsTamperedAndReplayedFramesAtRelay(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encodeMeshCircuitDataFrame (gmac): %v", err)
 	}
-	if _, relayOK, _, _, _ := b.processInboundMeshFrameCached(wireGMAC, protocol.PacketMeshCircuitData, srcEp, sourceDirect, 0, nil, nil); !relayOK {
+	if _, relayOK, _, _, _, _ := b.processInboundMeshFrameCached(wireGMAC, protocol.PacketMeshCircuitData, srcEp, sourceDirect, 0, nil, nil); !relayOK {
 		t.Fatal("valid GMAC-authenticated circuit frame was rejected by relay B")
 	}
-	if _, relayOK, _, _, _ := b.processInboundMeshFrameCached(wireGMAC, protocol.PacketMeshCircuitData, srcEp, sourceDirect, 0, nil, nil); relayOK {
+	if _, relayOK, _, _, _, _ := b.processInboundMeshFrameCached(wireGMAC, protocol.PacketMeshCircuitData, srcEp, sourceDirect, 0, nil, nil); relayOK {
 		t.Fatal("duplicate GMAC-authenticated circuit frame MUST NOT enter relay queue")
 	}
 	tamperedGMAC := bytes.Clone(wireGMAC)
 	tamperedGMAC[len(tamperedGMAC)-1] ^= 0x01
-	if _, relayOK, _, _, _ := b.processInboundMeshFrameCached(tamperedGMAC, protocol.PacketMeshCircuitData, srcEp, sourceDirect, 0, nil, nil); relayOK {
+	if _, relayOK, _, _, _, _ := b.processInboundMeshFrameCached(tamperedGMAC, protocol.PacketMeshCircuitData, srcEp, sourceDirect, 0, nil, nil); relayOK {
 		t.Fatal("tampered GMAC-authenticated circuit frame MUST NOT enter relay queue")
 	}
 }
@@ -487,7 +487,7 @@ func TestMeshCircuitReselectsStaleNextHopWithinTTL(t *testing.T) {
 	}
 	enqueue := func(seq uint64) queuedRelayFrame {
 		t.Helper()
-		item, ok, _, _, _ := relay.processInboundMeshFrameCached(wire(seq), protocol.PacketMeshCircuitData, incoming, sourceDirect, 0, &lease, nil)
+		item, ok, _, _, _, _ := relay.processInboundMeshFrameCached(wire(seq), protocol.PacketMeshCircuitData, incoming, sourceDirect, 0, &lease, nil)
 		if !ok {
 			t.Fatal("circuit data was dropped despite a usable route")
 		}

@@ -613,6 +613,20 @@ func (e *Engine) sendPeerMeshPacket(ctx context.Context, dstPeer types.PublicKey
 	return e.sendMeshHopWithRetry(ctx, plan.nextHop, plan.proto, plan.endpoint, e.outboundMeshFrame(plan, innerPkt), onRetry)
 }
 
+func (e *Engine) sendReplyOverMeshReturn(dstPeer types.PublicKey, innerPkt []byte, preferred incomingSource, ret returnRoute) {
+	if preferred == sourcePeerRelay && ret.hasMesh() {
+		if plan, ok := e.resolveReturnMeshPlan(dstPeer, ret); ok {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			err := e.sendMeshHopWithRetry(ctx, plan.nextHop, plan.proto, plan.endpoint, e.outboundMeshFrame(plan, innerPkt), nil)
+			cancel()
+			if err == nil {
+				return
+			}
+		}
+	}
+	e.sendReplyOverMeshOrRelay(dstPeer, innerPkt, preferred)
+}
+
 func (e *Engine) sendReplyOverMeshOrRelay(dstPeer types.PublicKey, innerPkt []byte, preferred incomingSource) {
 	if !e.pinnedPeerRelay(dstPeer).IsZero() {
 		_ = e.sendViaPeerMesh(dstPeer, innerPkt)

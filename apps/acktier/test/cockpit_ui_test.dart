@@ -476,9 +476,10 @@ void main() {
       expect(find.text('tag:exit:443'), findsOneWidget);
       expect(find.byTooltip('Duplicate rule'), findsOneWidget);
       expect(find.text('Rule protocol breakdown'), findsNothing);
-      expect(find.text('Publish network policy'), findsWidgets);
+      expect(find.text('Publish network policy'), findsNothing);
       await tester.tap(find.widgetWithText(Tab, 'DNS & STUN'));
       await tester.pumpAndSettle();
+      expect(find.text('Publish network policy'), findsWidgets);
       final dns = find.descendant(
         of: find.widgetWithText(CockpitField, 'Base domain suffix'),
         matching: find.byType(TextField),

@@ -514,23 +514,33 @@
   cursor: not-allowed;
 }
 
-.relay-add-hop-row {
+.relay-hop-slot-list {
   display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.relay-hop-slot-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
-  justify-content: space-between;
   gap: 10px;
-  padding-block-start: 2px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
 }
 
-.relay-add-hop-label {
-  font-size: .76rem;
-  font-weight: 600;
-  color: var(--text-muted);
+.relay-hop-slot-card.active {
+  border-color: color-mix(in srgb, var(--route-color) 42%, var(--border-hairline));
+  background: color-mix(in srgb, var(--route-color) 8%, var(--bg-surface));
 }
 
-.relay-add-hop-select {
+.relay-hop-slot-select {
+  inline-size: 100%;
+  min-inline-size: 0;
   font: inherit;
-  font-size: .78rem;
+  font-size: .8rem;
   min-block-size: 32px;
   padding: 4px 10px;
   border-radius: 8px;
@@ -538,6 +548,11 @@
   background: var(--bg-surface);
   color: var(--text-main);
   cursor: pointer;
+}
+
+.relay-hop-slot-select:disabled {
+  opacity: .55;
+  cursor: not-allowed;
 }
 
 .relay-hop-proto-list {

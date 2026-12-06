@@ -301,10 +301,17 @@ void main() {
                   return jsonEncode({'status': status, 'data': <Object?>[]});
                 case 'trustedApply':
                   final trusted = args['trusted'] as Map;
-                  publishedPolicies.add(trusted['policy'] as String);
+                  final rawPolicy = trusted['policy'] as String;
+                  publishedPolicies.add(rawPolicy);
+                  final tn = Map<String, Object?>.from(
+                    status['trusted'] as Map,
+                  );
+                  tn['version'] = (tn['version'] as int) + 1;
+                  tn['policy'] = jsonDecode(rawPolicy);
+                  status = {...status, 'trusted': tn};
                   return jsonEncode({
                     'status': status,
-                    'data': {'message': 'Published signed policy v5.'},
+                    'data': {'message': 'Published signed policy v${tn['version']}.'},
                   });
                 case 'savePreferences':
                   return jsonEncode({'status': status});
@@ -385,14 +392,14 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(exitSetup);
         await tester.pumpAndSettle();
-        final add = find.widgetWithText(FilledButton, 'Add to draft');
-        expect(tester.widget<FilledButton>(add).onPressed, isNull);
+        final applyBtn = find.widgetWithText(FilledButton, 'Apply & publish');
+        expect(tester.widget<FilledButton>(applyBtn).onPressed, isNull);
         expect(find.widgetWithText(CheckboxListTile, 'tokyo-gw'), findsNothing);
         await tester.tap(find.widgetWithText(CheckboxListTile, 'mobile-owner'));
         await tester.pumpAndSettle();
-        await tester.tap(add);
+        await tester.tap(applyBtn);
         await tester.pumpAndSettle();
-        expect(publishedPolicies, isEmpty);
+        expect(publishedPolicies, hasLength(1));
 
         Future<void> openDns() async {
           final tab = find.widgetWithText(Tab, 'DNS & STUN');
@@ -419,9 +426,9 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.text('Continue'));
         await tester.pumpAndSettle();
-        expect(publishedPolicies, hasLength(1));
-        expect(publishedPolicies.single, contains('draft.test'));
-        final published = jsonDecode(publishedPolicies.single) as Map;
+        expect(publishedPolicies, hasLength(2));
+        expect(publishedPolicies.last, contains('draft.test'));
+        final published = jsonDecode(publishedPolicies.last) as Map;
         expect(published['members'][0]['routes'], [
           '192.168.40.0/24',
           '0.0.0.0/0',

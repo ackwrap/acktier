@@ -446,4 +446,48 @@ func TestMeshSourceRouteFramingAndCircuitSetup(t *testing.T) {
 	if _, err := protocol.DecodeMeshCircuitSetup(setupWire, verifyHop(hopA, hopB)); err == nil {
 		t.Fatal("tampered circuit setup source route was accepted")
 	}
+
+	// 4. Return trail round-trip across MeshForward, MeshFast, MeshBound, and MeshCircuitSetup.
+	retTrail := []protocol.MeshRouteHop{
+		{Peer: hopB, Proto: types.ProtoTCP},
+		{Proto: types.ProtoUDP},
+	}
+	retFrame := protocol.MeshForward{
+		TTL: protocol.DefaultHopTTL - 1, Previous: hopD, Source: hopA, Target: target,
+		SentAt: 1700000300, Sequence: 9, Route: []protocol.MeshRouteHop{{Proto: types.ProtoAnyTLS}},
+		Return: retTrail, Inner: inner,
+	}
+	if w, err := protocol.EncodeMeshForwardWithSigner(retFrame, target, signHop); err != nil {
+		t.Fatalf("EncodeMeshForwardWithSigner return trail: %v", err)
+	} else if got, err := protocol.DecodeMeshForwardWithVerifier(w, verifyHop(hopD, target)); err != nil ||
+		len(got.Return) != 2 || got.Return[0].Peer != hopB || got.Return[0].Proto != types.ProtoTCP || got.Return[1].Proto != types.ProtoUDP {
+		t.Fatalf("DecodeMeshForwardWithVerifier return trail mismatch: %+v err=%v", got, err)
+	}
+	verifyFastD := func(prev types.PublicKey, _ int64, _ uint64, body []byte, tag [protocol.ControlAuthTagSize]byte) bool {
+		return verifyHop(hopD, target)(prev, body, tag)
+	}
+	if w, err := protocol.EncodeMeshFastInto(nil, retFrame, target, signFast); err != nil {
+		t.Fatalf("EncodeMeshFastInto return trail: %v", err)
+	} else if got, err := protocol.DecodeMeshFastWithVerifier(w, verifyFastD); err != nil ||
+		len(got.Return) != 2 || got.Return[0].Peer != hopB || got.Return[1].Proto != types.ProtoUDP {
+		t.Fatalf("DecodeMeshFastWithVerifier return trail mismatch: %+v err=%v", got, err)
+	}
+	if w, err := protocol.EncodeMeshBoundInto(nil, retFrame); err != nil {
+		t.Fatalf("EncodeMeshBoundInto return trail: %v", err)
+	} else if got, err := protocol.DecodeMeshBound(w, hopD); err != nil ||
+		len(got.Return) != 2 || got.Return[0].Peer != hopB || got.Return[1].Proto != types.ProtoUDP {
+		t.Fatalf("DecodeMeshBound return trail mismatch: %+v err=%v", got, err)
+	}
+	retSetup := protocol.MeshCircuitSetup{
+		MeshCircuitRoute: protocol.NewMeshCircuitRoute(hopA, target, protocol.DefaultHopTTL-1, retFrame.Route, retTrail...),
+		Phase:            protocol.MeshCircuitOpen,
+		Sender:           hopD,
+		SentAt:           1700000300,
+		Nonce:            [16]byte{5, 6, 7, 8},
+	}
+	if w, err := protocol.EncodeMeshCircuitSetup(retSetup, target, signHop); err != nil {
+		t.Fatalf("EncodeMeshCircuitSetup return trail: %v", err)
+	} else if got, err := protocol.DecodeMeshCircuitSetup(w, verifyHop(hopD, target)); err != nil || got.MeshCircuitRoute != retSetup.MeshCircuitRoute {
+		t.Fatalf("DecodeMeshCircuitSetup return trail mismatch: %+v want %+v err=%v", got, retSetup, err)
+	}
 }
