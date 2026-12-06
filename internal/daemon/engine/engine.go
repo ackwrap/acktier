@@ -119,7 +119,6 @@ type Engine struct {
 	exitFlows           exitFlowTracker
 	returnPaths         returnPathTable
 	peerTransports      atomic.Pointer[map[types.PublicKey]types.TransportProto]
-	peerRelays          atomic.Pointer[map[types.PublicKey]types.PublicKey]
 	peerRoutes          atomic.Pointer[map[types.PublicKey][]types.PeerRouteHop]
 	holdPeerTransport   bool
 	underlay            *underlay.Network
@@ -514,6 +513,7 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 		Endpoints:        endpoints,
 		AdvertisedRoutes: routes,
 		CanRelay:         canRelay,
+		MeshSourceRoute:  true,
 		OwnerNetworkID:   networkID,
 	}
 

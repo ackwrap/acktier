@@ -179,6 +179,7 @@ func (v *Verified) Project(hints types.NetMap, self types.PublicKey, relay types
 		// A display label is an unsigned hint. Name and routes stay signed.
 		p.Hostname = types.NormalizeHostname(hint.Hostname)
 		p.Online, p.CanRelay = hint.Online, hint.CanRelay
+		p.MeshSourceRoute = hint.MeshSourceRoute
 		p.Endpoints = hint.Endpoints
 		for _, link := range hint.Links {
 			if v.Contains(link.Target) {

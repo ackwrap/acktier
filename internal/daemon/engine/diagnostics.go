@@ -17,35 +17,35 @@ import (
 
 // PeerStatus summarizes live connectivity and traffic telemetry for CLI / GUI display.
 type PeerStatus struct {
-	ID              types.NodeID       `json:"id"`
-	Name            string             `json:"name"`
-	Hostname        string             `json:"hostname"`
-	OS              string             `json:"os"`
-	NodeKey         string             `json:"nodeKey"`
-	NodePublicKey   string             `json:"nodePublicKey"`
+	ID              types.NodeID         `json:"id"`
+	Name            string               `json:"name"`
+	Hostname        string               `json:"hostname"`
+	OS              string               `json:"os"`
+	NodeKey         string               `json:"nodeKey"`
+	NodePublicKey   string               `json:"nodePublicKey"`
 	PeerTransport   string               `json:"peerTransport"`
 	PeerRelay       string               `json:"peerRelay"` // "auto" or the selected relay's public key.
 	PeerRelayHops   []PeerRelayHopStatus `json:"peerRelayHops,omitempty"`
-	IPv4            string             `json:"ipv4"`
-	IPv6            string             `json:"ipv6"`
-	Online          bool               `json:"online"`
-	CanRelay        bool               `json:"canRelay,omitempty"`
-	ActivePath      string             `json:"activePath"` // "direct-*" | "unavailable-*" | "peer-relay" | "relay" | "idle"
-	DirectAddr      string             `json:"directAddr,omitempty"`
-	MeshHops        string             `json:"meshHops,omitempty"`
-	PathHops        []PeerPathHop      `json:"pathHops,omitempty"`
-	RTTMillis       float64            `json:"rttMillis,omitempty"`
-	LossRate        float64            `json:"lossRate,omitempty"`
-	LossMeasured    bool               `json:"-"` // Distinguishes a measured zero from no direct probe sample.
-	EffectiveCostMs float64            `json:"effectiveCostMs,omitempty"`
-	PathDelivery    types.PathDelivery `json:"pathDelivery,omitzero"`
-	ReverseDelivery types.PathDelivery `json:"reversePathDelivery,omitzero"`
-	PathLoad        types.PathLoad     `json:"pathLoad,omitzero"`
-	ReverseLoad     types.PathLoad     `json:"reversePathLoad,omitzero"`
-	RxBytes         uint64             `json:"rxBytes"`
-	TxBytes         uint64             `json:"txBytes"`
-	AllowedIPs      []netip.Prefix     `json:"allowedIPs,omitempty"`
-	ApprovedRoutes  []netip.Prefix     `json:"approvedRoutes,omitempty"`
+	IPv4            string               `json:"ipv4"`
+	IPv6            string               `json:"ipv6"`
+	Online          bool                 `json:"online"`
+	CanRelay        bool                 `json:"canRelay,omitempty"`
+	ActivePath      string               `json:"activePath"` // "direct-*" | "unavailable-*" | "peer-relay" | "relay" | "idle"
+	DirectAddr      string               `json:"directAddr,omitempty"`
+	MeshHops        string               `json:"meshHops,omitempty"`
+	PathHops        []PeerPathHop        `json:"pathHops,omitempty"`
+	RTTMillis       float64              `json:"rttMillis,omitempty"`
+	LossRate        float64              `json:"lossRate,omitempty"`
+	LossMeasured    bool                 `json:"-"` // Distinguishes a measured zero from no direct probe sample.
+	EffectiveCostMs float64              `json:"effectiveCostMs,omitempty"`
+	PathDelivery    types.PathDelivery   `json:"pathDelivery,omitzero"`
+	ReverseDelivery types.PathDelivery   `json:"reversePathDelivery,omitzero"`
+	PathLoad        types.PathLoad       `json:"pathLoad,omitzero"`
+	ReverseLoad     types.PathLoad       `json:"reversePathLoad,omitzero"`
+	RxBytes         uint64               `json:"rxBytes"`
+	TxBytes         uint64               `json:"txBytes"`
+	AllowedIPs      []netip.Prefix       `json:"allowedIPs,omitempty"`
+	ApprovedRoutes  []netip.Prefix       `json:"approvedRoutes,omitempty"`
 }
 
 // StatusResponse represents the full local daemon status returned over LocalAPI.
@@ -200,7 +200,7 @@ func (e *Engine) Status() StatusResponse {
 				if e.peerDirectOnly(p.NodeKey) {
 					ps.ActivePath = "unavailable-direct"
 				} else if ps.PeerRelay != "auto" {
-					if _, _, _, _, reason, _ := e.resolveOutboundMeshPlan(p.NodeKey); reason != "" {
+					if _, reason, _ := e.resolveOutboundMeshPlan(p.NodeKey); reason != "" {
 						ps.ActivePath = reason
 					} else {
 						ps.ActivePath = "unavailable-peer-relay"

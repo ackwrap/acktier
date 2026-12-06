@@ -47,6 +47,11 @@ type edge struct {
 	costMs float64
 }
 
+type linkReport struct {
+	costMs float64
+	proto  types.TransportProto
+}
+
 // Router computes loop-free, hysteresis-stabilized multi-hop routes across CanRelay-enabled mesh peers.
 type Router struct {
 	selfKey types.PublicKey
@@ -73,10 +78,12 @@ type routeSnapshot struct {
 	relayRoutes map[types.PublicKey]Route // Best stepping-stone route with len(Hops) >= 2
 	adj         map[types.PublicKey][]edge
 	canTransit  map[types.PublicKey]bool
+	sourceRoute map[types.PublicKey]bool
 	names       map[types.PublicKey]string
 	pinned      map[types.PublicKey]Route
 	protocols   map[linkDirection]types.TransportProto
 	linkProtos  map[linkDirection][]types.TransportProto
+	forward     forwardRouteCache
 }
 
 type linkDirection struct{ from, to types.PublicKey }
@@ -128,6 +135,7 @@ func (r *Router) RecomputeWithRoutes(selfDirect []types.PeerLink, peers []types.
 	now := r.nowFn()
 	adj := make(map[types.PublicKey][]edge, len(peers)+1)
 	canTransit := make(map[types.PublicKey]bool, len(peers))
+	sourceRoute := make(map[types.PublicKey]bool)
 	names := make(map[types.PublicKey]string, len(peers))
 	protocols := make(map[linkDirection]types.TransportProto)
 	linkProtos := make(map[linkDirection][]types.TransportProto)
@@ -139,6 +147,9 @@ func (r *Router) RecomputeWithRoutes(selfDirect []types.PeerLink, peers []types.
 			peerOnline[p.NodeKey] = true
 			if p.CanRelay {
 				canTransit[p.NodeKey] = true
+				if p.MeshSourceRoute {
+					sourceRoute[p.NodeKey] = true
+				}
 			}
 		}
 	}
@@ -163,7 +174,7 @@ func (r *Router) RecomputeWithRoutes(selfDirect []types.PeerLink, peers []types.
 	}
 
 	// Collect directional costs reported by each online peer (keeping min only among parallel links from the same reporter).
-	reported := make(map[linkDirection]float64)
+	reported := make(map[linkDirection]linkReport)
 	for _, p := range peers {
 		if !p.Online {
 			continue
@@ -180,11 +191,9 @@ func (r *Router) RecomputeWithRoutes(selfDirect []types.PeerLink, peers []types.
 				cost = DefaultLinkRTT
 			}
 			dir := linkDirection{from: p.NodeKey, to: lk.Target}
-			if prev, ok := reported[dir]; !ok || cost < prev {
-				reported[dir] = cost
-			}
-			if lk.Proto.Valid() {
-				protocols[dir] = lk.Proto
+			if prev, ok := reported[dir]; !ok || cost < prev.costMs ||
+				(cost == prev.costMs && lk.Proto.Valid() && (!prev.proto.Valid() || lk.Proto < prev.proto)) {
+				reported[dir] = linkReport{costMs: cost, proto: lk.Proto}
 			}
 			for _, pr := range lk.Protos {
 				if pr.Valid() && !slices.Contains(linkProtos[dir], pr) {
@@ -197,31 +206,33 @@ func (r *Router) RecomputeWithRoutes(selfDirect []types.PeerLink, peers []types.
 		}
 	}
 
-	// 1. Add Self's live verified direct links, weighted by max(Self, Peer->Self) so asymmetric loss is never masked.
+	// The local link and its reverse report can describe different carriers.
 	for _, lk := range selfDirect {
 		if peerOnline[lk.Target] {
 			cost := lk.EffectiveCostMs()
-			if revCost, ok := reported[linkDirection{from: lk.Target, to: r.selfKey}]; ok && revCost > cost {
-				cost = revCost
+			if rev, ok := reported[linkDirection{from: lk.Target, to: r.selfKey}]; ok && lk.Proto.Valid() && lk.Proto == rev.proto {
+				cost = max(cost, rev.costMs)
 			}
 			addDirectedEdge(r.selfKey, lk.Target, cost)
 		}
 	}
 
-	// 2. Add peer-to-peer links from online peers.
-	// When both endpoints report a link, use max(costUV, costVU) so congestion or packet loss in either
-	// direction penalizes the hop instead of being hidden by an idle/uncalibrated reverse report.
-	// When only one endpoint has flushed its heartbeat so far, treat the verified tunnel symmetrically.
-	for dir, costUV := range reported {
+	// Combine directional costs only when both reports name the same protocol.
+	// A one-sided report still supplies a reverse hint until both peers report.
+	for dir, report := range reported {
+		if report.proto.Valid() {
+			protocols[dir] = report.proto
+		}
 		if dir.from == r.selfKey || dir.to == r.selfKey {
 			continue
 		}
-		pairCost := costUV
-		if costVU, ok := reported[linkDirection{from: dir.to, to: dir.from}]; ok && costVU > pairCost {
-			pairCost = costVU
+		cost := report.costMs
+		if reverse, ok := reported[linkDirection{from: dir.to, to: dir.from}]; !ok {
+			addDirectedEdge(dir.to, dir.from, cost)
+		} else if report.proto.Valid() && report.proto == reverse.proto {
+			cost = max(cost, reverse.costMs)
 		}
-		addDirectedEdge(dir.from, dir.to, pairCost)
-		addDirectedEdge(dir.to, dir.from, pairCost)
+		addDirectedEdge(dir.from, dir.to, cost)
 	}
 
 	// Sort adjacency lists deterministically so Go map iteration order never alters route selection.
@@ -312,7 +323,7 @@ func (r *Router) RecomputeWithRoutes(selfDirect []types.PeerLink, peers []types.
 
 	r.current.Store(&routeSnapshot{
 		routes: computed, rawRoutes: rawRoutes, relayRoutes: computedRelay,
-		adj: adj, canTransit: canTransit, names: names,
+		adj: adj, canTransit: canTransit, sourceRoute: sourceRoute, names: names,
 		pinned: pinned, protocols: protocols, linkProtos: linkProtos,
 	})
 }
@@ -616,6 +627,7 @@ func (r *Router) Lookup(dst types.PublicKey) (Route, bool) {
 // LookupForward returns a loop-free route to dst for transit forwarding that avoids sending
 // back through excludeA or excludeB (e.g. frame.Source and frame.Previous). If the hysteresis-retained
 // incumbent points back to the sender/previous hop, it immediately selects from remaining valid paths.
+// The returned Hops slice is read-only.
 func (r *Router) LookupForward(dst, excludeA, excludeB types.PublicKey) (Route, bool) {
 	snapshot := r.current.Load()
 	if snapshot == nil || dst.IsZero() || dst == excludeA || dst == excludeB {
@@ -638,7 +650,7 @@ func (r *Router) LookupForward(dst, excludeA, excludeB types.PublicKey) (Route, 
 	if rawRt, ok := snapshot.rawRoutes[dst]; ok && avoidsExcluded(rawRt.Hops) {
 		return rawRt, true
 	}
-	return shortestRouteExcluding(r.selfKey, dst, snapshot.adj, snapshot.canTransit, excludeA, excludeB)
+	return snapshot.lookupForwardExcluding(r.selfKey, dst, excludeA, excludeB)
 }
 
 func shortestRouteExcluding(
@@ -754,6 +766,26 @@ func (r *Router) LinkProtocols(from, to types.PublicKey) []types.TransportProto 
 		return slices.Clone(snapshot.linkProtos[linkDirection{from, to}])
 	}
 	return nil
+}
+
+// HasLinkProtocol checks reported outbound protocols. An empty proto matches
+// any reported protocol, but never an edge inferred only from a reverse report.
+func (r *Router) HasLinkProtocol(from, to types.PublicKey, proto types.TransportProto) bool {
+	snapshot := r.current.Load()
+	if snapshot == nil {
+		return false
+	}
+	protos := snapshot.linkProtos[linkDirection{from, to}]
+	if proto == "" {
+		return len(protos) != 0
+	}
+	return slices.Contains(protos, proto)
+}
+
+// SupportsSourceRoute reports support from an online, relay-enabled peer.
+func (r *Router) SupportsSourceRoute(peer types.PublicKey) bool {
+	snapshot := r.current.Load()
+	return snapshot != nil && snapshot.sourceRoute[peer]
 }
 
 // AllRoutes returns a deterministic snapshot of all computed mesh routes and node display names.

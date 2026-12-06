@@ -185,6 +185,7 @@ type PeerNode struct {
 	AdvertisedRoutes []netip.Prefix `json:"advertisedRoutes,omitempty"`
 	ApprovedRoutes   []netip.Prefix `json:"approvedRoutes,omitempty"`
 	CanRelay         bool           `json:"canRelay,omitempty"`
+	MeshSourceRoute  bool           `json:"meshSourceRoute,omitempty"`
 	PreferredRelayID string         `json:"preferredRelayId,omitempty"`
 	Tags             []string       `json:"tags,omitempty"`
 	Online           bool           `json:"online"`
@@ -309,6 +310,7 @@ type RegisterRequest struct {
 	Endpoints        []Endpoint        `json:"endpoints,omitempty"`
 	AdvertisedRoutes []netip.Prefix    `json:"advertisedRoutes,omitempty"`
 	CanRelay         bool              `json:"canRelay,omitempty"`
+	MeshSourceRoute  bool              `json:"meshSourceRoute,omitempty"`
 	PreferredRelayID string            `json:"preferredRelayId,omitempty"`
 	OwnerNetworkID   string            `json:"ownerNetworkId,omitempty"`
 	KeylessProof     *KeylessJoinProof `json:"keylessProof,omitempty"`
@@ -341,9 +343,10 @@ type HeartbeatRequest struct {
 	NodeKey          PublicKey      `json:"nodeKey"`
 	TransportPorts   TransportPorts `json:"transportPorts,omitempty"`
 	Endpoints        []Endpoint     `json:"endpoints,omitempty"`
-	Links            []PeerLink     `json:"links,omitempty"`
+	Links            []PeerLink     `json:"links"` // nil leaves links unchanged; an empty array withdraws all links.
 	AdvertisedRoutes []netip.Prefix `json:"advertisedRoutes,omitempty"`
 	CanRelay         bool           `json:"canRelay,omitempty"`
+	MeshSourceRoute  bool           `json:"meshSourceRoute,omitempty"`
 	PreferredRelayID string         `json:"preferredRelayId,omitempty"`
 	OwnerNetworkID   string         `json:"ownerNetworkId,omitempty"`
 	NAT              NATReport      `json:"nat,omitzero"`

@@ -86,6 +86,7 @@ func (e *Engine) hostnameRequestLocked(ctx context.Context, hostname string) (*h
 		Endpoints:        e.collectLocalEndpoints(),
 		AdvertisedRoutes: cur.AdvertisedRoutes,
 		CanRelay:         e.effectiveCanRelay(),
+		MeshSourceRoute:  true,
 		OwnerNetworkID:   e.ownerNetworkID,
 	}
 	bodyBytes, err := json.Marshal(regReq)

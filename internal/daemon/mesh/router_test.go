@@ -224,9 +224,9 @@ func TestInstantFailoverOnHopOutageAndAsymmetricRemoteLoss(t *testing.T) {
 		{Target: kR2, RTTMillis: 18},
 	}
 	peers := []types.PeerNode{
-		{NodeKey: kR1, Online: true, CanRelay: true, Links: []types.PeerLink{{Target: kTarget, RTTMillis: 15, LossRate: 0.30}}},
-		{NodeKey: kR2, Online: true, CanRelay: true, Links: []types.PeerLink{{Target: kTarget, RTTMillis: 22}}},
-		{NodeKey: kTarget, Online: true, Links: []types.PeerLink{{Target: kR1, RTTMillis: 10}, {Target: kR2, RTTMillis: 22}}},
+		{NodeKey: kR1, Online: true, CanRelay: true, Links: []types.PeerLink{{Target: kTarget, RTTMillis: 15, LossRate: 0.30, Proto: types.ProtoUDP}}},
+		{NodeKey: kR2, Online: true, CanRelay: true, Links: []types.PeerLink{{Target: kTarget, RTTMillis: 22, Proto: types.ProtoUDP}}},
+		{NodeKey: kTarget, Online: true, Links: []types.PeerLink{{Target: kR1, RTTMillis: 10, Proto: types.ProtoUDP}, {Target: kR2, RTTMillis: 22, Proto: types.ProtoUDP}}},
 	}
 	r.Recompute(selfLinks, peers)
 	if rt, ok := r.LookupRelay(kTarget); !ok || rt.NextHop != kR2 {
@@ -307,6 +307,22 @@ func TestTwoAlternatingFasterChallengersReplaceSlowIncumbent(t *testing.T) {
 		if cur, _ := r.LookupRelay(kTarget); cur.NextHop != chosen {
 			t.Fatalf("promoted route flapped between equal alternates at step %d: got %v, want %v", i, cur.NextHop, chosen)
 		}
+	}
+}
+
+func TestReverseProtocolDoesNotInflateOutboundLinkCost(t *testing.T) {
+	self, fast, slow, target := types.PublicKey{1}, types.PublicKey{2}, types.PublicKey{3}, types.PublicKey{4}
+	router := mesh.NewRouter(self)
+	router.Recompute(
+		[]types.PeerLink{{Target: fast, RTTMillis: 8}, {Target: slow, RTTMillis: 20}},
+		[]types.PeerNode{
+			{NodeKey: fast, Online: true, CanRelay: true, Links: []types.PeerLink{{Target: target, Proto: types.ProtoUDP, RTTMillis: 10}}},
+			{NodeKey: slow, Online: true, CanRelay: true, Links: []types.PeerLink{{Target: target, Proto: types.ProtoUDP, RTTMillis: 20}}},
+			{NodeKey: target, Online: true, Links: []types.PeerLink{{Target: fast, Proto: types.ProtoAnyTLS, RTTMillis: 100}}},
+		},
+	)
+	if rt, ok := router.LookupRelay(target); !ok || rt.NextHop != fast || rt.TotalCostMs != 19.5 {
+		t.Fatalf("want 19.5 ms path via measured outbound UDP; got %+v", rt)
 	}
 }
 

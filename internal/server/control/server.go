@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -490,9 +491,9 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 	var persisted bool
 	err := s.store.UpdateAuthenticatedNode(req.NodeKey, bearer, func(node *types.PeerNode) bool {
 		portsChanged := req.TransportPorts != nil && !transportPortsEqual(node.TransportPorts, cleanPorts)
-		changed = !node.Online || node.CanRelay != req.CanRelay || portsChanged ||
+		changed = !node.Online || node.CanRelay != req.CanRelay || node.MeshSourceRoute != req.MeshSourceRoute || portsChanged ||
 			node.PreferredRelayID != req.PreferredRelayID ||
-			!endpointsEqual(node.Endpoints, cleanEps) || !linksMeaningfullyChanged(node.Links, links)
+			!endpointsEqual(node.Endpoints, cleanEps) || !linksEquivalent(node.Links, links)
 		if req.TransportPorts != nil {
 			node.TransportPorts = cleanPorts
 		}
@@ -504,6 +505,7 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 			node.AdvertisedRoutes = routes
 		}
 		node.CanRelay = req.CanRelay
+		node.MeshSourceRoute = req.MeshSourceRoute
 		node.PreferredRelayID = req.PreferredRelayID
 		node.Online = true
 		node.LastSeen = now
@@ -542,23 +544,24 @@ func endpointsEqual(a, b []types.Endpoint) bool {
 	return true
 }
 
-// linksMeaningfullyChanged returns false when neighbor sets match and quality-adjusted costs differ by < 20%.
-func linksMeaningfullyChanged(oldLinks, newLinks []types.PeerLink) bool {
+// linksEquivalent treats small quality changes as noise while preserving reachability and protocol changes.
+func linksEquivalent(oldLinks, newLinks []types.PeerLink) bool {
 	if newLinks == nil {
 		return true
 	}
 	if len(oldLinks) != len(newLinks) {
 		return false
 	}
-	oldMap := make(map[types.PublicKey]float64, len(oldLinks))
+	oldMap := make(map[types.PublicKey]types.PeerLink, len(oldLinks))
 	for _, l := range oldLinks {
-		oldMap[l.Target] = l.EffectiveCostMs()
+		oldMap[l.Target] = l
 	}
 	for _, nl := range newLinks {
-		oldCost, ok := oldMap[nl.Target]
-		if !ok {
+		previous, ok := oldMap[nl.Target]
+		if !ok || previous.Proto != nl.Proto || !slices.Equal(previous.Protos, nl.Protos) {
 			return false
 		}
+		oldCost := previous.EffectiveCostMs()
 		newCost := nl.EffectiveCostMs()
 		diff := newCost - oldCost
 		if diff < 0 {

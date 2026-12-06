@@ -260,6 +260,38 @@ func TestTransitNextHopBypassesIncumbentPointingBackToSource(t *testing.T) {
 	}
 }
 
+func TestTransitNextHopRefreshesGraphAfterLocalEndpointFailure(t *testing.T) {
+	self, source, preferred, backup, target := types.PublicKey{1}, types.PublicKey{2}, types.PublicKey{3}, types.PublicKey{4}, types.PublicKey{5}
+	hub := transport.NewHub()
+	hub.Register(&scriptedRelayDriver{})
+	e := &Engine{
+		hub: hub, meshRouter: mesh.NewRouter(self), selector: transport.NewSelector(),
+		netMap: types.NetMap{Peers: []types.PeerNode{
+			{NodeKey: preferred, Online: true, CanRelay: true, Links: []types.PeerLink{{Target: target, RTTMillis: 5}}},
+			{NodeKey: backup, Online: true, CanRelay: true, Links: []types.PeerLink{{Target: target, RTTMillis: 15}}},
+			{NodeKey: target, Online: true},
+		}},
+		peersByKey: map[types.PublicKey]*peerRuntime{
+			preferred: {nodeKey: preferred},
+			backup:    {nodeKey: backup},
+		},
+	}
+	first := types.Endpoint{Proto: types.ProtoUDP, Addr: "198.51.100.3:51820"}
+	second := types.Endpoint{Proto: types.ProtoUDP, Addr: "198.51.100.4:51820"}
+	e.selector.RecordRx(preferred, first, 5*time.Millisecond)
+	e.selector.RecordRx(backup, second, 15*time.Millisecond)
+	e.recomputeMeshRoutes()
+
+	frame := protocol.MeshForward{Source: source, Previous: source, Target: target, TTL: 3}
+	if next, ep, ok := e.nextHopForMeshFrame(frame); !ok || next != preferred || ep != first {
+		t.Fatalf("initial transit hop = %v %v %v; want preferred", next, ep, ok)
+	}
+	e.selector.RecordSendFailure(preferred, first)
+	if next, ep, ok := e.nextHopForMeshFrame(frame); !ok || next != backup || ep != second {
+		t.Fatalf("transit hop after failure = %v %v %v; want backup", next, ep, ok)
+	}
+}
+
 func TestConcurrentPathDecisionCommitsAtomicStateAndPeekIsReadOnly(t *testing.T) {
 	var nowNano atomic.Int64
 	nowNano.Store(time.Unix(1_700_000_000, 0).UnixNano())

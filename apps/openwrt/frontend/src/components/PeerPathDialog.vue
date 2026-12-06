@@ -211,21 +211,8 @@ const firstHopScopeText = computed(() => {
 });
 
 const displayPathHops = computed(() => {
-  const target = props.peer;
-  if (!target) return [];
-  if (Array.isArray(target.pathHops) && target.pathHops.length) {
-    return target.pathHops;
-  }
-  if (editableHopRows.value.length) {
-    return editableHopRows.value.map((r) => ({
-      from: r.fromLabel,
-      to: r.toLabel,
-      toKey: r.peer,
-      protocol: r.protocol === 'auto' ? '' : r.protocol,
-      configuredProtocol: r.protocol,
-    }));
-  }
-  return [];
+  const hops = props.peer?.pathHops;
+  return Array.isArray(hops) ? hops : [];
 });
 
 const pathStatusText = computed(() => {

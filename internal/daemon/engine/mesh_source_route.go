@@ -61,7 +61,6 @@ func parseViaSpecs(via string) ([]types.PeerRelayHopSpec, error) {
 }
 
 func (e *Engine) loadPeerRelayState(savedRelays map[string]types.PublicKey, savedRoutes map[string][]types.PeerRouteHop) {
-	relays := make(map[types.PublicKey]types.PublicKey, max(len(savedRelays), len(savedRoutes)))
 	routes := make(map[types.PublicKey][]types.PeerRouteHop, max(len(savedRelays), len(savedRoutes)))
 
 	for targetStr, relay := range savedRelays {
@@ -69,7 +68,6 @@ func (e *Engine) loadPeerRelayState(savedRelays map[string]types.PublicKey, save
 		if err != nil || key.IsZero() || relay.IsZero() || key == relay {
 			continue
 		}
-		relays[key] = relay
 		routes[key] = []types.PeerRouteHop{{Target: relay}}
 	}
 	for targetStr, chain := range savedRoutes {
@@ -90,11 +88,9 @@ func (e *Engine) loadPeerRelayState(savedRelays map[string]types.PublicKey, save
 		if !valid || len(cleaned) == 0 || cleaned[0].Target == key || len(cleaned) > mesh.MaxMeshHops {
 			continue
 		}
-		relays[key] = cleaned[0].Target
 		routes[key] = cleaned
 	}
 
-	e.peerRelays.Store(&relays)
 	e.peerRoutes.Store(&routes)
 }
 
@@ -102,10 +98,18 @@ func (e *Engine) configuredPeerRoute(target types.PublicKey) []types.PeerRouteHo
 	if routes := e.peerRoutes.Load(); routes != nil {
 		return (*routes)[target]
 	}
-	if relay := e.pinnedPeerRelay(target); !relay.IsZero() {
-		return []types.PeerRouteHop{{Target: relay}}
-	}
 	return nil
+}
+
+// Only nodes that will receive a frame with remaining hop instructions need
+// source-route support. The destination and a legacy first-hop pin do not.
+func (e *Engine) relayWithoutSourceRoute(chain []types.PeerRouteHop) types.PublicKey {
+	for i := 0; i+1 < len(chain); i++ {
+		if !e.meshRouter.SupportsSourceRoute(chain[i].Target) {
+			return chain[i].Target
+		}
+	}
+	return types.PublicKey{}
 }
 
 // SetPeerRelayPath configures either automatic routing ("auto") or a source-controlled
@@ -189,6 +193,9 @@ func (e *Engine) SetPeerRelayPath(target, via string, specs []types.PeerRelayHop
 		if len(chain) > mesh.MaxMeshHops || (!hasFinalDest && len(chain) >= mesh.MaxMeshHops) {
 			return fmt.Errorf("relay path exceeds maximum %d hops", mesh.MaxMeshHops)
 		}
+		if relay := e.relayWithoutSourceRoute(chain); !relay.IsZero() {
+			return fmt.Errorf("relay %s has not advertised source-route support", relay.ShortString())
+		}
 	}
 
 	cur := e.stateMgr.Get()
@@ -258,11 +265,7 @@ func (e *Engine) meshHopEndpointWithProto(key types.PublicKey, requested types.T
 		return types.Endpoint{}, false
 	}
 	q, ok := e.selector.BestQualityForProto(key, requested)
-	if !ok {
-		e.probePeerProtoCandidates(key, requested)
-		return types.Endpoint{}, false
-	}
-	return q.Endpoint, true
+	return q.Endpoint, ok
 }
 
 func (e *Engine) allowSourceRouteEndpoint(next types.PublicKey, ep types.Endpoint, forcedProto types.TransportProto) bool {
@@ -272,49 +275,67 @@ func (e *Engine) allowSourceRouteEndpoint(next types.PublicKey, ep types.Endpoin
 	return forcedProto == "" || ep.Proto == forcedProto
 }
 
-// resolveOutboundMeshPlan resolves the first hop, its concrete endpoint, and any remaining source-route
-// directives for dstPeer. When a pinned hop or hop protocol is unavailable it reports unavailableReason.
-func (e *Engine) resolveOutboundMeshPlan(dstPeer types.PublicKey) (
-	nextHop types.PublicKey,
-	ep types.Endpoint,
-	remRoute []protocol.MeshRouteHop,
-	rt mesh.Route,
-	unavailableReason string,
-	ok bool,
-) {
+type outboundMeshPlan struct {
+	nextHop   types.PublicKey
+	proto     types.TransportProto
+	remaining []protocol.MeshRouteHop
+	route     mesh.Route
+}
+
+// resolveOutboundMeshPlan checks the usable first hop and the advertised
+// capability and protocol of each explicitly configured downstream hop.
+func (e *Engine) resolveOutboundMeshPlan(dstPeer types.PublicKey) (outboundMeshPlan, string, bool) {
 	cfg := e.configuredPeerRoute(dstPeer)
 	if len(cfg) == 0 {
-		rt, ok = e.meshRouter.LookupRelay(dstPeer)
+		rt, ok := e.meshRouter.LookupRelay(dstPeer)
 		if !ok {
-			return types.PublicKey{}, types.Endpoint{}, nil, mesh.Route{}, "", false
+			return outboundMeshPlan{}, "", false
 		}
-		ep, ok = e.meshHopEndpoint(rt.NextHop)
-		return rt.NextHop, ep, nil, rt, "", ok
+		_, ok = e.meshHopEndpoint(rt.NextHop)
+		return outboundMeshPlan{nextHop: rt.NextHop, route: rt}, "", ok
 	}
 
 	first := cfg[0]
-	rt, ok = e.meshRouter.LookupVia(dstPeer, first.Target)
-	if !ok {
-		return types.PublicKey{}, types.Endpoint{}, nil, mesh.Route{}, "unavailable-peer-relay", false
+	rt, ok := e.meshRouter.LookupVia(dstPeer, first.Target)
+	if !ok || !e.relayWithoutSourceRoute(cfg).IsZero() {
+		return outboundMeshPlan{}, "unavailable-peer-relay", false
 	}
-	ep, ok = e.meshHopEndpointWithProto(first.Target, first.Proto)
-	if !ok {
+	if _, ok := e.meshHopEndpointWithProto(first.Target, first.Proto); !ok {
 		if first.Proto != "" {
-			return types.PublicKey{}, types.Endpoint{}, nil, mesh.Route{}, "unavailable-" + string(first.Proto), false
+			return outboundMeshPlan{}, "unavailable-" + string(first.Proto), false
 		}
-		return types.PublicKey{}, types.Endpoint{}, nil, mesh.Route{}, "unavailable-peer-relay", false
+		return outboundMeshPlan{}, "unavailable-peer-relay", false
 	}
-	if len(cfg) > 1 {
-		remRoute = make([]protocol.MeshRouteHop, len(cfg)-1)
-		for i, hop := range cfg[1:] {
-			peer := hop.Target
-			if peer == dstPeer {
-				peer = types.PublicKey{}
+
+	plan := outboundMeshPlan{nextHop: first.Target, proto: first.Proto, route: rt}
+	if len(cfg) == 1 {
+		return plan, "", true
+	}
+	// A route change may be in flight while the router still has the previous snapshot.
+	if len(rt.Hops) != len(cfg) {
+		return outboundMeshPlan{}, "unavailable-peer-relay", false
+	}
+	for i, hop := range cfg[1:] {
+		previous := cfg[i].Target
+		if rt.Hops[i+1] != hop.Target {
+			return outboundMeshPlan{}, "unavailable-peer-relay", false
+		}
+		if !e.meshRouter.HasLinkProtocol(previous, hop.Target, hop.Proto) {
+			if hop.Proto != "" {
+				return outboundMeshPlan{}, "unavailable-" + string(hop.Proto), false
 			}
-			remRoute[i] = protocol.MeshRouteHop{Peer: peer, Proto: hop.Proto}
+			return outboundMeshPlan{}, "unavailable-peer-relay", false
 		}
 	}
-	return first.Target, ep, remRoute, rt, "", true
+	plan.remaining = make([]protocol.MeshRouteHop, len(cfg)-1)
+	for i, hop := range cfg[1:] {
+		peer := hop.Target
+		if peer == dstPeer {
+			peer = types.PublicKey{}
+		}
+		plan.remaining[i] = protocol.MeshRouteHop{Peer: peer, Proto: hop.Proto}
+	}
+	return plan, "", true
 }
 
 // advanceMeshHop selects the outbound next hop, endpoint, and remaining source-route directives
@@ -350,7 +371,7 @@ func (e *Engine) advanceMeshHop(frame protocol.MeshForward) (
 			return types.PublicKey{}, types.Endpoint{}, nil, "", false
 		}
 		pr.mu.RLock()
-		canRelay := pr.meta.Online && pr.meta.CanRelay
+		canRelay := pr.meta.Online && pr.meta.CanRelay && pr.meta.MeshSourceRoute
 		pr.mu.RUnlock()
 		if !canRelay {
 			return types.PublicKey{}, types.Endpoint{}, nil, "", false
@@ -359,18 +380,9 @@ func (e *Engine) advanceMeshHop(frame protocol.MeshForward) (
 		return types.PublicKey{}, types.Endpoint{}, nil, "", false
 	}
 
-	if hop.Proto == "" && len(remRoute) == 0 {
-		if directEp, directOK := e.meshHopEndpoint(nextPeer); directOK {
-			return nextPeer, directEp, nil, "", true
-		}
-		fallbackFrame := frame
-		fallbackFrame.Route = nil
-		nPeer, nEp, nOK := e.nextHopForMeshFrame(fallbackFrame)
-		return nPeer, nEp, nil, "", nOK
-	}
-
 	ep, ok = e.meshHopEndpointWithProto(nextPeer, hop.Proto)
 	if !ok {
+		e.probePeerProtoCandidates(nextPeer, hop.Proto)
 		return types.PublicKey{}, types.Endpoint{}, nil, "", false
 	}
 	return nextPeer, ep, remRoute, hop.Proto, true
@@ -440,7 +452,7 @@ func (e *Engine) meshPathHopsForPeer(dst types.PublicKey, self types.PeerNode, p
 				proto = ep.Proto
 			}
 		}
-		if cfgProto != "" {
+		if index > 0 && cfgProto != "" && e.meshRouter.HasLinkProtocol(previous, key, cfgProto) {
 			proto = cfgProto
 		}
 

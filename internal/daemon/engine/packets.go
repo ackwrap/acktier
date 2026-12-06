@@ -369,7 +369,7 @@ func (e *Engine) handleIncomingWirePacket(pkt []byte, srcEp types.Endpoint, srcM
 				e.selector.CompletePathLoad(sender, srcEp, probeID, count, span)
 				return
 			}
-			prevQ, hadBefore := e.selector.BestQuality(sender)
+			prevQ, hadBefore := e.selector.BestQualityForProto(sender, srcEp.Proto)
 			boundRTT, validProbe, exactMatch := e.selector.ValidateProbeDelivery(sender, srcEp, probeID, connID, 15*time.Second, decodePathDeliveryReport(observation))
 			if !validProbe {
 				return // Reject unsolicited or replayed Pong that does not match an outbound probe!

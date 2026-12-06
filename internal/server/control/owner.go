@@ -142,6 +142,7 @@ func ownerMembers(verified *owner.Verified, records []store.StoredNode) []types.
 		hint := hints[n.NodeKey]
 		n.Hostname, n.OS, n.Online, n.LastSeen = hint.Hostname, hint.OS, hint.Online, hint.LastSeen
 		n.Endpoints, n.Links, n.CanRelay = hint.Endpoints, hint.Links, hint.CanRelay
+		n.MeshSourceRoute = hint.MeshSourceRoute
 		n.TransportPorts, n.AdvertisedRoutes = hint.TransportPorts, hint.AdvertisedRoutes
 		out = append(out, n)
 	}

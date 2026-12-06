@@ -43,11 +43,11 @@ type peerRuntime struct {
 	lastPunch            time.Time
 	lastDirectChallenge  time.Time
 	lastInboundPingWin   time.Time
-	inboundPingCount   int
-	outboundProbeWindow peerProbeWindow
-	lastRTTMicros      int64
-	autoPath           atomic.Pointer[autoPathState]
-	lastProtoProbeNano atomic.Int64
+	inboundPingCount     int
+	outboundProbeWindow  peerProbeWindow
+	lastRTTMicros        int64
+	autoPath             atomic.Pointer[autoPathState]
+	lastProtoProbeNano   atomic.Int64
 	lastExitProbe        time.Time
 	exitProbeMisses      int
 	hasExitV4            bool
@@ -113,9 +113,13 @@ func (e *Engine) lookupPeerByDstIP(dst netip.Addr) (target *peerRuntime, viaExit
 	return nil, false
 }
 
-func (e *Engine) recomputeMeshRoutes() {
+func (e *Engine) recomputeMeshRoutes() []types.PeerLink {
 	e.meshRouteMu.Lock()
 	defer e.meshRouteMu.Unlock()
+	return e.recomputeMeshRoutesLocked()
+}
+
+func (e *Engine) recomputeMeshRoutesLocked() []types.PeerLink {
 	links := e.collectDirectLinks()
 	e.mu.RLock()
 	peers := make([]types.PeerNode, len(e.netMap.Peers))
@@ -123,11 +127,10 @@ func (e *Engine) recomputeMeshRoutes() {
 	e.mu.RUnlock()
 	if routes := e.peerRoutes.Load(); routes != nil && len(*routes) != 0 {
 		e.meshRouter.RecomputeWithRoutes(links, peers, *routes)
-	} else if pins := e.peerRelays.Load(); pins != nil && len(*pins) != 0 {
-		e.meshRouter.RecomputeWithPins(links, peers, *pins)
 	} else {
 		e.meshRouter.Recompute(links, peers)
 	}
+	return links
 }
 
 func (e *Engine) collectDirectLinks() []types.PeerLink {
@@ -154,13 +157,20 @@ func (e *Engine) collectDirectLinks() []types.PeerLink {
 			} else if rttMs <= 0 {
 				rttMs = 5.0
 			}
+			manual := e.manualPeerTransport(k)
+			protos := slices.DeleteFunc(e.selector.VerifiedProtos(k), func(proto types.TransportProto) bool {
+				return !e.hub.HasProto(proto) || (e.disableUDP && proto.UsesUDP()) || (manual != "" && manual != proto)
+			})
+			if !slices.Contains(protos, q.Endpoint.Proto) {
+				continue
+			}
 			out = append(out, types.PeerLink{
 				Target:          k,
 				RTTMillis:       rttMs,
 				JitterMillis:    q.JitterMillis,
 				LossRate:        q.LossRate,
 				Proto:           q.Endpoint.Proto,
-				Protos:          e.selector.VerifiedProtos(k),
+				Protos:          protos,
 				Delivery:        q.Delivery,
 				ReverseDelivery: q.ReverseDelivery,
 				Load:            q.Load,
@@ -289,8 +299,8 @@ func (e *Engine) computePathDecision(
 ) (pathDecisionKind, types.Endpoint, mesh.Route, float64, autoPathState, bool) {
 	directOnly := e.peerDirectOnly(peerKey)
 	if relay := e.pinnedPeerRelay(peerKey); !relay.IsZero() && !directOnly {
-		if _, _, _, route, _, ok := e.resolveOutboundMeshPlan(peerKey); ok {
-			return pathDecisionPeerMesh, types.Endpoint{}, route, route.TotalCostMs, cur, false
+		if plan, _, ok := e.resolveOutboundMeshPlan(peerKey); ok {
+			return pathDecisionPeerMesh, types.Endpoint{}, plan.route, plan.route.TotalCostMs, cur, false
 		}
 		return pathDecisionNone, types.Endpoint{}, mesh.Route{}, 0, cur, false
 	}
@@ -535,6 +545,7 @@ func (e *Engine) sendMeshHop(next types.PublicKey, frame protocol.MeshForward) e
 func (e *Engine) sendMeshHopWithProto(next types.PublicKey, requestedProto types.TransportProto, frame protocol.MeshForward) error {
 	ep, ok := e.meshHopEndpointWithProto(next, requestedProto)
 	if !ok {
+		e.probePeerProtoCandidates(next, requestedProto)
 		return errors.New("next-hop direct endpoint unavailable")
 	}
 	signed, boundConnID, err := e.encodeMeshHopInto(nil, next, ep, frame)
@@ -565,19 +576,15 @@ func (e *Engine) sendMeshHopWithProto(next types.PublicKey, requestedProto types
 }
 
 func (e *Engine) sendViaPeerMesh(dstPeer types.PublicKey, innerPkt []byte) error {
-	nextHop, _, remRoute, _, _, ok := e.resolveOutboundMeshPlan(dstPeer)
+	plan, _, ok := e.resolveOutboundMeshPlan(dstPeer)
 	if !ok {
 		return errors.New("no multi-hop peer route available")
 	}
-	var firstProto types.TransportProto
-	if cfg := e.configuredPeerRoute(dstPeer); len(cfg) > 0 {
-		firstProto = cfg[0].Proto
-	}
-	return e.sendMeshHopWithProto(nextHop, firstProto, protocol.MeshForward{
+	return e.sendMeshHopWithProto(plan.nextHop, plan.proto, protocol.MeshForward{
 		TTL:    protocol.DefaultHopTTL,
 		Source: e.cryptoMgr.LocalPublicKey(),
 		Target: dstPeer,
-		Route:  remRoute,
+		Route:  plan.remaining,
 		Inner:  innerPkt,
 	})
 }

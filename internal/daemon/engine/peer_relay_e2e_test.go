@@ -110,7 +110,7 @@ func TestPinnedPeerRelayOverridesDirectAndDoesNotFallBack(t *testing.T) {
 
 func TestSourceRoutedPerHopProtocolsConfiguredOnOriginOnly(t *testing.T) {
 	ctrl := startSystemExitControl(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	statePath := filepath.Join(t.TempDir(), "origin-a.json")
 
@@ -161,6 +161,27 @@ func TestSourceRoutedPerHopProtocolsConfiguredOnOriginOnly(t *testing.T) {
 	awaitDirect(relayB, selfC.Name)
 	awaitDirect(nodeA, selfC.Name)
 
+	awaitUnavailable := func(proto types.TransportProto) {
+		t.Helper()
+		want := "unavailable-" + string(proto)
+		for {
+			for _, peer := range nodeA.Status().Peers {
+				if peer.Name != selfC.Name || peer.ActivePath != want {
+					continue
+				}
+				if len(peer.PathHops) != 0 || len(peer.PeerRelayHops) != 2 || peer.PeerRelayHops[1].Protocol != string(proto) {
+					t.Fatalf("unavailable hop should preserve the pin without an active route: %+v", peer)
+				}
+				return
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("source did not report %s", want)
+			case <-time.After(25 * time.Millisecond):
+			}
+		}
+	}
+
 	// Configure on Node A ONLY: A --[UDP]--> B --[TCP]--> C (without touching Relay B's settings!).
 	if err := nodeA.SetPeerRelayPath(selfC.Name, selfB.Name, []types.PeerRelayHopSpec{
 		{Peer: selfB.Name, Protocol: types.ProtoUDP},
@@ -203,14 +224,14 @@ func TestSourceRoutedPerHopProtocolsConfiguredOnOriginOnly(t *testing.T) {
 		t.Fatal("expected relay-b to forward source-routed packets")
 	}
 
-	// Now configure on Node A: A --[TCP]--> B --[HY2]--> C.
-	// Because Target C disabled HY2, Relay B MUST strictly enforce B->C == HY2 and drop rather than leaking over UDP/TCP!
+	// Keep the verified UDP first hop and change only B->C. C has HY2 disabled.
 	if err := nodeA.SetPeerRelayPath(selfC.Name, selfB.Name, []types.PeerRelayHopSpec{
-		{Peer: selfB.Name, Protocol: types.ProtoTCP},
+		{Peer: selfB.Name, Protocol: types.ProtoUDP},
 		{Peer: selfC.Name, Protocol: types.ProtoHY2},
 	}); err != nil {
-		t.Fatalf("SetPeerRelayPath(A->B@tcp->C@hy2): %v", err)
+		t.Fatalf("SetPeerRelayPath(A->B@udp->C@hy2): %v", err)
 	}
+	awaitUnavailable(types.ProtoHY2)
 	if err := tunA.InjectOutbound(makePkt("must-not-downgrade-b-to-c-from-hy2")); err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +241,7 @@ func TestSourceRoutedPerHopProtocolsConfiguredOnOriginOnly(t *testing.T) {
 	case <-time.After(220 * time.Millisecond):
 	}
 
-	// Switching B->C on Node A to TCP while keeping A->B on TCP immediately restores end-to-end connectivity!
+	// Switching both hops to TCP restores end-to-end connectivity.
 	if err := nodeA.SetPeerRelayPath(selfC.Name, selfB.Name, []types.PeerRelayHopSpec{
 		{Peer: selfB.Name, Protocol: types.ProtoTCP},
 		{Peer: selfC.Name, Protocol: types.ProtoTCP},
@@ -229,4 +250,16 @@ func TestSourceRoutedPerHopProtocolsConfiguredOnOriginOnly(t *testing.T) {
 	}
 	awaitPeerPath(t, ctx, nodeA, selfC.Name, "peer-relay")
 	checkPeerCarrierPacket(t, ctx, tunA, tunC, makePkt("both-hops-tcp-controlled-from-a"))
+
+	// A transit node's own protocol lock must withdraw the now-unusable TCP
+	// hop even though the TCP endpoint remains verified by direct probes.
+	if err := relayB.SetPeerTransport(selfC.Name, types.ProtoUDP); err != nil {
+		t.Fatal(err)
+	}
+	awaitUnavailable(types.ProtoTCP)
+	if err := relayB.SetPeerTransport(selfC.Name, "auto"); err != nil {
+		t.Fatal(err)
+	}
+	awaitPeerPath(t, ctx, nodeA, selfC.Name, "peer-relay")
+	checkPeerCarrierPacket(t, ctx, tunA, tunC, makePkt("restored-tcp-without-reapplying-source-route"))
 }

@@ -291,6 +291,7 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
                                     ) &&
                                     peer['peerRelay'] is String
                                 ? PeerRelayControl(
+                                    reportedPathOnly: true,
                                     peer: peer,
                                     peers: peers,
                                     listeners: status?['activeProtocols'],

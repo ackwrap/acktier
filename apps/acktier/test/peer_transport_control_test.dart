@@ -529,6 +529,45 @@ void main() {
     expect(client.changes, [('nodekey:c', 'tcp'), ('nodekey:d', 'direct')]);
   });
 
+  testWidgets('desktop current path excludes unreported configured hops', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: PeerRelayControl(
+            reportedPathOnly: true,
+            peer: const {
+              'nodePublicKey': 'key-c',
+              'name': 'Node C',
+              'peerRelay': 'key-b',
+              'activePath': 'unavailable-hy2',
+              'peerRelayHops': [
+                {'peer': 'key-b', 'protocol': 'udp'},
+                {'peer': 'key-c', 'protocol': 'hy2'},
+              ],
+            },
+            peers: const [
+              {
+                'nodePublicKey': 'key-b',
+                'name': 'Node B',
+                'online': true,
+                'canRelay': true,
+              },
+            ],
+            onSelected: (_, _) async {},
+            onSelectRelayHops: (_, _, _) async {},
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Path settings'));
+    await tester.pumpAndSettle();
+    expect(find.text('No path reported'), findsOneWidget);
+    expect(find.text('2 hops'), findsNothing);
+    expect(find.byKey(const ValueKey('peer-hop-proto-1')), findsOneWidget);
+  });
+
   testWidgets(
     'configures per-hop protocols and multi-hop relay chain from origin',
     (tester) async {

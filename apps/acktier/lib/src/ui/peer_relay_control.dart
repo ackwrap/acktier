@@ -19,6 +19,7 @@ class PeerRelayControl extends StatefulWidget {
     this.onSelectRelayHops,
     this.onSetTransport,
     this.listeners,
+    this.reportedPathOnly = false,
   });
 
   final Json peer;
@@ -28,6 +29,7 @@ class PeerRelayControl extends StatefulWidget {
   onSelectRelayHops;
   final Future<void> Function(String peer, String protocol)? onSetTransport;
   final Object? listeners;
+  final bool reportedPathOnly;
 
   @override
   State<PeerRelayControl> createState() => _PeerRelayControlState();
@@ -62,6 +64,7 @@ class _PeerRelayControlState extends State<PeerRelayControl> {
             onSelectRelayHops: control.onSelectRelayHops,
             onSetTransport: control.onSetTransport,
             listeners: control.listeners,
+            reportedPathOnly: control.reportedPathOnly,
           ),
         ),
       );
@@ -93,6 +96,7 @@ class _PeerRelayDialog extends StatefulWidget {
     this.onSelectRelayHops,
     this.onSetTransport,
     this.listeners,
+    required this.reportedPathOnly,
   });
 
   final Json peer;
@@ -102,6 +106,7 @@ class _PeerRelayDialog extends StatefulWidget {
   onSelectRelayHops;
   final Future<void> Function(String peer, String protocol)? onSetTransport;
   final Object? listeners;
+  final bool reportedPathOnly;
 
   @override
   State<_PeerRelayDialog> createState() => _PeerRelayDialogState();
@@ -237,10 +242,7 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
       await _commitRelayChain(via, [
         {'peer': via, 'protocol': _relayHops.first['protocol'] ?? 'auto'},
         ...middle,
-        {
-          'peer': targetKey,
-          'protocol': _relayHops.last['protocol'] ?? 'auto',
-        },
+        {'peer': targetKey, 'protocol': _relayHops.last['protocol'] ?? 'auto'},
       ]);
       return;
     }
@@ -446,7 +448,11 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
       context,
       '${reportedPath.firstOrNull?['from'] ?? 'Local'}',
     );
-    final path = reportedPath.isNotEmpty || !isPinned || !supportsSourceRoute
+    final path =
+        widget.reportedPathOnly ||
+            reportedPath.isNotEmpty ||
+            !isPinned ||
+            !supportsSourceRoute
         ? reportedPath
         : [
             for (final (idx, hop) in _relayHops.indexed)
@@ -716,7 +722,11 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
                         mainAxisSize: MainAxisSize.min,
                         spacing: 4,
                         children: [
-                          Icon(Icons.add_circle_outline, size: 15, color: palette.teal),
+                          Icon(
+                            Icons.add_circle_outline,
+                            size: 15,
+                            color: palette.teal,
+                          ),
                           Text(
                             tr(context, 'Add transit hop'),
                             style: theme.textTheme.labelMedium?.copyWith(

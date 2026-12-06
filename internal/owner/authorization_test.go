@@ -41,7 +41,8 @@ func TestOwnerProjectionOnlyUsesSignedPermissions(t *testing.T) {
 			{NodeKey: unknown, ID: 2, Name: "nas", IPv4: snapshot.Members[1].IPv4},
 			{NodeKey: peer, ID: 7, Name: "renamed", IPv4: netip.MustParseAddr("100.64.0.30"),
 				ApprovedRoutes: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")},
-				Endpoints:      []types.Endpoint{{Proto: types.ProtoUDP, Addr: "192.0.2.1:51820"}}},
+				Endpoints:      []types.Endpoint{{Proto: types.ProtoUDP, Addr: "192.0.2.1:51820"}},
+				CanRelay:       true, MeshSourceRoute: true},
 		},
 		DNS:    types.DNSConfig{MagicDNSSuffix: "other.test"},
 		Relays: []types.RelayNode{{RelayAddr: "other.test:443"}},
@@ -54,7 +55,7 @@ func TestOwnerProjectionOnlyUsesSignedPermissions(t *testing.T) {
 	}
 	if len(nm.PacketFilter) != 1 || nm.PacketFilter[0].Action != types.FilterDrop ||
 		nm.DNS.MagicDNSSuffix != "ack.internal" || nm.Relays[0].RelayAddr != "control.test:443" ||
-		len(nm.Peers[0].Endpoints) != 1 {
+		len(nm.Peers[0].Endpoints) != 1 || !nm.Peers[0].CanRelay || !nm.Peers[0].MeshSourceRoute {
 		t.Fatalf("projection did not preserve the authority/hint boundary: %+v", nm)
 	}
 

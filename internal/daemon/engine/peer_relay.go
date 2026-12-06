@@ -41,8 +41,8 @@ func (e *Engine) loadPeerRelays(saved map[string]types.PublicKey) {
 }
 
 func (e *Engine) pinnedPeerRelay(target types.PublicKey) types.PublicKey {
-	if relays := e.peerRelays.Load(); relays != nil {
-		return (*relays)[target]
+	if chain := e.configuredPeerRoute(target); len(chain) > 0 {
+		return chain[0].Target
 	}
 	return types.PublicKey{}
 }

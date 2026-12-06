@@ -235,15 +235,19 @@ func (e *Engine) sendHeartbeatOnce(ctx context.Context, serverURL, token string)
 	if !e.isRunning() {
 		return
 	}
-	e.recomputeMeshRoutes()
+	links := e.recomputeMeshRoutes()
 	st := e.stateMgr.Get()
+	if links == nil {
+		links = []types.PeerLink{}
+	}
 	hb := types.HeartbeatRequest{
 		NodeKey:          st.NodeKey.Public(),
 		TransportPorts:   e.collectLocalTransportPorts(),
 		Endpoints:        e.collectLocalEndpoints(),
-		Links:            e.collectDirectLinks(),
+		Links:            links,
 		AdvertisedRoutes: st.AdvertisedRoutes,
 		CanRelay:         e.effectiveCanRelay(),
+		MeshSourceRoute:  true,
 		OwnerNetworkID:   e.ownerNetworkID,
 		NAT:              e.natDetector.Report(),
 	}

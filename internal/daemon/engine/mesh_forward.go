@@ -121,11 +121,31 @@ func (e *Engine) nextHopForMeshFrame(frame protocol.MeshForward) (types.PublicKe
 	if ep, ok := e.meshHopEndpoint(frame.Target); ok {
 		return frame.Target, ep, true
 	}
-	if rt, ok := e.meshRouter.LookupForward(frame.Target, frame.Source, frame.Previous); ok &&
-		rt.NextHop != frame.Source && rt.NextHop != frame.Previous {
-		if ep, ok := e.meshHopEndpoint(rt.NextHop); ok {
-			return rt.NextHop, ep, true
+	lookup := func() (types.PublicKey, types.Endpoint, bool) {
+		rt, ok := e.meshRouter.LookupForward(frame.Target, frame.Source, frame.Previous)
+		if !ok {
+			return types.PublicKey{}, types.Endpoint{}, false
 		}
+		ep, ok := e.meshHopEndpoint(rt.NextHop)
+		return rt.NextHop, ep, ok
+	}
+	next, ep, ok := lookup()
+	if ok || next.IsZero() {
+		return next, ep, ok
+	}
+
+	// The snapshot may still contain a failed or expired local hop.
+	// Recheck under the lock so concurrent packets share the refresh.
+	e.meshRouteMu.Lock()
+	defer e.meshRouteMu.Unlock()
+	next, ep, ok = lookup()
+	if ok || next.IsZero() {
+		return next, ep, ok
+	}
+	e.recomputeMeshRoutesLocked()
+	e.requestImmediateHeartbeat()
+	if next, ep, ok = lookup(); ok {
+		return next, ep, true
 	}
 	return types.PublicKey{}, types.Endpoint{}, false
 }
@@ -192,14 +212,11 @@ func (e *Engine) sendViaPeerMeshBatch(dstPeer types.PublicKey, innerPkts [][]byt
 	if !e.isRunning() {
 		return 0, errors.New("data plane is not authorized")
 	}
-	var firstProto types.TransportProto
-	if cfg := e.configuredPeerRoute(dstPeer); len(cfg) > 0 {
-		firstProto = cfg[0].Proto
-	}
-	nextHop, _, remRoute, _, _, ok := e.resolveOutboundMeshPlan(dstPeer)
+	plan, _, ok := e.resolveOutboundMeshPlan(dstPeer)
 	if !ok {
 		return 0, errors.New("no multi-hop peer route available")
 	}
+	nextHop := plan.nextHop
 	localPub := e.cryptoMgr.LocalPublicKey()
 	bufs := relayBatchBufPool.Get().(*[maxOutboundBatch][outboundWireBufSize]byte)
 	defer relayBatchBufPool.Put(bufs)
@@ -210,8 +227,9 @@ func (e *Engine) sendViaPeerMeshBatch(dstPeer types.PublicKey, innerPkts [][]byt
 		if !e.isRunning() {
 			return totalSent, errors.New("data plane is not authorized")
 		}
-		ep, ok := e.meshHopEndpointWithProto(nextHop, firstProto)
+		ep, ok := e.meshHopEndpointWithProto(nextHop, plan.proto)
 		if !ok {
+			e.probePeerProtoCandidates(nextHop, plan.proto)
 			return totalSent, errors.New("next-hop direct endpoint unavailable")
 		}
 		chunk := min(len(innerPkts)-totalSent, maxOutboundBatch)
@@ -222,7 +240,7 @@ func (e *Engine) sendViaPeerMeshBatch(dstPeer types.PublicKey, innerPkts [][]byt
 				TTL:    protocol.DefaultHopTTL,
 				Source: localPub,
 				Target: dstPeer,
-				Route:  remRoute,
+				Route:  plan.remaining,
 				Inner:  innerPkts[totalSent+i],
 			}
 			encoded, connID, err := e.encodeMeshHopInto(bufs[i][:], nextHop, ep, frame)
