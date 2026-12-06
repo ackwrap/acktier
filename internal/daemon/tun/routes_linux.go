@@ -32,6 +32,7 @@ func (d *linuxTUN) SyncNetwork(plan RoutePlan) error {
 }
 
 func (d *linuxTUN) syncNetworkLocked(plan RoutePlan) error {
+	d.preserveKillSwitch = plan.PreserveKillSwitch
 	desired := baseRoutes(plan.Prefixes, d.name)
 	if plan.Exit {
 		desired[netip.PrefixFrom(netip.IPv4Unspecified(), 0)] = routeTarget{dev: d.name}
@@ -208,7 +209,7 @@ func (d *linuxTUN) syncNetworkLocked(plan RoutePlan) error {
 		return mutate("del", p, target)
 	})
 	for i, family := range familyFlags {
-		if !plan.Exit {
+		if !plan.Exit && !plan.PreserveKillSwitch {
 			errs = errors.Join(errs, removeRule(family, failClosedRule, &d.failClosed[i]))
 		}
 		if families[i] {

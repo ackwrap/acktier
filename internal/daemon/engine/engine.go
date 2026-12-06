@@ -78,6 +78,7 @@ type UpRequest struct {
 	ExitNode           string                    `json:"exitNode,omitempty"`
 	AllowLANAccess     *bool                     `json:"allowLanAccess,omitempty"`
 	BlockDirectBypass  *bool                     `json:"blockDirectBypass,omitempty"`
+	ExitNoFallback     *bool                     `json:"exitNoFallback,omitempty"`
 	RelayMode          types.RelayMode           `json:"relayMode,omitempty"` // "auto" (default) | "on" | "off"
 	MaxRelayMbps       float64                   `json:"maxRelayMbps,omitempty"`
 	CanRelay           bool                      `json:"canRelay,omitempty"`
@@ -639,6 +640,11 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 		if req.BlockDirectBypass != nil {
 			s.BlockDirectBypass = *req.BlockDirectBypass
 		}
+		if req.ExitNoFallback != nil {
+			s.ExitNoFallback = *req.ExitNoFallback && s.ExitNode != ""
+		} else if s.ExitNode == "" {
+			s.ExitNoFallback = false
+		}
 		s.RelayMode = relayMode
 		s.MaxRelayMbps = maxMbps
 		s.CanRelay = canRelay
@@ -716,7 +722,7 @@ func (e *Engine) Down() error {
 	defer e.sessionMu.Unlock()
 	e.sessionEpoch++
 	e.stopSessionLocked()
-	networkErr := e.clearSystemNetworkLocked()
+	networkErr := e.clearSystemNetworkWithPolicyLocked(false)
 	stateErr := e.stateMgr.Update(func(s *state.ConfigState) {
 		s.WantRunning = false
 	})
@@ -760,7 +766,9 @@ func (e *Engine) Close() error {
 		close(e.closedCh)
 		e.sessionEpoch++
 		e.stopSessionLocked()
-		closeErr = e.clearSystemNetworkLocked()
+		cfg := e.stateMgr.Get()
+		keepKillSwitch := cfg.WantRunning && cfg.ExitNode != "" && cfg.ExitNoFallback
+		closeErr = e.clearSystemNetworkWithPolicyLocked(keepKillSwitch)
 		if e.kernelGateway != nil {
 			closeErr = errors.Join(closeErr, e.kernelGateway.Sync(nil, nil, netip.Addr{}, types.Overlay{}))
 		}

@@ -6,7 +6,7 @@ configured_option() {
 	case "$1" in
 		udp_addr|hy2_addr|anytls_addr|tcp_addr) printf '0.0.0.0:0' ;;
 		upnp|lan_discovery|allow_lan_access|firewall_masquerade) printf 1 ;;
-		enabled|block_direct_bypass|insecure_http|relay_max_mbps) printf 0 ;;
+		enabled|block_direct_bypass|exit_no_fallback|insecure_http|relay_max_mbps) printf 0 ;;
 		tun_mode|exit_forwarding|relay_mode) printf auto ;;
 		ifname) printf acktier0 ;;
 		mtu) printf 1280 ;;
@@ -37,7 +37,7 @@ apply_local_json() (
 )
 
 apply_hot_options() (
-	local protocol addr host mode limit ttl routes upnp lan strict item
+	local protocol addr host mode limit ttl routes upnp lan strict nofb nofb_kind item
 	if [ "$2" = 1 ]; then
 		json_init
 		for protocol in udp hy2 anytls tcp; do
@@ -57,6 +57,9 @@ apply_hot_options() (
 		upnp="$(requested_option upnp)"
 		lan="$(requested_option lan_discovery)"
 		strict="$(requested_option block_direct_bypass)"
+		nofb=''
+		json_get_type nofb_kind exit_no_fallback
+		[ -z "$nofb_kind" ] || json_get_var nofb exit_no_fallback
 		json_init
 		[ -z "$host" ] || json_add_string hostname "$host"
 		json_add_string relayMode "${mode:-auto}"
@@ -65,6 +68,7 @@ apply_hot_options() (
 		[ -z "$upnp" ] || json_add_boolean enableUpnp "$upnp"
 		[ -z "$lan" ] || json_add_boolean enableLanDiscovery "$lan"
 		[ -z "$strict" ] || json_add_boolean blockDirectBypass "$strict"
+		[ -z "$nofb" ] || json_add_boolean exitNoFallback "$nofb"
 		json_add_array advertisedRoutes
 		set -f
 		for item in $(printf '%s' "$routes" | tr ',;' '  '); do json_add_string '' "$item"; done

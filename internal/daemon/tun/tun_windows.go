@@ -50,6 +50,10 @@ type windowsTUN struct {
 	exitGuard              wfpGuardSession
 	retiredExitGuard       uintptr
 	exitGuardLANs          []windowsExitLAN
+	preserveKillSwitch     bool
+	persistentKSActive     bool
+	persistentKSLANs       []windowsExitLAN
+	persistentKSRecovered  bool
 	openExitGuardFn        func(uint64, []windowsExitLAN) (wfpGuardSession, error)
 	closeExitGuardFn       func(uintptr) error
 	probeExitGuardFn       func(wfpGuardSession) error

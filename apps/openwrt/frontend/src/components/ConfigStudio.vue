@@ -27,8 +27,13 @@ const uid = useId();
 const form = ref({});
 const importInput = ref(null);
 const deleteDialog = ref(null);
+const noFallbackDialog = ref(null);
+const pendingConfirmField = ref(null);
 const listenersRef = ref(null);
 const closeDeleteDialog = useDialogClose(deleteDialog);
+const closeNoFallbackDialog = useDialogClose(noFallbackDialog);
+const activeExitNode = computed(() => String(props.status?.exitNode ?? '').trim());
+const hasExitNode = computed(() => activeExitNode.value.length > 0);
 const fields = computed(() => props.groups.flatMap((group) => group.fields));
 const summary = computed(() => fields.value.filter((field) => field.summary && field.type !== 'password'));
 const allToggleFields = computed(() => fields.value.filter((field) => field.type === 'checkbox'));
@@ -80,7 +85,73 @@ function readFields(values) {
 
 watch([() => props.config, fields], ([config], [previous]) => {
   form.value = readFields(previous === config ? { ...config, ...form.value } : config);
+  syncExitNoFallbackFromStatus();
 }, { immediate: true });
+
+watch(
+  [() => props.status?.exitNode, () => props.status?.exitNoFallback],
+  () => syncExitNoFallbackFromStatus(),
+  { immediate: true },
+);
+
+function syncExitNoFallbackFromStatus() {
+  if (!Object.hasOwn(form.value, 'exit_no_fallback')) return;
+  if (!hasExitNode.value) {
+    form.value.exit_no_fallback = false;
+  } else if (typeof props.status?.exitNoFallback === 'boolean') {
+    form.value.exit_no_fallback = props.status.exitNoFallback;
+  }
+}
+
+function toggleChecked(field) {
+  if (field.requiresExit && !hasExitNode.value) return false;
+  return Boolean(form.value[field.key]);
+}
+
+function toggleDisabled(field) {
+  return !editable.value || (field.requiresExit && !hasExitNode.value);
+}
+
+function toggleHint(field) {
+  if (!field.requiresExit) return '';
+  if (!hasExitNode.value) return props.t.exitNoFallbackNeedExit || '';
+  return toggleChecked(field)
+    ? (props.t.exitNoFallbackHintOn || '')
+    : (props.t.exitNoFallbackHintOff || '');
+}
+
+async function handleToggleChange(field, event) {
+  const next = Boolean(event.target?.checked);
+  if (field.requiresExit && !hasExitNode.value) {
+    event.target.checked = false;
+    form.value[field.key] = false;
+    return;
+  }
+  if (field.confirmEnable && next) {
+    event.target.checked = false;
+    pendingConfirmField.value = field;
+    noFallbackDialog.value?.showModal();
+    return;
+  }
+  form.value[field.key] = next;
+  if (field.confirmEnable) {
+    await save({ [field.key]: next });
+  }
+}
+
+async function confirmEnableNoFallback() {
+  const field = pendingConfirmField.value;
+  pendingConfirmField.value = null;
+  await closeNoFallbackDialog();
+  if (!field || !hasExitNode.value) return;
+  form.value[field.key] = true;
+  await save({ [field.key]: true });
+}
+
+async function cancelEnableNoFallback() {
+  pendingConfirmField.value = null;
+  await closeNoFallbackDialog();
+}
 
 async function save(values, listeners) {
   if (listeners === null) return;
@@ -161,11 +232,11 @@ async function importConfig(event) {
           <dd
             class="cfg-ov-val"
             :class="{
-              on: field.type === 'checkbox' && form[field.key],
-              off: field.type === 'checkbox' && !form[field.key],
+              on: field.type === 'checkbox' && toggleChecked(field),
+              off: field.type === 'checkbox' && !toggleChecked(field),
             }"
           >
-            {{ field.type === 'checkbox' ? (form[field.key] ? t.cfgEnabledOn : t.cfgEnabledOff) : form[field.key] }}
+            {{ field.type === 'checkbox' ? (toggleChecked(field) ? t.cfgEnabledOn : t.cfgEnabledOff) : form[field.key] }}
           </dd>
         </div>
       </dl>
@@ -220,9 +291,31 @@ async function importConfig(event) {
     <section v-if="allToggleFields.length" class="sheet pane-block">
       <h3 class="group-heading">{{ t.secToggles }}</h3>
       <div class="cfg-toggles-grid">
-        <label v-for="field in allToggleFields" :key="field.key" class="check-line cfg-toggle-row">
-          <span :title="label(field)">{{ label(field) }}</span>
-          <input v-model="form[field.key]" type="checkbox" class="toggle-switch" :disabled="!editable" />
+        <label
+          v-for="field in allToggleFields"
+          :key="field.key"
+          class="check-line cfg-toggle-row"
+          :class="{ disabled: toggleDisabled(field) }"
+        >
+          <span class="cfg-toggle-copy">
+            <span class="cfg-toggle-title" :title="label(field)">{{ label(field) }}</span>
+            <span v-if="toggleHint(field)" class="cfg-toggle-hint">{{ toggleHint(field) }}</span>
+          </span>
+          <input
+            v-if="field.requiresExit || field.confirmEnable"
+            :checked="toggleChecked(field)"
+            type="checkbox"
+            class="toggle-switch"
+            :disabled="toggleDisabled(field)"
+            @change="handleToggleChange(field, $event)"
+          />
+          <input
+            v-else
+            v-model="form[field.key]"
+            type="checkbox"
+            class="toggle-switch"
+            :disabled="!editable"
+          />
         </label>
       </div>
     </section>
@@ -288,6 +381,33 @@ async function importConfig(event) {
       </section>
     </div>
   </form>
+  <dialog ref="noFallbackDialog" class="cockpit-dialog" :aria-labelledby="`${uid}-no-fallback-title`">
+    <form class="dialog-inner nf-dialog" @submit.prevent="confirmEnableNoFallback">
+      <h2 :id="`${uid}-no-fallback-title`" class="dialog-title">{{ t.exitNoFallbackDlgTitle }}</h2>
+      <div v-if="activeExitNode" class="nf-exit-pill num">
+        <span>{{ t.exitNoFallbackDlgExit }}:</span>
+        <strong>{{ activeExitNode }}</strong>
+      </div>
+      <div class="nf-cards">
+        <div class="nf-card warn">
+          <strong>{{ t.exitNoFallbackDlgBlockTitle }}</strong>
+          <p>{{ t.exitNoFallbackDlgBlockBody }}</p>
+        </div>
+        <div class="nf-card">
+          <strong>{{ t.exitNoFallbackDlgAllowTitle }}</strong>
+          <p>{{ t.exitNoFallbackDlgAllowBody }}</p>
+        </div>
+        <div class="nf-card">
+          <strong>{{ t.exitNoFallbackDlgRecoverTitle }}</strong>
+          <p>{{ t.exitNoFallbackDlgRecoverBody }}</p>
+        </div>
+      </div>
+      <div class="dialog-footer">
+        <button type="button" class="btn-link" autofocus @click="cancelEnableNoFallback">{{ t.dlgCancel }}</button>
+        <button type="submit" class="btn btn-primary" :disabled="saving">{{ t.exitNoFallbackDlgConfirm }}</button>
+      </div>
+    </form>
+  </dialog>
   <dialog v-if="deleteEnrollment" ref="deleteDialog" class="cockpit-dialog" :aria-labelledby="`${uid}-delete-enrollment`">
     <form class="dialog-inner" @submit.prevent="confirmDeleteEnrollment">
       <h2 :id="`${uid}-delete-enrollment`" class="dialog-title">{{ t.deleteEnrollment }}</h2>
@@ -349,6 +469,62 @@ async function importConfig(event) {
   border-radius: 9px;
   background: var(--bg-subtle);
   border: 1px solid var(--border-faint);
+}
+.cfg-toggle-row.disabled {
+  opacity: 0.62;
+  cursor: not-allowed;
+}
+.cfg-toggle-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.cfg-toggle-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cfg-toggle-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+.nf-dialog {
+  max-width: 520px;
+}
+.nf-exit-pill {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-faint);
+  font-size: var(--text-sm);
+}
+.nf-cards {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.nf-card {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-faint);
+  font-size: var(--text-sm);
+}
+.nf-card.warn {
+  border-color: var(--status-warn, #d97706);
+}
+.nf-card strong {
+  display: block;
+  margin-bottom: 4px;
+}
+.nf-card p {
+  margin: 0;
+  color: var(--text-muted);
+  line-height: 1.45;
 }
 .cfg-ops-row {
   display: flex;

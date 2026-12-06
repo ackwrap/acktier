@@ -226,6 +226,7 @@ class LocalNodeClient extends LocalNodeBackend {
     String exitNode, {
     bool? allowLanAccess,
     bool? blockDirectBypass,
+    bool? exitNoFallback,
     List<String>? exitBypass,
   }) async {
     await _call(
@@ -235,6 +236,7 @@ class LocalNodeClient extends LocalNodeBackend {
         'exitNode': exitNode,
         'allowLanAccess': ?allowLanAccess,
         'blockDirectBypass': ?blockDirectBypass,
+        'exitNoFallback': ?exitNoFallback,
         'exitBypass': ?exitBypass,
       },
     );

@@ -13,6 +13,7 @@ class DesktopNodeConfig {
     this.enableUpnp = true,
     this.enableLanDiscovery = true,
     this.blockDirectBypass = false,
+    this.exitNoFallback = false,
     this.allowInsecureHttp = false,
     this.relayMode = 'auto',
     this.canRelay = false,
@@ -58,6 +59,7 @@ class DesktopNodeConfig {
       enableUpnp: map['enableUpnp'] != false,
       enableLanDiscovery: map['enableLanDiscovery'] != false,
       blockDirectBypass: map['blockDirectBypass'] == true,
+      exitNoFallback: map['exitNoFallback'] == true,
       allowInsecureHttp: map['allowInsecureHttp'] == true,
       relayMode: relayMode,
       canRelay: map['canRelay'] == true,
@@ -77,6 +79,7 @@ class DesktopNodeConfig {
   final bool enableUpnp;
   final bool enableLanDiscovery;
   final bool blockDirectBypass;
+  final bool exitNoFallback;
   final bool allowInsecureHttp;
   final String relayMode;
   final bool canRelay;
@@ -95,6 +98,7 @@ class DesktopNodeConfig {
     bool? enableUpnp,
     bool? enableLanDiscovery,
     bool? blockDirectBypass,
+    bool? exitNoFallback,
     bool? allowInsecureHttp,
     String? relayMode,
     bool? canRelay,
@@ -112,6 +116,7 @@ class DesktopNodeConfig {
     enableUpnp: enableUpnp ?? this.enableUpnp,
     enableLanDiscovery: enableLanDiscovery ?? this.enableLanDiscovery,
     blockDirectBypass: blockDirectBypass ?? this.blockDirectBypass,
+    exitNoFallback: exitNoFallback ?? this.exitNoFallback,
     allowInsecureHttp: allowInsecureHttp ?? this.allowInsecureHttp,
     relayMode: relayMode ?? this.relayMode,
     canRelay: canRelay ?? this.canRelay,
@@ -132,6 +137,7 @@ class DesktopNodeConfig {
     'enableUpnp': enableUpnp,
     'enableLanDiscovery': enableLanDiscovery,
     'blockDirectBypass': blockDirectBypass,
+    'exitNoFallback': exitNoFallback,
     'allowInsecureHttp': allowInsecureHttp,
     'relayMode': relayMode,
     'canRelay': canRelay,
@@ -154,7 +160,7 @@ class DesktopNodeConfig {
 
   /// Payload for `PUT /local/v1/runtime-config` (applied in-process without
   /// restarting `acktierd` or interrupting TUN / exit routes).
-  Json toRuntimeConfigUpdate() {
+  Json toRuntimeConfigUpdate({bool hasExitNode = false}) {
     final routes = advertisedRoutes
         .split(RegExp(r'[,;\n]+'))
         .map((e) => e.trim())
@@ -169,6 +175,7 @@ class DesktopNodeConfig {
       'enableUpnp': enableUpnp,
       'enableLanDiscovery': enableLanDiscovery,
       'blockDirectBypass': blockDirectBypass,
+      'exitNoFallback': hasExitNode && exitNoFallback,
       if (controlLeaseTtl.trim().isNotEmpty)
         'controlLeaseTTL': controlLeaseTtl.trim(),
     };

@@ -36,12 +36,13 @@ func (d *windowsTUN) ConfigureAddresses(ipv4, ipv6 netip.Prefix) error {
 }
 
 func (d *windowsTUN) SyncRoutes(desired []netip.Prefix) error {
-	return d.SyncNetwork(RoutePlan{Prefixes: desired})
+	return d.SyncNetwork(RoutePlan{Prefixes: desired, PreserveKillSwitch: len(desired) == 0 && d.preserveKillSwitch})
 }
 
 func (d *windowsTUN) SyncNetwork(plan RoutePlan) error {
 	d.routeMu.Lock()
 	defer d.routeMu.Unlock()
+	d.preserveKillSwitch = plan.PreserveKillSwitch
 	var dnsGuardErr, exitGuardErr error
 	if !d.dnsFallbackRecovered {
 		if err := d.recoverFallbackDNSGuard(); err != nil {

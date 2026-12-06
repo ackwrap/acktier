@@ -68,6 +68,7 @@ type StatusResponse struct {
 	ExitSystemRoutes      bool                            `json:"exitSystemRoutes"`
 	AllowLANAccess        bool                            `json:"allowLanAccess"`
 	BlockDirectBypass     bool                            `json:"blockDirectBypass"`
+	ExitNoFallback        bool                            `json:"exitNoFallback"`
 	ExitBypass            []netip.Prefix                  `json:"exitBypass,omitempty"`
 	NetworkError          string                          `json:"networkError,omitempty"`
 	NetworkWarning        string                          `json:"networkWarning,omitempty"`
@@ -318,6 +319,7 @@ func (e *Engine) Status() StatusResponse {
 		ExitSystemRoutes:      systemExit,
 		AllowLANAccess:        st.AllowLANAccess,
 		BlockDirectBypass:     st.BlockDirectBypass,
+		ExitNoFallback:        st.ExitNoFallback && st.ExitNode != "",
 		ExitBypass:            st.ExitBypass,
 		NetworkError:          networkErr,
 		NetworkWarning:        networkWarn,

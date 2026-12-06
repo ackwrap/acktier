@@ -305,7 +305,8 @@ func TestPrepareForUpRetriesPhysicalDiscoveryAndAllowsDegradedFallback(t *testin
 }
 
 func TestUpAndSetExitNodeSucceedWithDegradedFallbackGuardAndRollbackOnHardError(t *testing.T) {
-	st, err := state.LoadOrCreate(filepath.Join(t.TempDir(), "state.json"))
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	st, err := state.LoadOrCreate(statePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -419,6 +420,20 @@ func TestUpAndSetExitNodeSucceedWithDegradedFallbackGuardAndRollbackOnHardError(
 	}
 	if got := eng.Status().ExitNode; got != "exit-gw-2" {
 		t.Fatalf("expected SetExitNodeOptions rollback to exit-gw-2, got %q", got)
+	}
+	enable := true
+	if err := eng.UpdateRuntimeConfig(context.Background(), RuntimeConfigUpdate{
+		BlockDirectBypass: &enable, ExitNoFallback: &enable,
+	}); err == nil {
+		t.Fatal("runtime update reported success after the system rejected the new policy")
+	}
+	reloaded, err := state.LoadOrCreate(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg, status := reloaded.Get(), eng.Status(); cfg.BlockDirectBypass || cfg.ExitNoFallback ||
+		status.BlockDirectBypass || status.ExitNoFallback {
+		t.Fatal("failed runtime guard update survived in status or on disk")
 	}
 
 	// 4. Primary guard recovery clears both NetworkError and NetworkWarning.

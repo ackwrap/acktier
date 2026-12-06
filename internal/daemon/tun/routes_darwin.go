@@ -13,6 +13,7 @@ func (d *darwinTUN) SyncRoutes(desired []netip.Prefix) error {
 func (d *darwinTUN) SyncNetwork(plan RoutePlan) error {
 	d.routeMu.Lock()
 	defer d.routeMu.Unlock()
+	d.preserveKillSwitch = plan.PreserveKillSwitch
 	if err := d.hosts.prepare(plan.Exit); err != nil {
 		return err
 	}

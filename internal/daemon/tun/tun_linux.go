@@ -43,20 +43,20 @@ func (s iptFamilyState) ready() bool        { return s.chainExists && s.hooked &
 func (s iptFamilyState) needsCleanup() bool { return s.chainExists || s.stagingExists }
 
 type linuxTUN struct {
-	name              string
-	mtu               int
-	file              *os.File
-	raw               syscall.RawConn
-	offload           *linuxTUNOffload
-	routeMu           sync.Mutex
-	routes            routeSet
-	rules             [2]bool
-	marked            [2]bool
-	failClosed        [2]bool
-	dnsGuard          bool
-	dnsGuardDigest    [32]byte
-	dnsCurrent        bool
-	dnsGuardRecovered bool
+	name                 string
+	mtu                  int
+	file                 *os.File
+	raw                  syscall.RawConn
+	offload              *linuxTUNOffload
+	routeMu              sync.Mutex
+	routes               routeSet
+	rules                [2]bool
+	marked               [2]bool
+	failClosed           [2]bool
+	dnsGuard             bool
+	dnsGuardDigest       [32]byte
+	dnsCurrent           bool
+	dnsGuardRecovered    bool
 	dnsGuardV4           iptFamilyState
 	dnsGuardV6           iptFamilyState
 	strictGuard          bool
@@ -64,19 +64,22 @@ type linuxTUN struct {
 	strictGuardRecovered bool
 	strictGuardProgram   string
 	strictGuardL2Program string
+	strictGuardDigest    [32]byte
+	strictGuardL2Live    string
 	strictGuardV4        iptFamilyState
 	strictGuardV6        iptFamilyState
+	preserveKillSwitch   bool
 	dnsCmdFn             func(string, ...string) error
-	dnsOutputFn       func(string, ...string) (string, error)
-	dnsLookPathFn     func(string) (string, error)
-	dnsRestoreFn      func(bin, rules string) error
-	nftOwnedFn        func() (bool, error)
-	nftInstallFn      func() error
-	nftVerifyFn       func() bool
-	routeLock         *os.File
-	routeRecovered    bool
-	addressChanged    bool
-	v4, v6            netip.Prefix
+	dnsOutputFn          func(string, ...string) (string, error)
+	dnsLookPathFn        func(string) (string, error)
+	dnsRestoreFn         func(bin, rules string) error
+	nftOwnedFn           func() (bool, error)
+	nftInstallFn         func() error
+	nftVerifyFn          func() bool
+	routeLock            *os.File
+	routeRecovered       bool
+	addressChanged       bool
+	v4, v6               netip.Prefix
 }
 
 // CreateOSDevice opens a native Linux /dev/net/tun interface.
@@ -254,7 +257,7 @@ func (d *linuxTUN) Close() error {
 	defer d.routeMu.Unlock()
 	var err error
 	if d.routeLock != nil {
-		err = d.syncNetworkLocked(RoutePlan{})
+		err = d.syncNetworkLocked(RoutePlan{PreserveKillSwitch: d.preserveKillSwitch})
 	}
 	if d.routeLock != nil {
 		err = errors.Join(err, d.routeLock.Close())

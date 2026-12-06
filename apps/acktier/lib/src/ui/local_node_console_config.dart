@@ -46,11 +46,13 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
     final signing = _trustedNode;
     final cfg = _nodeConfig;
     final server = _savedCenterUrl ?? signing?.centerUrl;
-    final initialHostname = [
-      _status?['selfName'],
-      _enrollment?.hostname,
-      cfg.hostname,
-    ].whereType<String>().where((v) => v.trim().isNotEmpty).firstOrNull ?? '';
+    final initialHostname =
+        [
+          _status?['selfName'],
+          _enrollment?.hostname,
+          cfg.hostname,
+        ].whereType<String>().where((v) => v.trim().isNotEmpty).firstOrNull ??
+        '';
     final body = await showDialog<Json>(
       context: context,
       builder: (context) => LocalNodeJoinDialog(
@@ -89,7 +91,8 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
   Future<bool> _joinCenter(Json body) async {
     var pending = false;
     final cfg = _nodeConfig;
-    final allowHttp = body['allowInsecureHttp'] == true || cfg.allowInsecureHttp;
+    final allowHttp =
+        body['allowInsecureHttp'] == true || cfg.allowInsecureHttp;
     final serverUrl = '${body['serverUrl'] ?? ''}'.trim();
     if (!allowHttp && isNonLoopbackPlainHttpUrl(serverUrl)) {
       if (mounted) {
@@ -141,27 +144,31 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
     final runtime = _runtime;
     if (runtime is! DesktopConfigRuntime) return;
     final configRuntime = runtime as DesktopConfigRuntime;
-    await _runAction(() async {
-      _stopLiveWatch();
-      try {
-        await configRuntime.deleteEnrollment(trusted: _trustedNode);
-        if (mounted) {
-          _updateState(() {
-            _trustedNode = null;
-            _enrollment = null;
-            _clearDaemonStatus();
-            _telemetry.clearLogs();
-            _setAutoStartAfterApproval(false);
-            if (_tab == 'Policy') _tab = 'Overview';
-          });
+    await _runAction(
+      () async {
+        _stopLiveWatch();
+        try {
+          await configRuntime.deleteEnrollment(trusted: _trustedNode);
+          if (mounted) {
+            _updateState(() {
+              _trustedNode = null;
+              _enrollment = null;
+              _clearDaemonStatus();
+              _telemetry.clearLogs();
+              _setAutoStartAfterApproval(false);
+              if (_tab == 'Policy') _tab = 'Overview';
+            });
+          }
+        } finally {
+          if (mounted && _runtime == runtime) {
+            await _refreshServiceStatus();
+            if (widget.autoPoll && mounted) _startLiveWatch();
+          }
         }
-      } finally {
-        if (mounted && _runtime == runtime) {
-          await _refreshServiceStatus();
-          if (widget.autoPoll && mounted) _startLiveWatch();
-        }
-      }
-    }, notice: 'Local mesh config deleted', notifyFailure: true);
+      },
+      notice: 'Local mesh config deleted',
+      notifyFailure: true,
+    );
   }
 
   void _applyDaemonSettings(String apiUrl, String executable) {
@@ -202,28 +209,28 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
     if (runtime is! DesktopSystemRoutingRuntime) return false;
     final routing = runtime as DesktopSystemRoutingRuntime;
     Object? authError;
-    final ok = await _runAction(
-      () async {
-        _stopLiveWatch();
-        try {
-          await routing.enableSystemRouting();
-          if (mounted) _updateState(_clearDaemonStatus);
-        } catch (error) {
-          if (isSystemServiceAuthorizationError(error)) {
-            authError = error;
-          }
-          rethrow;
-        } finally {
-          await _refreshServiceStatus();
-          if (widget.autoPoll && mounted) _startLiveWatch();
+    final ok = await _runAction(() async {
+      _stopLiveWatch();
+      try {
+        await routing.enableSystemRouting();
+        if (mounted) _updateState(_clearDaemonStatus);
+      } catch (error) {
+        if (isSystemServiceAuthorizationError(error)) {
+          authError = error;
         }
-      },
-      notifyFailure: false,
-    );
+        rethrow;
+      } finally {
+        await _refreshServiceStatus();
+        if (widget.autoPoll && mounted) _startLiveWatch();
+      }
+    }, notifyFailure: false);
     if (!mounted || _runtime != runtime) return false;
     if (ok) {
       _appliedStartupConfig = _nodeConfig;
-      showNotice(context, 'System service installed and started with system TUN.');
+      showNotice(
+        context,
+        'System service installed and started with system TUN.',
+      );
       return true;
     }
     if (authError != null) {
@@ -247,23 +254,89 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
     return _controlOsServiceInner(action, notice);
   }
 
+  void _clearSavedExitNoFallback() {
+    final runtime = _runtime;
+    if (runtime is DesktopConfigRuntime && _nodeConfig.exitNoFallback) {
+      _updateState(
+        () => (runtime as DesktopConfigRuntime).saveNodeConfig(
+          _nodeConfig.copyWith(exitNoFallback: false),
+        ),
+      );
+    }
+  }
+
+  Future<void> _toggleBlockDirectBypass(bool value) async {
+    final client = _client;
+    final runtime = _runtime;
+    await _runAction(
+      () async {
+        await client.updateRuntimeConfig({'blockDirectBypass': value});
+        if (mounted &&
+            _runtime == runtime &&
+            _client == client &&
+            runtime is DesktopConfigRuntime) {
+          (runtime as DesktopConfigRuntime).saveNodeConfig(
+            _nodeConfig.copyWith(blockDirectBypass: value),
+          );
+        }
+      },
+      notice: 'Direct bypass blocking updated',
+      notifyFailure: true,
+    );
+  }
+
+  Future<bool> _toggleExitNoFallback(bool value) async {
+    final activeExit = '${_status?['exitNode'] ?? ''}'.trim();
+    if (value && activeExit.isEmpty) return false;
+    final client = _client;
+    final runtime = _runtime;
+    final ok = await _runAction(() async {
+      await client.updateRuntimeConfig({'exitNoFallback': value});
+    }, notifyFailure: true);
+    if (!ok || !mounted || _client != client) return false;
+    if (runtime is DesktopConfigRuntime) {
+      _updateState(
+        () => (runtime as DesktopConfigRuntime).saveNodeConfig(
+          _nodeConfig.copyWith(exitNoFallback: value),
+        ),
+      );
+    }
+    showNotice(
+      context,
+      value
+          ? 'Block fallback to direct Internet enabled'
+          : 'Block fallback to direct Internet disabled',
+    );
+    return true;
+  }
+
   Future<bool?> _saveNodeConfig(
     DesktopNodeConfig cfg, {
     required bool canRestartDaemon,
   }) async {
+    final activeExit = '${_status?['exitNode'] ?? ''}'.trim();
+    final hasExitNode = activeExit.isNotEmpty;
+    final effectiveCfg = !hasExitNode && cfg.exitNoFallback
+        ? cfg.copyWith(exitNoFallback: false)
+        : cfg;
     final runtime = _runtime;
     if (runtime is DesktopConfigRuntime) {
-      _updateState(() => (runtime as DesktopConfigRuntime).saveNodeConfig(cfg));
+      _updateState(
+        () => (runtime as DesktopConfigRuntime).saveNodeConfig(effectiveCfg),
+      );
     }
     if (_status != null) {
       final hotOk = await _runAction(
-        () => _client.updateRuntimeConfig(cfg.toRuntimeConfigUpdate()),
+        () => _client.updateRuntimeConfig(
+          effectiveCfg.toRuntimeConfigUpdate(hasExitNode: hasExitNode),
+        ),
         notifyFailure: true,
       );
       if (!hotOk || !mounted) return null;
     }
     final needsRestart =
-        canRestartDaemon && cfg.requiresDaemonRestart(_appliedStartupConfig);
+        canRestartDaemon &&
+        effectiveCfg.requiresDaemonRestart(_appliedStartupConfig);
     if (!needsRestart) return false;
     final restarted = await _restartDaemonWithExitGuard();
     return restarted ? true : null;

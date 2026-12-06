@@ -542,8 +542,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
         nodeControlUrl: centerUrl,
         daemonExecutable: signing?.daemonExecutable ?? _executable,
         signingDirectory: signing?.directory,
-        recoverTrustedConnection:
-            signing != null && signing.centerUrl == null,
+        recoverTrustedConnection: signing != null && signing.centerUrl == null,
         allowInsecureHttp: _nodeConfig.allowInsecureHttp,
         tlsCaPath: _nodeConfig.tlsCaPath,
       ),
@@ -606,53 +605,39 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
         ? runtime as DesktopSystemRoutingRuntime
         : null;
     Json? appliedStatus;
-    final ok = await _runAction(
-      () async {
-        if (wantsSystemExit && !hasSystemTun(await client.status())) {
-          if (routing == null || !runtime.targetsLocalDaemon) {
-            throw const AppFailure('daemon_exit_routes_inactive');
-          }
-          _stopLiveWatch();
-          try {
-            await routing.enableSystemRouting();
-          } finally {
-            await _refreshServiceStatus();
-            if (mounted && widget.autoPoll) _startLiveWatch();
-          }
+    final ok = await _runAction(() async {
+      if (wantsSystemExit && !hasSystemTun(await client.status())) {
+        if (routing == null || !runtime.targetsLocalDaemon) {
+          throw const AppFailure('daemon_exit_routes_inactive');
         }
-        if (!mounted || _client != client || _runtime != runtime) return;
-        await client.setExitNode(
-          exitNode,
-          allowLanAccess: allowLan,
-          exitBypass: bypass,
-        );
-        if (runtime != null) {
-          appliedStatus = await client.status();
-          if ((appliedStatus?['exitNode'] ?? '') != exitNode ||
-              appliedStatus?['exitSystemRoutes'] != wantsSystemExit) {
-            if (mounted) setState(() => _status = appliedStatus);
-            throw const AppFailure('daemon_exit_routes_inactive');
-          }
+        _stopLiveWatch();
+        try {
+          await routing.enableSystemRouting();
+        } finally {
+          await _refreshServiceStatus();
+          if (mounted && widget.autoPoll) _startLiveWatch();
         }
-      },
-      notifyFailure: true,
-    );
+      }
+      if (!mounted || _client != client || _runtime != runtime) return;
+      await client.setExitNode(
+        exitNode,
+        allowLanAccess: allowLan,
+        exitBypass: bypass,
+      );
+      if (runtime != null) {
+        appliedStatus = await client.status();
+        if ((appliedStatus?['exitNode'] ?? '') != exitNode ||
+            appliedStatus?['exitSystemRoutes'] != wantsSystemExit) {
+          if (mounted) setState(() => _status = appliedStatus);
+          throw const AppFailure('daemon_exit_routes_inactive');
+        }
+      }
+    }, notifyFailure: true);
     if (!ok || !mounted || _client != client || _runtime != runtime) return;
-    final warning =
-        '${(appliedStatus ?? _status)?['exitNodeWarning'] ?? ''}'.trim();
+    if (exitNode.trim().isEmpty) _clearSavedExitNoFallback();
+    final warning = '${(appliedStatus ?? _status)?['exitNodeWarning'] ?? ''}'
+        .trim();
     showNotice(context, warning.isNotEmpty ? warning : 'Exit node updated');
-  }
-
-  Future<void> _toggleBlockDirectBypass(bool value) async {
-    final client = _client;
-    final ok = await _runAction(
-      () async {
-        await client.updateRuntimeConfig({'blockDirectBypass': value});
-      },
-      notifyFailure: true,
-    );
-    if (!ok || !mounted || _client != client) return;
-    showNotice(context, 'Direct bypass blocking updated');
   }
 
   void _openTrustedPolicy() => setState(() => _tab = 'Policy');
@@ -765,8 +750,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
                     ? () => unawaited(_installSystemService())
                     : null,
                 onPing: _has(NodeCapability.ping) ? _client.ping : null,
-                onOpenDiagnostics:
-                    supportsNodeDiagnostics(widget.capabilities)
+                onOpenDiagnostics: supportsNodeDiagnostics(widget.capabilities)
                     ? (target) => setState(() {
                         _diagnosticsTarget = target;
                         _tab = 'Diagnostics';
@@ -780,8 +764,10 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
                 onOpenLogs: !_has(NodeCapability.logs)
                     ? null
                     : () => setState(() => _tab = 'Logs'),
-                onOpenConfig: widget.configBuilder != null ||
-                        widget.transportListeners != null || runtime != null
+                onOpenConfig:
+                    widget.configBuilder != null ||
+                        widget.transportListeners != null ||
+                        runtime != null
                     ? () => setState(() => _tab = 'Config')
                     : null,
                 onOpenPolicy:
@@ -896,10 +882,14 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
                   )
                 : null,
             onSaveNodeConfig: runtime is DesktopConfigRuntime
-                ? (cfg) => _saveNodeConfig(
-                    cfg,
-                    canRestartDaemon: canRestartDaemon,
-                  )
+                ? (cfg) =>
+                      _saveNodeConfig(cfg, canRestartDaemon: canRestartDaemon)
+                : null,
+            onToggleExitNoFallback: _status != null
+                ? _toggleExitNoFallback
+                : null,
+            onToggleBlockDirectBypass: _status != null
+                ? _toggleBlockDirectBypass
                 : null,
             onTransportListenersSaved: _status != null
                 ? () async {

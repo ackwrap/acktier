@@ -344,18 +344,20 @@ func (d *linuxTUN) commitIPTablesDNSGuard(bin string, state *iptFamilyState) err
 
 	// A timeout can leave the outcome unknown; keep the chain on the cleanup list.
 	state.chainExists = true
-	var err error
-	if d.dnsRestoreFn != nil {
-		err = d.dnsRestoreFn(restore, rules.String())
-	} else {
-		_, err = linuxnet.Command(rules.String(), restore, "--wait", "--noflush")
-	}
-	if err != nil {
+	if err := d.restoreIPTables(restore, rules.String()); err != nil {
 		return fmt.Errorf("commit %s DNS guard: %w", bin, err)
 	}
 	state.hooked = true
 	state.rulesComplete = true
 	return nil
+}
+
+func (d *linuxTUN) restoreIPTables(restore, rules string) error {
+	if d.dnsRestoreFn != nil {
+		return d.dnsRestoreFn(restore, rules)
+	}
+	_, err := linuxnet.Command(rules, restore, "--wait", "--noflush")
+	return err
 }
 
 // removeIPTablesChain reports whether OUTPUT is known to no longer jump to

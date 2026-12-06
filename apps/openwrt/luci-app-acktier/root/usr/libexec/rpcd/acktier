@@ -150,7 +150,7 @@ json_list_methods() {
 	},
 	"down": {},
 	"delete_enrollment": { "confirm": false },
-	"set_exit_node": { "exitNode": "str", "allowLanAccess": true, "exitBypass": [], "blockDirectBypass": false },
+	"set_exit_node": { "exitNode": "str", "allowLanAccess": true, "exitBypass": [], "blockDirectBypass": false, "exitNoFallback": false },
 	"set_peer_transport": { "peer": "str", "peerTransport": "str" },
 	"set_peer_relay": { "peer": "str", "peerRelay": "str", "hops": [] },
 	"network_change": {},
@@ -178,7 +178,7 @@ json_list_methods() {
 		"lan_discovery": true,
 		"exit_node": "str",
 		"allow_lan_access": true,
-		"block_direct_bypass": false,
+		"block_direct_bypass": false, "exit_no_fallback": false,
 		"advertised_routes": "str",
 		"control_lease_ttl": "str",
 		"insecure_http": false,
@@ -236,6 +236,7 @@ handle_get_config() {
 	json_add_string "exit_node" "$(uci_get exit_node)"
 	json_add_boolean "allow_lan_access" "$([ "$(uci_get allow_lan_access)" = "0" ] && echo 0 || echo 1)"
 	json_add_boolean "block_direct_bypass" "$([ "$(uci_get block_direct_bypass)" = "1" ] && echo 1 || echo 0)"
+	json_add_boolean "exit_no_fallback" "$([ "$(uci_get exit_no_fallback)" = "1" ] && echo 1 || echo 0)"
 	json_add_string "advertised_routes" "$(uci_get advertised_routes)"
 	json_add_string "control_lease_ttl" "$(uci_get control_lease_ttl || echo 4h)"
 	json_add_boolean "insecure_http" "$([ "$(uci_get insecure_http)" = "1" ] && echo 1 || echo 0)"
@@ -439,7 +440,7 @@ handle_set_config() {
 			set -- "$@" "${UCI_PKG}.main.${k}=${value}"
 		fi
 	done
-	for k in enabled upnp lan_discovery allow_lan_access block_direct_bypass insecure_http firewall_masquerade; do
+	for k in enabled upnp lan_discovery allow_lan_access block_direct_bypass exit_no_fallback insecure_http firewall_masquerade; do
 		if json_is_a "$k" boolean; then
 			json_get_var value "$k"
 			prev="$(configured_option "$k")"
@@ -449,7 +450,7 @@ handle_set_config() {
 			fi
 			if [ "$value" != "$prev" ]; then
 				case "$k" in
-					upnp|lan_discovery|block_direct_bypass) hot_runtime=1 ;;
+					upnp|lan_discovery|block_direct_bypass|exit_no_fallback) hot_runtime=1 ;;
 					*) restart=1 ;;
 				esac
 			fi

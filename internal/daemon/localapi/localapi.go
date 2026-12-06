@@ -383,13 +383,14 @@ func (s *Server) handleSetExitNode(w http.ResponseWriter, r *http.Request) {
 		ExitNode          string   `json:"exitNode"`
 		AllowLAN          *bool    `json:"allowLanAccess,omitempty"`
 		BlockDirectBypass *bool    `json:"blockDirectBypass,omitempty"`
+		ExitNoFallback    *bool    `json:"exitNoFallback,omitempty"`
 		Bypass            []string `json:"exitBypass,omitempty"`
 	}
 	if err := decodeLocalJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-	if err := s.eng.SetExitNodeWithOptions(req.ExitNode, req.AllowLAN, req.BlockDirectBypass, req.Bypass); err != nil {
+	if err := s.eng.SetExitNodeConfig(req.ExitNode, req.AllowLAN, req.BlockDirectBypass, req.ExitNoFallback, req.Bypass); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}

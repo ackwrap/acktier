@@ -11,6 +11,7 @@ export function createSimulatorBridge() {
   const peerRelayChains = new Map();
   let allowLanAccess = true;
   let blockDirectBypass = false;
+  let exitNoFallback = false;
   let exitBypass = [];
   let revision = 48;
   let tick = 0;
@@ -43,6 +44,7 @@ export function createSimulatorBridge() {
     exit_node: exitNode,
     allow_lan_access: true,
     block_direct_bypass: false,
+    exit_no_fallback: false,
     advertised_routes: '192.168.1.0/24, 192.168.10.0/24',
     control_lease_ttl: '4h',
     insecure_http: false,
@@ -411,6 +413,7 @@ export function createSimulatorBridge() {
       exitSystemRoutes: Boolean(exitNode),
       allowLanAccess,
       blockDirectBypass,
+      exitNoFallback: Boolean(exitNode) && exitNoFallback,
       exitBypass,
       wantRunning: state === 'Running',
       relayMode: config.relay_mode,
@@ -604,14 +607,17 @@ export function createSimulatorBridge() {
       });
       return { ok: true, daemonRunning };
     },
-    async setExitNode(node, allowLan, bypass, strictBypass) {
+    async setExitNode(node, allowLan, bypass, strictBypass, noFallback) {
       exitNode = node || '';
       allowLanAccess = allowLan !== false;
       if (typeof strictBypass === 'boolean') blockDirectBypass = strictBypass;
+      if (!exitNode) exitNoFallback = false;
+      else if (typeof noFallback === 'boolean') exitNoFallback = noFallback;
       if (Array.isArray(bypass)) exitBypass = [...bypass];
       config.exit_node = exitNode;
       config.allow_lan_access = allowLanAccess;
       config.block_direct_bypass = blockDirectBypass;
+      config.exit_no_fallback = exitNoFallback;
       pushLog('MESH', `exit-node switched to "${exitNode || 'none'}" (allowLanAccess=${allowLanAccess})`);
       return { exitNode };
     },
@@ -670,12 +676,17 @@ export function createSimulatorBridge() {
       return { ...config, daemonRunning };
     },
     async setConfig(next) {
+      if (next.exit_no_fallback === true && !exitNode) {
+        return { ok: false, error: 'exitNoFallback requires an active exit node' };
+      }
       Object.assign(config, next);
+      if (typeof next.block_direct_bypass === 'boolean') blockDirectBypass = next.block_direct_bypass;
+      if (typeof next.exit_no_fallback === 'boolean') exitNoFallback = Boolean(exitNode) && next.exit_no_fallback;
       activeListeners = configuredListeners();
       daemonRunning = Boolean(config.enabled);
       state = daemonRunning ? 'Running' : 'Stopped';
       pushLog('INFO', `uci: committed acktier.main and reloaded procd (ifname=${config.ifname}, mtu=${config.mtu})`);
-      return { ok: true, daemonRunning };
+      return { ok: true, daemonRunning, restarted: false };
     },
     async setTransportListeners(values) {
       for (const protocol of ['udp', 'hy2', 'anytls', 'tcp']) {

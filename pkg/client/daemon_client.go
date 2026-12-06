@@ -317,12 +317,17 @@ func (c *DaemonClient) SetExitNodeWithBypass(ctx context.Context, peer string, a
 }
 
 func (c *DaemonClient) SetExitNodeWithOptions(ctx context.Context, peer string, allowLAN, blockDirectBypass *bool, bypass []string) error {
+	return c.SetExitNodeConfig(ctx, peer, allowLAN, blockDirectBypass, nil, bypass)
+}
+
+func (c *DaemonClient) SetExitNodeConfig(ctx context.Context, peer string, allowLAN, blockDirectBypass, exitNoFallback *bool, bypass []string) error {
 	req := struct {
 		ExitNode          string    `json:"exitNode"`
 		AllowLAN          *bool     `json:"allowLanAccess,omitempty"`
 		BlockDirectBypass *bool     `json:"blockDirectBypass,omitempty"`
+		ExitNoFallback    *bool     `json:"exitNoFallback,omitempty"`
 		Bypass            *[]string `json:"exitBypass,omitempty"`
-	}{ExitNode: peer, AllowLAN: allowLAN, BlockDirectBypass: blockDirectBypass}
+	}{ExitNode: peer, AllowLAN: allowLAN, BlockDirectBypass: blockDirectBypass, ExitNoFallback: exitNoFallback}
 	if bypass != nil {
 		req.Bypass = &bypass
 	}

@@ -93,10 +93,16 @@ func (d *windowsTUN) syncExitGuard(plan RoutePlan) error {
 		if d.exitGuard.handle == 0 {
 			d.exitGuard, d.exitGuardLANs = wfpGuardSession{}, nil
 		}
+		if !plan.PreserveKillSwitch {
+			err = errors.Join(err, d.syncPersistentKillSwitch(plan, nil))
+		}
 		return err
 	}
 	allowed, err := d.windowsExitLANs(plan)
 	if err != nil {
+		return err
+	}
+	if err := d.syncPersistentKillSwitch(plan, allowed); err != nil {
 		return err
 	}
 	probe := d.probeExitGuardFn

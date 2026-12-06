@@ -69,14 +69,53 @@ func buildDarwinStrictPFRules(utun string, v4, v6 []netip.Prefix, underlayAddrs 
 }
 
 func (d *darwinTUN) syncStrictExitGuard(plan RoutePlan) error {
-	active := plan.Exit && plan.BlockDirectBypass
+	if plan.PreserveKillSwitch {
+		return nil
+	}
+	active := plan.Exit && (plan.BlockDirectBypass || plan.ExitNoFallback)
 	if !active {
 		return d.removeStrictExitGuard()
 	}
 	v4, v6 := strictExitBypassPrefixes(plan)
 	rules := buildDarwinStrictPFRules(d.name, v4, v6, plan.UnderlayPeers)
-	if d.strictPFActive && d.strictPFProgram == rules {
-		return nil
+	root, err := runPFCommand("", "-sr")
+	if err != nil {
+		return fmt.Errorf("inspect macOS pf root rules: %w", err)
+	}
+	if !strictPFAnchorReferenced(root) {
+		return fmt.Errorf("macOS pf root rules do not call %s", darwinStrictPFAnchor)
+	}
+	if d.pfToken != "" {
+		info, err := runPFCommand("", "-s", "info")
+		if err != nil {
+			return fmt.Errorf("inspect macOS pf status: %w", err)
+		}
+		enabled := false
+		for line := range strings.Lines(info) {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 && fields[0] == "Status:" {
+				switch fields[1] {
+				case "Enabled":
+					enabled = true
+				case "Disabled":
+					// A forced PF stop invalidates the previous enable reference.
+					d.pfToken = ""
+				}
+				break
+			}
+		}
+		if !enabled && d.pfToken != "" {
+			return errors.New("could not determine macOS pf status")
+		}
+		if enabled && d.strictPFActive && d.strictPFProgram == rules {
+			live, err := runPFCommand("", "-a", darwinStrictPFAnchor, "-sr")
+			if err != nil {
+				return fmt.Errorf("inspect macOS strict exit anchor: %w", err)
+			}
+			if live == d.strictPFLive && live != "" {
+				return nil
+			}
+		}
 	}
 	if d.pfToken == "" {
 		out, err := runPFCommand("", "-E")
@@ -84,13 +123,41 @@ func (d *darwinTUN) syncStrictExitGuard(plan RoutePlan) error {
 			return fmt.Errorf("enable macOS pf strict exit guard: %w", err)
 		}
 		d.pfToken = parsePFToken(out)
+		if d.pfToken == "" {
+			return errors.New("macOS pf did not return an enable reference")
+		}
 	}
-	if _, err := runPFCommand(rules, "-a", darwinStrictPFAnchor, "-f", "-"); err != nil {
+	// Keep lists as rules instead of optimizer-generated tables whose contents
+	// would not appear in the anchor's -sr listing.
+	if _, err := runPFCommand(rules, "-a", darwinStrictPFAnchor, "-o", "none", "-f", "-"); err != nil {
 		return fmt.Errorf("install macOS pf strict exit guard: %w", err)
 	}
 	d.strictPFActive = true
+	d.strictPFProgram = ""
+	live, err := runPFCommand("", "-a", darwinStrictPFAnchor, "-sr")
+	if err != nil {
+		return fmt.Errorf("verify macOS strict exit anchor: %w", err)
+	}
+	if !strings.Contains(live, "block drop out quick all") {
+		return errors.New("macOS strict exit anchor has no default block rule")
+	}
+	d.strictPFLive = live
 	d.strictPFProgram = rules
 	return nil
+}
+
+func strictPFAnchorReferenced(rules string) bool {
+	for line := range strings.Lines(rules) {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[0] == "anchor" &&
+			(fields[1] == `"com.apple/*"` || fields[1] == `"`+darwinStrictPFAnchor+`"`) {
+			tail := strings.Join(fields[2:], " ")
+			if tail == "" || tail == "all" || tail == "out all" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (d *darwinTUN) removeStrictExitGuard() error {
@@ -112,7 +179,7 @@ func (d *darwinTUN) removeStrictExitGuard() error {
 	}
 	if errs == nil {
 		d.strictPFActive = false
-		d.strictPFProgram = ""
+		d.strictPFProgram, d.strictPFLive = "", ""
 	}
 	return errs
 }
@@ -120,7 +187,8 @@ func (d *darwinTUN) removeStrictExitGuard() error {
 func parsePFToken(out string) string {
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimSpace(line)
-		if rest, ok := strings.CutPrefix(line, "Token : "); ok {
+		label, rest, ok := strings.Cut(line, ":")
+		if ok && strings.TrimSpace(label) == "Token" {
 			return strings.TrimSpace(rest)
 		}
 	}

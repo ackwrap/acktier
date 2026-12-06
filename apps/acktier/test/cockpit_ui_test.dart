@@ -921,6 +921,7 @@ class _FakeLocalNodeClient extends LocalNodeClient {
     String exitNode, {
     bool? allowLanAccess,
     bool? blockDirectBypass,
+    bool? exitNoFallback,
     List<String>? exitBypass,
   }) async {
     exitCalls++;

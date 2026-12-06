@@ -32,6 +32,14 @@ func (e *Engine) SetExitNodeWithBypass(target string, allowLAN *bool, bypass []s
 // SetExitNodeWithOptions changes the local exit, LAN bypass, strict direct-bypass
 // blocking firewall, and explicit direct-routing exceptions live without restart.
 func (e *Engine) SetExitNodeWithOptions(target string, allowLAN, blockDirectBypass *bool, bypass []string) error {
+	return e.SetExitNodeConfig(target, allowLAN, blockDirectBypass, nil, bypass)
+}
+
+// SetExitNodeConfig changes exit node, LAN bypass, direct-bypass firewall,
+// fail-closed no-fallback kill-switch, and explicit bypass CIDRs live.
+// Clearing the exit node ("") automatically disables ExitNoFallback so direct
+// broadband access is restored cleanly.
+func (e *Engine) SetExitNodeConfig(target string, allowLAN, blockDirectBypass, exitNoFallback *bool, bypass []string) error {
 	prefixes, err := parseExitBypass(bypass)
 	if err != nil {
 		return err
@@ -39,6 +47,9 @@ func (e *Engine) SetExitNodeWithOptions(target string, allowLAN, blockDirectBypa
 	e.sessionMu.Lock()
 	defer e.sessionMu.Unlock()
 	target = normalizeExitTarget(target)
+	if target == "" && exitNoFallback != nil && *exitNoFallback {
+		return errors.New("exit no-fallback requires a global exit node")
+	}
 	previous := e.stateMgr.Get()
 	e.mu.RLock()
 	nm, running := e.netMap, e.running
@@ -57,6 +68,11 @@ func (e *Engine) SetExitNodeWithOptions(target string, allowLAN, blockDirectBypa
 		}
 		if blockDirectBypass != nil {
 			s.BlockDirectBypass = *blockDirectBypass
+		}
+		if target == "" {
+			s.ExitNoFallback = false
+		} else if exitNoFallback != nil {
+			s.ExitNoFallback = *exitNoFallback
 		}
 		if bypass != nil {
 			s.ExitBypass = prefixes
@@ -83,6 +99,7 @@ func (e *Engine) SetExitNodeWithOptions(target string, allowLAN, blockDirectBypa
 		restore := e.stateMgr.Update(func(s *state.ConfigState) {
 			s.ExitNode, s.AllowLANAccess = previous.ExitNode, previous.AllowLANAccess
 			s.BlockDirectBypass = previous.BlockDirectBypass
+			s.ExitNoFallback = previous.ExitNoFallback
 			s.ExitNodeKey = previous.ExitNodeKey
 			s.ExitBypass = previous.ExitBypass
 		})

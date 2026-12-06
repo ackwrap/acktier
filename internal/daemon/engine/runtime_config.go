@@ -33,6 +33,7 @@ type RuntimeConfigUpdate struct {
 	EnableUPnP         *bool            `json:"enableUpnp,omitempty"`
 	EnableLANDiscovery *bool            `json:"enableLanDiscovery,omitempty"`
 	BlockDirectBypass  *bool            `json:"blockDirectBypass,omitempty"`
+	ExitNoFallback     *bool            `json:"exitNoFallback,omitempty"`
 }
 
 func (e *Engine) isPortMapEnabled() bool {
@@ -122,8 +123,14 @@ func (e *Engine) UpdateRuntimeConfig(ctx context.Context, upd RuntimeConfigUpdat
 	default:
 	}
 
+	rollbackGuard, err := e.updateRuntimeExitGuardLocked(upd)
+	if err != nil {
+		e.sessionMu.Unlock()
+		return err
+	}
 	if e.persistRuntimeDefaults != nil {
 		if err := e.persistRuntimeDefaults(upd); err != nil {
+			err = errors.Join(err, rollbackGuard())
 			e.sessionMu.Unlock()
 			return fmt.Errorf("save runtime startup defaults: %w", err)
 		}
@@ -153,10 +160,8 @@ func (e *Engine) UpdateRuntimeConfig(ctx context.Context, upd RuntimeConfigUpdat
 		if upd.MaxRelayMbps != nil {
 			s.MaxRelayMbps = *upd.MaxRelayMbps
 		}
-		if upd.BlockDirectBypass != nil {
-			s.BlockDirectBypass = *upd.BlockDirectBypass
-		}
 	}); err != nil {
+		err = errors.Join(err, rollbackGuard())
 		e.sessionMu.Unlock()
 		return fmt.Errorf("persist runtime config: %w", err)
 	}
@@ -193,38 +198,65 @@ func (e *Engine) UpdateRuntimeConfig(ctx context.Context, upd RuntimeConfigUpdat
 		}
 	}
 
-	var netSyncErr error
-	if upd.BlockDirectBypass != nil {
-		e.mu.RLock()
-		nm, running := e.netMap, e.running
-		e.mu.RUnlock()
-		if running {
-			if nm.Self.ID != 0 {
-				netSyncErr = e.applyNetMap(nm, false)
-			} else {
-				netSyncErr = e.syncNetworkLocked(nm, nil)
-			}
-		}
-	}
-
 	needsSync := upd.Hostname != nil || upd.AdvertisedRoutes != nil || upd.RelayMode != nil || upd.CanRelay != nil
 	var req *http.Request
 	var session context.Context
-	var err error
-	if needsSync && netSyncErr == nil {
+	if needsSync {
 		req, session, err = e.metadataRegisterRequestLocked(ctx)
 	}
 	e.sessionMu.Unlock()
 	if refreshUPnPCtx != nil {
 		go e.refreshPortMappings(refreshUPnPCtx)
 	}
-	if netSyncErr != nil {
-		return netSyncErr
-	}
 	if err != nil || req == nil {
 		return err
 	}
 	return e.submitMetadataRegister(ctx, cancel, session, req)
+}
+
+// Update and, on failure, reapply only the exit fields while sessionMu still
+// serializes changes from both LocalAPI entry points.
+func (e *Engine) updateRuntimeExitGuardLocked(upd RuntimeConfigUpdate) (func() error, error) {
+	noChange := func() error { return nil }
+	if upd.BlockDirectBypass == nil && upd.ExitNoFallback == nil {
+		return noChange, nil
+	}
+	previous := e.stateMgr.Get()
+	block, noFallback := previous.BlockDirectBypass, previous.ExitNoFallback
+	if upd.BlockDirectBypass != nil {
+		block = *upd.BlockDirectBypass
+	}
+	if upd.ExitNoFallback != nil {
+		noFallback = *upd.ExitNoFallback
+		if noFallback && previous.ExitNode == "" {
+			return nil, errors.New("exit no-fallback requires a global exit node")
+		}
+	}
+	e.mu.RLock()
+	nm, running := e.netMap, e.running
+	e.mu.RUnlock()
+	apply := func(block, noFallback bool) error {
+		if err := e.stateMgr.Update(func(s *state.ConfigState) {
+			s.BlockDirectBypass, s.ExitNoFallback = block, noFallback
+		}); err != nil {
+			return err
+		}
+		if !running {
+			if previous.ExitNoFallback && !noFallback {
+				return e.clearSystemNetworkLocked()
+			}
+			return nil
+		}
+		if nm.Self.ID != 0 {
+			return e.applyNetMap(nm, false)
+		}
+		return e.syncNetworkLocked(nm, nil)
+	}
+	rollback := func() error { return apply(previous.BlockDirectBypass, previous.ExitNoFallback) }
+	if err := apply(block, noFallback); err != nil {
+		return nil, errors.Join(err, rollback())
+	}
+	return rollback, nil
 }
 
 // metadataRegisterRequestLocked builds a metadata-only /api/v1/node/register

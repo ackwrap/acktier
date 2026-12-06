@@ -218,7 +218,8 @@ func (e *Engine) syncSystemRoutesLocked(system tun.SystemDevice, nm types.NetMap
 		Prefixes:          desired,
 		Exit:              true,
 		AllowLAN:          cfg.AllowLANAccess,
-		BlockDirectBypass: cfg.BlockDirectBypass,
+		BlockDirectBypass: cfg.BlockDirectBypass || cfg.ExitNoFallback,
+		ExitNoFallback:    cfg.ExitNoFallback,
 		ExitBypass:        cfg.ExitBypass,
 		UnderlayPeers:     e.collectUnderlayPeerAddrs(nm),
 		Overlay:           addressPlan,
@@ -272,10 +273,19 @@ func (e *Engine) syncSystemRoutesLocked(system tun.SystemDevice, nm types.NetMap
 }
 
 func (e *Engine) clearSystemNetworkLocked() error {
+	return e.clearSystemNetworkWithPolicyLocked(false)
+}
+
+func (e *Engine) clearSystemNetworkWithPolicyLocked(preserveKillSwitch bool) error {
 	e.exitCenter = exitCenterRoutes{}
 	if system, ok := e.tunDev.(tun.SystemDevice); ok {
 		dnsErr := e.systemDNS.Disable()
-		err := system.SyncRoutes(nil)
+		var err error
+		if preserveKillSwitch {
+			err = system.SyncNetwork(tun.RoutePlan{PreserveKillSwitch: true})
+		} else {
+			err = system.SyncRoutes(nil)
+		}
 		if err == nil {
 			e.exitCaptured = false
 			err = e.underlay.Deactivate()

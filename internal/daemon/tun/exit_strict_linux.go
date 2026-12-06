@@ -26,7 +26,8 @@ const (
 var legacyStrictMark = linuxnet.NFTMark{Chain: "output", Source: "meta", Mask: underlay.SocketMark}
 
 func (d *linuxTUN) ownedStrictGuard() (bool, error) {
-	return linuxnet.OwnedTable("nft", exitStrictFirewallTable, exitStrictFirewallOwner, legacyStrictMark, "output")
+	live, err := d.readOwnedStrictTable("inet", exitStrictFirewallTable, exitStrictFirewallOwner)
+	return live != "", err
 }
 
 func (d *linuxTUN) recoverStrictGuard() error {
@@ -37,9 +38,8 @@ func (d *linuxTUN) recoverStrictGuard() error {
 		} else if !errors.Is(err, linuxnet.ErrForeignTable) {
 			errs = errors.Join(errs, err)
 		}
-		if out, err := d.dnsOutput("nft", "list", "table", "netdev", exitStrictFirewallTableL2); err == nil &&
-			strings.Contains(out, exitStrictFirewallOwnerL2) {
-			d.strictGuardL2 = true
+		if live, err := d.readStrictL2Table(); err == nil {
+			d.strictGuardL2 = live != ""
 		}
 	}
 	for _, fam := range []struct {
@@ -67,7 +67,10 @@ func (d *linuxTUN) syncStrictExitGuard(plan RoutePlan) error {
 	if !d.strictGuardRecovered {
 		recoverErr = d.recoverStrictGuard()
 	}
-	active := plan.Exit && plan.BlockDirectBypass
+	if plan.PreserveKillSwitch {
+		return recoverErr
+	}
+	active := plan.Exit && (plan.BlockDirectBypass || plan.ExitNoFallback)
 	if !active {
 		return errors.Join(recoverErr, d.removeStrictExitGuard())
 	}
@@ -95,7 +98,11 @@ func (d *linuxTUN) removeStrictExitGuard() error {
 func (d *linuxTUN) removeNFTStrictTables() error {
 	var errs error
 	if d.strictGuard {
-		if err := d.dnsCmd("nft", "delete", "table", "inet", exitStrictFirewallTable); err != nil && !missingLinuxRoute(err) {
+		owned, err := d.ownedStrictGuard()
+		if err == nil && owned {
+			err = d.dnsCmd("nft", "delete", "table", "inet", exitStrictFirewallTable)
+		}
+		if err != nil && !missingLinuxRoute(err) && !errors.Is(err, linuxnet.ErrForeignTable) {
 			errs = errors.Join(errs, err)
 		} else {
 			d.strictGuard = false
@@ -103,14 +110,63 @@ func (d *linuxTUN) removeNFTStrictTables() error {
 		}
 	}
 	if d.strictGuardL2 {
-		if err := d.dnsCmd("nft", "delete", "table", "netdev", exitStrictFirewallTableL2); err != nil && !missingLinuxRoute(err) {
-			errs = errors.Join(errs, err)
-		} else {
-			d.strictGuardL2 = false
-			d.strictGuardL2Program = ""
-		}
+		errs = errors.Join(errs, d.removeStrictL2Table())
 	}
 	return errs
+}
+
+// Older nft versions omit table comments in JSON. In the native listing the
+// table comment precedes all chain declarations; a rule comment is not ownership.
+func (d *linuxTUN) readStrictL2Table() (string, error) {
+	return d.readOwnedStrictTable("netdev", exitStrictFirewallTableL2, exitStrictFirewallOwnerL2)
+}
+
+func (d *linuxTUN) readOwnedStrictTable(family, name, owner string) (string, error) {
+	out, err := d.dnsOutput("nft", "-n", "list", "table", family, name)
+	if missingLinuxRoute(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	header, body, _ := strings.Cut(strings.TrimSpace(out), "\n")
+	comment, _, _ := strings.Cut(strings.TrimSpace(body), "\n")
+	if header != "table "+family+" "+name+" {" {
+		return "", linuxnet.ErrForeignTable
+	}
+	if strings.TrimSuffix(strings.TrimSpace(comment), ";") == `comment "`+owner+`"` {
+		return out, nil
+	}
+	if family == "inet" && !strings.HasPrefix(strings.TrimSpace(comment), "comment ") {
+		owned, err := linuxnet.OwnedTable("nft", name, owner, legacyStrictMark, "output")
+		if owned {
+			return out, nil
+		}
+		return "", err
+	}
+	return "", linuxnet.ErrForeignTable
+}
+
+func (d *linuxTUN) removeStrictL2Table() error {
+	live, err := d.readStrictL2Table()
+	if err == nil && live != "" {
+		err = d.dnsCmd("nft", "delete", "table", "netdev", exitStrictFirewallTableL2)
+	}
+	if err != nil && !missingLinuxRoute(err) && !errors.Is(err, linuxnet.ErrForeignTable) {
+		return err
+	}
+	d.strictGuardL2 = false
+	d.strictGuardL2Program, d.strictGuardL2Live = "", ""
+	return nil
+}
+
+func (d *linuxTUN) readStrictOutputDigest(program string) ([32]byte, error) {
+	out, err := d.dnsOutput("nft", "-j", "list", "table", "inet", exitStrictFirewallTable)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	return linuxnet.NFTTableDigestWithLayout(out, exitStrictFirewallTable, exitStrictFirewallOwner,
+		legacyStrictMark, strings.Count(program, "add rule "), "output")
 }
 
 func buildNFTStrictOutputProgram(tunIndex int, v4, v6 []netip.Prefix) string {
@@ -192,7 +248,12 @@ func (d *linuxTUN) installNFTStrictGuard(plan RoutePlan) error {
 		return err
 	}
 	d.strictGuard = owned
-	if !(d.strictGuard && d.strictGuardProgram == program) {
+	current := false
+	if owned && d.strictGuardProgram == program {
+		digest, err := d.readStrictOutputDigest(program)
+		current = err == nil && digest == d.strictGuardDigest
+	}
+	if !current {
 		script := program
 		if d.strictGuard {
 			script = "delete table inet " + exitStrictFirewallTable + "\n" + program
@@ -201,6 +262,11 @@ func (d *linuxTUN) installNFTStrictGuard(plan RoutePlan) error {
 			return fmt.Errorf("install strict exit firewall: %w", err)
 		}
 		d.strictGuard = true
+		d.strictGuardProgram = ""
+		d.strictGuardDigest, err = d.readStrictOutputDigest(program)
+		if err != nil {
+			return fmt.Errorf("verify strict exit firewall: %w", err)
+		}
 		d.strictGuardProgram = program
 	}
 
@@ -210,35 +276,37 @@ func (d *linuxTUN) installNFTStrictGuard(plan RoutePlan) error {
 	l2Program := buildNFTStrictL2Program(l2Ifaces, v4, v6)
 	if l2Program == "" {
 		if d.strictGuardL2 {
-			_ = d.dnsCmd("nft", "delete", "table", "netdev", exitStrictFirewallTableL2)
-			d.strictGuardL2 = false
-			d.strictGuardL2Program = ""
+			return d.removeStrictL2Table()
 		}
 		return nil
 	}
-	l2Exists := false
-	if out, err := d.dnsOutput("nft", "list", "table", "netdev", exitStrictFirewallTableL2); err == nil &&
-		strings.Contains(out, exitStrictFirewallOwnerL2) {
-		l2Exists = true
+	live, err := d.readStrictL2Table()
+	if err != nil {
+		log.Printf("[tun] cannot inspect optional strict L2 guard: %v", err)
+		return nil
 	}
-	if l2Exists && d.strictGuardL2Program == l2Program {
-		d.strictGuardL2 = true
+	d.strictGuardL2 = live != ""
+	if d.strictGuardL2 && d.strictGuardL2Program == l2Program && live == d.strictGuardL2Live {
 		return nil
 	}
 	l2Script := l2Program
-	if l2Exists || d.strictGuardL2 {
+	if d.strictGuardL2 {
 		l2Script = "delete table netdev " + exitStrictFirewallTableL2 + "\n" + l2Program
 	}
 	if _, err := linuxnet.Command(l2Script, "nft", "-f", "-"); err != nil {
-		if d.strictGuardL2 {
-			_ = d.dnsCmd("nft", "delete", "table", "netdev", exitStrictFirewallTableL2)
-			d.strictGuardL2 = false
-			d.strictGuardL2Program = ""
-		}
 		log.Printf("[tun] strict L2 netdev egress guard unavailable (falling back to inet output only): %v", err)
+		if d.strictGuardL2 {
+			return d.removeStrictL2Table()
+		}
 		return nil
 	}
 	d.strictGuardL2 = true
+	d.strictGuardL2Live, err = d.readStrictL2Table()
+	if err != nil || d.strictGuardL2Live == "" {
+		d.strictGuardL2Program = ""
+		log.Printf("[tun] could not verify strict L2 egress guard after install: %v", err)
+		return nil
+	}
 	d.strictGuardL2Program = l2Program
 	return nil
 }
@@ -255,54 +323,12 @@ func (d *linuxTUN) installIPTablesStrictGuard(plan RoutePlan) error {
 		{bin: "iptables", prefixes: v4, isV6: false, state: &d.strictGuardV4},
 		{bin: "ip6tables", prefixes: v6, isV6: true, state: &d.strictGuardV6},
 	} {
-		if _, err := d.dnsLookPath(fam.bin); err != nil {
-			if !fam.isV6 {
-				errs = errors.Join(errs, fmt.Errorf("strict exit firewall requires nft or iptables: %w", err))
-			}
+		if fam.isV6 && strictHostIPv6Unavailable() {
 			continue
 		}
-		_ = d.dnsCmd(fam.bin, "-w", "-N", exitStrictIPTablesChain)
-		if err := d.dnsCmd(fam.bin, "-w", "-F", exitStrictIPTablesChain); err != nil {
-			errs = errors.Join(errs, err)
-			continue
+		if err := d.commitStrictFamily(fam.bin, fam.prefixes, fam.isV6, fam.state); err != nil {
+			errs = errors.Join(errs, fmt.Errorf("%s strict exit firewall: %w", fam.bin, err))
 		}
-		fam.state.chainExists = true
-		mark := fmt.Sprintf("%#x/%#x", underlay.SocketMark, underlay.SocketMark)
-		add := func(args ...string) error {
-			return d.dnsCmd(fam.bin, append([]string{"-w", "-A", exitStrictIPTablesChain}, args...)...)
-		}
-		var ruleErr error
-		ruleErr = errors.Join(ruleErr,
-			add("-o", "lo", "-j", "RETURN"),
-			add("-o", d.name, "-j", "RETURN"),
-			add("-m", "mark", "--mark", mark, "-j", "RETURN"),
-		)
-		if !fam.isV6 {
-			ruleErr = errors.Join(ruleErr, add("-p", "udp", "--sport", "68", "--dport", "67", "-j", "RETURN"))
-		} else {
-			ruleErr = errors.Join(ruleErr,
-				add("-p", "udp", "--sport", "546", "--dport", "547", "-j", "RETURN"),
-				add("-p", "ipv6-icmp", "--icmpv6-type", "133", "-j", "RETURN"),
-				add("-p", "ipv6-icmp", "--icmpv6-type", "135", "-j", "RETURN"),
-				add("-p", "ipv6-icmp", "--icmpv6-type", "136", "-j", "RETURN"),
-			)
-		}
-		for _, p := range fam.prefixes {
-			ruleErr = errors.Join(ruleErr, add("-d", p.String(), "-j", "RETURN"))
-		}
-		ruleErr = errors.Join(ruleErr, add("-j", "DROP"))
-		if ruleErr != nil {
-			errs = errors.Join(errs, ruleErr)
-			continue
-		}
-		if err := d.dnsCmd(fam.bin, "-w", "-C", "OUTPUT", "-j", exitStrictIPTablesChain); err != nil {
-			if err := d.dnsCmd(fam.bin, "-w", "-I", "OUTPUT", "1", "-j", exitStrictIPTablesChain); err != nil {
-				errs = errors.Join(errs, err)
-				continue
-			}
-		}
-		fam.state.hooked = true
-		fam.state.rulesComplete = true
 	}
 	return errs
 }
@@ -320,19 +346,10 @@ func (d *linuxTUN) removeIPTablesStrictGuard() error {
 			continue
 		}
 		if _, err := d.dnsLookPath(fam.bin); err != nil {
+			errs = errors.Join(errs, fmt.Errorf("remove %s strict exit firewall: %w", fam.bin, err))
 			continue
 		}
-		for i := 0; i < 8; i++ {
-			if err := d.dnsCmd(fam.bin, "-w", "-D", "OUTPUT", "-j", exitStrictIPTablesChain); err != nil {
-				if isIPTablesNotFound(err) {
-					break
-				}
-				errs = errors.Join(errs, err)
-				break
-			}
-		}
-		_ = d.dnsCmd(fam.bin, "-w", "-F", exitStrictIPTablesChain)
-		if err := d.dnsCmd(fam.bin, "-w", "-X", exitStrictIPTablesChain); err != nil && !isIPTablesNotFound(err) {
+		if _, err := d.removeIPTablesChain(fam.bin, exitStrictIPTablesChain); err != nil {
 			errs = errors.Join(errs, err)
 		} else {
 			*fam.state = iptFamilyState{}
