@@ -37,14 +37,17 @@ type sockaddrCtl struct {
 }
 
 type darwinTUN struct {
-	name    string
-	mtu     int
-	file    *os.File
-	routeMu sync.Mutex
-	routes  routeSet
-	hosts   darwinHostRoutes
-	scopes  map[darwinScopeKey]darwinScopedPath
-	v4, v6  netip.Prefix
+	name            string
+	mtu             int
+	file            *os.File
+	routeMu         sync.Mutex
+	routes          routeSet
+	hosts           darwinHostRoutes
+	scopes          map[darwinScopeKey]darwinScopedPath
+	pfToken         string
+	strictPFProgram string
+	strictPFActive  bool
+	v4, v6          netip.Prefix
 }
 
 // CreateOSDevice opens a native macOS kernel utun interface.

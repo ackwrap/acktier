@@ -380,15 +380,16 @@ func (s *Server) handleDNSLookup(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSetExitNode(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ExitNode string   `json:"exitNode"`
-		AllowLAN *bool    `json:"allowLanAccess,omitempty"`
-		Bypass   []string `json:"exitBypass,omitempty"`
+		ExitNode          string   `json:"exitNode"`
+		AllowLAN          *bool    `json:"allowLanAccess,omitempty"`
+		BlockDirectBypass *bool    `json:"blockDirectBypass,omitempty"`
+		Bypass            []string `json:"exitBypass,omitempty"`
 	}
 	if err := decodeLocalJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-	if err := s.eng.SetExitNodeWithBypass(req.ExitNode, req.AllowLAN, req.Bypass); err != nil {
+	if err := s.eng.SetExitNodeWithOptions(req.ExitNode, req.AllowLAN, req.BlockDirectBypass, req.Bypass); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}

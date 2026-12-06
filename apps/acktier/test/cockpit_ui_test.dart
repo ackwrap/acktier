@@ -182,13 +182,23 @@ void main() {
         findsOneWidget,
       );
 
-      await tester.enterText(find.byType(TextField).first, '192.168.50.0/24');
       await tester.tap(find.text('Allow local LAN'));
       await tester.pumpAndSettle();
       expect(local.exitCalls, 1);
       expect(local.allowLanAccess, isFalse);
       expect(local.exitBypass, isEmpty);
-      await tester.tap(find.text('Apply'));
+      await tester.tap(find.text('Edit'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(TextField),
+        ),
+        '192.168.50.0/24',
+      );
+      await tester.tap(find.text('Add'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save & apply'));
       await tester.pumpAndSettle();
       expect(local.exitCalls, 2);
       expect(local.exitBypass, ['192.168.50.0/24']);
@@ -910,6 +920,7 @@ class _FakeLocalNodeClient extends LocalNodeClient {
   Future<void> setExitNode(
     String exitNode, {
     bool? allowLanAccess,
+    bool? blockDirectBypass,
     List<String>? exitBypass,
   }) async {
     exitCalls++;

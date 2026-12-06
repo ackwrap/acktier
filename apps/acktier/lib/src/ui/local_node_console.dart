@@ -643,6 +643,18 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
     showNotice(context, warning.isNotEmpty ? warning : 'Exit node updated');
   }
 
+  Future<void> _toggleBlockDirectBypass(bool value) async {
+    final client = _client;
+    final ok = await _runAction(
+      () async {
+        await client.updateRuntimeConfig({'blockDirectBypass': value});
+      },
+      notifyFailure: true,
+    );
+    if (!ok || !mounted || _client != client) return;
+    showNotice(context, 'Direct bypass blocking updated');
+  }
+
   void _openTrustedPolicy() => setState(() => _tab = 'Policy');
   void _updateState(VoidCallback fn) => setState(fn);
 
@@ -738,6 +750,9 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
                         allowLan: allowLan,
                         bypass: bypass,
                       ),
+                onToggleBlockDirectBypass: !_has(NodeCapability.exitNode)
+                    ? null
+                    : _toggleBlockDirectBypass,
                 onStartDaemon: canStartDaemon ? _startDaemon : null,
                 requiresServiceInstall:
                     canStartDaemon && _requiresSystemServiceInstall(),

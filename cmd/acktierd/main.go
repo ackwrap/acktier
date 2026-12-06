@@ -263,8 +263,8 @@ func runStatus(apiBase string, args []string) {
 		fmt.Printf("NetMap: %s\n", st.ControlMapPath)
 	}
 	if st.ExitNode != "" {
-		fmt.Printf("Exit node: %s | %s | System routes: %t | LAN access: %t\n",
-			st.ExitNode, st.ExitNodeState, st.ExitSystemRoutes, st.AllowLANAccess)
+		fmt.Printf("Exit node: %s | %s | System routes: %t | LAN access: %t | Block direct bypass: %t\n",
+			st.ExitNode, st.ExitNodeState, st.ExitSystemRoutes, st.AllowLANAccess, st.BlockDirectBypass)
 		if st.ExitNodeWarning != "" {
 			fmt.Printf("Exit warning: %s\n", st.ExitNodeWarning)
 		}
@@ -424,6 +424,7 @@ func runDNS(apiBase string, args []string) {
 func runExitNode(apiBase string, args []string) {
 	fs := flag.NewFlagSet("exit-node", flag.ExitOnError)
 	allowLAN := fs.Bool("allow-lan-access", true, "Keep directly connected physical LAN routes outside the exit tunnel (omit to keep the saved setting)")
+	blockBypass := fs.Bool("block-direct-bypass", false, "Block non-LAN outbound traffic from bypassing the exit tunnel via physical interfaces (omit to keep the saved setting)")
 	bypassFlag := fs.String("exit-bypass", "", "Comma-separated IPs or CIDRs to route directly (an empty value clears the list)")
 	// Accept flags before or after the peer name.
 	var target string
@@ -434,7 +435,7 @@ func runExitNode(apiBase string, args []string) {
 	if target == "" && fs.NArg() == 1 {
 		target = fs.Arg(0)
 	} else if target == "" || fs.NArg() != 0 {
-		fatalf("usage: acktierd exit-node [--allow-lan-access[=true|false]] [--exit-bypass <ip-or-cidr,...>] <peer-name-or-none>")
+		fatalf("usage: acktierd exit-node [--allow-lan-access[=true|false]] [--block-direct-bypass[=true|false]] [--exit-bypass <ip-or-cidr,...>] <peer-name-or-none>")
 	}
 	var bypass []string
 	fs.Visit(func(f *flag.Flag) {
@@ -443,7 +444,7 @@ func runExitNode(apiBase string, args []string) {
 		}
 	})
 	dc := client.NewDaemonClient(apiBase, nil)
-	if err := dc.SetExitNodeWithBypass(context.Background(), target, optionalBoolFlag(fs, "allow-lan-access", allowLAN), bypass); err != nil {
+	if err := dc.SetExitNodeWithOptions(context.Background(), target, optionalBoolFlag(fs, "allow-lan-access", allowLAN), optionalBoolFlag(fs, "block-direct-bypass", blockBypass), bypass); err != nil {
 		fatalf("%v", err)
 	}
 	fmt.Printf("Exit node updated to: %s\n", target)

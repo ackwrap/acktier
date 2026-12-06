@@ -32,6 +32,7 @@ type RuntimeConfigUpdate struct {
 	ControlLeaseTTL    *string          `json:"controlLeaseTTL,omitempty"`
 	EnableUPnP         *bool            `json:"enableUpnp,omitempty"`
 	EnableLANDiscovery *bool            `json:"enableLanDiscovery,omitempty"`
+	BlockDirectBypass  *bool            `json:"blockDirectBypass,omitempty"`
 }
 
 func (e *Engine) isPortMapEnabled() bool {
@@ -152,6 +153,9 @@ func (e *Engine) UpdateRuntimeConfig(ctx context.Context, upd RuntimeConfigUpdat
 		if upd.MaxRelayMbps != nil {
 			s.MaxRelayMbps = *upd.MaxRelayMbps
 		}
+		if upd.BlockDirectBypass != nil {
+			s.BlockDirectBypass = *upd.BlockDirectBypass
+		}
 	}); err != nil {
 		e.sessionMu.Unlock()
 		return fmt.Errorf("persist runtime config: %w", err)
@@ -189,16 +193,33 @@ func (e *Engine) UpdateRuntimeConfig(ctx context.Context, upd RuntimeConfigUpdat
 		}
 	}
 
+	var netSyncErr error
+	if upd.BlockDirectBypass != nil {
+		e.mu.RLock()
+		nm, running := e.netMap, e.running
+		e.mu.RUnlock()
+		if running {
+			if nm.Self.ID != 0 {
+				netSyncErr = e.applyNetMap(nm, false)
+			} else {
+				netSyncErr = e.syncNetworkLocked(nm, nil)
+			}
+		}
+	}
+
 	needsSync := upd.Hostname != nil || upd.AdvertisedRoutes != nil || upd.RelayMode != nil || upd.CanRelay != nil
 	var req *http.Request
 	var session context.Context
 	var err error
-	if needsSync {
+	if needsSync && netSyncErr == nil {
 		req, session, err = e.metadataRegisterRequestLocked(ctx)
 	}
 	e.sessionMu.Unlock()
 	if refreshUPnPCtx != nil {
 		go e.refreshPortMappings(refreshUPnPCtx)
+	}
+	if netSyncErr != nil {
+		return netSyncErr
 	}
 	if err != nil || req == nil {
 		return err

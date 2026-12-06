@@ -215,7 +215,13 @@ func (e *Engine) syncSystemRoutesLocked(system tun.SystemDevice, nm types.NetMap
 	}
 
 	plan := tun.RoutePlan{
-		Prefixes: desired, Exit: true, AllowLAN: cfg.AllowLANAccess, ExitBypass: cfg.ExitBypass, Overlay: addressPlan,
+		Prefixes:          desired,
+		Exit:              true,
+		AllowLAN:          cfg.AllowLANAccess,
+		BlockDirectBypass: cfg.BlockDirectBypass,
+		ExitBypass:        cfg.ExitBypass,
+		UnderlayPeers:     e.collectUnderlayPeerAddrs(nm),
+		Overlay:           addressPlan,
 	}
 	var underlayErr error
 	if !e.exitCaptured || !e.underlay.Active() || e.needsPhysicalDiscovery() {
@@ -408,4 +414,52 @@ func (e *Engine) refreshSystemNetwork(runCtx context.Context, force, addressesCh
 		e.relayCli.CloseCurrent()
 		e.restartEndpointDiscovery()
 	}
+}
+
+func (e *Engine) collectUnderlayPeerAddrs(nm types.NetMap) []netip.Addr {
+	seen := make(map[netip.Addr]bool)
+	var out []netip.Addr
+	addAddr := func(addr netip.Addr) {
+		addr = addr.Unmap()
+		if !addr.IsValid() || addr.IsLoopback() || seen[addr] {
+			return
+		}
+		seen[addr] = true
+		out = append(out, addr)
+	}
+	addHostPort := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return
+		}
+		if ap, err := netip.ParseAddrPort(raw); err == nil {
+			addAddr(ap.Addr())
+			return
+		}
+		if host, _, err := net.SplitHostPort(raw); err == nil {
+			if ip, pErr := netip.ParseAddr(host); pErr == nil {
+				addAddr(ip)
+			}
+			return
+		}
+		if ip, err := netip.ParseAddr(raw); err == nil {
+			addAddr(ip)
+		}
+	}
+	e.mu.RLock()
+	addHostPort(e.activeControlHost)
+	addHostPort(e.activeControlAddr)
+	e.mu.RUnlock()
+	for _, r := range nm.Relays {
+		addHostPort(r.Host)
+		addHostPort(r.RelayAddr)
+		addHostPort(r.STUNAddr)
+		addHostPort(r.STUNAltAddr)
+	}
+	for _, p := range nm.Peers {
+		for _, ep := range p.Endpoints {
+			addHostPort(ep.Addr)
+		}
+	}
+	return out
 }

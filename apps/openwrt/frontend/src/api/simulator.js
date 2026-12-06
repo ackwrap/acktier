@@ -10,6 +10,7 @@ export function createSimulatorBridge() {
   const peerRelays = new Map();
   const peerRelayChains = new Map();
   let allowLanAccess = true;
+  let blockDirectBypass = false;
   let exitBypass = [];
   let revision = 48;
   let tick = 0;
@@ -41,6 +42,7 @@ export function createSimulatorBridge() {
     lan_discovery: true,
     exit_node: exitNode,
     allow_lan_access: true,
+    block_direct_bypass: false,
     advertised_routes: '192.168.1.0/24, 192.168.10.0/24',
     control_lease_ttl: '4h',
     insecure_http: false,
@@ -408,6 +410,7 @@ export function createSimulatorBridge() {
       exitNodeState: exitNode ? (state === 'Running' ? 'reachable' : 'stopped') : 'off',
       exitSystemRoutes: Boolean(exitNode),
       allowLanAccess,
+      blockDirectBypass,
       exitBypass,
       wantRunning: state === 'Running',
       relayMode: config.relay_mode,
@@ -601,12 +604,14 @@ export function createSimulatorBridge() {
       });
       return { ok: true, daemonRunning };
     },
-    async setExitNode(node, allowLan, bypass) {
+    async setExitNode(node, allowLan, bypass, strictBypass) {
       exitNode = node || '';
       allowLanAccess = allowLan !== false;
+      if (typeof strictBypass === 'boolean') blockDirectBypass = strictBypass;
       if (Array.isArray(bypass)) exitBypass = [...bypass];
       config.exit_node = exitNode;
       config.allow_lan_access = allowLanAccess;
+      config.block_direct_bypass = blockDirectBypass;
       pushLog('MESH', `exit-node switched to "${exitNode || 'none'}" (allowLanAccess=${allowLanAccess})`);
       return { exitNode };
     },

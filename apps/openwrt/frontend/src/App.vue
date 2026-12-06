@@ -17,6 +17,7 @@ const TrustedPolicyStudio = defineAsyncComponent(() => import('./components/Trus
 const NetCheckLab = defineAsyncComponent(() => import('./components/NetCheckLab.vue'));
 const ConfigStudio = defineAsyncComponent(() => import('./components/ConfigStudio.vue'));
 const LogConsole = defineAsyncComponent(() => import('./components/LogConsole.vue'));
+const ExitBypassDialog = defineAsyncComponent(() => import('./components/ExitBypassDialog.vue'));
 
 const props = defineProps({
   bridge: { type: Object, required: true },
@@ -56,11 +57,14 @@ const pingMap = reactive({});
 
 const selectedExit = ref('');
 const allowLan = ref(true);
-const exitBypass = ref('');
-
-const savedExitBypass = (data) => (data?.exitBypass || []).join(', ');
-const parseExitBypass = (raw) => raw.split(/[,;\n]+/).map((v) => v.trim()).filter(Boolean);
-const exitBypassDirty = computed(() => parseExitBypass(exitBypass.value).join(', ') !== savedExitBypass(status.value));
+const blockDirectBypass = ref(false);
+const exitBypassList = ref([]);
+const bypassDialogRef = ref(null);
+const exitBypassPreview = computed(() => {
+  const list = exitBypassList.value;
+  if (!list.length) return t.value.exitBypassEmpty;
+  return list.length <= 2 ? list.join(', ') : `${list.slice(0, 2).join(', ')} +${list.length - 2}`;
+});
 
 const POLL_MS = 2500;
 const { trafficSamples, rxSeries, rttSeries, probes, observe, recordProbe } = useOverviewTelemetry();
@@ -165,9 +169,10 @@ async function loadOverview() {
       if (allowLan.value === (status.value?.allowLanAccess !== false)) {
         allowLan.value = res.status.allowLanAccess !== false;
       }
-      if (exitBypass.value === savedExitBypass(status.value)) {
-        exitBypass.value = savedExitBypass(res.status);
+      if (blockDirectBypass.value === (status.value?.blockDirectBypass === true)) {
+        blockDirectBypass.value = res.status.blockDirectBypass === true;
       }
+      exitBypassList.value = [...(res.status.exitBypass || [])];
       status.value = res.status;
     } else {
       status.value = null;
@@ -272,17 +277,21 @@ function handleRestart() {
   return runDaemonAction(() => bridge.restart(), t.value.toastRestarted);
 }
 
-async function handleSetExit(target = selectedExit.value, submitBypass = false) {
+async function handleSetExit(target = selectedExit.value, explicitBypass = undefined) {
   if (!supports('setExitNode') || busyAction.value || savingConfig.value) return;
-  const bypass = submitBypass && exitBypassDirty.value ? parseExitBypass(exitBypass.value) : undefined;
   selectedExit.value = target;
   await runDaemonAction(
-    () => bridge.setExitNode(target, allowLan.value, bypass),
+    () => bridge.setExitNode(target, allowLan.value, explicitBypass, blockDirectBypass.value),
     t.value.toastExitUpdated,
     (st) => st && (st.exitNode || '') === target && st.exitSystemRoutes === Boolean(target)
       ? st.exitNodeWarning : t.value.toastExitUnconfirmed,
   );
-  if (status.value) { selectedExit.value = status.value.exitNode || ''; allowLan.value = status.value.allowLanAccess !== false; }
+  if (status.value) {
+    selectedExit.value = status.value.exitNode || '';
+    allowLan.value = status.value.allowLanAccess !== false;
+    blockDirectBypass.value = status.value.blockDirectBypass === true;
+    exitBypassList.value = [...(status.value.exitBypass || [])];
+  }
 }
 
 function handlePeerTransport(peer, protocol) {
@@ -632,22 +641,14 @@ onBeforeUnmount(() => {
                   <input v-model="allowLan" type="checkbox" :disabled="busyAction || savingConfig" @change="handleSetExit()" />
                   <span>{{ t.allowLan }}</span>
                 </label>
-                <button type="button" class="btn btn-primary btn-sm cmd-apply" :disabled="busyAction || savingConfig" @click="handleSetExit(selectedExit, true)">
-                  {{ t.applyExit }}
+                <label class="cmd-check">
+                  <input v-model="blockDirectBypass" type="checkbox" :disabled="busyAction || savingConfig" @change="handleSetExit()" />
+                  <span>{{ t.blockDirectBypass }}</span>
+                </label>
+                <button type="button" class="btn btn-sm" :disabled="busyAction || savingConfig" :title="exitBypassPreview" @click="bypassDialogRef?.open()">
+                  {{ t.exitBypass }} ({{ exitBypassList.length }}) · {{ t.exitBypassEdit }}
                 </button>
               </div>
-
-              <label v-if="supports('setExitNode')" class="field-group cmd-bypass">
-                <span class="field-label">{{ t.exitBypass }}</span>
-                <input
-                  v-model="exitBypass"
-                  class="field-input num"
-                  placeholder="192.168.100.0/24, 192.168.8.0/24"
-                  :title="t.exitBypassHint"
-                  :disabled="busyAction"
-                  @keydown.enter.prevent="handleSetExit(selectedExit, true)"
-                />
-              </label>
 
               <div class="cmd-listeners" :aria-label="t.transportsTitle">
                 <span
@@ -740,6 +741,15 @@ onBeforeUnmount(() => {
           </footer>
         </section>
       </template>
+
+      <ExitBypassDialog
+        v-if="supports('setExitNode')"
+        ref="bypassDialogRef"
+        :t="t"
+        :items="exitBypassList"
+        :busy="busyAction || savingConfig"
+        @save="(items) => handleSetExit(selectedExit, items)"
+      />
 
       <PeerMatrixTable
         v-else-if="activeTab === 'peers'"
@@ -931,13 +941,6 @@ onBeforeUnmount(() => {
 }
 .command-slot .command-bar { border-block-start: 0; }
 
-.command-slot .cmd-bypass {
-  flex: 1 1 210px;
-  align-self: stretch;
-  min-width: 0;
-  margin: 0;
-}
-
 @container (min-width: 680px) and (max-width: 1119px) {
   .command-slot {
     display: flex;
@@ -978,19 +981,11 @@ onBeforeUnmount(() => {
     font-size: 0.74rem;
     padding-inline: 8px 20px;
   }
-  .command-slot .cmd-apply {
-    order: 4;
-    flex: 0 0 auto;
-    padding: 4px 12px;
-    font-size: 0.73rem;
-    height: 28px;
-  }
   .command-slot .cmd-listeners {
     gap: 2px 6px;
     font-size: 0.65rem;
     justify-content: space-between;
   }
-  .command-slot .cmd-bypass { flex: 0 0 auto; }
   .command-slot .cmd-tr { gap: 3px; }
   .command-slot .dot { width: 5px; height: 5px; }
 }

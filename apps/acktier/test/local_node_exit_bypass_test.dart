@@ -51,30 +51,34 @@ void main() {
         }
 
         await pump();
-        final field = find.descendant(
-          of: find.widgetWithText(
-            CockpitField,
-            'Direct destinations (IP/CIDR)',
-          ),
-          matching: find.byType(TextField),
-        );
         final apply = find.text('Apply');
         expect(tester.widget<Checkbox>(find.byType(Checkbox)).value, isTrue);
-        expect(tester.widget<TextField>(field).controller!.text, isEmpty);
         await tester.tap(apply);
         await tester.pumpAndSettle();
         expect(updates.single, (true, null));
 
-        await tester.enterText(field, '192.168.100.113, 172.16.9.0/24');
-        await tester.tap(apply);
+        // Open direct-bypass management dialog and add multiple IP/CIDR entries.
+        await tester.tap(find.text('Edit'));
+        await tester.pumpAndSettle();
+        final dialogInput = find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(TextField),
+        );
+        await tester.enterText(dialogInput, '192.168.100.113, 172.16.9.0/24');
+        await tester.tap(find.text('Add'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Save & apply'));
         await tester.pumpAndSettle();
         expect(updates.last.$1, isTrue);
         expect(updates.last.$2, ['192.168.100.113', '172.16.9.0/24']);
 
         status['exitBypass'] = ['192.168.100.113/32', '172.16.9.0/24'];
         await pump();
-        await tester.enterText(field, '');
-        await tester.tap(apply);
+        await tester.tap(find.text('Edit'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Clear all'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Save & apply'));
         await tester.pumpAndSettle();
         expect(updates.last.$1, isTrue);
         expect(updates.last.$2, isEmpty);

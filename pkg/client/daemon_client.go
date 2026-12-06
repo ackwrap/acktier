@@ -313,11 +313,16 @@ func (c *DaemonClient) SetExitNodeOptions(ctx context.Context, peer string, allo
 // SetExitNodeWithBypass accepts IPs or CIDRs to route directly. Pass nil to
 // retain the saved list, or an empty slice to clear it.
 func (c *DaemonClient) SetExitNodeWithBypass(ctx context.Context, peer string, allowLAN *bool, bypass []string) error {
+	return c.SetExitNodeWithOptions(ctx, peer, allowLAN, nil, bypass)
+}
+
+func (c *DaemonClient) SetExitNodeWithOptions(ctx context.Context, peer string, allowLAN, blockDirectBypass *bool, bypass []string) error {
 	req := struct {
-		ExitNode string    `json:"exitNode"`
-		AllowLAN *bool     `json:"allowLanAccess,omitempty"`
-		Bypass   *[]string `json:"exitBypass,omitempty"`
-	}{ExitNode: peer, AllowLAN: allowLAN}
+		ExitNode          string    `json:"exitNode"`
+		AllowLAN          *bool     `json:"allowLanAccess,omitempty"`
+		BlockDirectBypass *bool     `json:"blockDirectBypass,omitempty"`
+		Bypass            *[]string `json:"exitBypass,omitempty"`
+	}{ExitNode: peer, AllowLAN: allowLAN, BlockDirectBypass: blockDirectBypass}
 	if bypass != nil {
 		req.Bypass = &bypass
 	}

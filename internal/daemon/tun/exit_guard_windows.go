@@ -60,6 +60,12 @@ func (d *windowsTUN) windowsExitLANs(plan RoutePlan) ([]windowsExitLAN, error) {
 		}
 		allowed = append(allowed, windowsExitLAN{p, uint64(luid)})
 	}
+	if plan.BlockDirectBypass && plan.AllowLAN {
+		v4, v6 := strictExitBypassPrefixes(plan)
+		for _, p := range append(v4, v6...) {
+			allowed = append(allowed, windowsExitLAN{prefix: p})
+		}
+	}
 	slices.SortFunc(allowed, func(a, b windowsExitLAN) int {
 		return cmp.Or(a.prefix.Addr().Compare(b.prefix.Addr()), cmp.Compare(a.prefix.Bits(), b.prefix.Bits()), cmp.Compare(a.luid, b.luid))
 	})
@@ -191,12 +197,18 @@ func buildWindowsExitGuard(luid uint64, app *fwpByteBlob, allowed []windowsExitL
 		if lan.prefix.Addr().Is6() {
 			layers = v6
 		}
-		iface := lan.luid
 		addr, ref := wfpRemotePrefix(lan.prefix)
-		spec := permit("AckTier permit local LAN "+lan.prefix.String(), layers,
-			equal(fwpmConditionIPLocalInterface, fwpDataTypeUint64, uintptr(unsafe.Pointer(&iface))), addr)
-		spec.references = []any{&iface, ref}
-		specs = append(specs, spec)
+		if lan.luid != 0 {
+			iface := lan.luid
+			spec := permit("AckTier permit local LAN "+lan.prefix.String(), layers,
+				equal(fwpmConditionIPLocalInterface, fwpDataTypeUint64, uintptr(unsafe.Pointer(&iface))), addr)
+			spec.references = []any{&iface, ref}
+			specs = append(specs, spec)
+		} else {
+			spec := permit("AckTier permit local/private "+lan.prefix.String(), layers, addr)
+			spec.references = []any{ref}
+			specs = append(specs, spec)
+		}
 	}
 	return append(specs, dnsGuardFilterSpec{name: "AckTier block non-exit traffic", action: fwpActionBlock})
 }

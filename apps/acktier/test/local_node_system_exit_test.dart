@@ -347,6 +347,7 @@ class _RoutingBackend extends LocalNodeBackend {
   Future<void> setExitNode(
     String exitNode, {
     bool? allowLanAccess,
+    bool? blockDirectBypass,
     List<String>? exitBypass,
   }) async {
     expect(exitNode, 'ccs');

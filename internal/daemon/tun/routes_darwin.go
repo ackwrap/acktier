@@ -56,6 +56,7 @@ func (d *darwinTUN) SyncNetwork(plan RoutePlan) error {
 		return mutate("delete", p)
 	})
 	err = errors.Join(err, d.hosts.releaseUnused(d.routes))
+	err = errors.Join(err, d.syncStrictExitGuard(plan))
 	if !plan.Exit {
 		err = errors.Join(err, d.syncDarwinScopes(nil, plan.Overlay))
 		if err == nil && d.hosts.lock != nil {

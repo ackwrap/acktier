@@ -12,6 +12,7 @@ class DesktopNodeConfig {
     this.exitForwarding = 'auto',
     this.enableUpnp = true,
     this.enableLanDiscovery = true,
+    this.blockDirectBypass = false,
     this.allowInsecureHttp = false,
     this.relayMode = 'auto',
     this.canRelay = false,
@@ -56,6 +57,7 @@ class DesktopNodeConfig {
       exitForwarding: exitForwarding,
       enableUpnp: map['enableUpnp'] != false,
       enableLanDiscovery: map['enableLanDiscovery'] != false,
+      blockDirectBypass: map['blockDirectBypass'] == true,
       allowInsecureHttp: map['allowInsecureHttp'] == true,
       relayMode: relayMode,
       canRelay: map['canRelay'] == true,
@@ -74,6 +76,7 @@ class DesktopNodeConfig {
   final String exitForwarding;
   final bool enableUpnp;
   final bool enableLanDiscovery;
+  final bool blockDirectBypass;
   final bool allowInsecureHttp;
   final String relayMode;
   final bool canRelay;
@@ -91,6 +94,7 @@ class DesktopNodeConfig {
     String? exitForwarding,
     bool? enableUpnp,
     bool? enableLanDiscovery,
+    bool? blockDirectBypass,
     bool? allowInsecureHttp,
     String? relayMode,
     bool? canRelay,
@@ -107,6 +111,7 @@ class DesktopNodeConfig {
     exitForwarding: exitForwarding ?? this.exitForwarding,
     enableUpnp: enableUpnp ?? this.enableUpnp,
     enableLanDiscovery: enableLanDiscovery ?? this.enableLanDiscovery,
+    blockDirectBypass: blockDirectBypass ?? this.blockDirectBypass,
     allowInsecureHttp: allowInsecureHttp ?? this.allowInsecureHttp,
     relayMode: relayMode ?? this.relayMode,
     canRelay: canRelay ?? this.canRelay,
@@ -126,6 +131,7 @@ class DesktopNodeConfig {
     'exitForwarding': exitForwarding,
     'enableUpnp': enableUpnp,
     'enableLanDiscovery': enableLanDiscovery,
+    'blockDirectBypass': blockDirectBypass,
     'allowInsecureHttp': allowInsecureHttp,
     'relayMode': relayMode,
     'canRelay': canRelay,
@@ -162,6 +168,7 @@ class DesktopNodeConfig {
       'maxRelayMbps': maxRelayMbps,
       'enableUpnp': enableUpnp,
       'enableLanDiscovery': enableLanDiscovery,
+      'blockDirectBypass': blockDirectBypass,
       if (controlLeaseTtl.trim().isNotEmpty)
         'controlLeaseTTL': controlLeaseTtl.trim(),
     };

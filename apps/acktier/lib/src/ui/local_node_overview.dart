@@ -8,6 +8,7 @@ import '../services/center.dart';
 import '../services/local_node.dart';
 import 'cockpit_charts.dart';
 import 'cockpit_widgets.dart';
+import 'exit_bypass_dialog.dart';
 import 'exit_link_settings.dart';
 import 'local_node_enrollment.dart';
 import 'nat_labels.dart';
@@ -34,6 +35,7 @@ class LocalNodeOverview extends StatefulWidget {
     required this.apiUrl,
     required this.onRefresh,
     this.onApplyExitNode,
+    this.onToggleBlockDirectBypass,
     this.onStartDaemon,
     this.requiresServiceInstall = false,
     this.onInstallSystemService,
@@ -64,6 +66,8 @@ class LocalNodeOverview extends StatefulWidget {
     List<String>? bypass,
   )?
   onApplyExitNode;
+  final Future<void> Function(bool blockDirectBypass)?
+  onToggleBlockDirectBypass;
   final VoidCallback? onStartDaemon;
   final bool requiresServiceInstall;
   final VoidCallback? onInstallSystemService;
@@ -87,6 +91,7 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
   final _exitBypass = TextEditingController();
   String _selectedExit = '';
   bool _allowLan = true;
+  bool _blockDirectBypass = false;
   String? _pingingKey;
   final _pingResults = <String, String>{};
 
@@ -111,6 +116,10 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
           _allowLan == (oldWidget.status?['allowLanAccess'] != false)) {
         _allowLan = widget.status?['allowLanAccess'] != false;
       }
+      if (actionFinished ||
+          _blockDirectBypass == (oldWidget.status?['blockDirectBypass'] == true)) {
+        _blockDirectBypass = widget.status?['blockDirectBypass'] == true;
+      }
       if (_exitBypass.text == _savedBypass(oldWidget.status)) {
         final saved = _savedBypass(widget.status);
         if (_exitBypass.text != saved) _exitBypass.text = saved;
@@ -123,6 +132,7 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
     if (status == null) return;
     _selectedExit = '${status['exitNode'] ?? ''}';
     _allowLan = status['allowLanAccess'] != false;
+    _blockDirectBypass = status['blockDirectBypass'] == true;
     _exitBypass.text = _savedBypass(status);
   }
 
@@ -132,6 +142,17 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
   List<String>? _editedBypass() {
     final bypass = splitCsvTokens(_exitBypass.text);
     return bypass.join(', ') == _savedBypass(widget.status) ? null : bypass;
+  }
+
+  Future<void> _openBypassDialog() async {
+    final current = splitCsvTokens(_exitBypass.text);
+    final updated = await showExitBypassDialog(context, initialItems: current);
+    if (updated == null || !mounted) return;
+    setState(() => _exitBypass.text = updated.join(', '));
+    final apply = widget.onApplyExitNode;
+    if (apply != null) {
+      unawaited(apply(_selectedExit, _allowLan, updated));
+    }
   }
 
   void _applyExitChange({String? exitNode, bool? allowLan, bool submitBypass = false}) {
@@ -307,14 +328,22 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
       selectedExit: _selectedExit,
       candidates: exitCandidates,
       allowLan: _allowLan,
+      blockDirectBypass: _blockDirectBypass,
       exitBypass: _exitBypass,
       transportStatus: status,
       busy: widget.busy,
       onExitChanged: (v) => _applyExitChange(exitNode: v),
       onAllowLanChanged: (v) => _applyExitChange(allowLan: v),
+      onBlockDirectBypassChanged: widget.onToggleBlockDirectBypass == null
+          ? null
+          : (v) {
+              setState(() => _blockDirectBypass = v);
+              unawaited(widget.onToggleBlockDirectBypass!(v));
+            },
       onApplyExit: widget.onApplyExitNode == null
           ? null
           : () => _applyExitChange(submitBypass: true),
+      onManageBypass: widget.onApplyExitNode == null ? null : _openBypassDialog,
       onStartDaemon: widget.onStartDaemon,
       requiresServiceInstall: widget.requiresServiceInstall,
       onInstallSystemService: widget.onInstallSystemService,

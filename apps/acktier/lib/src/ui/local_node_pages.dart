@@ -132,6 +132,9 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
   late String _relayMode = widget.nodeConfig.relayMode;
   late bool _enableUpnp = widget.nodeConfig.enableUpnp;
   late bool _enableLanDiscovery = widget.nodeConfig.enableLanDiscovery;
+  late bool _blockDirectBypass =
+      widget.status?['blockDirectBypass'] == true ||
+      widget.nodeConfig.blockDirectBypass;
   late bool _canRelay = widget.nodeConfig.canRelay;
   late bool _allowInsecureHttp = widget.nodeConfig.allowInsecureHttp;
   bool _syncingFromWidget = false;
@@ -237,6 +240,8 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
       _relayMode = cfg.relayMode;
       _enableUpnp = cfg.enableUpnp;
       _enableLanDiscovery = cfg.enableLanDiscovery;
+      _blockDirectBypass =
+          widget.status?['blockDirectBypass'] == true || cfg.blockDirectBypass;
       _canRelay = cfg.canRelay;
       _allowInsecureHttp = cfg.allowInsecureHttp;
     } finally {
@@ -257,6 +262,7 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
       exitForwarding: _exitForwarding,
       enableUpnp: _enableUpnp,
       enableLanDiscovery: _enableLanDiscovery,
+      blockDirectBypass: _blockDirectBypass,
       allowInsecureHttp: _allowInsecureHttp,
       relayMode: _relayMode,
       canRelay: _canRelay,
@@ -712,6 +718,12 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
                   title: tr(context, 'Relay-capable'),
                   value: _canRelay,
                   onChanged: (v) => _updateConfigOption(() => _canRelay = v),
+                ),
+                CockpitSwitchTile(
+                  title: tr(context, 'Block direct bypass (keep LAN)'),
+                  value: _blockDirectBypass,
+                  onChanged: (v) =>
+                      _updateConfigOption(() => _blockDirectBypass = v),
                 ),
                 CockpitSwitchTile(
                   title: tr(context, 'Allow plaintext HTTP (lab only)'),

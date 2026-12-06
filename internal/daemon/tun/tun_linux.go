@@ -57,9 +57,16 @@ type linuxTUN struct {
 	dnsGuardDigest    [32]byte
 	dnsCurrent        bool
 	dnsGuardRecovered bool
-	dnsGuardV4        iptFamilyState
-	dnsGuardV6        iptFamilyState
-	dnsCmdFn          func(string, ...string) error
+	dnsGuardV4           iptFamilyState
+	dnsGuardV6           iptFamilyState
+	strictGuard          bool
+	strictGuardL2        bool
+	strictGuardRecovered bool
+	strictGuardProgram   string
+	strictGuardL2Program string
+	strictGuardV4        iptFamilyState
+	strictGuardV6        iptFamilyState
+	dnsCmdFn             func(string, ...string) error
 	dnsOutputFn       func(string, ...string) (string, error)
 	dnsLookPathFn     func(string) (string, error)
 	dnsRestoreFn      func(bin, rules string) error

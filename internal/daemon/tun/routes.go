@@ -25,12 +25,14 @@ type SystemDevice interface {
 }
 
 type RoutePlan struct {
-	Prefixes   []netip.Prefix
-	Exit       bool
-	AllowLAN   bool
-	ExitBypass []netip.Prefix
-	Physical   []underlay.Route
-	Overlay    types.Overlay
+	Prefixes          []netip.Prefix
+	Exit              bool
+	AllowLAN          bool
+	BlockDirectBypass bool
+	ExitBypass        []netip.Prefix
+	UnderlayPeers     []netip.Addr
+	Physical          []underlay.Route
+	Overlay           types.Overlay
 }
 
 type routeTarget struct {

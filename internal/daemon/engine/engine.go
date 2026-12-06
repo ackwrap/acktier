@@ -77,6 +77,7 @@ type UpRequest struct {
 	AdvertisedRoutes   []netip.Prefix            `json:"advertisedRoutes,omitempty"`
 	ExitNode           string                    `json:"exitNode,omitempty"`
 	AllowLANAccess     *bool                     `json:"allowLanAccess,omitempty"`
+	BlockDirectBypass  *bool                     `json:"blockDirectBypass,omitempty"`
 	RelayMode          types.RelayMode           `json:"relayMode,omitempty"` // "auto" (default) | "on" | "off"
 	MaxRelayMbps       float64                   `json:"maxRelayMbps,omitempty"`
 	CanRelay           bool                      `json:"canRelay,omitempty"`
@@ -634,6 +635,9 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 		}
 		if req.AllowLANAccess != nil {
 			s.AllowLANAccess = *req.AllowLANAccess
+		}
+		if req.BlockDirectBypass != nil {
+			s.BlockDirectBypass = *req.BlockDirectBypass
 		}
 		s.RelayMode = relayMode
 		s.MaxRelayMbps = maxMbps

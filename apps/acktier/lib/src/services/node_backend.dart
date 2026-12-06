@@ -65,6 +65,7 @@ abstract class LocalNodeBackend {
   Future<void> setExitNode(
     String exitNode, {
     bool? allowLanAccess,
+    bool? blockDirectBypass,
     List<String>? exitBypass,
   }) async => throw UnsupportedError('Exit node');
   Future<void> setPeerTransport(String peer, String protocol) async =>

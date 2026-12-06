@@ -225,6 +225,7 @@ class LocalNodeClient extends LocalNodeBackend {
   Future<void> setExitNode(
     String exitNode, {
     bool? allowLanAccess,
+    bool? blockDirectBypass,
     List<String>? exitBypass,
   }) async {
     await _call(
@@ -233,6 +234,7 @@ class LocalNodeClient extends LocalNodeBackend {
       body: {
         'exitNode': exitNode,
         'allowLanAccess': ?allowLanAccess,
+        'blockDirectBypass': ?blockDirectBypass,
         'exitBypass': ?exitBypass,
       },
     );

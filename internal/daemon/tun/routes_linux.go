@@ -82,7 +82,7 @@ func (d *linuxTUN) syncNetworkLocked(plan RoutePlan) error {
 			return err
 		}
 	}
-	var dnsGuardErr, policyErr error
+	var dnsGuardErr, strictGuardErr, policyErr error
 	if plan.Exit {
 		// Do this before probing/flushing the old route table or running
 		// firewall commands. An absent capture route must not fall through.
@@ -154,6 +154,7 @@ func (d *linuxTUN) syncNetworkLocked(plan RoutePlan) error {
 				}
 			}
 		}
+		strictGuardErr = d.syncStrictExitGuard(plan)
 	}
 	if d.addressChanged || plan.Exit {
 		if err := d.discardMissingRoutes(table, familyFlags, linuxnet.Command); err != nil {
@@ -216,13 +217,13 @@ func (d *linuxTUN) syncNetworkLocked(plan RoutePlan) error {
 		errs = errors.Join(errs, removeRule(family, rule, &d.rules[i]), removeRule(family, markedRule, &d.marked[i]))
 	}
 	if !plan.Exit {
-		errs = errors.Join(errs, d.syncDNSGuard(false))
+		errs = errors.Join(errs, d.syncDNSGuard(false), d.syncStrictExitGuard(plan))
 	} else {
-		errs = errors.Join(dnsGuardErr, policyErr, errs)
+		errs = errors.Join(dnsGuardErr, strictGuardErr, policyErr, errs)
 	}
 	if errs == nil && len(desired) == 0 {
 		errs = d.routeLock.Close()
-		d.routeLock, d.routeRecovered, d.dnsGuardRecovered = nil, false, false
+		d.routeLock, d.routeRecovered, d.dnsGuardRecovered, d.strictGuardRecovered = nil, false, false, false
 	}
 	return errs
 }

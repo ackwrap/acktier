@@ -6,12 +6,15 @@ class _ExitOrStartCard {
     required this.selectedExit,
     required this.candidates,
     required this.allowLan,
+    this.blockDirectBypass = false,
     required this.exitBypass,
     required this.transportStatus,
     required this.busy,
     required this.onExitChanged,
     required this.onAllowLanChanged,
+    this.onBlockDirectBypassChanged,
     required this.onApplyExit,
+    this.onManageBypass,
     required this.onStartDaemon,
     this.requiresServiceInstall = false,
     this.onInstallSystemService,
@@ -24,12 +27,15 @@ class _ExitOrStartCard {
   final String selectedExit;
   final List<({String value, String label})> candidates;
   final bool allowLan;
+  final bool blockDirectBypass;
   final TextEditingController exitBypass;
   final Json? transportStatus;
   final bool busy;
   final ValueChanged<String> onExitChanged;
   final ValueChanged<bool> onAllowLanChanged;
+  final ValueChanged<bool>? onBlockDirectBypassChanged;
   final VoidCallback? onApplyExit;
+  final VoidCallback? onManageBypass;
   final VoidCallback? onStartDaemon;
   final bool requiresServiceInstall;
   final VoidCallback? onInstallSystemService;
@@ -37,15 +43,74 @@ class _ExitOrStartCard {
   final VoidCallback? onOpenConfig;
   final VoidCallback? onOpenPolicy;
 
-  Widget _bypassField(BuildContext context) => CockpitField(
-    controller: exitBypass,
-    enabled: !busy,
-    label: tr(context, 'Direct destinations (IP/CIDR)'),
-    hint: '192.168.100.0/24, 192.168.8.0/24',
-    onSubmitted: (_) {
-      if (!busy) onApplyExit?.call();
-    },
-  );
+  Widget _bypassField(BuildContext context) {
+    final items = splitCsvTokens(exitBypass.text);
+    final p = CockpitPalette.of(context);
+    final theme = Theme.of(context);
+    final preview = items.isEmpty
+        ? tr(context, 'No direct exceptions configured')
+        : items.length <= 2
+        ? items.join(', ')
+        : '${items.take(2).join(', ')} +${items.length - 2}';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 4,
+      children: [
+        Text(
+          tr(context, 'Direct destinations (IP/CIDR)'),
+          style: theme.textTheme.labelSmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+        InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: busy ? null : onManageBypass,
+          child: Container(
+            height: 40,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: theme.dividerColor),
+            ),
+            child: Row(
+              spacing: 8,
+              children: [
+                Expanded(
+                  child: Text(
+                    preview,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      fontFamily: items.isEmpty ? null : 'monospace',
+                      color: items.isEmpty
+                          ? theme.colorScheme.onSurfaceVariant
+                          : theme.colorScheme.onSurface,
+                    ),
+                  ),
+                ),
+                if (items.isNotEmpty)
+                  CockpitStatusPill(
+                    label: '${items.length}',
+                    tone: PillTone.info,
+                    compact: true,
+                  ),
+                Icon(Icons.tune_rounded, size: 14, color: p.teal),
+                Text(
+                  tr(context, 'Edit'),
+                  maxLines: 1,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: p.teal,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 
   Widget _selector(BuildContext context, {String? label}) =>
       CockpitSelectField<String>(
@@ -103,6 +168,38 @@ class _ExitOrStartCard {
         ],
       ),
     );
+    final strictBypass = onBlockDirectBypassChanged == null
+        ? null
+        : InkWell(
+            borderRadius: BorderRadius.circular(6),
+            onTap: busy
+                ? null
+                : () => onBlockDirectBypassChanged!(!blockDirectBypass),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Checkbox(
+                  value: blockDirectBypass,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  visualDensity: VisualDensity.compact,
+                  onChanged: busy
+                      ? null
+                      : (value) =>
+                            onBlockDirectBypassChanged!(value == true),
+                ),
+                Flexible(
+                  child: Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: Text(
+                      tr(context, 'Block direct bypass'),
+                      style: style,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
     final apply = CockpitActionButton(
       label: tr(context, 'Apply'),
       compact: true,
@@ -222,7 +319,14 @@ class _ExitOrStartCard {
                 crossAxisAlignment: CrossAxisAlignment.center,
                 spacing: 8,
                 children: [
-                  Expanded(child: lan),
+                  Expanded(
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [lan, ?strictBypass],
+                    ),
+                  ),
                   apply,
                 ],
               ),

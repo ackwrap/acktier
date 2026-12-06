@@ -26,6 +26,12 @@ func (e *Engine) SetExitNodeOptions(target string, allowLAN *bool) error {
 // SetExitNodeWithBypass changes the local exit and its direct-routing exceptions.
 // A nil list keeps the saved exceptions; an empty list clears them.
 func (e *Engine) SetExitNodeWithBypass(target string, allowLAN *bool, bypass []string) error {
+	return e.SetExitNodeWithOptions(target, allowLAN, nil, bypass)
+}
+
+// SetExitNodeWithOptions changes the local exit, LAN bypass, strict direct-bypass
+// blocking firewall, and explicit direct-routing exceptions live without restart.
+func (e *Engine) SetExitNodeWithOptions(target string, allowLAN, blockDirectBypass *bool, bypass []string) error {
 	prefixes, err := parseExitBypass(bypass)
 	if err != nil {
 		return err
@@ -48,6 +54,9 @@ func (e *Engine) SetExitNodeWithBypass(target string, allowLAN *bool, bypass []s
 		s.ExitNode, s.ExitNodeKey = target, key
 		if allowLAN != nil {
 			s.AllowLANAccess = *allowLAN
+		}
+		if blockDirectBypass != nil {
+			s.BlockDirectBypass = *blockDirectBypass
 		}
 		if bypass != nil {
 			s.ExitBypass = prefixes
@@ -73,6 +82,7 @@ func (e *Engine) SetExitNodeWithBypass(target string, allowLAN *bool, bypass []s
 	if err := apply(); err != nil {
 		restore := e.stateMgr.Update(func(s *state.ConfigState) {
 			s.ExitNode, s.AllowLANAccess = previous.ExitNode, previous.AllowLANAccess
+			s.BlockDirectBypass = previous.BlockDirectBypass
 			s.ExitNodeKey = previous.ExitNodeKey
 			s.ExitBypass = previous.ExitBypass
 		})
