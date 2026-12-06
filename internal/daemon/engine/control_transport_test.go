@@ -232,7 +232,8 @@ func TestControlMapStreamOutcomes(t *testing.T) {
 					case "cancel":
 						e.mapStreamCancel()
 					case "idle":
-						time.Sleep(controlStreamIdleTimeout)
+						// Leave the writer open until the stream's silence timer cancels the read.
+						<-done
 					case "replace":
 						stop()
 						e.sessionMu.Lock()
