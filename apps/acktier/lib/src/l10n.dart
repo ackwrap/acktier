@@ -20,6 +20,8 @@ const _errors = {
   'bad_password': 'The administrator password is incorrect.',
   'unauthenticated': 'Your session expired. Sign in again.',
   'invalid_address': 'Enter an HTTPS URL. HTTP is allowed only on loopback.',
+  'insecure_http_disabled':
+      'Plaintext HTTP requires enabling "Allow plaintext HTTP (lab only)" in Config.',
   'invalid_response': 'The server did not return a valid API response.',
   'redirect': 'The server redirected the request. Check the address.',
   'timeout': 'The operation timed out. Refresh before retrying a write.',
@@ -972,6 +974,9 @@ const _zh = {
   'Enable UPnP / NAT-PMP mapping': '启用 UPnP / NAT-PMP 自动映射',
   'Enable LAN L2 peer discovery': '启用局域网 L2 节点发现',
   'Allow plaintext HTTP (lab only)': '允许明文 HTTP（仅实验环境）',
+  'Plaintext HTTP requires enabling "Allow plaintext HTTP (lab only)" in Config.':
+      '当前填写的是明文 HTTP 地址，请先到「配置」勾选「允许明文 HTTP（仅实验环境）」。',
+  'Go to Config': '前往配置勾选',
   'Peer relay & lease': '节点中继与租约',
   'Peer relay mode': '节点互助中继模式',
   'Relay limit (Mbps, 0 = unlimited)': '中继限速（Mbps，0 为不限）',

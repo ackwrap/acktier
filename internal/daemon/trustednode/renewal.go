@@ -34,11 +34,17 @@ type renewalCenter interface {
 // WatchRenewal renews a paired signer's authorization independently of any UI.
 // The saved pairing URL takes precedence over the legacy fallback.
 func WatchRenewal(ctx context.Context, dir, fallbackURL, tlsCA string) {
+	WatchRenewalWithOptions(ctx, dir, fallbackURL, tlsCA, false)
+}
+
+// WatchRenewalWithOptions renews a paired signer's authorization and optionally
+// permits plaintext HTTP center origins for isolated lab testing.
+func WatchRenewalWithOptions(ctx context.Context, dir, fallbackURL, tlsCA string, allowInsecureHTTP bool) {
 	ticker := time.NewTicker(renewalInterval)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		attempt, cancel := context.WithTimeout(ctx, 30*time.Second)
-		version, err := checkRenewal(attempt, dir, fallbackURL, tlsCA)
+		version, err := checkRenewal(attempt, dir, fallbackURL, tlsCA, allowInsecureHTTP)
 		cancel()
 		if err != nil && ctx.Err() == nil {
 			log.Printf("[trusted-node] automatic authorization renewal failed: %v", err)
@@ -53,7 +59,7 @@ func WatchRenewal(ctx context.Context, dir, fallbackURL, tlsCA string) {
 	}
 }
 
-func checkRenewal(ctx context.Context, dir, fallbackURL, tlsCA string) (uint64, error) {
+func checkRenewal(ctx context.Context, dir, fallbackURL, tlsCA string, allowInsecureHTTP bool) (uint64, error) {
 	if _, err := os.Lstat(filepath.Join(dir, SignerFile)); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return 0, nil
@@ -76,6 +82,7 @@ func checkRenewal(ctx context.Context, dir, fallbackURL, tlsCA string) (uint64, 
 	if err != nil {
 		return 0, err
 	}
+	cc.SetAllowInsecureHTTP(allowInsecureHTTP)
 	return renewAuthorization(ctx, cc, dir, DefaultSignedTTL, false)
 }
 

@@ -19,9 +19,15 @@ class DesktopDaemon {
   Future<String> run(
     List<String> args, {
     String? input,
+    Map<String, String>? environment,
     Duration timeout = const Duration(seconds: 40),
   }) async {
-    final process = await Process.start(executable, args, runInShell: false);
+    final process = await Process.start(
+      executable,
+      args,
+      environment: environment,
+      runInShell: false,
+    );
     final result = Future.wait<Object?>([
       process.exitCode,
       utf8.decoder.bind(process.stdout).join(),
@@ -57,13 +63,21 @@ class DesktopDaemon {
 }
 
 class TrustedNode implements TrustedNodeValidityDriver {
-  const TrustedNode(this.daemon, this.center, this.directory);
+  const TrustedNode(
+    this.daemon,
+    this.center,
+    this.directory, {
+    this.allowInsecureHttp = false,
+    this.tlsCaPath = '',
+  });
 
   final DesktopDaemon daemon;
   @override
   final Uri center;
   @override
   final String directory;
+  final bool allowInsecureHttp;
+  final String tlsCaPath;
 
   Future<String> command(
     String name, {
@@ -76,6 +90,8 @@ class TrustedNode implements TrustedNodeValidityDriver {
     center.toString(),
     '--dir',
     directory,
+    if (allowInsecureHttp) '--insecure-http',
+    if (tlsCaPath.trim().isNotEmpty) '--tls-ca=${tlsCaPath.trim()}',
     ...flags,
   ], input: input);
 

@@ -97,11 +97,21 @@ Future<SavedEnrollment?> querySavedEnrollment(
 Future<void> joinCenterBeforeStartup(
   LocalNodeClient client,
   String executable,
-  Json request,
-) async {
-  final payload = <String, dynamic>{...request, 'trustOnFirstUse': true}
+  Json request, {
+  DesktopNodeConfig? nodeConfig,
+}) async {
+  final allowInsecureHttp =
+      request['allowInsecureHttp'] == true ||
+      nodeConfig?.allowInsecureHttp == true;
+  final payload = <String, dynamic>{
+    ...request,
+    'trustOnFirstUse': true,
+    if (allowInsecureHttp) 'allowInsecureHttp': true,
+  }
     ..remove('enrollmentTrust')
     ..remove('ownerTrustFile');
+  final tlsCa = nodeConfig?.tlsCaPath.trim() ?? '';
+  final env = tlsCa.isEmpty ? null : {'ACKTIER_TLS_CA': tlsCa};
   if (await _daemonReachable(client)) {
     await client.up(payload);
     if (!hasCenterAuthorization(await client.status())) {
@@ -117,8 +127,11 @@ Future<void> joinCenterBeforeStartup(
   }
   final path = enrollmentStatePath(client, service);
   if (path == null) throw const AppFailure('daemon_service_unmatched');
-  await DesktopDaemon(executable)
-      .run(['join', '--state=$path'], input: jsonEncode(payload));
+  await DesktopDaemon(executable).run(
+    ['join', '--state=$path'],
+    input: jsonEncode(payload),
+    environment: env,
+  );
   if ((await querySavedEnrollment(executable, path))?.ready != true) {
     throw const AppFailure('daemon_enrollment_unverified');
   }
@@ -141,7 +154,12 @@ Future<void> completeTrustedLocalSetup(
     if (!hasCenterAuthorization(status)) {
       // A live daemon owns its state file. It can reconnect with existing
       // signed membership without a second enrollment or policy publication.
-      await joinCenterBeforeStartup(client, executable, {'serverUrl': center});
+      await joinCenterBeforeStartup(
+        client,
+        executable,
+        {'serverUrl': center},
+        nodeConfig: nodeConfig,
+      );
     }
     return;
   }
@@ -157,10 +175,13 @@ Future<void> completeTrustedLocalSetup(
   }
   if (saved?.ready != true) {
     final signerCore = signing.daemonExecutable ?? executable;
+    final allowHttp = nodeConfig?.allowInsecureHttp == true;
     await TrustedNode(
       DesktopDaemon(signerCore),
-      centerOrigin(center),
+      centerOrigin(center, allowInsecureHttp: allowHttp),
       signing.directory,
+      allowInsecureHttp: allowHttp,
+      tlsCaPath: nodeConfig?.tlsCaPath ?? '',
     ).command('join-local', flags: ['--state=$path']);
     if ((await querySavedEnrollment(executable, path))?.ready != true) {
       throw const AppFailure('daemon_enrollment_unverified');

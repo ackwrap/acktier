@@ -63,6 +63,8 @@ export const policyMessages = {
     tagUdpPunchVerified: '打洞成功',
     tagUdpPunchUnconfirmed: '打洞未通',
     joinNoCodeHint: '留空即可直接提交免码申请；首次连接中心会自动锁定网络信任，管理员同意后自动入网。',
+    joinHttpBlocked: '当前填写的是明文 HTTP 地址，请先前往「配置」勾选「允许明文 HTTP（仅实验环境）」并保存。',
+    goToConfig: '前往配置勾选',
   },
   en: {
     keySubtitle: 'An enrollment key permits a join request. Approving signs and distributes data-plane access immediately.',
@@ -127,6 +129,8 @@ export const policyMessages = {
     tagUdpPunchProbing: 'Punching',
     tagUdpPunchVerified: 'Punched',
     tagUdpPunchUnconfirmed: 'Punch timeout',
-    joinNoCodeHint: 'Leave blank to submit a code-less join request. Network trust is pinned automatically on first HTTPS connection.',
+    joinNoCodeHint: 'Leave blank to submit a code-less join request. Network trust is pinned automatically on first connection.',
+    joinHttpBlocked: 'Plaintext HTTP requires enabling "Allow plaintext HTTP (lab only)" in Config first.',
+    goToConfig: 'Go to Config',
   },
 };

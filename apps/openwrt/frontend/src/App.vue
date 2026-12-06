@@ -419,16 +419,27 @@ function openJoinModal() {
 }
 
 const pendingJoin = ref(null);
+const allowInsecureHttp = computed(() => Boolean(config.value?.insecure_http));
+const isNonLoopbackHttp = (raw) => {
+  try { const u = new URL(String(raw || '').trim()), h = u.hostname.toLowerCase(); return u.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]', '::1'].includes(h); } catch { return false; }
+};
 
 async function submitJoinModal() {
   if (!supports('join', 'up')) return;
+  if (!allowInsecureHttp.value && isNonLoopbackHttp(joinForm.serverUrl)) {
+    notify(t.value.joinHttpBlocked, true);
+    await closeJoinModal();
+    activeTab.value = 'config';
+    return;
+  }
   await closeJoinModal();
   const payload = {
     serverUrl: joinForm.serverUrl,
     authKey: joinForm.authKey,
     hostname: joinForm.hostname,
     allowLanAccess: allowLan.value,
-    trustOnFirstUse: !joinForm.authKey,
+    trustOnFirstUse: true,
+    ...(allowInsecureHttp.value ? { allowInsecureHttp: true } : {}),
   };
   await runDaemonAction(async () => {
     const res = await bridge.up(payload);
@@ -496,7 +507,7 @@ function onMediaChange(ev) {
 
 async function poll() {
   if (pendingJoin.value && !busyAction.value && !status.value?.networkAuthorized) {
-    const res = await bridge.up({ ...pendingJoin.value, allowLanAccess: allowLan.value }).catch(() => null);
+    const res = await bridge.up({ ...pendingJoin.value, allowLanAccess: allowLan.value, trustOnFirstUse: true, ...(allowInsecureHttp.value ? { allowInsecureHttp: true } : {}) }).catch(() => null);
     if (res && !res.error) {
       pendingJoin.value = null;
       notify(t.value.toastConnected);
@@ -830,6 +841,7 @@ onBeforeUnmount(() => {
         <div class="field-group">
           <label class="field-label" :for="`${uid}-join-srv`">{{ t.lblServerUrl }}</label>
           <input :id="`${uid}-join-srv`" v-model="joinForm.serverUrl" type="url" class="field-input" autofocus required placeholder="https://ctrl.example.com" />
+          <p v-if="!allowInsecureHttp && isNonLoopbackHttp(joinForm.serverUrl)" class="sec-desc" style="color:var(--warn)">{{ t.joinHttpBlocked }}</p>
         </div>
         <div class="field-group">
           <label class="field-label" :for="`${uid}-join-key`">{{ t.joinCodeOptional }}</label>

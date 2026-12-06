@@ -17,6 +17,7 @@ class EnrollmentPage extends StatefulWidget {
     required this.revoke,
     this.createDirect,
     this.joinServerHint,
+    this.allowInsecureHttp = false,
     this.trustJson,
     this.onExportTrust,
   });
@@ -26,6 +27,7 @@ class EnrollmentPage extends StatefulWidget {
   final Future<Json> Function(String, int)? createDirect;
   final Future<void> Function(String) revoke;
   final String? joinServerHint;
+  final bool allowInsecureHttp;
   final String? trustJson;
   final VoidCallback? onExportTrust;
 
@@ -138,6 +140,12 @@ class _EnrollmentPageState extends State<EnrollmentPage> {
                             final keyValue = result['key'] as String;
                             final serverArg =
                                 widget.joinServerHint ?? '<CENTER_NODE_URL>';
+                            final needsInsecureFlag =
+                                isNonLoopbackPlainHttpUrl(serverArg) ||
+                                (widget.allowInsecureHttp &&
+                                    serverArg.trim().toLowerCase().startsWith(
+                                      'http://',
+                                    ));
                             final invite =
                                 widget.joinServerHint == null || !hasTrust
                                 ? null
@@ -149,8 +157,9 @@ class _EnrollmentPageState extends State<EnrollmentPage> {
                             await showCreatedEnrollmentDialog(
                               context,
                               code: keyValue,
-                              commandHint:
-                                  'acktierd up --server "$serverArg" --auth-key "$keyValue"',
+                              commandHint: needsInsecureFlag
+                                  ? 'acktierd up --server "$serverArg" --auth-key "$keyValue" --insecure-http'
+                                  : 'acktierd up --server "$serverArg" --auth-key "$keyValue"',
                               clientInvite: invite,
                             );
                           }),

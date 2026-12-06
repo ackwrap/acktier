@@ -121,7 +121,11 @@ func JoinLocal(
 	if err != nil {
 		return err
 	}
-	request := client.UpOptions{ServerURL: server, EnrollmentTrust: string(document)}
+	request := client.UpOptions{
+		ServerURL:         server,
+		EnrollmentTrust:   string(document),
+		AllowInsecureHTTP: cc.AllowInsecureHTTP(),
+	}
 	if local.TokenForServer(server) == "" {
 		code, err := cc.CreateKey(ctx, "trusted-node-local", false, 1)
 		if err != nil {

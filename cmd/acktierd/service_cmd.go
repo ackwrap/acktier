@@ -28,6 +28,7 @@ func runServiceCmd(args []string) {
 		serverURL := fs.String("server", "", "Optional Control Server URL for automatic mesh connection on boot")
 		authKey := fs.String("auth-key", "", "Optional enrollment code for with-code registration")
 		hostname := fs.String("hostname", "", "Optional desired node hostname")
+		insecureHTTP := fs.Bool("insecure-http", false, "Allow plaintext HTTP/Relay to non-loopback server (lab testing only)")
 		trustedDir := fs.String("trusted-dir", "auto", "Signing directory (auto: next to daemon state; empty: disabled)")
 		tunMode := fs.String("tun", "auto", "TUN device mode: auto | os | memory")
 		requireJoined := fs.Bool("require-joined", false, "Require verified center enrollment before installing and starting")
@@ -64,6 +65,9 @@ func runServiceCmd(args []string) {
 		}
 		if *hostname != "" {
 			extra = append(extra, "-hostname", *hostname)
+		}
+		if *insecureHTTP {
+			extra = append(extra, "-insecure-http")
 		}
 		fs.Visit(func(f *flag.Flag) {
 			if f.Name == "trusted-dir" {
@@ -255,7 +259,7 @@ func joinInstalledService(args []string) {
 
 func printServiceUsage() {
 	fmt.Fprintln(os.Stderr, `Usage:
-  acktierd service install [--state <path>] [--ipc <endpoint>] [--server <url>] [--auth-key <key>] [--hostname <name>] [--trusted-dir <dir>] [--require-joined] [--import-enrollment <path>]
+  acktierd service install [--state <path>] [--ipc <endpoint>] [--server <url>] [--auth-key <key>] [--hostname <name>] [--insecure-http] [--trusted-dir <dir>] [--require-joined] [--import-enrollment <path>]
   acktierd service uninstall
   acktierd service join [--request-file <path>]
   acktierd service forget-enrollment --expected-state <path>

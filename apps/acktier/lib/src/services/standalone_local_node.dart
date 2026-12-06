@@ -96,8 +96,12 @@ class StandaloneLocalNodeRuntime
       : controlDaemonService(_executable, action);
 
   @override
-  Future<void> join(Json request) =>
-      joinCenterBeforeStartup(_client, _executable, request);
+  Future<void> join(Json request) => joinCenterBeforeStartup(
+    _client,
+    _executable,
+    request,
+    nodeConfig: _savedNodeConfig,
+  );
 
   @override
   Future<void> finishTrustedSetup(TrustedNodeIdentity identity) =>

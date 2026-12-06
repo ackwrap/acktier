@@ -25,6 +25,8 @@ class DesktopConnection extends StatefulWidget {
     this.recoverTrustedConnection = false,
     this.asDialog = false,
     this.mobileBridge,
+    this.allowInsecureHttp = false,
+    this.tlsCaPath = '',
   });
 
   final bool trusted;
@@ -35,6 +37,8 @@ class DesktopConnection extends StatefulWidget {
   final bool recoverTrustedConnection;
   final bool asDialog;
   final MobileNodeBackend? mobileBridge;
+  final bool allowInsecureHttp;
+  final String tlsCaPath;
 
   @override
   State<DesktopConnection> createState() => _DesktopConnectionState();
@@ -87,7 +91,10 @@ class _DesktopConnectionState extends State<DesktopConnection> {
   }
 
   TrustedNodeDriver _driver() {
-    final origin = centerOrigin(_center.text);
+    final origin = centerOrigin(
+      _center.text,
+      allowInsecureHttp: widget.allowInsecureHttp,
+    );
     if (widget.mobileBridge case final bridge?) {
       return MobileTrustedNode(bridge: bridge, center: origin);
     }
@@ -96,7 +103,13 @@ class _DesktopConnectionState extends State<DesktopConnection> {
     if (!Directory(directory).isAbsolute) {
       throw const AppFailure('trusted_signing_directory_absolute');
     }
-    return TrustedNode(DesktopDaemon(_executablePath), origin, directory);
+    return TrustedNode(
+      DesktopDaemon(_executablePath),
+      origin,
+      directory,
+      allowInsecureHttp: widget.allowInsecureHttp,
+      tlsCaPath: widget.tlsCaPath,
+    );
   }
 
   Future<void> _pasteCode() async {
@@ -213,7 +226,7 @@ class _DesktopConnectionState extends State<DesktopConnection> {
         final missing = requiredText(context, value);
         if (missing != null) return missing;
         try {
-          centerOrigin(value!);
+          centerOrigin(value!, allowInsecureHttp: widget.allowInsecureHttp);
           return null;
         } catch (error) {
           return describeFailure(context, error);

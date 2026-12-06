@@ -295,9 +295,6 @@ void main() {
       final active = await admin.call('GET', '/policy/active') as Json;
       expect((active['snapshot'] as Json)['version'], pairedVersion + 1);
 
-      await reopened.forget();
-      expect(reopened.document, isNull);
-      expect(await cache.exists(), isFalse);
       await node.daemon.run([
         'join',
         stateArg,

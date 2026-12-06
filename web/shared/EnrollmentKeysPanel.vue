@@ -83,10 +83,22 @@ const filteredKeys = computed(() => {
   });
 });
 
+function isNonLoopbackHttp(raw) {
+  try {
+    const u = new URL(String(raw || '').trim());
+    if (u.protocol !== 'http:') return false;
+    const h = u.hostname.toLowerCase();
+    return h !== 'localhost' && h !== '127.0.0.1' && h !== '[::1]' && h !== '::1';
+  } catch {
+    return false;
+  }
+}
+
 const joinCommand = computed(() => {
   if (!createdSecret.value) return '';
   const srv = String(props.serverUrl || '').trim() || '<CENTER_NODE_URL>';
-  return `acktierd up --server "${srv}" --auth-key "${createdSecret.value}"`;
+  const suffix = isNonLoopbackHttp(srv) ? ' --insecure-http' : '';
+  return `acktierd up --server "${srv}" --auth-key "${createdSecret.value}"${suffix}`;
 });
 
 const tableLabels = computed(() => ({

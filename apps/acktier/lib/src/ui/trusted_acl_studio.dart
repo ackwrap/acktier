@@ -34,6 +34,8 @@ class TrustedAclStudio extends StatefulWidget {
     this.onConnectCenter,
     this.onPolicyPublished,
     this.visible = true,
+    this.allowInsecureHttp = false,
+    this.tlsCaPath = '',
   });
 
   final TrustedNodeIdentity identity;
@@ -47,6 +49,8 @@ class TrustedAclStudio extends StatefulWidget {
   final VoidCallback? onConnectCenter;
   final VoidCallback? onPolicyPublished;
   final bool visible;
+  final bool allowInsecureHttp;
+  final String tlsCaPath;
 
   @override
   State<TrustedAclStudio> createState() => _TrustedAclStudioState();
@@ -151,8 +155,10 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
     try {
       return TrustedNode(
         DesktopDaemon(widget.executable),
-        centerOrigin(server),
+        centerOrigin(server, allowInsecureHttp: widget.allowInsecureHttp),
         widget.identity.directory,
+        allowInsecureHttp: widget.allowInsecureHttp,
+        tlsCaPath: widget.tlsCaPath,
       );
     } on AppFailure {
       return null;
@@ -571,7 +577,7 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                                 ),
                               ),
                             ),
-                          if (hasTrust && !supportsLocalDaemon)
+                          if (hasTrust && widget.driver is MobileTrustedNode)
                             TextButton(
                               onPressed: () async {
                                 await Clipboard.setData(
@@ -678,7 +684,10 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                   create: node.createKey,
                   revoke: node.revokeKey,
                   joinServerHint: node.center.toString(),
-                  trustJson: supportsLocalDaemon ? null : _trustJson,
+                  allowInsecureHttp: widget.allowInsecureHttp,
+                  trustJson: widget.driver is MobileTrustedNode
+                      ? _trustJson
+                      : null,
                   onExportTrust: null,
                 ),
               StudioDnsStunTab(

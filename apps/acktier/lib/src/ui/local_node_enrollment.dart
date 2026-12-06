@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../l10n.dart';
+import '../services/center.dart' show isNonLoopbackPlainHttpUrl;
 import '../services/invite_bundle.dart' show groupedKeyBlocks;
 import 'cockpit_widgets.dart';
 import 'shared.dart';
@@ -150,11 +151,15 @@ class LocalNodeJoinDialog extends StatefulWidget {
     required this.serverUrl,
     required this.hostname,
     this.useSigningCenter = false,
+    this.allowInsecureHttp = false,
+    this.onOpenConfig,
   });
 
   final String serverUrl;
   final String hostname;
   final bool useSigningCenter;
+  final bool allowInsecureHttp;
+  final VoidCallback? onOpenConfig;
 
   @override
   State<LocalNodeJoinDialog> createState() => _LocalNodeJoinDialogState();
@@ -170,16 +175,18 @@ class _LocalNodeJoinDialogState extends State<LocalNodeJoinDialog> {
   @override
   void initState() {
     super.initState();
-    _key.addListener(_onKeyChanged);
+    _server.addListener(_onFieldChanged);
+    _key.addListener(_onFieldChanged);
   }
 
-  void _onKeyChanged() {
+  void _onFieldChanged() {
     if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
-    _key.removeListener(_onKeyChanged);
+    _server.removeListener(_onFieldChanged);
+    _key.removeListener(_onFieldChanged);
     _server.dispose();
     _hostname.dispose();
     _key.dispose();
@@ -189,6 +196,10 @@ class _LocalNodeJoinDialogState extends State<LocalNodeJoinDialog> {
   @override
   Widget build(BuildContext context) {
     final codeEmpty = _key.text.trim().isEmpty;
+    final blockedPlainHttp =
+        !widget.useSigningCenter &&
+        !widget.allowInsecureHttp &&
+        isNonLoopbackPlainHttpUrl(_server.text);
     return AlertDialog(
       title: Text(tr(context, 'Join network')),
       scrollable: true,
@@ -219,10 +230,44 @@ class _LocalNodeJoinDialogState extends State<LocalNodeJoinDialog> {
                   autofocus: true,
                   monospace: true,
                   label: tr(context, 'Node control URL'),
-                  hint: 'https://mesh.example.com:8443',
+                  hint: widget.allowInsecureHttp
+                      ? 'http://mesh.example.com:8080'
+                      : 'https://mesh.example.com:8443',
                   prefixIcon: const Icon(Icons.dns_outlined, size: 18),
-                  validator: (value) => requiredText(context, value),
+                  validator: (value) {
+                    final missing = requiredText(context, value);
+                    if (missing != null) return missing;
+                    if (!widget.allowInsecureHttp &&
+                        isNonLoopbackPlainHttpUrl(value!)) {
+                      return tr(
+                        context,
+                        'Plaintext HTTP requires enabling "Allow plaintext HTTP (lab only)" in Config.',
+                      );
+                    }
+                    return null;
+                  },
                 ),
+              if (blockedPlainHttp) ...[
+                CockpitNoticeBanner(
+                  tone: PillTone.warn,
+                  message: tr(
+                    context,
+                    'Plaintext HTTP requires enabling "Allow plaintext HTTP (lab only)" in Config.',
+                  ),
+                ),
+                if (widget.onOpenConfig != null)
+                  Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: OutlinedButton.icon(
+                      onPressed: () {
+                        Navigator.pop(context);
+                        widget.onOpenConfig!();
+                      },
+                      icon: const Icon(Icons.tune_rounded, size: 15),
+                      label: Text(tr(context, 'Go to Config')),
+                    ),
+                  ),
+              ],
               LocalNodeEnrollmentCodeField(
                 controller: _key,
                 useSigningTrust: widget.useSigningCenter,
@@ -261,6 +306,7 @@ class _LocalNodeJoinDialogState extends State<LocalNodeJoinDialog> {
               if (_key.text.trim().isNotEmpty) 'authKey': _key.text.trim(),
               if (_hostname.text.trim().isNotEmpty)
                 'hostname': _hostname.text.trim(),
+              if (widget.allowInsecureHttp) 'allowInsecureHttp': true,
             });
           },
           child: Text(

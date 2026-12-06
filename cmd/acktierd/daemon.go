@@ -291,7 +291,7 @@ func serveDaemon(runCtx context.Context, opts *daemonFlags, asService bool) erro
 		}
 		go func() {
 			defer close(renewDone)
-			trustednode.WatchRenewal(renewCtx, trustedDir, server, opts.tlsCAFile)
+			trustednode.WatchRenewalWithOptions(renewCtx, trustedDir, server, opts.tlsCAFile, opts.allowInsecureHTTP)
 		}()
 		defer func() {
 			stopRenewal()

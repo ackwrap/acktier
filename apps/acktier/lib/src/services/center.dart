@@ -13,7 +13,15 @@ List<Json> rows(Object? value) {
   return (records as List? ?? []).cast<Json>();
 }
 
-Uri centerOrigin(String input) {
+bool isNonLoopbackPlainHttpUrl(String input) {
+  final uri = Uri.tryParse(input.trim());
+  if (uri == null || uri.scheme.toLowerCase() != 'http') return false;
+  final host = uri.host.toLowerCase();
+  if (host.isEmpty) return false;
+  return !['127.0.0.1', '::1', 'localhost'].contains(host);
+}
+
+Uri centerOrigin(String input, {bool allowInsecureHttp = false}) {
   final uri = Uri.tryParse(input.trim());
   if (uri == null ||
       !uri.hasAuthority ||
@@ -22,10 +30,13 @@ Uri centerOrigin(String input) {
       uri.hasQuery ||
       uri.hasFragment ||
       !['', '/', '/admin', '/admin/'].contains(uri.path) ||
-      (uri.scheme != 'https' &&
-          !(uri.scheme == 'http' &&
-              ['127.0.0.1', '::1', 'localhost'].contains(uri.host)))) {
+      (uri.scheme != 'https' && uri.scheme != 'http')) {
     throw const AppFailure('invalid_address');
+  }
+  if (uri.scheme == 'http' &&
+      !allowInsecureHttp &&
+      !['127.0.0.1', '::1', 'localhost'].contains(uri.host.toLowerCase())) {
+    throw const AppFailure('insecure_http_disabled');
   }
   return uri.replace(path: '');
 }

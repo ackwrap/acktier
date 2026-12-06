@@ -43,6 +43,7 @@ class LocalNodeConfigTab extends StatefulWidget {
     required this.canInstallService,
     required this.busy,
     required this.onApplyDaemonSettings,
+    this.onNodeConfigChanged,
     this.onSaveNodeConfig,
     this.onTransportListenersSaved,
     this.onDeleteEnrollment,
@@ -77,6 +78,7 @@ class LocalNodeConfigTab extends StatefulWidget {
   final bool canInstallService;
   final bool busy;
   final void Function(String apiUrl, String executable) onApplyDaemonSettings;
+  final ValueChanged<DesktopNodeConfig>? onNodeConfigChanged;
   final Future<bool?> Function(DesktopNodeConfig)? onSaveNodeConfig;
   final Future<bool?> Function()? onTransportListenersSaved;
   final Future<void> Function()? onDeleteEnrollment;
@@ -128,6 +130,7 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
   late bool _enableLanDiscovery = widget.nodeConfig.enableLanDiscovery;
   late bool _canRelay = widget.nodeConfig.canRelay;
   late bool _allowInsecureHttp = widget.nodeConfig.allowInsecureHttp;
+  bool _syncingFromWidget = false;
 
   String _initialHostname() {
     final live = '${widget.status?['selfName'] ?? ''}'.trim();
@@ -141,58 +144,100 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
   @override
   void initState() {
     super.initState();
-    _authKeyCtrl.addListener(_onAuthKeyChanged);
+    _serverCtrl.addListener(_onInputChanged);
+    _authKeyCtrl.addListener(_onInputChanged);
+    for (final ctrl in [
+      _hostnameCtrl,
+      _tlsCaCtrl,
+      _ifNameCtrl,
+      _mtuCtrl,
+      _routesCtrl,
+      _maxRelayCtrl,
+      _leaseTtlCtrl,
+    ]) {
+      ctrl.addListener(_onConfigTextChanged);
+    }
   }
 
-  void _onAuthKeyChanged() {
-    if (mounted) setState(() {});
+  void _onInputChanged() {
+    if (!_syncingFromWidget && mounted) setState(() {});
+  }
+
+  void _onConfigTextChanged() {
+    if (_syncingFromWidget) return;
+    _notifyGlobalConfig();
+  }
+
+  void _notifyGlobalConfig() {
+    widget.onNodeConfigChanged?.call(_collectNodeConfig());
+  }
+
+  void _updateConfigOption(VoidCallback mutate) {
+    setState(mutate);
+    _notifyGlobalConfig();
   }
 
   @override
   void didUpdateWidget(LocalNodeConfigTab oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.apiUrl != widget.apiUrl && _apiCtrl.text != widget.apiUrl) {
-      _apiCtrl.text = widget.apiUrl;
-    }
-    if (oldWidget.executable != widget.executable &&
-        _exeCtrl.text != widget.executable) {
-      _exeCtrl.text = widget.executable;
-    }
-    if (oldWidget.trustedDir != widget.trustedDir &&
-        _trustedDirCtrl.text != widget.trustedDir) {
-      _trustedDirCtrl.text = widget.trustedDir;
-    }
-    final nextServer = widget.joinUrl;
-    if (nextServer.isNotEmpty &&
-        (_serverCtrl.text.isEmpty || _serverCtrl.text == oldWidget.joinUrl)) {
-      _serverCtrl.text = nextServer;
-    }
-    final nextName = '${widget.status?['selfName'] ?? ''}'.trim();
-    if (_hostnameCtrl.text.isEmpty && nextName.isNotEmpty) {
-      _hostnameCtrl.text = nextName;
-    }
-    if (oldWidget.nodeConfig != widget.nodeConfig) {
-      _applyNodeConfig(widget.nodeConfig);
+    _syncingFromWidget = true;
+    try {
+      if (oldWidget.apiUrl != widget.apiUrl && _apiCtrl.text != widget.apiUrl) {
+        _apiCtrl.text = widget.apiUrl;
+      }
+      if (oldWidget.executable != widget.executable &&
+          _exeCtrl.text != widget.executable) {
+        _exeCtrl.text = widget.executable;
+      }
+      if (oldWidget.trustedDir != widget.trustedDir &&
+          _trustedDirCtrl.text != widget.trustedDir) {
+        _trustedDirCtrl.text = widget.trustedDir;
+      }
+      final nextServer = widget.joinUrl;
+      if (nextServer.isNotEmpty &&
+          (_serverCtrl.text.isEmpty || _serverCtrl.text == oldWidget.joinUrl)) {
+        _serverCtrl.text = nextServer;
+      }
+      final nextName = '${widget.status?['selfName'] ?? ''}'.trim();
+      if (_hostnameCtrl.text.isEmpty && nextName.isNotEmpty) {
+        _hostnameCtrl.text = nextName;
+      }
+      if (oldWidget.nodeConfig != widget.nodeConfig) {
+        _applyNodeConfig(widget.nodeConfig);
+      }
+    } finally {
+      _syncingFromWidget = false;
     }
   }
 
   void _applyNodeConfig(DesktopNodeConfig cfg) {
-    _tlsCaCtrl.text = cfg.tlsCaPath;
-    _ifNameCtrl.text = cfg.ifName;
-    _mtuCtrl.text = '${cfg.mtu}';
-    _routesCtrl.text = cfg.advertisedRoutes;
-    _maxRelayCtrl.text = _formatMbps(cfg.maxRelayMbps);
-    _leaseTtlCtrl.text = cfg.controlLeaseTtl;
-    if (cfg.hostname.isNotEmpty && _hostnameCtrl.text.isEmpty) {
-      _hostnameCtrl.text = cfg.hostname;
+    _syncingFromWidget = true;
+    try {
+      if (_tlsCaCtrl.text != cfg.tlsCaPath) _tlsCaCtrl.text = cfg.tlsCaPath;
+      if (_ifNameCtrl.text != cfg.ifName) _ifNameCtrl.text = cfg.ifName;
+      final mtuStr = '${cfg.mtu}';
+      if (_mtuCtrl.text != mtuStr) _mtuCtrl.text = mtuStr;
+      if (_routesCtrl.text != cfg.advertisedRoutes) {
+        _routesCtrl.text = cfg.advertisedRoutes;
+      }
+      final mbpsStr = _formatMbps(cfg.maxRelayMbps);
+      if (_maxRelayCtrl.text != mbpsStr) _maxRelayCtrl.text = mbpsStr;
+      if (_leaseTtlCtrl.text != cfg.controlLeaseTtl) {
+        _leaseTtlCtrl.text = cfg.controlLeaseTtl;
+      }
+      if (cfg.hostname.isNotEmpty && _hostnameCtrl.text.isEmpty) {
+        _hostnameCtrl.text = cfg.hostname;
+      }
+      _tunMode = cfg.tunMode;
+      _exitForwarding = cfg.exitForwarding;
+      _relayMode = cfg.relayMode;
+      _enableUpnp = cfg.enableUpnp;
+      _enableLanDiscovery = cfg.enableLanDiscovery;
+      _canRelay = cfg.canRelay;
+      _allowInsecureHttp = cfg.allowInsecureHttp;
+    } finally {
+      _syncingFromWidget = false;
     }
-    _tunMode = cfg.tunMode;
-    _exitForwarding = cfg.exitForwarding;
-    _relayMode = cfg.relayMode;
-    _enableUpnp = cfg.enableUpnp;
-    _enableLanDiscovery = cfg.enableLanDiscovery;
-    _canRelay = cfg.canRelay;
-    _allowInsecureHttp = cfg.allowInsecureHttp;
   }
 
   DesktopNodeConfig _collectNodeConfig() {
@@ -215,6 +260,7 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
       controlLeaseTtl: lease.isEmpty ? '4h' : lease,
       advertisedRoutes: _routesCtrl.text.trim(),
       hostname: _hostnameCtrl.text.trim(),
+      autoStartAfterApproval: widget.nodeConfig.autoStartAfterApproval,
     );
   }
 
@@ -280,7 +326,19 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
 
   @override
   void dispose() {
-    _authKeyCtrl.removeListener(_onAuthKeyChanged);
+    _serverCtrl.removeListener(_onInputChanged);
+    _authKeyCtrl.removeListener(_onInputChanged);
+    for (final ctrl in [
+      _hostnameCtrl,
+      _tlsCaCtrl,
+      _ifNameCtrl,
+      _mtuCtrl,
+      _routesCtrl,
+      _maxRelayCtrl,
+      _leaseTtlCtrl,
+    ]) {
+      ctrl.removeListener(_onConfigTextChanged);
+    }
     _apiCtrl.dispose();
     _exeCtrl.dispose();
     _trustedDirCtrl.dispose();
@@ -306,6 +364,10 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
     final signing = widget.trustedIdentity;
     final useSigningCenter = signing?.usesCenter(widget.joinUrl) == true;
     final blankCode = _authKeyCtrl.text.trim().isEmpty;
+    final blockedPlainHttp =
+        !useSigningCenter &&
+        !_allowInsecureHttp &&
+        isNonLoopbackPlainHttpUrl(_serverCtrl.text);
     final nodeKey = widget.nodeKey;
 
     return AppPage.workbench(
@@ -342,6 +404,14 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
                     message: tr(
                       context,
                       'Waiting for administrator approval — AckTier will verify authorization, start acktierd, and connect automatically once approved.',
+                    ),
+                  ),
+                if (blockedPlainHttp)
+                  CockpitNoticeBanner(
+                    tone: PillTone.warn,
+                    message: tr(
+                      context,
+                      'Plaintext HTTP requires enabling "Allow plaintext HTTP (lab only)" in Config.',
                     ),
                   ),
                 if (nodeKey != null && nodeKey.isNotEmpty)
@@ -447,16 +517,32 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
                                 (widget.onJoin == null
                                     ? null
                                     : () {
-                                        unawaited(_saveNodeConfig(notify: false));
+                                        final targetUrl = useSigningCenter
+                                            ? widget.joinUrl
+                                            : _serverCtrl.text.trim();
+                                        if (!_allowInsecureHttp &&
+                                            isNonLoopbackPlainHttpUrl(
+                                              targetUrl,
+                                            )) {
+                                          showNotice(
+                                            context,
+                                            'Plaintext HTTP requires enabling "Allow plaintext HTTP (lab only)" in Config.',
+                                          );
+                                          return;
+                                        }
+                                        _notifyGlobalConfig();
                                         final routes = _routesCtrl.text
                                             .split(RegExp(r'[,;\n]+'))
                                             .map((s) => s.trim())
                                             .where((s) => s.isNotEmpty)
                                             .toList();
+                                        final maxRelay =
+                                            double.tryParse(
+                                              _maxRelayCtrl.text.trim(),
+                                            ) ??
+                                            0;
                                         widget.onJoin!({
-                                          'serverUrl': useSigningCenter
-                                              ? widget.joinUrl
-                                              : _serverCtrl.text.trim(),
+                                          'serverUrl': targetUrl,
                                           if (!useSigningCenter &&
                                               _authKeyCtrl.text
                                                   .trim()
@@ -471,6 +557,10 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
                                             'advertisedRoutes': routes,
                                           'relayMode': _relayMode,
                                           'canRelay': _canRelay,
+                                          if (maxRelay > 0)
+                                            'maxRelayMbps': maxRelay,
+                                          if (_allowInsecureHttp)
+                                            'allowInsecureHttp': true,
                                         });
                                       }),
                     ),
@@ -506,7 +596,7 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
                           ),
                         ],
                         onChanged: (v) {
-                          if (v != null) setState(() => _tunMode = v);
+                          if (v != null) _updateConfigOption(() => _tunMode = v);
                         },
                       ),
                     ),
@@ -549,7 +639,9 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
                           ),
                         ],
                         onChanged: (v) {
-                          if (v != null) setState(() => _exitForwarding = v);
+                          if (v != null) {
+                            _updateConfigOption(() => _exitForwarding = v);
+                          }
                         },
                       ),
                     ),
@@ -590,22 +682,24 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
                 CockpitSwitchTile(
                   title: tr(context, 'Enable UPnP / NAT-PMP mapping'),
                   value: _enableUpnp,
-                  onChanged: (v) => setState(() => _enableUpnp = v),
+                  onChanged: (v) => _updateConfigOption(() => _enableUpnp = v),
                 ),
                 CockpitSwitchTile(
                   title: tr(context, 'Enable LAN L2 peer discovery'),
                   value: _enableLanDiscovery,
-                  onChanged: (v) => setState(() => _enableLanDiscovery = v),
+                  onChanged: (v) =>
+                      _updateConfigOption(() => _enableLanDiscovery = v),
                 ),
                 CockpitSwitchTile(
                   title: tr(context, 'Relay-capable'),
                   value: _canRelay,
-                  onChanged: (v) => setState(() => _canRelay = v),
+                  onChanged: (v) => _updateConfigOption(() => _canRelay = v),
                 ),
                 CockpitSwitchTile(
                   title: tr(context, 'Allow plaintext HTTP (lab only)'),
                   value: _allowInsecureHttp,
-                  onChanged: (v) => setState(() => _allowInsecureHttp = v),
+                  onChanged: (v) =>
+                      _updateConfigOption(() => _allowInsecureHttp = v),
                 ),
               ],
             ),
@@ -637,7 +731,9 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
                           DropdownMenuItem(value: 'off', child: Text('off')),
                         ],
                         onChanged: (v) {
-                          if (v != null) setState(() => _relayMode = v);
+                          if (v != null) {
+                            _updateConfigOption(() => _relayMode = v);
+                          }
                         },
                       ),
                     ),

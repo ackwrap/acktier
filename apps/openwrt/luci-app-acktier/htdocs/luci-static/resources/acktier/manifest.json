@@ -106,7 +106,7 @@
     ]
   },
   "src/components/TrustedPolicyStudio.vue": {
-    "file": "chunks/TrustedPolicyStudio-DkpxRIJb.js",
+    "file": "chunks/TrustedPolicyStudio-BzWCKmJL.js",
     "name": "TrustedPolicyStudio",
     "src": "src/components/TrustedPolicyStudio.vue",
     "isDynamicEntry": true,
@@ -118,7 +118,7 @@
     ]
   },
   "src/main.js": {
-    "file": "app-Cz8IrUxP.js",
+    "file": "app-Bg030uk_.js",
     "name": "main",
     "src": "src/main.js",
     "isEntry": true,
@@ -143,7 +143,7 @@
     ]
   },
   "style.css": {
-    "file": "app-0wBuFDSm.css",
+    "file": "app-DPfx7neY.css",
     "src": "style.css"
   }
 }

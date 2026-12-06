@@ -42,7 +42,7 @@ func TestKeylessAndPlainCodeJoinAutoCompleteWithoutTrustFile(t *testing.T) {
 						var created struct{ Key string }
 						admin.doJSON(http.MethodPost, "/admin/api/keys", map[string]any{
 							"label": "plain-approval", "ttlHours": 1,
-						}, http.StatusOK, &created)
+						}, http.StatusCreated, &created)
 						// Strip any embedded suffix to verify plain-code enrollment works without trust.json.
 						secret, _, err := owner.SplitEnrollmentCode(created.Key)
 						if err != nil {
@@ -70,7 +70,7 @@ func TestKeylessAndPlainCodeJoinAutoCompleteWithoutTrustFile(t *testing.T) {
 						t.Fatal(err)
 					}
 					if withCode {
-						created, err := cc.CreateKey(t.Context(), "trusted-plain", false, time.Hour)
+						created, err := cc.CreateKey(t.Context(), "trusted-plain", false, 1)
 						if err != nil {
 							t.Fatal(err)
 						}

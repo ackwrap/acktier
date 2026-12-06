@@ -64,4 +64,80 @@ void main() {
       'hostname': 'test-node',
     });
   });
+
+  testWidgets('plaintext HTTP reminds user to enable Config toggle unless enabled', (
+    tester,
+  ) async {
+    const httpCenter = 'http://192.168.3.157:15662';
+    var openedConfig = false;
+    Json? submitted;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => Column(
+              children: [
+                TextButton(
+                  onPressed: () async {
+                    submitted = await showDialog<Json>(
+                      context: context,
+                      builder: (_) => LocalNodeJoinDialog(
+                        serverUrl: httpCenter,
+                        hostname: 'lab-node',
+                        allowInsecureHttp: false,
+                        onOpenConfig: () => openedConfig = true,
+                      ),
+                    );
+                  },
+                  child: const Text('Open strict dialog'),
+                ),
+                TextButton(
+                  onPressed: () async {
+                    submitted = await showDialog<Json>(
+                      context: context,
+                      builder: (_) => const LocalNodeJoinDialog(
+                        serverUrl: httpCenter,
+                        hostname: 'lab-node',
+                        allowInsecureHttp: true,
+                      ),
+                    );
+                  },
+                  child: const Text('Open HTTP dialog'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    // Without allowInsecureHttp, dialog warns and directs user to Config.
+    await tester.tap(find.text('Open strict dialog'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'Plaintext HTTP requires enabling "Allow plaintext HTTP (lab only)" in Config.',
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Submit join request'));
+    await tester.pumpAndSettle();
+    expect(submitted, isNull);
+    await tester.tap(find.text('Go to Config'));
+    await tester.pumpAndSettle();
+    expect(openedConfig, isTrue);
+
+    // With allowInsecureHttp enabled globally, HTTP submission succeeds cleanly.
+    await tester.tap(find.text('Open HTTP dialog'));
+    await tester.pumpAndSettle();
+    expect(find.text('Go to Config'), findsNothing);
+    await tester.tap(find.widgetWithText(FilledButton, 'Submit join request'));
+    await tester.pumpAndSettle();
+    expect(submitted, {
+      'serverUrl': httpCenter,
+      'hostname': 'lab-node',
+      'allowInsecureHttp': true,
+    });
+  });
 }

@@ -26,11 +26,24 @@ import (
 // using per-request Ed25519 challenge signatures (never sharing Web passwords,
 // browser cookies, node tokens, or the owner's policy-signing root key).
 type ControllerClient struct {
-	baseURL     string
-	networkID   string
-	privateKey  ed25519.PrivateKey
-	httpCli     *http.Client
-	trustedNode bool
+	baseURL           string
+	networkID         string
+	privateKey        ed25519.PrivateKey
+	httpCli           *http.Client
+	trustedNode       bool
+	allowInsecureHTTP bool
+}
+
+// SetAllowInsecureHTTP enables plaintext http:// center origins for lab testing.
+func (c *ControllerClient) SetAllowInsecureHTTP(allow bool) {
+	if c != nil {
+		c.allowInsecureHTTP = allow
+	}
+}
+
+// AllowInsecureHTTP reports whether plaintext http:// center origins are allowed.
+func (c *ControllerClient) AllowInsecureHTTP() bool {
+	return c != nil && c.allowInsecureHTTP
 }
 
 // NewTrustedNodeClient uses the bound node's Ed25519 signing key on the normal
@@ -113,7 +126,7 @@ func (c *ControllerClient) PairTrustedNodeWithPolicy(
 }
 
 func (c *ControllerClient) validateTrustedCenterURL() error {
-	return validateTrustedCenterURL(c.baseURL)
+	return validateTrustedCenterURL(c.baseURL, c.allowInsecureHTTP)
 }
 
 // ValidateTrustedCenter checks that serverURL names the same trusted control
@@ -123,7 +136,7 @@ func (c *ControllerClient) ValidateTrustedCenter(serverURL string) error {
 		return fmt.Errorf("a trusted node controller client is required")
 	}
 	serverURL = strings.TrimRight(strings.TrimSpace(serverURL), "/")
-	if err := validateTrustedCenterURL(serverURL); err != nil {
+	if err := validateTrustedCenterURL(serverURL, c.allowInsecureHTTP); err != nil {
 		return err
 	}
 	if err := c.validateTrustedCenterURL(); err != nil {
@@ -135,11 +148,11 @@ func (c *ControllerClient) ValidateTrustedCenter(serverURL string) error {
 	return nil
 }
 
-func validateTrustedCenterURL(raw string) error {
+func validateTrustedCenterURL(raw string, allowInsecureHTTP bool) error {
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || strings.Contains(raw, "#") ||
-		(u.Scheme != "https" && (u.Scheme != "http" || !isControllerLoopback(u.Hostname()))) {
-		return fmt.Errorf("trusted node operations require an HTTPS center origin or local loopback HTTP")
+		(u.Scheme != "https" && (u.Scheme != "http" || (!allowInsecureHTTP && !isControllerLoopback(u.Hostname())))) {
+		return fmt.Errorf("trusted node operations require an HTTPS center origin or local loopback HTTP (or pass --insecure-http for isolated lab testing)")
 	}
 	return nil
 }

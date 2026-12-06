@@ -310,7 +310,10 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
     }
     _checkingApproval = true;
     try {
-      await runtime.join({'serverUrl': server});
+      await runtime.join({
+        'serverUrl': server,
+        if (_nodeConfig.allowInsecureHttp) 'allowInsecureHttp': true,
+      });
       if (!mounted || _client != client || _runtime != runtime) return;
       await _refreshServiceStatus();
       if (!mounted || _client != client || _runtime != runtime) return;
@@ -519,6 +522,8 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
         signingDirectory: signing?.directory,
         recoverTrustedConnection:
             signing != null && signing.centerUrl == null,
+        allowInsecureHttp: _nodeConfig.allowInsecureHttp,
+        tlsCaPath: _nodeConfig.tlsCaPath,
       ),
     );
     if (mounted && identity != null) await _useTrustedNode(identity);
@@ -730,6 +735,8 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
                 : null,
             initialPolicy: widget.initialTrustedPolicy,
             visible: _tab == 'Policy',
+            allowInsecureHttp: _nodeConfig.allowInsecureHttp,
+            tlsCaPath: _nodeConfig.tlsCaPath,
             onConnectCenter: () =>
                 unawaited(_openTrustedNode(_savedCenterUrl ?? '')),
           ),
@@ -780,6 +787,11 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
                 canControl && enrolled && _serviceStatus?.installed == false,
             busy: _busy,
             onApplyDaemonSettings: _applyDaemonSettings,
+            onNodeConfigChanged: runtime is DesktopConfigRuntime
+                ? (cfg) => setState(
+                    () => (runtime as DesktopConfigRuntime).saveNodeConfig(cfg),
+                  )
+                : null,
             onSaveNodeConfig: runtime is DesktopConfigRuntime
                 ? (cfg) async {
                     setState(

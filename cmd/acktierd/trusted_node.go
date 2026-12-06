@@ -53,6 +53,8 @@ func runTrustedNode(args []string) {
 	}
 	server := fs.String("server", defaultServer, "Center control URL (watch prefers the saved pairing URL)")
 	tlsCA := fs.String("tls-ca", os.Getenv("ACKTIER_TLS_CA"), "Optional TLS CA PEM file")
+	envInsecure := strings.EqualFold(strings.TrimSpace(os.Getenv("ACKTIER_INSECURE_HTTP")), "true") || strings.TrimSpace(os.Getenv("ACKTIER_INSECURE_HTTP")) == "1"
+	insecureHTTP := fs.Bool("insecure-http", envInsecure, "Allow plaintext HTTP to non-loopback center (lab testing only)")
 	var policy, label, id *string
 	var reusable *bool
 	var hours *int
@@ -85,15 +87,15 @@ func runTrustedNode(args []string) {
 	if command == "watch" {
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
-		trustednode.WatchRenewal(ctx, filepath.Clean(*dir), *server, *tlsCA)
+		trustednode.WatchRenewalWithOptions(ctx, filepath.Clean(*dir), *server, *tlsCA, *insecureHTTP)
 		return
 	}
-	if err := executeTrustedNode(command, filepath.Clean(*dir), *server, *tlsCA, ttl, policy, label, id, reusable, hours, nodeState, expectedVersion); err != nil {
+	if err := executeTrustedNode(command, filepath.Clean(*dir), *server, *tlsCA, *insecureHTTP, ttl, policy, label, id, reusable, hours, nodeState, expectedVersion); err != nil {
 		fatalf("trusted node %s: %v", command, err)
 	}
 }
 
-func executeTrustedNode(command, dir, server, tlsCA string, ttl time.Duration, policy, label, id *string, reusable *bool, hours *int, nodeState string, expectedVersion uint64) error {
+func executeTrustedNode(command, dir, server, tlsCA string, insecureHTTP bool, ttl time.Duration, policy, label, id *string, reusable *bool, hours *int, nodeState string, expectedVersion uint64) error {
 	if command == "status" {
 		return printTrustedResult(trustednode.Inspect(dir))
 	}
@@ -106,6 +108,7 @@ func executeTrustedNode(command, dir, server, tlsCA string, ttl time.Duration, p
 	if err != nil {
 		return err
 	}
+	cc.SetAllowInsecureHTTP(insecureHTTP)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	switch command {

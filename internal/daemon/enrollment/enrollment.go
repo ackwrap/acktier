@@ -74,6 +74,7 @@ func Register(ctx context.Context, path, tlsCA string, request client.UpOptions)
 		StatePath:              path,
 		TUNMode:                client.TUNMemory,
 		TLSCAFile:              tlsCA,
+		AllowInsecureHTTP:      request.AllowInsecureHTTP,
 		DisableUDP:             true,
 		RequireOwner:           true,
 		DeferOwnerCheckUntilUp: true,
@@ -81,7 +82,6 @@ func Register(ctx context.Context, path, tlsCA string, request client.UpOptions)
 	if err != nil {
 		return err
 	}
-	request.AllowInsecureHTTP = false
 	_, err = node.Up(ctx, request)
 	return errors.Join(err, node.Close())
 }

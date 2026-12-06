@@ -24,9 +24,11 @@ AppDestination _transportConfigDestination(
 );
 
 extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
-  bool _savedAutoStart() => _runtime is DesktopConfigRuntime
-      ? (_runtime as DesktopConfigRuntime).nodeConfig.autoStartAfterApproval
-      : false;
+  DesktopNodeConfig get _nodeConfig => _runtime is DesktopConfigRuntime
+      ? (_runtime as DesktopConfigRuntime).nodeConfig
+      : const DesktopNodeConfig();
+
+  bool _savedAutoStart() => _nodeConfig.autoStartAfterApproval;
 
   void _setAutoStartAfterApproval(bool value) {
     _autoStartAfterApproval = value;
@@ -42,13 +44,21 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
     final runtime = _runtime;
     if (runtime == null) return;
     final signing = _trustedNode;
+    final cfg = _nodeConfig;
     final server = _savedCenterUrl ?? signing?.centerUrl;
+    final initialHostname = [
+      _status?['selfName'],
+      _enrollment?.hostname,
+      cfg.hostname,
+    ].whereType<String>().where((v) => v.trim().isNotEmpty).firstOrNull ?? '';
     final body = await showDialog<Json>(
       context: context,
       builder: (context) => LocalNodeJoinDialog(
         serverUrl: server ?? '',
         useSigningCenter: signing?.usesCenter(server) == true,
-        hostname: '${_status?['selfName'] ?? _enrollment?.hostname ?? ''}',
+        hostname: initialHostname,
+        allowInsecureHttp: cfg.allowInsecureHttp,
+        onOpenConfig: () => _updateState(() => _tab = 'Config'),
       ),
     );
     if (body == null || !mounted || _runtime != runtime) return;
@@ -78,9 +88,35 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
 
   Future<bool> _joinCenter(Json body) async {
     var pending = false;
+    final cfg = _nodeConfig;
+    final allowHttp = body['allowInsecureHttp'] == true || cfg.allowInsecureHttp;
+    final serverUrl = '${body['serverUrl'] ?? ''}'.trim();
+    if (!allowHttp && isNonLoopbackPlainHttpUrl(serverUrl)) {
+      if (mounted) {
+        showNotice(
+          context,
+          'Plaintext HTTP requires enabling "Allow plaintext HTTP (lab only)" in Config.',
+        );
+      }
+      return false;
+    }
+    final routes = cfg.advertisedRoutes
+        .split(RegExp(r'[,;\n]+'))
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    final merged = <String, dynamic>{
+      if (routes.isNotEmpty) 'advertisedRoutes': routes,
+      'relayMode': cfg.relayMode,
+      'canRelay': cfg.canRelay,
+      if (cfg.maxRelayMbps > 0) 'maxRelayMbps': cfg.maxRelayMbps,
+      ...body,
+      'trustOnFirstUse': true,
+      if (allowHttp) 'allowInsecureHttp': true,
+    };
     final ok = await _runAction(() async {
       try {
-        await _runtime!.join({...body, 'trustOnFirstUse': true});
+        await _runtime!.join(merged);
       } on AppFailure catch (error) {
         if (error.code == 'daemon_enrollment_pending' ||
             error.detail?.contains('waiting for owner approval') == true) {
