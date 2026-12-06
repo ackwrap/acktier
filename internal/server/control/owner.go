@@ -94,7 +94,7 @@ func (s *Server) buildOwnerNetMap(selfID types.NodeID, networkID string, revisio
 		} else if verified != nil && verified.Contains(n.NodeKey) {
 			nm.Peers = append(nm.Peers, types.PeerNode{
 				NodeKey: n.NodeKey, Endpoints: n.Endpoints, Links: n.Links,
-				Online: n.Online, CanRelay: n.CanRelay,
+				Online: n.Online, CanRelay: n.CanRelay, MeshSourceRoute: n.MeshSourceRoute,
 			})
 		}
 	}

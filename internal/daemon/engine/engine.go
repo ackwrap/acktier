@@ -655,6 +655,7 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 	go e.watchControlLease(runCtx)
 	go e.watchExitReachability(runCtx)
 	go e.maintenanceLoop(runCtx, serverURL, regResp.NodeToken)
+	e.requestImmediateHeartbeat()
 	go e.warmPeerSessions(runCtx)
 
 	if err := e.networkStatusError(); err != nil {

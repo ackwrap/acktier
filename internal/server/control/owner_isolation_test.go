@@ -55,11 +55,13 @@ func TestPendingNodeDoesNotReceiveLiveTopologyUntilApprovedAndRunningNodeGetsRev
 	register := func(mk, nk types.PublicKey, name, token string, eps []types.Endpoint) types.RegisterResponse {
 		t.Helper()
 		reqBody := types.RegisterRequest{
-			MachineKey:     mk,
-			NodeKey:        nk,
-			Hostname:       name,
-			OwnerNetworkID: trust.NetworkID(),
-			Endpoints:      eps,
+			MachineKey:      mk,
+			NodeKey:         nk,
+			Hostname:        name,
+			OwnerNetworkID:  trust.NetworkID(),
+			Endpoints:       eps,
+			CanRelay:        true,
+			MeshSourceRoute: true,
 		}
 		if token == "" {
 			reqBody.AuthKey = authKey
@@ -142,6 +144,9 @@ func TestPendingNodeDoesNotReceiveLiveTopologyUntilApprovedAndRunningNodeGetsRev
 	if regP2.NetMap.OwnerAuthorization == nil || len(regP2.NetMap.Peers) != 1 || regP2.NetMap.Peers[0].NodeKey != nkA.Public() {
 		t.Fatalf("approved retry should receive signed snapshot and peer A: auth=%v peers=%+v", regP2.NetMap.OwnerAuthorization != nil, regP2.NetMap.Peers)
 	}
+	if p := regP2.NetMap.Peers[0]; !p.CanRelay || !p.MeshSourceRoute {
+		t.Fatalf("approved retry omitted peer A's relay capabilities: %+v", p)
+	}
 
 	// Open P's map stream while approved, then revoke P in v3 -> P's running stream MUST receive signed v3 revocation without peer hints!
 	ctx, cancel := context.WithCancel(context.Background())
@@ -161,6 +166,9 @@ func TestPendingNodeDoesNotReceiveLiveTopologyUntilApprovedAndRunningNodeGetsRev
 	var ev types.MapStreamEvent
 	if err := dec.Decode(&ev); err != nil || ev.NetMap == nil || len(ev.NetMap.Peers) != 1 {
 		t.Fatalf("initial stream for approved P invalid: err=%v ev=%+v", err, ev)
+	}
+	if !ev.NetMap.Peers[0].MeshSourceRoute {
+		t.Fatal("approved stream omitted peer A's source-route support")
 	}
 
 	// Revoke P in v3.

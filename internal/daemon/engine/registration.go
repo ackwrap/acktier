@@ -68,6 +68,9 @@ func (e *Engine) prepareKeylessProof(ctx context.Context, server string, req *ty
 		Recovery: inviteRecovery(cur.MachineKey, "keyless\x00"+req.OwnerNetworkID+"\x00"+
 			state.NormalizeServerOrigin(server)+"\x00"+req.NodeKey.String()),
 	}
+	// The v1 proof signs the serialized registration. Older centers drop
+	// this field before verifying it; advertise it in the authenticated heartbeat instead.
+	req.MeshSourceRoute = false
 	req.KeylessProof.MAC, err = enrollmentproof.MAC(*req, machineSecret, nodeSecret)
 	return err
 }

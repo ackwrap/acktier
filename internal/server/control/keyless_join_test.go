@@ -1,9 +1,11 @@
 package control_test
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -51,7 +53,24 @@ func TestKeylessJoinRequiresSignedApproval(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			wire := httptest.NewServer(srv.Handler())
+			handler := srv.Handler()
+			wire := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/node/register" {
+					var req types.RegisterRequest
+					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+						http.Error(w, "invalid registration", http.StatusBadRequest)
+						return
+					}
+					// Simulate a center predating the new field when verifying a v1 proof.
+					if req.KeylessProof != nil {
+						req.MeshSourceRoute = false
+					}
+					raw, _ := json.Marshal(req)
+					r.Body = io.NopCloser(bytes.NewReader(raw))
+					r.ContentLength = int64(len(raw))
+				}
+				handler.ServeHTTP(w, r)
+			}))
 			t.Cleanup(wire.Close)
 			node, err := client.NewNode(client.NodeConfig{
 				StatePath: filepath.Join(t.TempDir(), "node.json"), Hostname: "keyless-device",

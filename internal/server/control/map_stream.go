@@ -115,6 +115,7 @@ func (s *Server) captureTopologyWave(revision uint64) *topologyWave {
 				w.ownerPeers = append(w.ownerPeers, types.PeerNode{
 					ID: n.ID, NodeKey: n.NodeKey, Endpoints: n.Endpoints, Links: n.Links,
 					Online: n.Online, CanRelay: n.CanRelay, Hostname: n.Hostname,
+					MeshSourceRoute: n.MeshSourceRoute,
 				})
 			}
 			w.ownerNodes[n.ID] = self
