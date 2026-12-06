@@ -439,16 +439,16 @@ function rttToneClass(rtt) {
                     @click="openRelayDialog(p)"
                   >{{ t.peerPathSettings }}</button>
                   <button
-                    v-if="canSetExit && !isCurrentExit(p)"
+                    v-if="canSetExit && (!isCurrentExit(p) || status?.exitSystemRoutes === false)"
                     type="button"
                     class="act-pill"
                     :disabled="!p.online"
-                    @click="emit('set-exit', p.name)"
+                    @click="emit('set-exit', isCurrentExit(p) ? status.exitNode : p.name)"
                   >
-                    {{ t.radarSetExit }}
+                    {{ isCurrentExit(p) ? t.retryExit : t.radarSetExit }}
                   </button>
                   <button
-                    v-else-if="canSetExit"
+                    v-if="canSetExit && isCurrentExit(p)"
                     type="button"
                     class="act-pill act-danger"
                     @click="emit('set-exit', '')"

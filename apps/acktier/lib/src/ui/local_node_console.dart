@@ -6,12 +6,17 @@ import 'package:material_ui/material_ui.dart';
 import '../l10n.dart';
 import '../services/center.dart';
 import '../services/daemon_service.dart'
-    show DaemonAction, DaemonServiceStatus, SavedEnrollment;
+    show
+        DaemonAction,
+        DaemonServiceStatus,
+        SavedEnrollment,
+        isSystemServiceAuthorizationError;
 import '../services/desktop_node_config.dart';
 import '../services/local_node.dart';
 import '../services/local_node_runtime.dart';
 import '../services/node_backend.dart';
 import 'desktop_pages.dart';
+import 'local_node_config_dialogs.dart' show showSystemServiceRequiredDialog;
 import 'local_node_enrollment.dart';
 import 'local_node_lab_view.dart';
 import 'local_node_overview.dart';
@@ -301,7 +306,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
     });
   }
 
-  Future<void> _silentCheckApproval() async {
+  Future<void> _silentCheckApproval({bool manual = false}) async {
     final runtime = _runtime;
     final client = _client;
     final server = _savedCenterUrl;
@@ -314,6 +319,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
       return;
     }
     _checkingApproval = true;
+    if (manual && mounted) setState(() => _busy = true);
     try {
       await runtime.join({
         'serverUrl': server,
@@ -328,14 +334,24 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
         if (_status == null && runtime.targetsLocalDaemon) {
           if (!_autoStartAfterApproval) _setAutoStartAfterApproval(true);
           _autoStartAttempted = false;
+          if (manual && mounted) setState(() => _busy = false);
           await _autoStartDaemon();
         }
+      } else if (manual) {
+        showNotice(context, 'Still waiting for owner approval');
       }
-    } on AppFailure {
-      // Remain in pending state while still awaiting owner approval.
-    } catch (_) {
+    } catch (error) {
+      if (manual && mounted && _client == client && _runtime == runtime) {
+        showNotice(
+          context,
+          error is AppFailure && error.code == 'daemon_enrollment_pending'
+              ? 'Still waiting for owner approval'
+              : describeFailure(context, error),
+        );
+      }
     } finally {
       _checkingApproval = false;
+      if (manual && mounted && _busy) setState(() => _busy = false);
     }
   }
 
@@ -479,10 +495,6 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
     }
   }
 
-  Future<void> _startDaemon() async {
-    await _changeDaemon(DaemonAction.start);
-  }
-
   Future<void> _autoStartDaemon() async {
     if (_autoStartAttempted || _busy) return;
     _autoStartAttempted = true;
@@ -593,15 +605,47 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
     bool? allowLan,
     List<String>? bypass,
   }) async {
+    final client = _client;
+    final runtime = _runtime;
+    final wantsSystemExit = exitNode.trim().isNotEmpty && runtime != null;
+    final routing = runtime is DesktopSystemRoutingRuntime
+        ? runtime as DesktopSystemRoutingRuntime
+        : null;
+    Json? appliedStatus;
     final ok = await _runAction(
-      () => _client.setExitNode(
-        exitNode,
-        allowLanAccess: allowLan,
-        exitBypass: bypass,
-      ),
+      () async {
+        if (wantsSystemExit && !hasSystemTun(await client.status())) {
+          if (routing == null || !runtime.targetsLocalDaemon) {
+            throw const AppFailure('daemon_exit_routes_inactive');
+          }
+          _stopLiveWatch();
+          try {
+            await routing.enableSystemRouting();
+          } finally {
+            await _refreshServiceStatus();
+            if (mounted && widget.autoPoll) _startLiveWatch();
+          }
+        }
+        if (!mounted || _client != client || _runtime != runtime) return;
+        await client.setExitNode(
+          exitNode,
+          allowLanAccess: allowLan,
+          exitBypass: bypass,
+        );
+        if (runtime != null) {
+          appliedStatus = await client.status();
+          if ((appliedStatus?['exitNode'] ?? '') != exitNode ||
+              appliedStatus?['exitSystemRoutes'] != wantsSystemExit) {
+            if (mounted) setState(() => _status = appliedStatus);
+            throw const AppFailure('daemon_exit_routes_inactive');
+          }
+        }
+      },
+      notifyFailure: true,
     );
-    if (!ok || !mounted) return;
-    final warning = '${_status?['exitNodeWarning'] ?? ''}'.trim();
+    if (!ok || !mounted || _client != client || _runtime != runtime) return;
+    final warning =
+        '${(appliedStatus ?? _status)?['exitNodeWarning'] ?? ''}'.trim();
     showNotice(context, warning.isNotEmpty ? warning : 'Exit node updated');
   }
 
@@ -701,6 +745,16 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
                         bypass: bypass,
                       ),
                 onStartDaemon: canStartDaemon ? _startDaemon : null,
+                requiresServiceInstall:
+                    canStartDaemon && _requiresSystemServiceInstall(),
+                onInstallSystemService:
+                    canControl &&
+                        daemonRunning &&
+                        _status?['systemTUN'] == false &&
+                        _nodeConfig.tunMode != 'memory' &&
+                        runtime is DesktopSystemRoutingRuntime
+                    ? () => unawaited(_installSystemService())
+                    : null,
                 onPing: _has(NodeCapability.ping) ? _client.ping : null,
                 onOpenDiagnostics:
                     supportsNodeDiagnostics(widget.capabilities)
@@ -717,6 +771,17 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
                 onOpenLogs: !_has(NodeCapability.logs)
                     ? null
                     : () => setState(() => _tab = 'Logs'),
+                onOpenConfig: widget.configBuilder != null ||
+                        widget.transportListeners != null || runtime != null
+                    ? () => setState(() => _tab = 'Config')
+                    : null,
+                onOpenPolicy:
+                    widget.policyBuilder != null || ownsConnectedNetwork
+                    ? _openTrustedPolicy
+                    : null,
+                onCheckApproval: pendingApproval && runtime != null
+                    ? () => unawaited(_silentCheckApproval(manual: true))
+                    : null,
               ),
             ),
           ],

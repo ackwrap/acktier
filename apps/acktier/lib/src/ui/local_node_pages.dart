@@ -656,7 +656,12 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
                 ButtonRow(
                   children: [
                     CockpitActionButton(
-                      label: tr(context, 'Save settings'),
+                      label: tr(
+                        context,
+                        widget.onRestartDaemon != null
+                            ? 'Save & restart'
+                            : 'Save settings',
+                      ),
                       icon: Icons.check_rounded,
                       onPressed: widget.busy
                           ? null

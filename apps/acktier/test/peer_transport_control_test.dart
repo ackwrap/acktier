@@ -451,6 +451,7 @@ void main() {
               'networkAuthorized': true,
               'exitNode': 'edge-a',
               'exitNodeState': 'reachable',
+              'exitSystemRoutes': false,
               'activeProtocols': {
                 'udp': '1000',
                 'tcp': '1001',
@@ -509,8 +510,8 @@ void main() {
     expect(find.text('Tags'), findsOneWidget);
     expect(find.text('Can relay'), findsOneWidget);
     expect(find.text('Active exit'), findsOneWidget);
-    expect(find.text('Punching'), findsOneWidget);
-    expect(find.text('Punched'), findsOneWidget);
+    expect(find.descendant(of: find.byKey(const ValueKey('nodekey:d')), matching: find.text('Punching')), findsOneWidget);
+    expect(find.descendant(of: find.byKey(const ValueKey('nodekey:a')), matching: find.text('Punched')), findsOneWidget);
     expect(find.text('Punch timeout'), findsNothing);
     expect(find.text('· Relay'), findsNothing);
     expect(find.text('10.77.0.4 · peer-relay'), findsOneWidget);
@@ -520,9 +521,10 @@ void main() {
     );
     expect(find.text('stale-hop'), findsNothing);
     final clearExit = find.text('Clear exit node');
+    await tester.tap(find.text('Retry exit'));
     await tester.tap(clearExit);
     await tester.pumpAndSettle();
-    expect(exits, ['']);
+    expect(exits, ['edge-a', '']);
     expect(find.textContaining('local → edge-a → edge-d'), findsOneWidget);
     await tester.ensureVisible(second);
     await tester.pumpAndSettle();

@@ -160,6 +160,32 @@ func (c *DaemonClient) Status(ctx context.Context) (*StatusResponse, error) {
 	return &out, nil
 }
 
+// ShutdownDesktopForService stops the desktop instance using the enrollment
+// that an authorized service install is about to import.
+func (c *DaemonClient) ShutdownDesktopForService(ctx context.Context, instanceID, server string, nodeKey types.PublicKey) error {
+	var instance struct {
+		ID            string `json:"instanceId"`
+		SystemService *bool  `json:"systemService"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/local/v1/daemon", nil, &instance); err != nil {
+		return err
+	}
+	if instance.ID == "" || instance.SystemService == nil || *instance.SystemService {
+		return fmt.Errorf("the running daemon is not a desktop instance")
+	}
+	if instance.ID != instanceID {
+		return fmt.Errorf("the desktop daemon instance changed")
+	}
+	status, err := c.Status(ctx)
+	if err != nil {
+		return err
+	}
+	if nodeKey.IsZero() || status.SelfNodePublicKey != nodeKey.String() || status.ServerURL != server {
+		return fmt.Errorf("the running daemon does not match the desktop enrollment")
+	}
+	return c.doJSON(ctx, http.MethodPost, "/local/v1/shutdown?instance="+url.QueryEscape(instance.ID), nil, nil)
+}
+
 func (c *DaemonClient) Mesh(ctx context.Context) (*MeshStatusReport, error) {
 	var out MeshStatusReport
 	if err := c.doJSON(ctx, http.MethodGet, "/local/v1/mesh", nil, &out); err != nil {

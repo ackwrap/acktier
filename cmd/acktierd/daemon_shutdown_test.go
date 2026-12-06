@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -66,5 +67,26 @@ func TestDaemonLifecycleLeavesSystemServiceUnderOSControl(t *testing.T) {
 		if rec.Code != http.StatusNotFound {
 			t.Errorf("%s returned HTTP %d; want 404", action, rec.Code)
 		}
+	}
+}
+
+func TestDaemonLifecycleRejectsAnInstanceChangeDuringHandoff(t *testing.T) {
+	get := httptest.NewRequest(http.MethodGet, "/local/v1/daemon", nil)
+	get = get.WithContext(localapi.WithIPCTrustedConn(get.Context()))
+	old := httptest.NewRecorder()
+	withDaemonLifecycle(http.NotFoundHandler(), "local-token", make(chan bool, 1)).ServeHTTP(old, get)
+	var instance struct {
+		ID string `json:"instanceId"`
+	}
+	if err := json.Unmarshal(old.Body.Bytes(), &instance); err != nil || instance.ID == "" {
+		t.Fatalf("read first daemon instance: %v (%s)", err, old.Body)
+	}
+	requests := make(chan bool, 1)
+	shutdown := httptest.NewRequest(http.MethodPost, "/local/v1/shutdown?instance="+instance.ID, nil)
+	shutdown = shutdown.WithContext(localapi.WithIPCTrustedConn(shutdown.Context()))
+	rec := httptest.NewRecorder()
+	withDaemonLifecycle(http.NotFoundHandler(), "local-token", requests).ServeHTTP(rec, shutdown)
+	if rec.Code != http.StatusConflict || len(requests) != 0 {
+		t.Fatalf("changed instance: HTTP %d, queued shutdowns %d", rec.Code, len(requests))
 	}
 }

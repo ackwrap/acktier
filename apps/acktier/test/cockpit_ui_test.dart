@@ -182,9 +182,16 @@ void main() {
         findsOneWidget,
       );
 
-      await tester.tap(find.text('Apply'));
+      await tester.enterText(find.byType(TextField).first, '192.168.50.0/24');
+      await tester.tap(find.text('Allow local LAN'));
       await tester.pumpAndSettle();
       expect(local.exitCalls, 1);
+      expect(local.allowLanAccess, isFalse);
+      expect(local.exitBypass, isEmpty);
+      await tester.tap(find.text('Apply'));
+      await tester.pumpAndSettle();
+      expect(local.exitCalls, 2);
+      expect(local.exitBypass, ['192.168.50.0/24']);
 
       await tester.tap(find.text('Nodes'));
       await tester.pumpAndSettle();
@@ -831,6 +838,9 @@ class _FakeLocalNodeClient extends LocalNodeClient {
   bool relayConnected = true;
   bool signalingOnly = false;
   String ipv4 = '10.77.0.10';
+  String exitNode = 'tokyo-exit';
+  bool allowLanAccess = true;
+  List<String> exitBypass = const [];
   String? joinedServer;
   Future<Json>? enrollmentReply;
   Stream<Json>? watchEvents;
@@ -843,12 +853,15 @@ class _FakeLocalNodeClient extends LocalNodeClient {
     'state': 'Running',
     'networkAuthorized': authorized,
     'tunName': 'acktier0',
+    'systemTUN': true,
     'selfName': 'desktop-node',
     'selfNodeKey': 'nk-self',
     'ipv4': ipv4,
     'serverUrl': 'https://mesh.example.com:8443',
-    'exitNode': 'tokyo-exit',
-    'allowLanAccess': true,
+    'exitNode': exitNode,
+    'exitSystemRoutes': true,
+    'allowLanAccess': allowLanAccess,
+    if (exitBypass.isNotEmpty) 'exitBypass': exitBypass,
     'relayConnected': relayConnected,
     if (signalingOnly) 'centerRelaySignalingOnly': true,
     'centerRelayRttMs': 24.5,
@@ -899,6 +912,9 @@ class _FakeLocalNodeClient extends LocalNodeClient {
     List<String>? exitBypass,
   }) async {
     exitCalls++;
+    this.exitNode = exitNode;
+    if (allowLanAccess != null) this.allowLanAccess = allowLanAccess;
+    if (exitBypass != null) this.exitBypass = exitBypass;
   }
 
   @override

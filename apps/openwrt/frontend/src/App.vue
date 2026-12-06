@@ -59,6 +59,8 @@ const allowLan = ref(true);
 const exitBypass = ref('');
 
 const savedExitBypass = (data) => (data?.exitBypass || []).join(', ');
+const parseExitBypass = (raw) => raw.split(/[,;\n]+/).map((v) => v.trim()).filter(Boolean);
+const exitBypassDirty = computed(() => parseExitBypass(exitBypass.value).join(', ') !== savedExitBypass(status.value));
 
 const POLL_MS = 2500;
 const { trafficSamples, rxSeries, rttSeries, probes, observe, recordProbe } = useOverviewTelemetry();
@@ -248,14 +250,15 @@ async function toggleSimScale() {
   await refreshOverviewAfterAction();
 }
 
-async function runDaemonAction(action, successMessage) {
+async function runDaemonAction(action, successMessage, verify) {
   if (busyAction.value || savingConfig.value) return;
   busyAction.value = true;
   try {
     const res = await action();
-    if (res?.error) notify(res.error, true);
-    else notify(res?.pendingApproval ? t.value.toastJoinPending : successMessage);
     await refreshOverviewAfterAction();
+    const error = res?.error || verify?.(status.value);
+    if (error) notify(error, true);
+    else notify(res?.pendingApproval ? t.value.toastJoinPending : successMessage);
   } catch (err) {
     notify(String(err?.message || err), true);
   } finally {
@@ -267,14 +270,17 @@ function handleRestart() {
   if (supports('restart')) return runDaemonAction(() => bridge.restart(), t.value.toastRestarted);
 }
 
-function handleSetExit(nodeName) {
-  if (!supports('setExitNode')) return;
-  const target = nodeName !== undefined ? nodeName : selectedExit.value;
-  const bypass = nodeName === undefined && exitBypass.value !== savedExitBypass(status.value)
-    ? exitBypass.value.split(/[,;\n]+/).map((value) => value.trim()).filter(Boolean)
-    : undefined;
+async function handleSetExit(target = selectedExit.value, submitBypass = false) {
+  if (!supports('setExitNode') || busyAction.value || savingConfig.value) return;
+  const bypass = submitBypass && exitBypassDirty.value ? parseExitBypass(exitBypass.value) : undefined;
   selectedExit.value = target;
-  return runDaemonAction(() => bridge.setExitNode(target, allowLan.value, bypass), t.value.toastExitUpdated);
+  await runDaemonAction(
+    () => bridge.setExitNode(target, allowLan.value, bypass),
+    t.value.toastExitUpdated,
+    (st) => st && (st.exitNode || '') === target && st.exitSystemRoutes === Boolean(target)
+      ? st.exitNodeWarning : t.value.toastExitUnconfirmed,
+  );
+  if (status.value) { selectedExit.value = status.value.exitNode || ''; allowLan.value = status.value.allowLanAccess !== false; }
 }
 
 function handlePeerTransport(peer, protocol) {
@@ -615,21 +621,17 @@ onBeforeUnmount(() => {
             <div class="command-bar">
               <div v-if="supports('setExitNode')" class="cmd-exit">
                 <span class="cmd-label">{{ t.exitBarLabel }}</span>
-                <select
-                  v-model="selectedExit"
-                  class="field-select cmd-select num"
-                  :aria-label="t.exitBarLabel"
-                >
+                <select v-model="selectedExit" class="field-select cmd-select num" :aria-label="t.exitBarLabel" :disabled="busyAction || savingConfig" @change="handleSetExit()">
                   <option value="">{{ t.exitNone }}</option>
                   <option v-for="p in exitCandidates" :key="p.name" :value="p.name">
                     {{ p.name }} ({{ p.ipv4 }}) · {{ formatPeerRtt(p) }}
                   </option>
                 </select>
                 <label class="cmd-check">
-                  <input v-model="allowLan" type="checkbox" />
+                  <input v-model="allowLan" type="checkbox" :disabled="busyAction || savingConfig" @change="handleSetExit()" />
                   <span>{{ t.allowLan }}</span>
                 </label>
-                <button type="button" class="btn btn-primary btn-sm cmd-apply" :disabled="busyAction" @click="handleSetExit()">
+                <button type="button" class="btn btn-primary btn-sm cmd-apply" :disabled="busyAction || savingConfig" @click="handleSetExit(selectedExit, true)">
                   {{ t.applyExit }}
                 </button>
               </div>
@@ -642,6 +644,7 @@ onBeforeUnmount(() => {
                   placeholder="192.168.100.0/24, 192.168.8.0/24"
                   :title="t.exitBypassHint"
                   :disabled="busyAction"
+                  @keydown.enter.prevent="handleSetExit(selectedExit, true)"
                 />
               </label>
 

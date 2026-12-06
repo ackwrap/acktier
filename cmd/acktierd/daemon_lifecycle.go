@@ -37,7 +37,11 @@ func withDaemonLifecycle(next http.Handler, token string, requests chan<- bool) 
 		})
 	}))
 	change := func(restart bool) http.HandlerFunc {
-		return localOnly(func(w http.ResponseWriter, _ *http.Request) {
+		return localOnly(func(w http.ResponseWriter, r *http.Request) {
+			if expected := r.URL.Query().Get("instance"); expected != "" && expected != instanceID {
+				http.Error(w, "the daemon instance changed", http.StatusConflict)
+				return
+			}
 			if !pending.CompareAndSwap(false, true) {
 				http.Error(w, "daemon is already stopping", http.StatusConflict)
 				return

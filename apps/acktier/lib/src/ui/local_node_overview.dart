@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -18,6 +20,8 @@ import 'topology_preview.dart';
 
 export 'shared.dart' show formatBytesCompact;
 
+part 'local_node_overview_controls.dart';
+
 class LocalNodeOverview extends StatefulWidget {
   const LocalNodeOverview({
     super.key,
@@ -30,7 +34,12 @@ class LocalNodeOverview extends StatefulWidget {
     required this.onRefresh,
     this.onApplyExitNode,
     this.onStartDaemon,
+    this.requiresServiceInstall = false,
+    this.onInstallSystemService,
     this.onOpenLogs,
+    this.onOpenConfig,
+    this.onOpenPolicy,
+    this.onCheckApproval,
     this.onPeerTransport,
     this.onPing,
     this.onOpenDiagnostics,
@@ -55,7 +64,12 @@ class LocalNodeOverview extends StatefulWidget {
   )?
   onApplyExitNode;
   final VoidCallback? onStartDaemon;
+  final bool requiresServiceInstall;
+  final VoidCallback? onInstallSystemService;
   final VoidCallback? onOpenLogs;
+  final VoidCallback? onOpenConfig;
+  final VoidCallback? onOpenPolicy;
+  final VoidCallback? onCheckApproval;
   final Future<void> Function(String peer, String protocol)? onPeerTransport;
   final Future<Json> Function(String target)? onPing;
   final ValueChanged<String>? onOpenDiagnostics;
@@ -87,10 +101,13 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
     if (oldWidget.status == null) {
       _loadExitSettings();
     } else if (widget.status != null) {
-      if (_selectedExit == '${oldWidget.status?['exitNode'] ?? ''}') {
+      final actionFinished = oldWidget.busy && !widget.busy;
+      if (actionFinished ||
+          _selectedExit == '${oldWidget.status?['exitNode'] ?? ''}') {
         _selectedExit = '${widget.status?['exitNode'] ?? ''}';
       }
-      if (_allowLan == (oldWidget.status?['allowLanAccess'] != false)) {
+      if (actionFinished ||
+          _allowLan == (oldWidget.status?['allowLanAccess'] != false)) {
         _allowLan = widget.status?['allowLanAccess'] != false;
       }
       if (_exitBypass.text == _savedBypass(oldWidget.status)) {
@@ -114,6 +131,22 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
   List<String>? _editedBypass() {
     final bypass = splitCsvTokens(_exitBypass.text);
     return bypass.join(', ') == _savedBypass(widget.status) ? null : bypass;
+  }
+
+  void _applyExitChange({String? exitNode, bool? allowLan, bool submitBypass = false}) {
+    final nextExit = exitNode ?? _selectedExit;
+    final nextAllowLan = allowLan ?? _allowLan;
+    if (!submitBypass && nextExit == _selectedExit && nextAllowLan == _allowLan) {
+      return;
+    }
+    setState(() {
+      _selectedExit = nextExit;
+      _allowLan = nextAllowLan;
+    });
+    final apply = widget.onApplyExitNode;
+    if (apply != null) {
+      unawaited(apply(nextExit, nextAllowLan, submitBypass ? _editedBypass() : null));
+    }
   }
 
   @override
@@ -266,17 +299,17 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
       exitBypass: _exitBypass,
       transportStatus: status,
       busy: widget.busy,
-      onExitChanged: (v) => setState(() => _selectedExit = v),
-      onAllowLanChanged: (v) => setState(() => _allowLan = v),
+      onExitChanged: (v) => _applyExitChange(exitNode: v),
+      onAllowLanChanged: (v) => _applyExitChange(allowLan: v),
       onApplyExit: widget.onApplyExitNode == null
           ? null
-          : () => widget.onApplyExitNode!(
-              _selectedExit,
-              _allowLan,
-              _editedBypass(),
-            ),
+          : () => _applyExitChange(submitBypass: true),
       onStartDaemon: widget.onStartDaemon,
+      requiresServiceInstall: widget.requiresServiceInstall,
+      onInstallSystemService: widget.onInstallSystemService,
       onRetry: widget.onRefresh,
+      onOpenConfig: widget.onOpenConfig,
+      onOpenPolicy: widget.onOpenPolicy,
     );
     final showControls = daemonOnline || widget.onStartDaemon != null;
     final exitLink = authorizedStatus != null && _selectedExit.isNotEmpty
@@ -383,6 +416,10 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
                   _buildPendingApprovalCard(context),
                 if (!daemonOnline && showControls)
                   controlCard.buildOffline(context),
+                if (daemonOnline &&
+                    status['systemTUN'] == false &&
+                    widget.onInstallSystemService != null)
+                  controlCard.buildMemoryTunBanner(context),
               ],
             );
           },
@@ -466,6 +503,16 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
               ),
             if (nodeKey.isNotEmpty)
               DevicePublicKeyBanner(nodeKey: nodeKey, highlight: true),
+            if (widget.onCheckApproval != null)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  onPressed: widget.busy ? null : widget.onCheckApproval,
+                  style: compactCockpitButtonStyle(context),
+                  icon: const Icon(Icons.refresh_rounded, size: 15),
+                  label: Text(tr(context, 'Check approval now')),
+                ),
+              ),
           ],
         ),
       ),
@@ -510,6 +557,15 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
                 onPressed: online && target.isNotEmpty && _pingingKey == null
                     ? () => _ping(key, target)
                     : null,
+              ),
+            if (widget.onApplyExitNode case final setExit?
+                when currentExit && widget.status?['exitSystemRoutes'] == false)
+              OutlinedButton(
+                style: compactCockpitButtonStyle(context),
+                onPressed: widget.busy || !online
+                    ? null
+                    : () => setExit(exit, _allowLan, null),
+                child: Text(tr(context, 'Retry exit')),
               ),
             if (widget.onApplyExitNode case final setExit?
                 when currentExit ||
@@ -610,235 +666,6 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
             ),
           ),
       ],
-    );
-  }
-}
-
-class _ExitOrStartCard {
-  const _ExitOrStartCard({
-    required this.apiUrl,
-    required this.selectedExit,
-    required this.candidates,
-    required this.allowLan,
-    required this.exitBypass,
-    required this.transportStatus,
-    required this.busy,
-    required this.onExitChanged,
-    required this.onAllowLanChanged,
-    required this.onApplyExit,
-    required this.onStartDaemon,
-    required this.onRetry,
-  });
-
-  final String apiUrl;
-  final String selectedExit;
-  final List<({String value, String label})> candidates;
-  final bool allowLan;
-  final TextEditingController exitBypass;
-  final Json? transportStatus;
-  final bool busy;
-  final ValueChanged<String> onExitChanged;
-  final ValueChanged<bool> onAllowLanChanged;
-  final VoidCallback? onApplyExit;
-  final VoidCallback? onStartDaemon;
-  final VoidCallback onRetry;
-
-  Widget _bypassField(BuildContext context) => CockpitField(
-    controller: exitBypass,
-    enabled: !busy,
-    label: tr(context, 'Direct destinations (IP/CIDR)'),
-    hint: '192.168.100.0/24, 192.168.8.0/24',
-  );
-
-  Widget _selector(BuildContext context, {String? label}) =>
-      CockpitSelectField<String>(
-        fieldKey: ValueKey(selectedExit),
-        label: label,
-        value: candidates.any((item) => item.value == selectedExit)
-            ? selectedExit
-            : '',
-        items: [
-          for (final item in candidates)
-            DropdownMenuItem(
-              value: item.value,
-              child: Text(
-                tr(context, item.label),
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-        ],
-        onChanged: busy ? null : (value) => onExitChanged(value ?? ''),
-      );
-
-  Widget buildPanel(
-    BuildContext context, {
-    required bool sideBySide,
-    Widget? exitLink,
-  }) {
-    final p = CockpitPalette.of(context);
-    final style = Theme.of(context).textTheme.bodySmall;
-    final twoCol =
-        sideBySide && MediaQuery.textScalerOf(context).scale(12) <= 14.4;
-    final lan = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Checkbox(
-          value: allowLan,
-          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          visualDensity: VisualDensity.compact,
-          onChanged: busy ? null : (value) => onAllowLanChanged(value == true),
-        ),
-        Flexible(
-          child: Text(
-            tr(context, 'Allow local LAN'),
-            style: style,
-            overflow: TextOverflow.ellipsis,
-          ),
-        ),
-      ],
-    );
-    final apply = CockpitActionButton(
-      label: tr(context, 'Apply'),
-      compact: true,
-      onPressed: busy ? null : onApplyExit,
-    );
-    final activeExit = '${transportStatus?['exitNode'] ?? ''}'.trim();
-    final exitWarning = '${transportStatus?['exitNodeWarning'] ?? ''}'.trim();
-    final missingSystemRoutes =
-        activeExit.isNotEmpty && transportStatus?['exitSystemRoutes'] == false;
-    final routeNotice = exitWarning.isNotEmpty
-        ? tr(context, exitWarning)
-        : missingSystemRoutes
-        ? tr(
-            context,
-            'Exit node is selected, but acktierd is running in memory TUN mode and cannot route system traffic. Install and start the system service in Config.',
-          )
-        : '';
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: 10,
-          children: [
-            Row(
-              spacing: 8,
-              children: [
-                Container(
-                  width: 26,
-                  height: 26,
-                  decoration: BoxDecoration(
-                    color: p.teal.withValues(alpha: .12),
-                    borderRadius: BorderRadius.circular(7),
-                  ),
-                  child: Icon(Icons.alt_route_rounded, size: 15, color: p.teal),
-                ),
-                Expanded(
-                  child: Text(
-                    tr(context, 'Global exit & link settings'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleSmall,
-                  ),
-                ),
-              ],
-            ),
-            if (routeNotice.isNotEmpty)
-              CockpitNoticeBanner(tone: PillTone.warn, message: routeNotice),
-            if (onApplyExit != null) ...[
-              if (twoCol)
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  spacing: 8,
-                  children: [
-                    Expanded(
-                      child: _selector(
-                        context,
-                        label: tr(context, 'Global exit node'),
-                      ),
-                    ),
-                    Expanded(child: _bypassField(context)),
-                  ],
-                )
-              else
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  spacing: 8,
-                  children: [
-                    _selector(context, label: tr(context, 'Global exit node')),
-                    _bypassField(context),
-                  ],
-                ),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                spacing: 8,
-                children: [
-                  Expanded(child: lan),
-                  apply,
-                ],
-              ),
-            ],
-            ?exitLink,
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget buildOffline(BuildContext context) {
-    final p = CockpitPalette.of(context);
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        child: Wrap(
-          alignment: WrapAlignment.spaceBetween,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 12,
-          runSpacing: 8,
-          children: [
-            Wrap(
-              spacing: 10,
-              runSpacing: 6,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                CockpitStatusPill(
-                  label: tr(context, 'Offline'),
-                  tone: PillTone.warn,
-                  dot: true,
-                  compact: true,
-                ),
-                Text(
-                  tr(context, 'Local node daemon not running'),
-                  style: Theme.of(context).textTheme.titleSmall,
-                ),
-                Text(
-                  apiUrl,
-                  style: Theme.of(context).textTheme.bodySmall
-                      ?.copyWith(fontFamily: 'monospace', color: p.muted),
-                ),
-              ],
-            ),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                CockpitActionButton(
-                  label: tr(context, 'Start local daemon'),
-                  icon: Icons.play_arrow_rounded,
-                  compact: true,
-                  onPressed: busy ? null : onStartDaemon,
-                ),
-                OutlinedButton.icon(
-                  onPressed: busy ? null : onRetry,
-                  style: compactCockpitButtonStyle(context),
-                  icon: const Icon(Icons.refresh_rounded, size: 15),
-                  label: Text(tr(context, 'Retry connection')),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
     );
   }
 }

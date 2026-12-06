@@ -12,7 +12,7 @@ typedef CompleteTrustedSetup = Future<void> Function(
 );
 
 class StandaloneLocalNodeRuntime
-    implements LocalNodeRuntime, DesktopConfigRuntime {
+    implements LocalNodeRuntime, DesktopConfigRuntime, DesktopSystemRoutingRuntime {
   StandaloneLocalNodeRuntime({
     LocalNodeClient? client,
     this.settings,
@@ -88,12 +88,16 @@ class StandaloneLocalNodeRuntime
 
   @override
   Future<void> controlService(String action) => action == 'install'
-      ? installLocalDaemonService(
-          _client,
-          _executable,
-          nodeConfig: _savedNodeConfig,
-        )
+      ? enableSystemRouting()
       : controlDaemonService(_executable, action);
+
+  @override
+  Future<void> enableSystemRouting() async {
+    final client = _client;
+    final executable = _executable;
+    final config = await enableLocalSystemRouting(client, executable, nodeConfig);
+    if (_client == client && _executable == executable) saveNodeConfig(config);
+  }
 
   @override
   Future<void> join(Json request) => joinCenterBeforeStartup(

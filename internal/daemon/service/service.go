@@ -24,6 +24,9 @@ type InstallOptions struct {
 	StatePath string
 	IPCAddr   string
 	ExtraArgs []string
+	// VerifyNewUnit is used during a Linux desktop handoff. The unit must be
+	// absent; if startup or verification fails, undo this installation.
+	VerifyNewUnit func() error
 }
 
 // StatusInfo reports the installation and runtime state of the AckTier OS service.

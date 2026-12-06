@@ -33,13 +33,29 @@ func runServiceCmd(args []string) {
 		tunMode := fs.String("tun", "auto", "TUN device mode: auto | os | memory")
 		requireJoined := fs.Bool("require-joined", false, "Require verified center enrollment before installing and starting")
 		importEnrollment := fs.String("import-enrollment", "", "Use enrolled node state to initialize an absent system profile")
+		desktopEndpoint := fs.String("desktop-endpoint", "", "Shut down the matching desktop daemon before importing its enrollment")
+		desktopInstance := fs.String("desktop-instance", "", "Instance ID of the desktop daemon being handed off")
 		desktopOptions := fs.String("desktop-options", "", "Desktop daemon options JSON")
 		_ = fs.Parse(rest)
 
 		var extra []string
+		var verifyNewUnit func() error
+		if (*desktopEndpoint == "") != (*desktopInstance == "") || (*desktopEndpoint != "" && *importEnrollment == "") {
+			fatalf("desktop handoff requires --desktop-endpoint, --desktop-instance and --import-enrollment")
+		}
 		if *importEnrollment != "" {
 			if !service.HasAdministratorAccess() {
 				fatalf("administrator privileges are required to initialize system enrollment")
+			}
+			if *desktopEndpoint != "" {
+				st, err := service.QueryStatus()
+				if err != nil || st.Installed {
+					fatalf("desktop handoff requires an absent system service")
+				}
+				if err := releaseDesktopEnrollment(*desktopEndpoint, *desktopInstance, *importEnrollment); err != nil {
+					fatalf("handoff desktop daemon: %v", err)
+				}
+				verifyNewUnit = func() error { return waitForImportedService(*ipcAddr, *statePath) }
 			}
 			if err := importSavedEnrollment(*importEnrollment, *statePath); err != nil {
 				failEnrollment(fmt.Errorf("initialize system enrollment: %w", err))
@@ -80,9 +96,10 @@ func runServiceCmd(args []string) {
 		}
 
 		if err := service.Install(service.InstallOptions{
-			StatePath: *statePath,
-			IPCAddr:   *ipcAddr,
-			ExtraArgs: extra,
+			StatePath:     *statePath,
+			IPCAddr:       *ipcAddr,
+			ExtraArgs:     extra,
+			VerifyNewUnit: verifyNewUnit,
 		}); err != nil {
 			fatalf("%v", err)
 		}
@@ -259,7 +276,7 @@ func joinInstalledService(args []string) {
 
 func printServiceUsage() {
 	fmt.Fprintln(os.Stderr, `Usage:
-  acktierd service install [--state <path>] [--ipc <endpoint>] [--server <url>] [--auth-key <key>] [--hostname <name>] [--insecure-http] [--trusted-dir <dir>] [--require-joined] [--import-enrollment <path>]
+  acktierd service install [--state <path>] [--ipc <endpoint>] [--server <url>] [--auth-key <key>] [--hostname <name>] [--insecure-http] [--trusted-dir <dir>] [--require-joined] [--import-enrollment <path>] [--desktop-endpoint <endpoint> --desktop-instance <id>]
   acktierd service uninstall
   acktierd service join [--request-file <path>]
   acktierd service forget-enrollment --expected-state <path>

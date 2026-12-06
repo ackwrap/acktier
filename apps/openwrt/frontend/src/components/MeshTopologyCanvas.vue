@@ -358,16 +358,16 @@ function firePing(peer) {
               <span>{{ pingBusy === selectedPeer.name ? '...' : t.radarPingNow }}</span>
             </button>
             <button
-              v-if="canSetExit && status?.exitNode !== selectedPeer.name"
+              v-if="canSetExit && (status?.exitNode !== selectedPeer.name || status?.exitSystemRoutes === false)"
               type="button"
               class="btn"
               :disabled="!selectedPeer.online"
               @click="emit('set-exit', selectedPeer.name)"
             >
-              {{ t.radarSetExit }}
+              {{ status?.exitNode === selectedPeer.name ? t.retryExit : t.radarSetExit }}
             </button>
             <button
-              v-else-if="canSetExit"
+              v-if="canSetExit && status?.exitNode === selectedPeer.name"
               type="button"
               class="btn btn-danger"
               @click="emit('set-exit', '')"

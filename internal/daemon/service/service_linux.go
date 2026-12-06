@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -21,26 +22,49 @@ const systemdUnitPath = "/etc/systemd/system/" + LinuxUnitName
 
 var systemdCommandArg = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|[^"\s]+`)
 
-// IsServiceProcess reports whether acktierd was started under system-level
-// systemd supervision (PID 1), excluding desktop user-session processes
-// launched under systemd --user that also inherit INVOCATION_ID.
+// IsServiceProcess recognizes the AckTier system unit or an explicit launcher marker.
 func IsServiceProcess() bool {
-	return isLinuxServiceProcess(
-		os.Geteuid(),
-		os.Getppid(),
-		os.Getenv("ACKTIER_SYSTEM_SERVICE"),
-		os.Getenv("INVOCATION_ID"),
-	)
+	cgroups, _ := os.ReadFile("/proc/self/cgroup")
+	return isLinuxServiceProcess(os.Getenv("ACKTIER_SYSTEM_SERVICE"), linuxSystemdCgroup(string(cgroups)))
 }
 
-func isLinuxServiceProcess(euid, ppid int, marker, invocationID string) bool {
-	if euid != 0 {
+func isLinuxServiceProcess(marker, cgroup string) bool {
+	switch marker {
+	case "0":
 		return false
-	}
-	if marker == "1" {
+	case "1":
 		return true
 	}
-	return invocationID != "" && ppid == 1
+	if strings.HasPrefix(cgroup, "/user.slice/") {
+		return false
+	}
+	for _, unit := range strings.Split(cgroup, "/") {
+		if unit == LinuxUnitName {
+			return true
+		}
+	}
+	return false
+}
+
+func linuxSystemdCgroup(entries string) string {
+	var unified string
+	for _, entry := range strings.Split(entries, "\n") {
+		_, fields, ok := strings.Cut(entry, ":")
+		if !ok {
+			continue
+		}
+		controllers, path, ok := strings.Cut(fields, ":")
+		if !ok {
+			continue
+		}
+		switch controllers {
+		case "name=systemd":
+			return path
+		case "":
+			unified = path
+		}
+	}
+	return unified
 }
 
 func HasAdministratorAccess() bool { return os.Geteuid() == 0 }
@@ -99,14 +123,50 @@ func Install(opts InstallOptions) error {
 		return fmt.Errorf("prepare state directory: %w", err)
 	}
 	unit := RenderSystemdUnit(norm)
-	if err := os.WriteFile(systemdUnitPath, []byte(unit), 0o644); err != nil {
-		return fmt.Errorf("write %s (run as root): %w", systemdUnitPath, err)
+	return installLinuxUnit(systemdUnitPath, unit, norm.VerifyNewUnit)
+}
+
+func installLinuxUnit(path, unit string, verify func() error) (result error) {
+	flags := os.O_CREATE | os.O_WRONLY | os.O_TRUNC
+	if verify != nil {
+		flags |= os.O_EXCL
+	}
+	f, err := os.OpenFile(path, flags, 0o644)
+	if err != nil {
+		return fmt.Errorf("write %s (run as root): %w", path, err)
+	}
+	enableAttempted := false
+	if verify != nil {
+		defer func() {
+			if result == nil {
+				return
+			}
+			if enableAttempted {
+				if out, err := exec.Command("systemctl", "disable", "--now", LinuxUnitName).CombinedOutput(); err != nil {
+					result = errors.Join(result, fmt.Errorf("undo service startup: %w (%s)", err, strings.TrimSpace(string(out))))
+					return // Do not allow a desktop restart alongside a potentially live unit.
+				}
+			}
+			if err := os.Remove(path); err != nil {
+				result = errors.Join(result, err)
+				return
+			}
+			result = errors.Join(result, exec.Command("systemctl", "daemon-reload").Run())
+		}()
+	}
+	_, writeErr := f.WriteString(unit)
+	if err := errors.Join(writeErr, f.Close()); err != nil {
+		return err
 	}
 	if out, err := exec.Command("systemctl", "daemon-reload").CombinedOutput(); err != nil {
 		return fmt.Errorf("systemctl daemon-reload: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
+	enableAttempted = true
 	if out, err := exec.Command("systemctl", "enable", "--now", LinuxUnitName).CombinedOutput(); err != nil {
 		return fmt.Errorf("systemctl enable --now %s: %w (%s)", LinuxUnitName, err, strings.TrimSpace(string(out)))
+	}
+	if verify != nil {
+		return verify()
 	}
 	return nil
 }

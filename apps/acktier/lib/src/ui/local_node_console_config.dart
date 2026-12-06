@@ -184,4 +184,68 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
     }
     unawaited(_refresh());
   }
+
+  bool _requiresSystemServiceInstall() {
+    final runtime = _runtime;
+    final service = _serviceStatus;
+    if (runtime == null ||
+        runtime is! DesktopSystemRoutingRuntime ||
+        service == null ||
+        service.installed ||
+        !runtime.targetsLocalDaemon ||
+        _nodeConfig.tunMode == 'memory') {
+      return false;
+    }
+    return runtime.endpointSetting.isEmpty ||
+        runtime.endpointSetting == 'auto' ||
+        runtime.activeEndpoint == service.ipcAddr;
+  }
+
+  Future<void> _startDaemon() async {
+    if (!_requiresSystemServiceInstall()) {
+      await _changeDaemon(DaemonAction.start);
+      return;
+    }
+    await _installSystemService();
+  }
+
+  Future<void> _installSystemService() async {
+    final runtime = _runtime;
+    if (runtime is! DesktopSystemRoutingRuntime) return;
+    final routing = runtime as DesktopSystemRoutingRuntime;
+    Object? authError;
+    final ok = await _runAction(
+      () async {
+        _stopLiveWatch();
+        try {
+          await routing.enableSystemRouting();
+          if (mounted) _updateState(_clearDaemonStatus);
+        } catch (error) {
+          if (isSystemServiceAuthorizationError(error)) {
+            authError = error;
+          }
+          rethrow;
+        } finally {
+          await _refreshServiceStatus();
+          if (widget.autoPoll && mounted) _startLiveWatch();
+        }
+      },
+      notifyFailure: false,
+    );
+    if (!mounted) return;
+    if (ok) {
+      showNotice(context, 'System service installed and started with system TUN.');
+      return;
+    }
+    if (authError != null) {
+      final retry = await showSystemServiceRequiredDialog(context);
+      if (retry && mounted) {
+        await _installSystemService();
+      }
+      return;
+    }
+    if (_error case final error?) {
+      showNotice(context, describeFailure(context, error));
+    }
+  }
 }

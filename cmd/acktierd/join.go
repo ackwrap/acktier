@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,6 +25,77 @@ const (
 	exitJoinRequired = 20
 	exitJoinPending  = 21
 )
+
+func releaseDesktopEnrollment(endpoint, instanceID, source string) error {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("invalid local desktop daemon endpoint")
+	}
+	switch u.Scheme {
+	case "unix":
+		if u.Host != "" || !filepath.IsAbs(u.Path) {
+			return errors.New("desktop daemon must use an absolute Unix socket path")
+		}
+	case "http":
+		if !isLoopbackAddr(u.Host) || u.Path != "" {
+			return errors.New("desktop daemon must use a loopback HTTP endpoint")
+		}
+	default:
+		return errors.New("desktop daemon endpoint is not local")
+	}
+	raw, err := os.ReadFile(source)
+	if err != nil {
+		return err
+	}
+	saved, err := enrollment.Decode(raw)
+	if err != nil {
+		return err
+	}
+	if !saved.Ready {
+		return errJoinRequired
+	}
+	dc := client.NewDaemonClient(endpoint, nil)
+	if u.Scheme == "http" {
+		var credentials struct {
+			Token string `json:"localApiToken"`
+		}
+		if err := json.Unmarshal(raw, &credentials); err != nil {
+			return err
+		}
+		if credentials.Token == "" {
+			return errors.New("desktop enrollment has no LocalAPI token")
+		}
+		dc.SetToken(credentials.Token)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return dc.ShutdownDesktopForService(ctx, instanceID, saved.ServerURL, saved.NodeKey)
+}
+
+// The unit can be active before the daemon has opened IPC or rejoined the
+// center. Keep the installer alive until the imported identity is serving.
+func waitForImportedService(endpoint, statePath string) error {
+	saved, err := enrollment.Read(statePath)
+	if err != nil {
+		return err
+	}
+	dc := client.NewDaemonClient(endpoint, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		st, err := dc.Status(ctx)
+		if err == nil && st.ServerURL == saved.ServerURL && st.SelfNodePublicKey == saved.NodeKey.String() && st.NetworkAuthorized {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("system service did not confirm imported enrollment: %w", ctx.Err())
+		case <-tick.C:
+		}
+	}
+}
 
 func importSavedEnrollment(source, target string) error {
 	path := source + ".lock"

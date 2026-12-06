@@ -54,6 +54,7 @@ type StatusResponse struct {
 	State                 string                          `json:"state"` // "Running" | "Stopped"
 	NetworkAuthorized     bool                            `json:"networkAuthorized"`
 	TUNName               string                          `json:"tunName"`
+	SystemTUN             bool                            `json:"systemTUN"`
 	SelfName              string                          `json:"selfName,omitempty"`
 	SelfNodeKey           string                          `json:"selfNodeKey"`
 	SelfNodePublicKey     string                          `json:"selfNodePublicKey"`
@@ -291,10 +292,12 @@ func (e *Engine) Status() StatusResponse {
 		udp, tcp := e.portMapper.MappedAddrs()
 		natReport = e.natDetector.FullSummary(udp, tcp)
 	}
+	_, systemTUN := e.tunDev.(tun.SystemDevice)
 	res := StatusResponse{
 		State:                 stateStr,
 		NetworkAuthorized:     authorized,
 		TUNName:               e.tunDev.Name(),
+		SystemTUN:             systemTUN,
 		SelfName:              nm.Self.Name,
 		SelfNodeKey:           publicKey.ShortString(),
 		SelfNodePublicKey:     publicKey.String(),

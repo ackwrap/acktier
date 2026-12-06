@@ -10,7 +10,7 @@ export 'src/services/enrollment_trust.dart' show EnrollmentTrustStore;
 export 'src/services/local_node.dart'
     show LocalNodeClient, TrustedNodeIdentity, hasCenterAuthorization;
 export 'src/services/local_node_runtime.dart'
-    show LocalNodeRuntime, LocalNodeRuntimeStatus;
+    show DesktopSystemRoutingRuntime, LocalNodeRuntime, LocalNodeRuntimeStatus;
 export 'src/services/node_backend.dart'
     show
         LocalNodeBackend,

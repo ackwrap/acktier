@@ -44,12 +44,16 @@ const _errors = {
   'daemon_ipc_unverified': 'Could not verify that acktierd owns the Windows named pipe. Local data is unavailable.',
   'daemon_service_unmatched':
       'Could not match this daemon to the installed system service.',
+  'daemon_service_auto_endpoint_required':
+      'Set the LocalAPI endpoint to auto in Config before installing the system service.',
   'daemon_service_status_unknown':
       'Could not check whether the system service is installed.',
   'daemon_service_profile_mismatch':
       'The running daemon does not use the saved desktop enrollment.',
   'daemon_service_recovery_failed':
       'Installation failed and the desktop daemon could not be restarted.',
+  'daemon_exit_routes_inactive':
+      'System traffic is not using the selected exit.',
   'daemon_shutdown_unsupported': 'The running acktierd does not support shutdown from the app. Stop the old process and start the bundled acktierd.',
   'daemon_restart_unsupported':
       'This daemon does not support restart. Update acktierd.',

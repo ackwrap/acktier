@@ -910,6 +910,9 @@ const _zh = {
       '将停止本机 AckTier 服务，并移除本机保存的入网状态与可信节点签名文件。',
   'Confirm delete': '确认删除',
   'Local mesh config deleted': '已删除本机组网配置',
+  'System traffic is not using the selected exit.': '所选出口尚未接管系统流量。',
+  'Set the LocalAPI endpoint to auto in Config before installing the system service.':
+      '请先在配置中将 LocalAPI 端点设为自动，再安装系统服务。',
   'Exit node is selected, but acktierd is running in memory TUN mode and cannot route system traffic. Install and start the system service in Config.':
       '已选择出口节点，但当前处于内存 TUN 模式，无法接管系统流量；请前往「配置」安装并启动系统服务。',
   'Selected exit is unavailable. Captured traffic is blocked until it returns or the exit is changed.':
@@ -923,4 +926,21 @@ const _zh = {
       '当前 ACL 规则未放行本机通过该出口访问公网，请在策略中为本机放行 autogroup:internet。',
   'Current ACL policy blocks exit DNS (UDP 53) to the selected exit node; domain resolution may fail.':
       '当前 ACL 规则未放行发往所选出口节点的 DNS（UDP 53），域名解析可能会失败。',
+  'Save & restart': '保存并重启生效',
+  'Retry exit': '重试出口',
+  'Open Config': '前往配置',
+  'Open Policy': '前往策略',
+  'Still waiting for owner approval': '仍在等待管理员审批',
+  'System service installed and started with system TUN.':
+      '已安装系统服务并启用系统 TUN 虚拟网卡。',
+  'System service authorization required': '需要授权安装系统服务',
+  'AckTier needs a one-time administrator authorization to install acktierd as a system service and create the virtual TUN network adapter. Without it, virtual LAN access, subnet routes, and exit nodes will not work. Daily use after installation requires no further prompts.':
+      'AckTier 需要一次管理员授权将 acktierd 安装为系统服务并创建系统 TUN 虚拟网卡。未授权将无法正常访问虚拟内网、子网路由或使用全局出口；安装完成后日常使用不再弹窗。',
+  'Later': '暂不启动',
+  'Authorize & install service': '立即授权并安装',
+  'Install service & start': '安装系统服务并启动',
+  'Requires one-time administrator authorization to create the system TUN virtual adapter.':
+      '首次启动需进行一次管理员授权以安装系统服务并创建 TUN 虚拟网卡，安装后日常使用免弹窗。',
+  'acktierd is running in memory TUN mode without a system virtual adapter. Install the system service once to enable virtual LAN access, subnet routes, and exit nodes.':
+      '当前 acktierd 运行在内存 TUN 模式，尚未创建系统虚拟网卡；安装一次系统服务即可正常访问虚拟内网、子网路由与全局出口。',
 };

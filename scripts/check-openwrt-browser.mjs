@@ -36,7 +36,18 @@ async function checkView(source) {
     let running = false;
     let trafficPolls = 0;
     let direct = true;
-    const rpc = { declare: ({ method }) => async () => {
+    let exitNode = '';
+    let allowLanAccess = true;
+    let exitBypass = [];
+    let exitSystemRoutes = false;
+    const exitWrites = result.exitWrites = [];
+    const rpc = { declare: ({ method }) => async (...args) => {
+      if (method === 'set_exit_node') {
+        exitWrites.push(args);
+        [exitNode, allowLanAccess] = args;
+        if (args[2] != null) exitBypass = args[2];
+        return { ok: true };
+      }
       if (method === 'trusted_pair') {
         calls.push(method);
         paired = true;
@@ -55,6 +66,7 @@ async function checkView(source) {
         return { daemonRunning: true, status: {
           state: 'Running',
           networkAuthorized: true,
+          exitNode, allowLanAccess, exitBypass, exitSystemRoutes,
           centerNodeKey: 'nodekey:center',
           serverUrl: 'https://center.example.test:15662',
           relayConnected: true,
@@ -190,6 +202,19 @@ async function checkView(source) {
     result.fallbackLinks = [...fallback.closest('.topo-stage').querySelectorAll('[data-link]')]
       .map((line) => line.dataset.link);
     result.fallbackLabel = fallback.textContent.trim();
+    const draft = root.querySelector('.cmd-bypass input');
+    draft.value = '192.168.50.0/24';
+    draft.dispatchEvent(new Event('input', { bubbles: true }));
+    const select = root.querySelector('.cmd-exit select');
+    select.value = 'measured-peer';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    await waitFor(() => root.querySelector('.toast-item.err')?.textContent.includes('system routes'));
+    result.prematureExitSuccess = [...root.querySelectorAll('.toast-item')].some(el => el.textContent.includes('Exit node updated'));
+    root.querySelector('.cmd-check input').click();
+    await waitFor(() => root.querySelectorAll('.toast-item.err').length >= 2 && !select.disabled);
+    exitSystemRoutes = true;
+    root.querySelector('.cmd-apply').click();
+    await waitFor(() => [...root.querySelectorAll('.toast-item:not(.err)')].some(el => el.textContent.includes('Exit node updated')));
     document.documentElement.lang = 'zh-cn';
     (await button('配置')).click();
     (await button('删除本机组网配置')).click();
@@ -261,6 +286,12 @@ try {
   assert.equal(result.localLanguageControl, false);
   assert.equal(result.localThemeControl, false);
   assert.equal(result.followedSystem, true);
+  assert.equal(result.prematureExitSuccess, false);
+  assert.deepEqual(result.exitWrites, [
+    ['measured-peer', true, null],
+    ['measured-peer', false, null],
+    ['measured-peer', false, ['192.168.50.0/24']],
+  ]);
   assert.equal(result.pairStatus, true);
   assert.equal(result.deleteWarnsAboutSigner, true);
   assert.deepEqual(result.setupCalls, ['trusted_pair', 'delete_enrollment']);

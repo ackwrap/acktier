@@ -137,6 +137,14 @@ Future<void> joinCenterBeforeStartup(
   }
 }
 
+bool isSystemServiceAuthorizationError(Object error) =>
+    error is AppFailure &&
+    const {
+      'service_authorization_cancelled',
+      'service_authorization_unavailable',
+      'service_elevation_failed',
+    }.contains(error.code);
+
 Future<void> completeTrustedLocalSetup(
   LocalNodeClient client,
   String executable,
@@ -187,12 +195,23 @@ Future<void> completeTrustedLocalSetup(
       throw const AppFailure('daemon_enrollment_unverified');
     }
   }
-  await changeLocalDaemon(
-    client,
-    executable,
-    DaemonAction.start,
-    nodeConfig: nodeConfig,
-  );
+  if (service != null &&
+      !service.installed &&
+      (client.isAutoMode || client.activeEndpoint == service.ipcAddr) &&
+      nodeConfig?.tunMode != 'memory') {
+    await enableLocalSystemRouting(
+      client,
+      executable,
+      nodeConfig ?? const DesktopNodeConfig(),
+    );
+  } else {
+    await changeLocalDaemon(
+      client,
+      executable,
+      DaemonAction.start,
+      nodeConfig: nodeConfig,
+    );
+  }
   await _waitForDaemon(DaemonAction.start, () async {
     final running = await _daemonStatusIfReachable(client);
     return hasCenterAuthorization(running) &&
@@ -205,11 +224,15 @@ Future<void> installLocalDaemonService(
   LocalNodeClient client,
   String executable, {
   DesktopNodeConfig? nodeConfig,
+  DesktopNodeConfig? recoveryNodeConfig,
 }) async {
   if (!client.targetsLocalDaemon) throw const AppFailure('daemon_local_only');
   final service = await queryDaemonServiceStatus(executable);
   if (service == null) throw const AppFailure('daemon_service_status_unknown');
   if (service.installed) return;
+  if (!client.isAutoMode && client.activeEndpoint != service.ipcAddr) {
+    throw const AppFailure('daemon_service_auto_endpoint_required');
+  }
 
   final path = desktopDaemonStatePath();
   final enrollment = await querySavedEnrollment(executable, path);
@@ -217,6 +240,8 @@ Future<void> installLocalDaemonService(
     throw const AppFailure('daemon_join_required');
   }
   final running = await _daemonStatusIfReachable(client);
+  String? desktopEndpoint;
+  String? desktopInstance;
   if (running != null) {
     final instance = await client.daemonInstance();
     if (instance == null) throw const AppFailure('daemon_shutdown_unsupported');
@@ -226,18 +251,26 @@ Future<void> installLocalDaemonService(
     if (instance.systemService) {
       throw const AppFailure('daemon_shutdown_unsupported');
     }
-    await client.shutdown();
-    await _waitForDaemon(DaemonAction.stop, () async {
-      return !await _daemonReachable(client);
-    });
+    if (Platform.isLinux) {
+      desktopEndpoint = client.activeEndpoint;
+      desktopInstance = instance.id;
+    } else {
+      await client.shutdown();
+      await _waitForDaemon(DaemonAction.stop, () async {
+        return !await _daemonReachable(client);
+      });
+    }
   }
 
   try {
     await controlDaemonService(
       executable,
       'install',
+      requestAdministrator: Platform.isLinux,
       extraArgs: [
         '--import-enrollment=$path',
+        if (desktopEndpoint != null) '--desktop-endpoint=$desktopEndpoint',
+        if (desktopInstance != null) '--desktop-instance=$desktopInstance',
         '--require-joined',
         if (nodeConfig != null) _desktopOptionsArgument(nodeConfig),
       ],
@@ -247,13 +280,14 @@ Future<void> installLocalDaemonService(
     // failure when the service manager confirms there is no installed unit.
     if (running != null &&
         !(error is AppFailure && error.code == 'timeout') &&
-        (await queryDaemonServiceStatus(executable))?.installed == false) {
+        (await queryDaemonServiceStatus(executable))?.installed == false &&
+        !await _daemonReachable(client)) {
       try {
         await changeLocalDaemon(
           client,
           executable,
           DaemonAction.start,
-          nodeConfig: nodeConfig,
+          nodeConfig: recoveryNodeConfig ?? nodeConfig,
         );
       } catch (recoveryError) {
         throw AppFailure(
@@ -270,23 +304,60 @@ Future<void> installLocalDaemonService(
     if (installed?.installed != true || installed?.running != true) {
       return false;
     }
-    if (!serviceMatchesEndpoint(client, installed)) return true;
+    if (!serviceMatchesEndpoint(client, installed)) return false;
     final status = await _daemonStatusIfReachable(client);
-    if (status == null || !_matchesEnrollment(status, enrollment)) return false;
+    if (status == null ||
+        !hasCenterAuthorization(status) ||
+        !_matchesEnrollment(status, enrollment)) {
+      return false;
+    }
     final instance = await client.daemonInstance();
     return instance?.systemService == true && instance?.pid == installed?.pid;
   });
 }
 
-bool _matchesEnrollment(Json status, SavedEnrollment enrollment) {
-  if (status['serverUrl'] != enrollment.serverUrl) return false;
-  if (status['selfNodePublicKey'] case final String key) {
-    return key == enrollment.nodeKey;
+/// Enrolls the existing profile in a system-TUN service or restarts its
+/// existing service in system-TUN mode. The OS authorizes the service action.
+Future<DesktopNodeConfig> enableLocalSystemRouting(
+  LocalNodeClient client,
+  String executable,
+  DesktopNodeConfig config,
+) async {
+  if (!client.targetsLocalDaemon) throw const AppFailure('daemon_local_only');
+  final service = await queryDaemonServiceStatus(executable);
+  if (service == null) throw const AppFailure('daemon_service_status_unknown');
+  final systemConfig = config.copyWith(tunMode: 'os');
+  if (service.installed) {
+    if (!serviceMatchesEndpoint(client, service)) {
+      throw const AppFailure('daemon_service_unmatched');
+    }
+    await changeLocalDaemon(
+      client,
+      executable,
+      service.running ? DaemonAction.restart : DaemonAction.start,
+      nodeConfig: systemConfig,
+    );
+  } else {
+    await installLocalDaemonService(
+      client,
+      executable,
+      nodeConfig: systemConfig,
+      recoveryNodeConfig: config,
+    );
   }
-  // Older cores report the nodekey: prefix and only the first four bytes.
-  const shortKeyLength = 16;
-  return enrollment.nodeKey.length > shortKeyLength &&
-      status['selfNodeKey'] == enrollment.nodeKey.substring(0, shortKeyLength);
+  await _waitForDaemon(DaemonAction.start, () async {
+    final status = await client.status();
+    final instance = await client.daemonInstance();
+    return hasCenterAuthorization(status) &&
+        status['systemTUN'] == true &&
+        instance?.systemService == true;
+  });
+  return systemConfig;
+}
+
+bool _matchesEnrollment(Json status, SavedEnrollment enrollment) {
+  return status['serverUrl'] == enrollment.serverUrl &&
+      status['selfNodePublicKey'] == enrollment.nodeKey;
 }
 
 /// Controls the local daemon selected in the desktop console.
@@ -324,6 +395,7 @@ Future<void> changeLocalDaemon(
     await controlDaemonService(
       executable,
       action.name,
+      requestAdministrator: Platform.isLinux,
       extraArgs: action == DaemonAction.stop
           ? const []
           : [
@@ -561,10 +633,21 @@ Future<void> controlDaemonService(
   String action, {
   List<String> extraArgs = const [],
   String? input,
+  bool requestAdministrator = false,
 }) async {
   final exe = executable.trim();
   final args = ['service', action, ...extraArgs];
   try {
+    if (requestAdministrator) {
+      try {
+        await _runElevatedServiceCommand(exe, args);
+      } on TimeoutException {
+        throw const AppFailure('timeout');
+      } on ProcessException catch (e) {
+        throw AppFailure('service_elevation_failed', e.message);
+      }
+      return;
+    }
     await DesktopDaemon(exe).run(
       args,
       input: input,
@@ -581,15 +664,16 @@ Future<void> controlDaemonService(
     if (enrollmentFailure != null) throw enrollmentFailure;
     final lower = errText.toLowerCase();
     final needsAdmin =
-        lower.contains('access is denied') ||
-        lower.contains('administrator') ||
-        lower.contains('permission denied') ||
-        lower.contains('interactive authentication required') ||
-        lower.contains('authentication is required') ||
-        lower.contains('operation not permitted') ||
-        lower.contains('run as root') ||
-        lower.contains('run with sudo') ||
-        lower.contains('拒绝访问');
+        !requestAdministrator &&
+        (lower.contains('access is denied') ||
+            lower.contains('administrator') ||
+            lower.contains('permission denied') ||
+            lower.contains('interactive authentication required') ||
+            lower.contains('authentication is required') ||
+            lower.contains('operation not permitted') ||
+            lower.contains('run as root') ||
+            lower.contains('run with sudo') ||
+            lower.contains('拒绝访问'));
 
     if (!needsAdmin) {
       throw AppFailure(
@@ -660,11 +744,18 @@ Future<void> _runElevatedServiceCommand(
       script,
     ], runInShell: false).timeout(const Duration(seconds: 90));
     if (res.exitCode != 0) {
-      final failure = _serviceEnrollmentFailure('', exitCode: res.exitCode);
+      final detail = '${res.stderr}'.trim();
+      final lower = detail.toLowerCase();
+      final failure = _serviceEnrollmentFailure(detail, exitCode: res.exitCode);
       if (failure != null) throw failure;
+      if (lower.contains('cancel') || detail.contains('已取消')) {
+        throw AppFailure('service_authorization_cancelled', detail);
+      }
       throw AppFailure(
         'service_elevation_failed',
-        'UAC elevation cancelled or service command failed (code ${res.exitCode}).',
+        detail.isNotEmpty
+            ? detail
+            : 'UAC elevation cancelled or service command failed (code ${res.exitCode}).',
       );
     }
     return;
@@ -698,8 +789,11 @@ Future<void> _runElevatedServiceCommand(
     ], runInShell: false).timeout(const Duration(seconds: 90));
     if (res.exitCode != 0) {
       final detail = '${res.stderr}'.trim();
+      final lower = detail.toLowerCase();
       throw _serviceEnrollmentFailure(detail) ??
-          AppFailure('service_elevation_failed', detail);
+          (detail.contains('-128') || lower.contains('cancel')
+              ? AppFailure('service_authorization_cancelled', detail)
+              : AppFailure('service_elevation_failed', detail));
     }
   }
 }

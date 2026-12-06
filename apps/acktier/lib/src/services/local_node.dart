@@ -17,6 +17,8 @@ typedef DaemonInstance = ({String id, int pid, bool systemService});
 bool hasCenterAuthorization(Json? status) =>
     status?['state'] == 'Running' && status?['networkAuthorized'] == true;
 
+bool hasSystemTun(Json? status) => status?['systemTUN'] == true;
+
 /// Resolves the OS-user-owned LocalAPI bearer token file path,
 /// matching `internal/daemon/localapi.TokenFilePathForAddr`.
 String localApiTokenPath(String addrOrUrl) {
@@ -576,11 +578,6 @@ Future<void> launchLocalDaemon(
   String ipcAddr = 'auto',
   String tunMode = 'auto',
 }) async {
-  final childEnv = Map<String, String>.of(Platform.environment)
-    ..remove('INVOCATION_ID')
-    ..remove('JOURNAL_STREAM')
-    ..remove('NOTIFY_SOCKET')
-    ..remove('ACKTIER_SYSTEM_SERVICE');
   try {
     await Process.start(
       executable.trim(),
@@ -596,8 +593,7 @@ Future<void> launchLocalDaemon(
         '-tun',
         tunMode,
       ],
-      environment: childEnv,
-      includeParentEnvironment: false,
+      environment: Platform.isLinux ? const {'ACKTIER_SYSTEM_SERVICE': '0'} : null,
       mode: ProcessStartMode.detached,
       runInShell: false,
     );

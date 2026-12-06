@@ -47,6 +47,7 @@ class _PeerMatrixRow extends StatelessWidget {
     required this.wide,
     required this.currentExit,
     required this.exitReachable,
+    required this.exitRoutesMissing,
     required this.pinging,
     required this.pingNote,
     required this.onPing,
@@ -60,6 +61,7 @@ class _PeerMatrixRow extends StatelessWidget {
   final bool wide;
   final String currentExit;
   final bool exitReachable;
+  final bool exitRoutesMissing;
   final bool pinging;
   final String? pingNote;
   final VoidCallback? onPing;
@@ -317,6 +319,12 @@ class _PeerMatrixRow extends StatelessWidget {
             child: Text(pinging ? '…' : 'Ping'),
           ),
         ?relayControl,
+        if (onSetExit != null && isCurrentExit && exitRoutesMissing)
+          OutlinedButton(
+            onPressed: online ? () => onSetExit!(currentExit) : null,
+            style: compactCockpitButtonStyle(context),
+            child: Text(tr(context, 'Retry exit')),
+          ),
         if (onSetExit case final setExit?)
           OutlinedButton(
             onPressed: isCurrentExit

@@ -28,3 +28,8 @@ abstract interface class LocalNodeRuntime {
   void saveTrustedNode(TrustedNodeIdentity identity);
   void configure(String endpoint, String executable);
 }
+
+/// A native desktop runtime that can obtain OS privileges for system routing.
+abstract interface class DesktopSystemRoutingRuntime {
+  Future<void> enableSystemRouting();
+}
