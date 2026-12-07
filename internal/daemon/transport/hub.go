@@ -317,7 +317,12 @@ func (h *Hub) LocalEndpoints(excludeIfName string, extraPublic []types.Endpoint)
 		families listenerFamilies
 	}
 	wildcardPorts := make(map[types.TransportProto]wildcard)
-	for _, d := range h.snapshot() {
+	drivers := h.snapshot()
+	for _, proto := range types.PeerTransports() {
+		d := drivers[proto]
+		if d == nil {
+			continue
+		}
 		host, port, err := net.SplitHostPort(d.LocalAddr())
 		if err != nil || port == "0" || port == "" {
 			continue
@@ -367,8 +372,9 @@ func (h *Hub) LocalEndpoints(excludeIfName string, extraPublic []types.Endpoint)
 			advertised = append(advertised, FilterPreferredIPv6(classifyInterfaceIPv6(iface.Name, publicV6), defaultMaxPreferredIPv6)...)
 		}
 		for _, ip := range advertised {
-			for proto, bind := range wildcardPorts {
-				if !bind.families.accepts(ip) {
+			for _, proto := range types.PeerTransports() {
+				bind, ok := wildcardPorts[proto]
+				if !ok || !bind.families.accepts(ip) {
 					continue
 				}
 				add(types.Endpoint{

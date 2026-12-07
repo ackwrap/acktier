@@ -34,9 +34,10 @@ type tenantRuntime struct {
 	managedMu sync.Mutex
 	managed   *managedOwnerSigner
 
-	broadcastMu      sync.Mutex
-	broadcastSchedMu sync.Mutex
-	broadcastTimer   *time.Timer
+	broadcastMu          sync.Mutex
+	broadcastSchedMu     sync.Mutex
+	broadcastTimer       *time.Timer
+	metricBroadcastTimer *time.Timer
 
 	subMu           sync.RWMutex
 	subscribers     map[uint64]*subscriber

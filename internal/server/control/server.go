@@ -109,8 +109,9 @@ type Server struct {
 	cfOverride *cfEndpointOverride
 	cfTunnel   CFTunnelController
 
-	broadcastCoalesce  time.Duration
-	offlineGracePeriod time.Duration
+	broadcastCoalesce       time.Duration
+	metricBroadcastCoalesce time.Duration
+	offlineGracePeriod      time.Duration
 	maxMapStreams      int
 	maxDrainingStreams int
 	maxPendingStreams  int
@@ -140,8 +141,9 @@ func NewServer(cfg Config, st *store.FileStore) *Server {
 		offlineGracePeriod: defaultOfflineGrace,
 		hbMinInterval:      500 * time.Millisecond,
 		hbBurst:            4,
-		hbPersistWindow:    30 * time.Second,
-		broadcastCoalesce:  50 * time.Millisecond,
+		hbPersistWindow:         30 * time.Second,
+		broadcastCoalesce:       50 * time.Millisecond,
+		metricBroadcastCoalesce: 30 * time.Second,
 	}
 	defRT := newTenantRuntime(s, defaultTID, st)
 	s.tenantRuntime = defRT
@@ -279,10 +281,13 @@ func sanitizeEndpoints(in []types.Endpoint, overlay types.Overlay) []types.Endpo
 	if len(in) == 0 {
 		return nil
 	}
-	if len(in) > maxEndpointsPerNode {
-		in = in[:maxEndpointsPerNode]
+	// Scan a bounded superset before canonical sorting so clients that send
+	// endpoints in nondeterministic order still converge on the same top slice.
+	if limit := maxEndpointsPerNode * 4; len(in) > limit {
+		in = in[:limit]
 	}
-	out := make([]types.Endpoint, 0, len(in))
+	seen := make(map[types.Endpoint]struct{}, len(in))
+	out := make([]types.Endpoint, 0, min(len(in), maxEndpointsPerNode))
 	for _, ep := range in {
 		if !ep.Proto.Valid() {
 			continue
@@ -303,13 +308,56 @@ func sanitizeEndpoints(in []types.Endpoint, overlay types.Overlay) []types.Endpo
 		if ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || overlay.Contains(ip) {
 			continue
 		}
-		out = append(out, types.Endpoint{
+		clean := types.Endpoint{
 			Proto: ep.Proto,
 			Addr:  net.JoinHostPort(ip.String(), strconv.Itoa(port)),
 			IsLAN: ep.IsLAN && ip.IsPrivate(),
-		})
+		}
+		if _, dup := seen[clean]; dup {
+			continue
+		}
+		seen[clean] = struct{}{}
+		out = append(out, clean)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	slices.SortFunc(out, compareEndpoints)
+	if len(out) > maxEndpointsPerNode {
+		out = out[:maxEndpointsPerNode]
 	}
 	return out
+}
+
+func endpointProtoRank(p types.TransportProto) int {
+	switch p {
+	case types.ProtoUDP:
+		return 0
+	case types.ProtoHY2:
+		return 1
+	case types.ProtoTCP:
+		return 2
+	case types.ProtoAnyTLS:
+		return 3
+	default:
+		return 4
+	}
+}
+
+func compareEndpoints(a, b types.Endpoint) int {
+	if a.IsLAN != b.IsLAN {
+		if !a.IsLAN {
+			return -1
+		}
+		return 1
+	}
+	if ra, rb := endpointProtoRank(a.Proto), endpointProtoRank(b.Proto); ra != rb {
+		return ra - rb
+	}
+	if c := strings.Compare(string(a.Proto), string(b.Proto)); c != 0 {
+		return c
+	}
+	return strings.Compare(a.Addr, b.Addr)
 }
 
 func (rt *tenantRuntime) disconnectNodeSessions(nodeKey types.PublicKey) {
@@ -572,14 +620,18 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 	// Seed ephemeral fields from durable node on first heartbeat after restart/direct store registration.
 	rt.ensurePresenceSeeded(sn.Node)
 
-	var changed bool
+	var structuralChanged bool
+	var metricChanged bool
 	var metaChanged bool
 	rt.subMu.Lock()
 	s.presence.Update(rt.tenantID, req.NodeKey, func(p *presence.NodePresence) bool {
 		portsChanged := req.TransportPorts != nil && !transportPortsEqual(p.TransportPorts, cleanPorts)
-		changed = !p.Online || p.CanRelay != req.CanRelay || p.MeshSourceRoute != req.MeshSourceRoute || portsChanged ||
+		linkChange := classifyLinksChange(p.Links, links)
+		structuralChanged = !p.Online || p.CanRelay != req.CanRelay || p.MeshSourceRoute != req.MeshSourceRoute || portsChanged ||
 			p.PreferredRelayID != req.PreferredRelayID ||
-			!endpointsEqual(p.Endpoints, cleanEps) || !linksEquivalent(p.Links, links)
+			!endpointsEqual(p.Endpoints, cleanEps) || linkChange == linkChangeStructural
+		metricChanged = !structuralChanged && linkChange == linkChangeMetric
+		changed := structuralChanged || metricChanged
 		metaChanged = changed || p.NAT != natReport || p.ControlViaRelay != ctrlRelay || p.ControlMapPath != mapPath
 
 		if req.TransportPorts != nil {
@@ -637,9 +689,14 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 		rt.markHeartbeatPersisted(req.NodeKey, now)
 	}
 
-	// Only approved nodes participate in fleet topology; coalesce rapid heartbeat bursts.
-	if changed && rt.isOwnerApproved(req.NodeKey) {
-		rt.scheduleTopologyBroadcast()
+	// Only approved nodes participate in fleet topology; coalesce rapid structural
+	// bursts quickly and throttle metric-only link quality updates into a slower window.
+	if rt.isOwnerApproved(req.NodeKey) {
+		if structuralChanged {
+			rt.scheduleTopologyBroadcast()
+		} else if metricChanged {
+			rt.scheduleMetricBroadcast()
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "revision": rt.revision.Load()})
 }
@@ -648,30 +705,63 @@ func endpointsEqual(a, b []types.Endpoint) bool {
 	if len(a) != len(b) {
 		return false
 	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
-
-// linksEquivalent treats small quality changes as noise while preserving reachability and protocol changes.
-func linksEquivalent(oldLinks, newLinks []types.PeerLink) bool {
-	if newLinks == nil {
+	if len(a) == 0 {
 		return true
 	}
+	ordered := true
+	for i := range a {
+		if a[i] != b[i] {
+			ordered = false
+			break
+		}
+	}
+	if ordered {
+		return true
+	}
+	counts := make(map[types.Endpoint]int, len(a))
+	for _, ep := range a {
+		counts[ep]++
+	}
+	for _, ep := range b {
+		n := counts[ep]
+		if n == 0 {
+			return false
+		}
+		if n == 1 {
+			delete(counts, ep)
+		} else {
+			counts[ep] = n - 1
+		}
+	}
+	return len(counts) == 0
+}
+
+type linkChangeKind uint8
+
+const (
+	linkChangeNone linkChangeKind = iota
+	linkChangeMetric
+	linkChangeStructural
+)
+
+// classifyLinksChange separates reachability/protocol changes (structural) from
+// large quality/cost shifts (metric) while filtering routine WAN jitter.
+func classifyLinksChange(oldLinks, newLinks []types.PeerLink) linkChangeKind {
+	if newLinks == nil {
+		return linkChangeNone
+	}
 	if oldLinks == nil || len(oldLinks) != len(newLinks) {
-		return false
+		return linkChangeStructural
 	}
 	oldMap := make(map[types.PublicKey]types.PeerLink, len(oldLinks))
 	for _, l := range oldLinks {
 		oldMap[l.Target] = l
 	}
+	metricChanged := false
 	for _, nl := range newLinks {
 		previous, ok := oldMap[nl.Target]
 		if !ok || previous.Proto != nl.Proto || !slices.Equal(previous.Protos, nl.Protos) {
-			return false
+			return linkChangeStructural
 		}
 		oldCost := previous.EffectiveCostMs()
 		newCost := nl.EffectiveCostMs()
@@ -679,11 +769,19 @@ func linksEquivalent(oldLinks, newLinks []types.PeerLink) bool {
 		if diff < 0 {
 			diff = -diff
 		}
-		if oldCost > 0 && diff/oldCost > 0.20 && diff > 2.0 {
-			return false
+		if (oldCost > 0 && diff/oldCost > 0.35 && diff > 15.0) || (oldCost == 0 && newCost > 15.0) {
+			metricChanged = true
 		}
 	}
-	return true
+	if metricChanged {
+		return linkChangeMetric
+	}
+	return linkChangeNone
+}
+
+// linksEquivalent treats small quality changes as noise while preserving reachability and protocol changes.
+func linksEquivalent(oldLinks, newLinks []types.PeerLink) bool {
+	return classifyLinksChange(oldLinks, newLinks) == linkChangeNone
 }
 
 func (s *Server) handleRelayUpgrade(w http.ResponseWriter, r *http.Request) {

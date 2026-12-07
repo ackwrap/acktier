@@ -1,11 +1,15 @@
 package control
 
 import (
+	"compress/gzip"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"net/netip"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ackwrap/acktier/internal/owner"
@@ -345,6 +349,10 @@ func (rt *tenantRuntime) scheduleTopologyBroadcast() {
 		return
 	}
 	rt.broadcastSchedMu.Lock()
+	if rt.metricBroadcastTimer != nil {
+		rt.metricBroadcastTimer.Stop()
+		rt.metricBroadcastTimer = nil
+	}
 	if rt.broadcastTimer != nil {
 		rt.broadcastSchedMu.Unlock()
 		return
@@ -358,11 +366,35 @@ func (rt *tenantRuntime) scheduleTopologyBroadcast() {
 	rt.broadcastSchedMu.Unlock()
 }
 
+func (rt *tenantRuntime) scheduleMetricBroadcast() {
+	delay := rt.server.metricBroadcastCoalesce
+	if delay <= 0 {
+		rt.scheduleTopologyBroadcast()
+		return
+	}
+	rt.broadcastSchedMu.Lock()
+	if rt.broadcastTimer != nil || rt.metricBroadcastTimer != nil {
+		rt.broadcastSchedMu.Unlock()
+		return
+	}
+	rt.metricBroadcastTimer = time.AfterFunc(delay, func() {
+		rt.broadcastSchedMu.Lock()
+		rt.metricBroadcastTimer = nil
+		rt.broadcastSchedMu.Unlock()
+		rt.broadcastTopologyChange()
+	})
+	rt.broadcastSchedMu.Unlock()
+}
+
 func (rt *tenantRuntime) broadcastTopologyChange() {
 	rt.broadcastSchedMu.Lock()
 	if rt.broadcastTimer != nil {
 		rt.broadcastTimer.Stop()
 		rt.broadcastTimer = nil
+	}
+	if rt.metricBroadcastTimer != nil {
+		rt.metricBroadcastTimer.Stop()
+		rt.metricBroadcastTimer = nil
 	}
 	rt.broadcastSchedMu.Unlock()
 
@@ -598,12 +630,31 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	useGzip := acceptsGzipEncoding(r.Header.Values("Accept-Encoding"))
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
+	w.Header().Add("Vary", "Accept-Encoding")
+	var gz *gzip.Writer
+	var streamWriter io.Writer = w
+	if useGzip {
+		if gw, err := gzip.NewWriterLevel(w, gzip.BestSpeed); err == nil {
+			w.Header().Set("Content-Encoding", "gzip")
+			gz = gw
+			streamWriter = gw
+			defer func() {
+				sub.deadlineMu.Lock()
+				if !sub.closed {
+					_ = rc.SetWriteDeadline(time.Now().Add(2 * time.Second))
+				}
+				sub.deadlineMu.Unlock()
+				_ = gz.Close()
+			}()
+		}
+	}
 	w.WriteHeader(http.StatusOK)
 
-	enc := json.NewEncoder(w)
+	enc := json.NewEncoder(streamWriter)
 	writeEvent := func(ev types.MapStreamEvent) bool {
 		if !rt.authenticateNodeToken(nodeKey, bearer) {
 			return false
@@ -618,6 +669,11 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 
 		if err := enc.Encode(ev); err != nil {
 			return false
+		}
+		if gz != nil {
+			if err := gz.Flush(); err != nil {
+				return false
+			}
 		}
 		if err := rc.Flush(); err != nil {
 			return false
@@ -671,4 +727,37 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+func acceptsGzipEncoding(values []string) bool {
+	for _, raw := range values {
+		for part := range strings.SplitSeq(raw, ",") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			enc, params, hasParams := strings.Cut(part, ";")
+			if !strings.EqualFold(strings.TrimSpace(enc), "gzip") {
+				continue
+			}
+			if !hasParams {
+				return true
+			}
+			accepted := true
+			for param := range strings.SplitSeq(params, ";") {
+				k, v, ok := strings.Cut(strings.TrimSpace(param), "=")
+				if !ok || !strings.EqualFold(strings.TrimSpace(k), "q") {
+					continue
+				}
+				q, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+				if err != nil || q <= 0 {
+					accepted = false
+				}
+			}
+			if accepted {
+				return true
+			}
+		}
+	}
+	return false
 }
