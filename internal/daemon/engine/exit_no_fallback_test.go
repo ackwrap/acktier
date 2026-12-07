@@ -107,6 +107,24 @@ func (d *conditionalFailSystemTUN) SyncNetwork(plan tun.RoutePlan) error {
 	return nil
 }
 
+func TestExitProtectionRejectsStaleConfirmation(t *testing.T) {
+	eng, st, _ := newExitNoFallbackTestEngine(t, "exit-gw")
+	defer eng.Close()
+	if err := eng.SetExitProtection("exit-gw", true, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.SetExitNode(""); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.SetExitProtection("exit-gw", true, true); !errors.Is(err, ErrExitChanged) {
+		t.Fatalf("stale confirmation: %v", err)
+	}
+	cfg := st.Get()
+	if cfg.ExitNode != "" || cfg.ExitNoFallback || !cfg.BlockDirectBypass {
+		t.Fatal("stale confirmation changed saved exit or protection")
+	}
+}
+
 func TestExitNoFallbackRequiresExitAndAutoClearsOnDirect(t *testing.T) {
 	eng, st, sysDev := newExitNoFallbackTestEngine(t, "")
 	defer eng.Close()

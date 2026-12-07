@@ -266,17 +266,6 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
     return _controlOsServiceInner(action, notice);
   }
 
-  void _clearSavedExitNoFallback() {
-    final runtime = _runtime;
-    if (runtime is DesktopConfigRuntime && _nodeConfig.exitNoFallback) {
-      _updateState(
-        () => (runtime as DesktopConfigRuntime).saveNodeConfig(
-          _nodeConfig.copyWith(exitNoFallback: false),
-        ),
-      );
-    }
-  }
-
   Future<void> _changeExitProtection(
     ExitProtectionLevel level, {
     String? expectedExitNode,
@@ -296,54 +285,52 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
         return;
       }
     }
-    final allowLan = _status?['allowLanAccess'] != false;
+    var inactive = false;
     final ok = await _runAction(() async {
-      await client.setExitNode(
-        activeExit,
-        allowLanAccess: allowLan,
-        blockDirectBypass: level.blockDirectBypass,
-        exitNoFallback: level.exitNoFallback,
-      );
+      try {
+        await client.setExitProtection(
+          expectedExitNode ?? activeExit,
+          blockDirectBypass: level.blockDirectBypass,
+          exitNoFallback: level.exitNoFallback,
+        );
+        final applied = await client.status();
+        if ((applied['exitNode'] ?? '') != activeExit ||
+            (applied['blockDirectBypass'] == true) != level.blockDirectBypass ||
+            (applied['exitNoFallback'] == true) != level.exitNoFallback) {
+          throw const AppFailure('local_api_error', 'Exit protection update could not be confirmed.');
+        }
+        inactive = level != ExitProtectionLevel.off && applied['exitSystemRoutes'] != true;
+      } catch (_) {
+        if (mounted && _client == client) await _refresh(silent: true);
+        rethrow;
+      }
     }, notifyFailure: true);
     if (!ok || !mounted || _client != client || _runtime != runtime) return;
-    if (runtime is DesktopConfigRuntime) {
-      _updateState(
-        () => (runtime as DesktopConfigRuntime).saveNodeConfig(
-          _nodeConfig.copyWith(
-            blockDirectBypass: level.blockDirectBypass,
-            exitNoFallback: level.exitNoFallback,
-          ),
-        ),
-      );
-    }
-    showNotice(context, 'Exit protection updated');
+    showNotice(context, inactive
+        ? 'Exit protection saved; system exit routes are inactive.'
+        : 'Exit protection updated');
   }
 
   Future<bool?> _saveNodeConfig(
     DesktopNodeConfig cfg, {
     required bool canRestartDaemon,
   }) async {
-    final activeExit = '${_status?['exitNode'] ?? ''}'.trim();
-    final hasExitNode = activeExit.isNotEmpty;
-    final effectiveCfg = !hasExitNode && cfg.exitNoFallback
-        ? cfg.copyWith(exitNoFallback: false)
-        : cfg;
     final runtime = _runtime;
     if (runtime is DesktopConfigRuntime) {
       _updateState(
-        () => (runtime as DesktopConfigRuntime).saveNodeConfig(effectiveCfg),
+        () => (runtime as DesktopConfigRuntime).saveNodeConfig(cfg),
       );
     }
     if (_status != null) {
       final hotOk = await _runAction(
-        () => _client.updateRuntimeConfig(effectiveCfg.toRuntimeConfigUpdate()),
+        () => _client.updateRuntimeConfig(cfg.toRuntimeConfigUpdate()),
         notifyFailure: true,
       );
       if (!hotOk || !mounted) return null;
     }
     final needsRestart =
         canRestartDaemon &&
-        effectiveCfg.requiresDaemonRestart(_appliedStartupConfig);
+        cfg.requiresDaemonRestart(_appliedStartupConfig);
     if (!needsRestart) return false;
     final restarted = await _restartDaemonWithExitGuard();
     return restarted ? true : null;

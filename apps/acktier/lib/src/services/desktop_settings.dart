@@ -97,12 +97,16 @@ class DesktopSettings {
 
   DesktopNodeConfig? get savedNodeConfig {
     final raw = _read()['nodeConfig'];
-    return raw is Json ? DesktopNodeConfig.fromJson(raw) : null;
+    if (raw is! Json) return null;
+    // Earlier versions mirrored daemon-owned protection flags here.
+    raw.remove('blockDirectBypass');
+    raw.remove('exitNoFallback');
+    return DesktopNodeConfig.fromJson(raw);
   }
 
   void saveNodeConfig(DesktopNodeConfig config) => _write({
     ..._read(),
-    'nodeConfig': config.toJson(),
+    'nodeConfig': config.toJson(includeExitProtection: false),
   });
 
   Json _read() {

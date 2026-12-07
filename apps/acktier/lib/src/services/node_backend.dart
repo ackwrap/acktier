@@ -72,6 +72,11 @@ abstract class LocalNodeBackend {
     bool? exitNoFallback,
     List<String>? exitBypass,
   }) async => throw UnsupportedError('Exit node');
+  Future<void> setExitProtection(
+    String expectedExit, {
+    required bool blockDirectBypass,
+    required bool exitNoFallback,
+  }) async => throw UnsupportedError('Exit protection');
   Future<void> setPeerTransport(String peer, String protocol) async =>
       throw UnsupportedError('Peer transport');
   Future<void> setPeerRelay(

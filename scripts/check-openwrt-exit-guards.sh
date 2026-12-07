@@ -16,7 +16,7 @@ rpc_error() { printf '{"error":"%s"}' "$1"; }
 localapi_call() {
 	case "$1:$2" in
 		GET:/local/v1/status) cat "$work/status" ;;
-		POST:/local/v1/exit-node) cat "$work/result" ;;
+		POST:/local/v1/exit-node|PATCH:/local/v1/exit-node) cat "$work/result" ;;
 		PUT:/local/v1/runtime-config)
 			printf '%s\n' "$3" >>"$work/writes"
 			printf '{"ok":true}'
@@ -65,14 +65,14 @@ handle_set_exit_node '{"exitNode":"router","blockDirectBypass":false}' >/dev/nul
 
 # Simultaneous 3-tier strict save writes both UCI guards atomically and rolls both back on failure.
 printf '{"exitNode":"router"}' >"$work/result"
-reply="$(handle_set_exit_node '{"exitNode":"router","blockDirectBypass":true,"exitNoFallback":true}')"
+reply="$(handle_set_exit_node '{"exitNode":"router","blockDirectBypass":true,"exitNoFallback":true}' PATCH)"
 json_load "$reply"
 json_is_a exitNode string
 [ "$(uci_get block_direct_bypass)" = 1 ]
 [ "$(uci_get exit_no_fallback)" = 1 ]
 
 printf '{"error":"strict-rejected"}' >"$work/result"
-reply="$(handle_set_exit_node '{"exitNode":"router","blockDirectBypass":false,"exitNoFallback":false}')"
+reply="$(handle_set_exit_node '{"exitNode":"router","blockDirectBypass":false,"exitNoFallback":false}' PATCH)"
 json_load "$reply"
 json_is_a error string
 [ "$(uci_get block_direct_bypass)" = 1 ]

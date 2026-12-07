@@ -604,7 +604,6 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
     final runtime = _runtime;
     final clearingExit = exitNode.trim().isEmpty;
     final wantsSystemExit = !clearingExit && runtime != null;
-    final currentBlockDirectBypass = _status?['blockDirectBypass'] == true;
     final routing = runtime is DesktopSystemRoutingRuntime
         ? runtime as DesktopSystemRoutingRuntime
         : null;
@@ -626,7 +625,6 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
       await client.setExitNode(
         exitNode,
         allowLanAccess: allowLan,
-        blockDirectBypass: clearingExit ? currentBlockDirectBypass : null,
         exitNoFallback: clearingExit ? false : null,
         exitBypass: bypass,
       );
@@ -640,7 +638,6 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
       }
     }, notifyFailure: true);
     if (!ok || !mounted || _client != client || _runtime != runtime) return;
-    if (clearingExit) _clearSavedExitNoFallback();
     final warning = '${(appliedStatus ?? _status)?['exitNodeWarning'] ?? ''}'
         .trim();
     showNotice(context, warning.isNotEmpty ? warning : 'Exit node updated');
@@ -727,7 +724,9 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
               ),
             Expanded(
               child: LocalNodeOverview(
-                status: authorizedStatus,
+                status: authorizedStatus ?? (_has(NodeCapability.exitNode) &&
+                    '${_status?['exitNode'] ?? ''}'.isNotEmpty ? _status : null),
+                recoveringExit: !authorized,
                 rxSeries: List.unmodifiable(_telemetry.rxSeries),
                 txSeries: List.unmodifiable(_telemetry.txSeries),
                 events: _telemetry.recentOverviewEvents(),

@@ -35,6 +35,35 @@ func (e *Engine) SetExitNodeWithOptions(target string, allowLAN, blockDirectBypa
 	return e.SetExitNodeConfig(target, allowLAN, blockDirectBypass, nil, bypass)
 }
 
+var ErrExitChanged = errors.New("global exit node changed or was cleared")
+
+// SetExitProtection compares the exit shown in status and changes only the two
+// guards. Keep the comparison under the same lock as CLI and control updates.
+func (e *Engine) SetExitProtection(expected string, block, noFallback bool) error {
+	e.sessionMu.Lock()
+	defer e.sessionMu.Unlock()
+	cfg := e.stateMgr.Get()
+	e.mu.RLock()
+	name := ""
+	if p := e.exitNodePeer; p != nil {
+		p.mu.RLock()
+		name = p.meta.Name
+		p.mu.RUnlock()
+	}
+	systemExit := e.systemExitActive
+	e.mu.RUnlock()
+	if expected != exitTargetLabel(cfg.ExitNode, name) {
+		return ErrExitChanged
+	}
+	if noFallback && (!systemExit || !e.isRunning()) {
+		return errors.New("strict exit protection requires active system exit routes")
+	}
+	_, err := e.updateRuntimeExitGuardLocked(RuntimeConfigUpdate{
+		BlockDirectBypass: &block, ExitNoFallback: &noFallback,
+	})
+	return err
+}
+
 // SetExitNodeConfig changes exit node, LAN bypass, direct-bypass firewall,
 // fail-closed no-fallback kill-switch, and explicit bypass CIDRs live.
 // Clearing the exit node ("") automatically disables ExitNoFallback so direct

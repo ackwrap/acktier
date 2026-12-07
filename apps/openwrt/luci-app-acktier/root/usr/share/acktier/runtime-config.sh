@@ -20,12 +20,16 @@ commit_exit_guards() {
 }
 
 handle_set_exit_node() (
-	local input="$1" target strict='' nofb='' oldstrict='' oldnofb='' result
+	local input="$1" method="${2:-POST}" target strict='' nofb='' oldstrict='' oldnofb='' result
 	json_load "$input" || { rpc_error "invalid exit settings"; return; }
 	json_get_var target exitNode
 	if json_is_a blockDirectBypass boolean; then json_get_var strict blockDirectBypass; fi
 	if json_is_a exitNoFallback boolean; then json_get_var nofb exitNoFallback; fi
-	case "$target" in ''|none|off) nofb=0 ;; esac
+	if [ "$method" = POST ]; then
+		case "$target" in ''|none|off) nofb=0 ;; esac
+	elif ! json_is_a exitNode string || [ -z "$strict" ] || [ -z "$nofb" ]; then
+		rpc_error "expected current exit and both protection flags"; return
+	fi
 	if [ -n "$strict" ]; then
 		oldstrict="$(configured_option block_direct_bypass)"
 		if [ "$strict" = "$oldstrict" ]; then strict=''; oldstrict=''; fi
@@ -35,7 +39,7 @@ handle_set_exit_node() (
 		if [ "$nofb" = "$oldnofb" ]; then nofb=''; oldnofb=''; fi
 	fi
 	commit_exit_guards "$strict" "$nofb" || { rpc_error "could not save exit settings"; return; }
-	result="$(localapi_call POST /local/v1/exit-node "$input")"
+	result="$(localapi_call "$method" /local/v1/exit-node "$input")"
 	if ! json_load "$result" || ! json_is_a exitNode string; then
 		commit_exit_guards "$oldstrict" "$oldnofb" || { rpc_error "exit update failed and saved settings could not be restored"; return; }
 		if ! json_is_a error string; then rpc_error "invalid exit update response"; return; fi

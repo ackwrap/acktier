@@ -42,13 +42,13 @@
     ]
   },
   "src/api/simulator.js": {
-    "file": "chunks/simulator-CWnSI8IC.js",
+    "file": "chunks/simulator-DdyKEU53.js",
     "name": "simulator",
     "src": "src/api/simulator.js",
     "isDynamicEntry": true
   },
   "src/components/ConfigStudio.vue": {
-    "file": "chunks/ConfigStudio-ZppitVgF.js",
+    "file": "chunks/ConfigStudio-V-Pego1r.js",
     "name": "ConfigStudio",
     "src": "src/components/ConfigStudio.vue",
     "isDynamicEntry": true,
@@ -129,7 +129,7 @@
     ]
   },
   "src/main.js": {
-    "file": "app-D8ftfTkE.js",
+    "file": "app-Czr2PWZI.js",
     "name": "main",
     "src": "src/main.js",
     "isEntry": true,
@@ -155,7 +155,7 @@
     ]
   },
   "style.css": {
-    "file": "app-DIPuvQ1Q.css",
+    "file": "app--AS1G7wh.css",
     "src": "style.css"
   }
 }

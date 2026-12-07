@@ -9,6 +9,7 @@ class _ExitOrStartCard {
     this.exitProtection = ExitProtectionLevel.off,
     this.exitProtectionRevision = 0,
     this.canArmStrictProtection = false,
+    this.recoveryOnly = false,
     required this.exitBypass,
     required this.transportStatus,
     required this.busy,
@@ -32,6 +33,7 @@ class _ExitOrStartCard {
   final ExitProtectionLevel exitProtection;
   final int exitProtectionRevision;
   final bool canArmStrictProtection;
+  final bool recoveryOnly;
   final TextEditingController exitBypass;
   final Json? transportStatus;
   final bool busy;
@@ -167,8 +169,8 @@ class _ExitOrStartCard {
               DropdownMenuItem<ExitProtectionLevel>(
                 value: level,
                 enabled:
-                    level != ExitProtectionLevel.strictNoFallback ||
-                    canArmStrictProtection,
+                    (!recoveryOnly || level.index <= exitProtection.index) &&
+                    (level != ExitProtectionLevel.strictNoFallback || canArmStrictProtection),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(vertical: 4),
                   child: Column(
@@ -190,7 +192,9 @@ class _ExitOrStartCard {
                       if (level == ExitProtectionLevel.strictNoFallback &&
                           !canArmStrictProtection)
                         Text(
-                          tr(context, 'Select a global exit node first'),
+                          tr(context, selectedExit.isEmpty
+                              ? 'Select a global exit node first'
+                              : 'Strict protection requires active system exit routes.'),
                           style: theme.textTheme.bodySmall?.copyWith(
                             fontSize: 11,
                             color: p.muted,
@@ -368,7 +372,7 @@ class _ExitOrStartCard {
                   _selector(context, label: tr(context, 'Global exit node')),
                 _protectionSelector(context),
               ],
-              if (onApplyExit != null) ...[
+              if (onApplyExit != null && !recoveryOnly) ...[
                 _bypassField(context),
                 Wrap(
                   alignment: WrapAlignment.spaceBetween,

@@ -651,6 +651,14 @@ export function createSimulatorBridge() {
       pushLog('MESH', `exit-node switched to "${exitNode || 'none'}" (allowLanAccess=${allowLanAccess})`);
       return { exitNode };
     },
+    async setExitProtection(expectedExit, block, noFallback) {
+      if (expectedExit !== exitNode || (noFallback && !exitNode)) {
+        return { error: 'Global exit node changed or was cleared' };
+      }
+      config.block_direct_bypass = blockDirectBypass = block;
+      config.exit_no_fallback = exitNoFallback = noFallback;
+      return { exitNode };
+    },
     async setPeerTransport(peer, protocol) {
       if (!['auto', 'direct', 'udp', 'tcp', 'hy2', 'anytls'].includes(protocol)) {
         return { error: 'Invalid peer transport' };

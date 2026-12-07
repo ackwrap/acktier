@@ -31,6 +31,7 @@ class LocalNodeOverview extends StatefulWidget {
   const LocalNodeOverview({
     super.key,
     required this.status,
+    this.recoveringExit = false,
     required this.rxSeries,
     required this.txSeries,
     required this.events,
@@ -57,6 +58,7 @@ class LocalNodeOverview extends StatefulWidget {
   });
 
   final Json? status;
+  final bool recoveringExit;
   final List<double> rxSeries;
   final List<double> txSeries;
   final List<({String badge, String message, String time, PillTone tone})>
@@ -143,6 +145,8 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
   String get _liveExitNode => '${widget.status?['exitNode'] ?? ''}'.trim();
 
   bool get _canArmStrictProtection =>
+      !widget.recoveringExit &&
+      widget.status?['exitSystemRoutes'] == true &&
       _liveExitNode.isNotEmpty &&
       _selectedExit.trim().isNotEmpty &&
       _liveExitNode == _selectedExit.trim();
@@ -255,7 +259,7 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
 
   @override
   Widget build(BuildContext context) {
-    final status = widget.status;
+    final status = widget.recoveringExit ? null : widget.status;
     final daemonOnline = status != null;
 
     final p = CockpitPalette.of(context);
@@ -408,7 +412,8 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
       exitProtectionRevision: _exitProtectionRevision,
       canArmStrictProtection: _canArmStrictProtection,
       exitBypass: _exitBypass,
-      transportStatus: status,
+      transportStatus: widget.status,
+      recoveryOnly: widget.recoveringExit,
       busy: widget.busy,
       onExitChanged: (v) => _applyExitChange(exitNode: v),
       onAllowLanChanged: (v) => _applyExitChange(allowLan: v),
@@ -436,7 +441,7 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
           )
         : null;
     final exitPanelBuilder =
-        daemonOnline &&
+        (daemonOnline || (widget.recoveringExit && _liveExitNode.isNotEmpty)) &&
             (widget.onApplyExitNode != null ||
                 widget.onChangeExitProtection != null ||
                 exitLink != null)
@@ -837,6 +842,9 @@ List<({String value, String label})> _exitCandidates(
       value: isCurrent ? current : (name.isNotEmpty ? name : ip),
       label: '${name.isNotEmpty ? name : ip} ($ip)$suffix',
     ));
+  }
+  if (current.isNotEmpty && !out.any((item) => item.value == current)) {
+    out.add((value: current, label: current));
   }
   return out;
 }

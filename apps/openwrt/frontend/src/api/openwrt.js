@@ -53,6 +53,7 @@ export function adaptOpenWrtBridge(rpc) {
       source: 'UCI · OpenWrt',
       saveAndRestart: true,
       backup: true,
+      backupExitProtection: true,
       backupName: 'acktier-openwrt-uci',
       groups,
       load: () => rpc.getConfig(),

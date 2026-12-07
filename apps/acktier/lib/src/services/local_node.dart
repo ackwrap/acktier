@@ -261,6 +261,19 @@ class LocalNodeClient extends LocalNodeBackend {
   }
 
   @override
+  Future<void> setExitProtection(
+    String expectedExit, {
+    required bool blockDirectBypass,
+    required bool exitNoFallback,
+  }) async {
+    await _call('PATCH', '/local/v1/exit-node', body: {
+      'exitNode': expectedExit,
+      'blockDirectBypass': blockDirectBypass,
+      'exitNoFallback': exitNoFallback,
+    });
+  }
+
+  @override
   Future<void> setPeerTransport(String peer, String protocol) async {
     await _call(
       'POST',

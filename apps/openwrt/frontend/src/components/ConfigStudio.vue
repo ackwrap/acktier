@@ -115,7 +115,12 @@ async function confirmDeleteEnrollment() {
 function exportConfig() {
   const date = new Date().toISOString().slice(0, 10);
   const name = props.schema.backupName || 'acktier';
-  downloadText(JSON.stringify(readFields(form.value), null, 2), `${name}-${date}.json`, 'application/json');
+  const backup = readFields(form.value);
+  if (props.schema.backupExitProtection) {
+    backup.block_direct_bypass = props.status ? props.status.blockDirectBypass === true : props.config.block_direct_bypass === true;
+    backup.exit_no_fallback = props.status ? props.status.exitNoFallback === true : props.config.exit_no_fallback === true;
+  }
+  downloadText(JSON.stringify(backup, null, 2), `${name}-${date}.json`, 'application/json');
 }
 
 async function importConfig(event) {
@@ -127,6 +132,10 @@ async function importConfig(event) {
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw new TypeError('Expected a configuration object');
     if (!editable.value) return;
     form.value = readFields({ ...form.value, ...data });
+    if (props.schema.backupExitProtection && ('exit_no_fallback' in data || 'block_direct_bypass' in data)) {
+      emit('notify', { text: props.t.cfgRestoreWithoutExitProtection, err: false });
+      return;
+    }
     emit('notify', { text: props.schema.saveAndRestart ? props.t.cfgRestoreOk : props.t.configImported, err: false });
   } catch {
     emit('notify', { text: props.t.cfgRestoreErr, err: true });

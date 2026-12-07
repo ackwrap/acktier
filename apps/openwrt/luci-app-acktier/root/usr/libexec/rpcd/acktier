@@ -95,7 +95,7 @@ localapi_call() {
 		return 0
 	fi
 
-	if [ "$method" = "POST" ] || [ "$method" = "PUT" ]; then
+	if [ "$method" = "POST" ] || [ "$method" = "PUT" ] || [ "$method" = "PATCH" ]; then
 		[ -n "$body" ] || body='{}'
 		resp="$(curl -sS --max-time 16 -w '\n%{http_code}' \
 			-X "$method" \
@@ -152,6 +152,7 @@ json_list_methods() {
 	"down": {},
 	"delete_enrollment": { "confirm": false },
 	"set_exit_node": { "exitNode": "str", "allowLanAccess": true, "exitBypass": [], "blockDirectBypass": false, "exitNoFallback": false },
+	"set_exit_protection": { "exitNode": "str", "blockDirectBypass": false, "exitNoFallback": false },
 	"set_peer_transport": { "peer": "str", "peerTransport": "str" },
 	"set_peer_relay": { "peer": "str", "peerRelay": "str", "hops": [] },
 	"network_change": {},
@@ -939,7 +940,7 @@ case "$1" in
 	call)
 		read -r input
 		case "$2" in
-			up|down|delete_enrollment|service|set_config|set_exit_node|set_transport_listeners|save_trust|trusted_pair|trusted_join_local|trusted_apply|trusted_renew|trusted_request_reject|trusted_key_create|trusted_key_revoke|p2p_init|p2p_invite|p2p_join|p2p_approve|p2p_revoke|p2p_recovery_export|p2p_recovery_import)
+			up|down|delete_enrollment|service|set_config|set_exit_node|set_exit_protection|set_transport_listeners|save_trust|trusted_pair|trusted_join_local|trusted_apply|trusted_renew|trusted_request_reject|trusted_key_create|trusted_key_revoke|p2p_init|p2p_invite|p2p_join|p2p_approve|p2p_revoke|p2p_recovery_export|p2p_recovery_import)
 				exec 9>/var/lock/acktier-rpcd.lock
 				if ! flock -n 9; then
 					rpc_error "another AckTier configuration change is running; retry shortly"
@@ -962,6 +963,7 @@ case "$1" in
 			down) localapi_call POST /local/v1/down "{}" ;;
 			delete_enrollment) handle_delete_enrollment "$input" ;;
 			set_exit_node) handle_set_exit_node "$input" ;;
+			set_exit_protection) handle_set_exit_node "$input" PATCH ;;
 			set_peer_transport) localapi_call POST /local/v1/transport "$input" ;;
 			set_peer_relay) localapi_call POST /local/v1/peer-relay "$input" ;;
 			network_change) localapi_call POST /local/v1/network-change "{}" ;;

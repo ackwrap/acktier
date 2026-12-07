@@ -295,18 +295,15 @@ function syncExitStateFromStatus(st) {
   exitBypassList.value = [...(st.exitBypass || [])];
 }
 
-async function handleSetExit(target = selectedExit.value, explicitBypass, strictBypass, noFallback) {
+async function handleSetExit(target = selectedExit.value, explicitBypass) {
   if (!supports('setExitNode') || busyAction.value || savingConfig.value) return;
-  const nextNoFallback = typeof noFallback === 'boolean' ? noFallback : (target ? undefined : false);
+  const nextNoFallback = target ? undefined : false;
   selectedExit.value = target;
   await runDaemonAction(
-    () => bridge.setExitNode(target, allowLan.value, explicitBypass, strictBypass, nextNoFallback),
+    () => bridge.setExitNode(target, allowLan.value, explicitBypass, undefined, nextNoFallback),
     t.value.toastExitUpdated,
     (st) => {
       if (!st || (st.exitNode || '') !== target || st.exitSystemRoutes !== Boolean(target)) {
-        return t.value.toastExitUnconfirmed;
-      }
-      if (typeof strictBypass === 'boolean' && (st.blockDirectBypass === true) !== strictBypass) {
         return t.value.toastExitUnconfirmed;
       }
       if (typeof nextNoFallback === 'boolean' && (st.exitNoFallback === true) !== nextNoFallback) {
@@ -318,11 +315,25 @@ async function handleSetExit(target = selectedExit.value, explicitBypass, strict
   syncExitStateFromStatus(status.value);
 }
 
+async function saveExitProtection(expectedExit, level) {
+  const { blockDirectBypass: block, exitNoFallback: noFallback } = exitProtectionFlags(level);
+  await runDaemonAction(
+    () => bridge.setExitProtection(expectedExit, block, noFallback),
+    t.value.toastExitUpdated,
+    (st) => {
+      if (!st || (st.exitNode || '') !== expectedExit ||
+          (st.blockDirectBypass === true) !== block || (st.exitNoFallback === true) !== noFallback ||
+          (expectedExit && block && !st.exitSystemRoutes)) return t.value.toastExitUnconfirmed;
+    },
+  );
+  syncExitStateFromStatus(status.value);
+}
+
 async function handleChangeExitProtection(event) {
   const nextLevel = event.target?.value || 'off';
   // Keep native <select> strictly controlled until confirmed and saved.
   if (event.target) event.target.value = exitProtection.value;
-  if (!supports('setExitNode') || busyAction.value || savingConfig.value) return;
+  if (!supports('setExitProtection') || busyAction.value || savingConfig.value) return;
   if (nextLevel === exitProtection.value) return;
 
   if (nextLevel === 'strict') {
@@ -336,8 +347,7 @@ async function handleChangeExitProtection(event) {
     return;
   }
 
-  const flags = exitProtectionFlags(nextLevel);
-  await handleSetExit(selectedExit.value, undefined, flags.blockDirectBypass, flags.exitNoFallback);
+  await saveExitProtection(selectedExit.value, nextLevel);
 }
 
 async function confirmStrictProtection() {
@@ -349,8 +359,7 @@ async function confirmStrictProtection() {
     notify(t.value.exitProtectionExitChanged, true);
     return;
   }
-  const flags = exitProtectionFlags('strict');
-  await handleSetExit(snapshotExit, undefined, flags.blockDirectBypass, flags.exitNoFallback);
+  await saveExitProtection(snapshotExit, 'strict');
 }
 
 function cancelStrictProtection() {
@@ -693,7 +702,7 @@ onBeforeUnmount(() => {
                     {{ p.name }} ({{ p.ipv4 }}) · {{ formatPeerRtt(p) }}
                   </option>
                 </select>
-                <label class="cmd-protection">
+                <label v-if="supports('setExitProtection')" class="cmd-protection">
                   <span class="cmd-label">{{ t.exitProtectionLabel }}</span>
                   <select
                     :value="exitProtection"
@@ -704,7 +713,7 @@ onBeforeUnmount(() => {
                   >
                     <option value="off">{{ t.exitProtectionOff }}</option>
                     <option value="runtime">{{ t.exitProtectionRuntime }}</option>
-                    <option value="strict" :disabled="!selectedExit">{{ t.exitProtectionStrict }}</option>
+                    <option value="strict" :disabled="!selectedExit || !status?.exitSystemRoutes || !status?.networkAuthorized">{{ t.exitProtectionStrict }}</option>
                   </select>
                 </label>
                 <label class="cmd-check">
@@ -912,7 +921,7 @@ onBeforeUnmount(() => {
     />
 
     <ExitProtectionDialog
-      v-if="supports('setExitNode')"
+      v-if="supports('setExitProtection')"
       ref="protectionDialogRef"
       :t="t"
       :exit-node="pendingStrictExit || selectedExit"

@@ -263,8 +263,6 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
       exitForwarding: _exitForwarding,
       enableUpnp: _enableUpnp,
       enableLanDiscovery: _enableLanDiscovery,
-      blockDirectBypass: widget.nodeConfig.blockDirectBypass,
-      exitNoFallback: widget.nodeConfig.exitNoFallback,
       allowInsecureHttp: _allowInsecureHttp,
       relayMode: _relayMode,
       canRelay: _canRelay,
@@ -300,14 +298,20 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
       'apiUrl': _apiCtrl.text.trim(),
       'executable': _exeCtrl.text.trim(),
       'trustedDir': _trustedDirCtrl.text.trim(),
-      ...cfg.toJson(),
+      ...cfg.toJson(includeExitProtection: false),
+      if (widget.status case final status?) ...{
+        'blockDirectBypass': status['blockDirectBypass'] == true,
+        'exitNoFallback': status['exitNoFallback'] == true,
+      },
     });
   }
 
   Future<void> _importConfig() async {
     final data = await importDesktopConfigJson(context);
     if (data == null || !mounted) return;
-    final cfg = DesktopNodeConfig.fromJson(data);
+    final cfg = DesktopNodeConfig.fromJson(data).copyWith(
+      blockDirectBypass: false, exitNoFallback: false,
+    );
     setState(() {
       _applyNodeConfig(cfg);
       if (data['serverUrl'] case final String url when url.trim().isNotEmpty) {
@@ -327,7 +331,14 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
       }
     });
     await widget.onSaveNodeConfig?.call(cfg);
-    if (mounted) showNotice(context, 'Configuration imported');
+    if (mounted) {
+      showNotice(
+        context,
+        data.containsKey('blockDirectBypass') || data.containsKey('exitNoFallback')
+            ? 'Configuration imported. Exit protection was not changed; select it in Overview.'
+            : 'Configuration imported',
+      );
+    }
   }
 
   Future<void> _confirmDeleteEnrollment() async {

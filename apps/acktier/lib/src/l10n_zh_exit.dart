@@ -1,6 +1,10 @@
 part of 'l10n.dart';
 
 const _zhExit = {
+  'Exit protection saved; system exit routes are inactive.': '出口保护已保存；系统出口路由尚未生效。',
+  'Exit protection update could not be confirmed.': '无法确认出口保护的更新结果。',
+  'Strict protection requires active system exit routes.': '严格保护需要已生效的系统出口路由。',
+  'Configuration imported. Exit protection was not changed; select it in Overview.': '配置已导入。出口保护未更改，请在概览中选择档位。',
   'Exit protection': '出口保护',
   'Off': '关闭',
   'No extra bypass blocking or disconnect protection; keeps the selected exit node.':

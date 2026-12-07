@@ -161,6 +161,7 @@ export interface ClientCapabilities {
   restart?: boolean;
   logs?: boolean;
   setExitNode?: boolean;
+  setExitProtection?: boolean;
   setPeerTransport?: boolean;
   setPeerRelay?: boolean;
   ping?: boolean;
@@ -196,6 +197,7 @@ export interface ClientConfiguration {
   source?: string;
   saveAndRestart?: boolean;
   backup?: boolean;
+  backupExitProtection?: boolean;
   backupName?: string;
   groups: readonly ConfigGroup[];
   load(): Awaitable<ConfigValues>;
@@ -227,6 +229,7 @@ export interface AckTierBridge {
   dns?(name: string): Awaitable<DnsResult | ErrorResult>;
   networkChange?(): Awaitable<ActionResult>;
   setExitNode?(nodeName: string, allowLanAccess: boolean, exitBypass?: string[], blockDirectBypass?: boolean, exitNoFallback?: boolean): Awaitable<ActionResult>;
+  setExitProtection?(expectedExit: string, blockDirectBypass: boolean, exitNoFallback: boolean): Awaitable<ActionResult>;
   setPeerTransport?(peerKey: string, protocol: Transport | 'auto' | 'direct'): Awaitable<ActionResult>;
   setPeerRelay?(peerKey: string, relayKey: string, hops?: PeerRelayHop[]): Awaitable<ActionResult>;
   up?(options: JoinOptions): Awaitable<ActionResult>;

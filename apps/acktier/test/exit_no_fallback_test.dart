@@ -25,6 +25,8 @@ class _ExitProtectionBackend extends LocalNodeBackend {
   bool exitNoFallback;
   List<String> _exitBypass;
   bool failNextSetExit = false;
+  bool authorized = true;
+  bool systemTun = true;
 
   final exitCalls = <_ExitCall>[];
   final runtimeConfigUpdates = <Json>[];
@@ -33,10 +35,10 @@ class _ExitProtectionBackend extends LocalNodeBackend {
 
   @override
   Future<Json> status() async => {
-    'state': 'Running',
-    'networkAuthorized': true,
-    'systemTUN': true,
-    'exitSystemRoutes': exitNode.isNotEmpty,
+    'state': authorized ? 'Running' : 'WaitingForControl',
+    'networkAuthorized': authorized,
+    'systemTUN': systemTun,
+    'exitSystemRoutes': systemTun && exitNode.isNotEmpty,
     'selfName': 'desktop-node',
     'ipv4': '10.77.77.8',
     'exitNode': exitNode,
@@ -87,6 +89,19 @@ class _ExitProtectionBackend extends LocalNodeBackend {
   }
 
   @override
+  Future<void> setExitProtection(String expectedExit, {
+    required bool blockDirectBypass, required bool exitNoFallback,
+  }) async {
+    exitCalls.add((exitNode: expectedExit, allowLanAccess: null,
+      blockDirectBypass: blockDirectBypass, exitNoFallback: exitNoFallback, exitBypass: null));
+    if (exitNode != expectedExit || failNextSetExit) {
+      throw const AppFailure('local_api_error', 'exit protection write failed');
+    }
+    this.blockDirectBypass = blockDirectBypass;
+    this.exitNoFallback = exitNoFallback;
+  }
+
+  @override
   Future<void> updateRuntimeConfig(Json body) async {
     runtimeConfigUpdates.add(Map<String, dynamic>.from(body));
   }
@@ -104,12 +119,14 @@ class _ExitProtectionRuntime
 
   DesktopNodeConfig _nodeConfig;
   final savedConfigs = <DesktopNodeConfig>[];
+  bool readOnly = false;
 
   @override
   DesktopNodeConfig get nodeConfig => _nodeConfig;
 
   @override
   void saveNodeConfig(DesktopNodeConfig config) {
+    if (readOnly) throw StateError('Desktop settings are read-only');
     _nodeConfig = config;
     savedConfigs.add(config);
   }
@@ -277,13 +294,13 @@ void main() {
       await _selectMenuOption(tester, 'Block bypass while connected');
       expect(backend.exitCalls, hasLength(1));
       expect(backend.exitCalls.last.exitNode, 'ccs');
-      expect(backend.exitCalls.last.allowLanAccess, isTrue);
+      expect(backend.exitCalls.last.allowLanAccess, isNull);
       expect(backend.exitCalls.last.blockDirectBypass, isTrue);
       expect(backend.exitCalls.last.exitNoFallback, isFalse);
       expect(backend.exitCalls.last.exitBypass, isNull);
       expect(backend.exitBypass, ['192.168.50.0/24']);
-      expect(runtime.nodeConfig.blockDirectBypass, isTrue);
-      expect(runtime.nodeConfig.exitNoFallback, isFalse);
+      expect(backend.blockDirectBypass, isTrue);
+      expect(backend.exitNoFallback, isFalse);
 
       // 2) RuntimeOnly -> StrictNoFallback (confirm dialog required)
       await _openProtectionMenu(tester);
@@ -326,8 +343,8 @@ void main() {
       expect(backend.exitCalls.last.blockDirectBypass, isTrue);
       expect(backend.exitCalls.last.exitNoFallback, isTrue);
       expect(backend.exitCalls.last.exitBypass, isNull);
-      expect(runtime.nodeConfig.blockDirectBypass, isTrue);
-      expect(runtime.nodeConfig.exitNoFallback, isTrue);
+      expect(backend.blockDirectBypass, isTrue);
+      expect(backend.exitNoFallback, isTrue);
 
       // 3) StrictNoFallback -> Off disarms directly without modal and keeps exit.
       await _openProtectionMenu(tester);
@@ -341,8 +358,9 @@ void main() {
       expect(backend.exitCalls.last.blockDirectBypass, isFalse);
       expect(backend.exitCalls.last.exitNoFallback, isFalse);
       expect(backend.exitNode, 'ccs');
-      expect(runtime.nodeConfig.blockDirectBypass, isFalse);
-      expect(runtime.nodeConfig.exitNoFallback, isFalse);
+      expect(backend.blockDirectBypass, isFalse);
+      expect(backend.exitNoFallback, isFalse);
+      expect(runtime.savedConfigs, isEmpty);
     },
   );
 
@@ -389,6 +407,7 @@ void main() {
           'networkAuthorized': true,
           'ipv4': '10.77.77.8',
           'exitNode': 'ccs',
+          'exitSystemRoutes': true,
           'allowLanAccess': false,
           'blockDirectBypass': false,
           'exitNoFallback': false,
@@ -553,7 +572,7 @@ void main() {
 
       expect(backend.exitCalls, hasLength(1));
       expect(backend.exitCalls.single.exitNode, '');
-      expect(backend.exitCalls.single.blockDirectBypass, isTrue);
+      expect(backend.exitCalls.single.blockDirectBypass, isNull);
       expect(backend.exitCalls.single.exitNoFallback, isFalse);
       expect(runtime.nodeConfig.exitNoFallback, isFalse);
       expect(backend.exitNoFallback, isFalse);
@@ -571,6 +590,42 @@ void main() {
         ),
         findsOneWidget,
       );
+    },
+  );
+
+  testWidgets(
+    'waiting for control keeps disarm and clear available with read-only desktop settings',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1360, 960));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final backend = _ExitProtectionBackend(blockDirectBypass: true, exitNoFallback: true)
+        ..authorized = false;
+      final runtime = _ExitProtectionRuntime(backend)..readOnly = true;
+      await tester.pumpWidget(_wrapConsole(runtime));
+      await tester.pumpAndSettle();
+      await _openProtectionMenu(tester);
+      await _selectMenuOption(tester, 'Off');
+      expect(backend.exitNode, 'ccs');
+      expect(backend.exitNoFallback, isFalse);
+      await _selectExitNode(tester, 'Direct / Off');
+      expect(backend.exitNode, isEmpty);
+      expect(runtime.savedConfigs, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'memory TUN reports saved runtime policy without claiming system protection',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1360, 960));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final backend = _ExitProtectionBackend()..systemTun = false;
+      await tester.pumpWidget(_wrapConsole(_ExitProtectionRuntime(backend)));
+      await tester.pumpAndSettle();
+      await _openProtectionMenu(tester);
+      expect(find.text('Strict protection requires active system exit routes.'), findsOneWidget);
+      await _selectMenuOption(tester, 'Block bypass while connected');
+      expect(find.text('Exit protection saved; system exit routes are inactive.'), findsOneWidget);
+      expect(find.text('Exit protection updated'), findsNothing);
     },
   );
 

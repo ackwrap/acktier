@@ -44,10 +44,19 @@ async function checkView(source) {
     let blockDirectBypass = false;
     let exitNoFallback = false;
     let rejectExitSave = false;
-    const savedConfig = { block_direct_bypass: true, exit_no_fallback: false };
+    const savedConfig = { block_direct_bypass: false, exit_no_fallback: true };
     const configWrites = [];
     const exitWrites = result.exitWrites = [];
     const rpc = { declare: ({ method, params }) => async (...args) => {
+      if (method === 'set_exit_protection') {
+        exitWrites.push(args);
+        const [expected, block, noFallback] = args;
+        if (exitNode !== expected) return { error: 'Global exit node changed or was cleared' };
+        if (rejectExitSave) return { error: 'test exit protection failure' };
+        blockDirectBypass = block;
+        exitNoFallback = noFallback;
+        return { exitNode };
+      }
       if (method === 'set_exit_node') {
         exitWrites.push(args);
         const [nextExit, nextLan, nextBypass, nextStrict, nextNoFallback] = args;
@@ -260,7 +269,7 @@ async function checkView(source) {
       result.legacyCombinations.push([b, n, protectionSelect.value]);
     }
 
-    // Switch off -> runtime (single set_exit_node call with both booleans explicit).
+    // Switch off -> runtime without selecting an exit or rewriting LAN exceptions.
     const beforeRuntime = exitWrites.length;
     protectionSelect.value = 'runtime';
     protectionSelect.dispatchEvent(new Event('change', { bubbles: true }));
@@ -280,17 +289,16 @@ async function checkView(source) {
     await waitFor(() => !root.querySelector('dialog[open] .nf-dialog'));
     result.cancelSentZero = exitWrites.length === beforeCancel && protectionSelect.value === 'runtime';
 
-    // Race safety: exit node changes while dialog is open -> abort with 0 requests and error toast.
+    // Clear the exit between polls: even the stale confirmation request must be harmless.
     const beforeRace = exitWrites.length;
     protectionSelect.value = 'strict';
     protectionSelect.dispatchEvent(new Event('change', { bubbles: true }));
     const raceDialog = await waitFor(() => root.querySelector('dialog[open] .nf-dialog'));
-    exitNode = 'other-peer';
-    await waitFor(() => select.value === 'other-peer', 200);
+    exitNode = '';
     raceDialog.requestSubmit();
     await waitFor(() => !root.querySelector('dialog[open] .nf-dialog'));
     await waitFor(() => [...root.querySelectorAll('.toast-item.err')].some(el => el.textContent.includes('changed or was cleared')));
-    result.raceAborted = exitWrites.length === beforeRace && protectionSelect.value === 'runtime';
+    result.raceAborted = exitWrites.length === beforeRace + 1 && exitNode === '' && !exitNoFallback && protectionSelect.value === 'runtime';
     exitNode = 'measured-peer';
     await waitFor(() => select.value === 'measured-peer', 200);
 
@@ -366,8 +374,32 @@ async function checkView(source) {
     result.configNoDuplicateExitProtection = !configText.includes('bypass') && !configText.includes('fallback');
     const saveBtn = cfgStudio.querySelector('.cfg-actions .btn-primary');
     const hostname = configForm.querySelector('input[id$="-hostname"]');
-    hostname.value = 'test-router';
-    hostname.dispatchEvent(new Event('input', { bubbles: true }));
+    let exported;
+    const makeURL = URL.createObjectURL;
+    const clickLink = HTMLAnchorElement.prototype.click;
+    URL.createObjectURL = (blob) => { exported = blob; return makeURL.call(URL, blob); };
+    HTMLAnchorElement.prototype.click = function () {
+      if (!this.download) clickLink.call(this);
+    };
+    try {
+      (await button('Export config JSON')).click();
+    } finally {
+      URL.createObjectURL = makeURL;
+      HTMLAnchorElement.prototype.click = clickLink;
+    }
+    const backup = JSON.parse(await exported.text());
+    result.backupFlags = [backup.block_direct_bypass, backup.exit_no_fallback];
+    const files = new DataTransfer();
+    files.items.add(new File([JSON.stringify({
+      hostname: 'test-router', block_direct_bypass: true, exit_no_fallback: true,
+    })], 'previous-config.json', { type: 'application/json' }));
+    const importInput = cfgStudio.querySelector('input[type=file]');
+    importInput.files = files.files;
+    importInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await waitFor(() => hostname.value === 'test-router' &&
+      [...root.querySelectorAll('.toast-item')].some(el => el.textContent.includes('Exit protection was not changed')));
+    result.importPreservedExit = exitNode === 'measured-peer' && blockDirectBypass && !exitNoFallback &&
+      exitBypass.join(',') === '192.168.50.0/24';
     configForm.requestSubmit();
     await waitFor(() => configWrites.length === 1 && saveBtn.disabled);
     result.configWrites = configWrites;
@@ -467,17 +499,20 @@ try {
     ['measured-peer', true, null, null, null],
     ['measured-peer', false, null, null, null],
     ['measured-peer', false, ['192.168.50.0/24'], null, null],
-    ['measured-peer', false, null, true, false],
-    ['measured-peer', false, null, true, true],
-    ['measured-peer', false, null, true, true],
-    ['measured-peer', false, null, false, false],
-    ['measured-peer', false, null, true, true],
+    ['measured-peer', true, false],
+    ['measured-peer', true, true],
+    ['measured-peer', true, true],
+    ['measured-peer', true, true],
+    ['measured-peer', false, false],
+    ['measured-peer', true, true],
     ['', false, null, null, false],
     ['measured-peer', false, null, null, null],
   ]);
   assert.deepEqual(result.configWrites, [
     { hostname: 'test-router' },
   ]);
+  assert.deepEqual(result.backupFlags, [true, false]);
+  assert.equal(result.importPreservedExit, true);
   assert.equal(result.pairStatus, true);
   assert.equal(result.deleteWarnsAboutSigner, true);
   assert.deepEqual(result.setupCalls, ['trusted_pair', 'delete_enrollment']);

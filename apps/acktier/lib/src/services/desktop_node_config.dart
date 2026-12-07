@@ -128,7 +128,7 @@ class DesktopNodeConfig {
         autoStartAfterApproval ?? this.autoStartAfterApproval,
   );
 
-  Json toJson() => {
+  Json toJson({bool includeExitProtection = true}) => {
     'tlsCaPath': tlsCaPath,
     'tunMode': tunMode,
     'ifName': ifName,
@@ -136,8 +136,8 @@ class DesktopNodeConfig {
     'exitForwarding': exitForwarding,
     'enableUpnp': enableUpnp,
     'enableLanDiscovery': enableLanDiscovery,
-    'blockDirectBypass': blockDirectBypass,
-    'exitNoFallback': exitNoFallback,
+    if (includeExitProtection) 'blockDirectBypass': blockDirectBypass,
+    if (includeExitProtection) 'exitNoFallback': exitNoFallback,
     'allowInsecureHttp': allowInsecureHttp,
     'relayMode': relayMode,
     'canRelay': canRelay,
@@ -162,7 +162,7 @@ class DesktopNodeConfig {
   /// restarting `acktierd` or interrupting TUN / exit routes).
   ///
   /// Exit protection flags (`blockDirectBypass` and `exitNoFallback`) are owned
-  /// by the Overview exit-protection control via `POST /local/v1/exit-node` and
+  /// by the Overview exit-protection control via `PATCH /local/v1/exit-node` and
   /// intentionally omitted here so saving unrelated Config settings never
   /// clobbers live daemon protection state.
   Json toRuntimeConfigUpdate() {
