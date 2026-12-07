@@ -112,9 +112,13 @@ type Server struct {
 	broadcastCoalesce       time.Duration
 	metricBroadcastCoalesce time.Duration
 	offlineGracePeriod      time.Duration
-	maxMapStreams      int
-	maxDrainingStreams int
-	maxPendingStreams  int
+	mapStreamRateBurst      float64
+	mapStreamRateRefill     time.Duration
+	nodeFlapWindow          time.Duration
+	nodeFlapThreshold       int
+	maxMapStreams           int
+	maxDrainingStreams      int
+	maxPendingStreams       int
 
 	hbMinInterval   time.Duration
 	hbBurst         float64
@@ -144,6 +148,10 @@ func NewServer(cfg Config, st *store.FileStore) *Server {
 		hbPersistWindow:         30 * time.Second,
 		broadcastCoalesce:       50 * time.Millisecond,
 		metricBroadcastCoalesce: 30 * time.Second,
+		mapStreamRateBurst:      defaultMapStreamRateBurst,
+		mapStreamRateRefill:     defaultMapStreamRateRefill,
+		nodeFlapWindow:          defaultNodeFlapWindow,
+		nodeFlapThreshold:       defaultNodeFlapThreshold,
 	}
 	defRT := newTenantRuntime(s, defaultTID, st)
 	s.tenantRuntime = defRT
@@ -700,12 +708,14 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Only approved nodes participate in fleet topology; coalesce rapid structural
-	// bursts quickly and throttle metric-only link quality updates into a slower window.
+	// bursts quickly, dampen flapping nodes, and throttle metric-only link quality updates.
 	if rt.isOwnerApproved(req.NodeKey) {
-		if structuralChanged || (routesChanged && req.OwnerNetworkID == "") {
-			rt.scheduleTopologyBroadcast()
+		if routesChanged && req.OwnerNetworkID == "" {
+			rt.triggerUnthrottledStructuralBroadcast(req.NodeKey)
+		} else if structuralChanged {
+			rt.triggerConnectivityBroadcast(req.NodeKey, now, false)
 		} else if metricChanged {
-			rt.scheduleMetricBroadcast()
+			rt.triggerMetricBroadcast(req.NodeKey)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "revision": rt.revision.Load()})

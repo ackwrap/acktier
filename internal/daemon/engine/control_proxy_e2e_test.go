@@ -34,6 +34,9 @@ func TestControlProxyHotFailoverAndColdBootRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := control.NewServer(control.Config{}, st)
+	// This test compresses 4 lifecycle stream connects (initial, hot failover,
+	// cold boot, and direct recovery) for the same node into ~3 seconds.
+	srv.SetMapStreamRateLimit(8, time.Second)
 	handler := srv.Handler()
 	var relaySockets, receivedViaRelay sync.Map
 	var ccsAuth atomic.Value

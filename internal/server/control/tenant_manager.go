@@ -45,9 +45,16 @@ type tenantRuntime struct {
 	nodeSubscribers map[types.NodeID]uint64
 	nodeLiveStreams map[types.NodeID]int
 	offlineTimers   map[types.NodeID]*offlineGraceEntry
+	mapStreamRates  map[types.NodeID]*mapStreamRateState
 	liveStreams     int
 	pendingStreams  int
 	nextSubID       uint64
+
+	flapMu        sync.Mutex
+	nodeFlapTimes   map[types.PublicKey][]time.Time
+	nodeFlapLastRev map[types.PublicKey]uint64
+
+	mapStats mapTrafficCounters
 
 	hbMu                sync.Mutex
 	hbStates            map[types.PublicKey]*nodeHeartbeatState
@@ -74,6 +81,9 @@ func newTenantRuntime(s *Server, tenantID string, st *store.FileStore) *tenantRu
 		nodeSubscribers: make(map[types.NodeID]uint64),
 		nodeLiveStreams: make(map[types.NodeID]int),
 		offlineTimers:   make(map[types.NodeID]*offlineGraceEntry),
+		mapStreamRates:  make(map[types.NodeID]*mapStreamRateState),
+		nodeFlapTimes:   make(map[types.PublicKey][]time.Time),
+		mapStats:        mapTrafficCounters{perNode: make(map[types.PublicKey]NodeBroadcastCounts)},
 		hbStates:        make(map[types.PublicKey]*nodeHeartbeatState),
 	}
 	rt.revision.Store(1)
@@ -358,6 +368,7 @@ func (rt *tenantRuntime) applyStoredTopologyChange(kind string) {
 		}
 		rt.server.relay.RefreshTenantAuthorizations(rt.tenantID)
 	}
+	rt.mapStats.policyBroadcasts.Add(1)
 	rt.scheduleTopologyBroadcast()
 }
 

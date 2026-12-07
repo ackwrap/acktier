@@ -8,13 +8,95 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
+	"math/rand/v2"
 	"net/http"
 	"net/netip"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ackwrap/acktier/internal/daemon/state"
 	"github.com/ackwrap/acktier/pkg/types"
 )
+
+type localNetworkSyncError struct {
+	err error
+}
+
+func (e localNetworkSyncError) Error() string {
+	return e.err.Error()
+}
+
+func (e localNetworkSyncError) Unwrap() error {
+	return e.err
+}
+
+func isLocalNetworkSyncError(err error) bool {
+	var target localNetworkSyncError
+	return errors.As(err, &target)
+}
+
+const (
+	mapStreamInitialBackoff = 300 * time.Millisecond
+	mapStreamMaxBackoff     = 60 * time.Second
+)
+
+func defaultMapRetryJitter(backoff time.Duration) time.Duration {
+	if backoff <= 0 {
+		return 0
+	}
+	capped := min(backoff, mapStreamMaxBackoff)
+	jitter := capped / 4
+	if jitter <= 0 {
+		return capped
+	}
+	// Randomize within [0.75*capped, capped] so retries stay desynchronized
+	// even after reaching mapStreamMaxBackoff.
+	return capped - rand.N(jitter+1)
+}
+
+func parseRetryAfter(header string, now time.Time) time.Duration {
+	raw := strings.TrimSpace(header)
+	if raw == "" {
+		return 0
+	}
+	if secs, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		if secs <= 0 {
+			return 0
+		}
+		const maxSecs = math.MaxInt64 / int64(time.Second)
+		if secs >= maxSecs {
+			return time.Duration(math.MaxInt64)
+		}
+		return time.Duration(secs) * time.Second
+	}
+	if when, err := http.ParseTime(raw); err == nil {
+		d := when.Sub(now)
+		if d <= 0 {
+			return 0
+		}
+		return d
+	}
+	return 0
+}
+
+func (e *Engine) mapStreamRetryWait(backoff, retryAfter time.Duration) time.Duration {
+	wait := backoff
+	if e.mapRetryJitter != nil {
+		wait = e.mapRetryJitter(backoff)
+	}
+	if wait > mapStreamMaxBackoff {
+		wait = mapStreamMaxBackoff
+	}
+	if wait < 0 {
+		wait = 0
+	}
+	if retryAfter > wait {
+		wait = retryAfter
+	}
+	return wait
+}
 
 func (e *Engine) prepareMapConfigLocked(nm types.NetMap) (state.ConfigState, error) {
 	cfg := e.stateMgr.Get()
@@ -229,7 +311,7 @@ func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) error {
 	}
 	if err := e.syncNetworkLocked(nm, extraRoutes); err != nil {
 		log.Printf("[engine] configure TUN %s: %v", e.tunDev.Name(), err)
-		return err
+		return localNetworkSyncError{err: err}
 	}
 	return nil
 }
@@ -241,8 +323,7 @@ func (e *Engine) mapStreamLoop(ctx context.Context, serverURL, token string) {
 		streamURL += "&ownerNetworkId=" + e.ownerNetworkID
 	}
 
-	const initialBackoff = 300 * time.Millisecond
-	backoff := initialBackoff
+	backoff := mapStreamInitialBackoff
 	for {
 		select {
 		case <-ctx.Done():
@@ -250,23 +331,26 @@ func (e *Engine) mapStreamLoop(ctx context.Context, serverURL, token string) {
 		default:
 		}
 
-		if e.readControlMapStream(ctx, streamURL, token) {
-			backoff = initialBackoff
+		keepalive, retryAfter := e.readControlMapStream(ctx, streamURL, token)
+		if keepalive {
+			backoff = mapStreamInitialBackoff
 		}
+		wait := e.mapStreamRetryWait(backoff, retryAfter)
 
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(backoff):
+		case <-time.After(wait):
 		}
-		backoff = min(backoff*2, 5*time.Second)
+		backoff = min(backoff*2, mapStreamMaxBackoff)
 	}
 }
 
 // readControlMapStream returns whether a valid keepalive reset the reconnect
-// backoff. Direct route health additionally distinguishes early EOF after an
-// initial snapshot from a normal reconnect after a sustained stream.
-func (e *Engine) readControlMapStream(session context.Context, streamURL, token string) (keepalive bool) {
+// backoff and any Retry-After delay requested by the control server. Direct
+// route health additionally distinguishes early EOF after an initial snapshot
+// from a normal reconnect after a sustained stream.
+func (e *Engine) readControlMapStream(session context.Context, streamURL, token string) (keepalive bool, retryAfter time.Duration) {
 	stream, cancel := context.WithCancelCause(session)
 	defer cancel(nil)
 	e.mu.Lock()
@@ -279,7 +363,7 @@ func (e *Engine) readControlMapStream(session context.Context, streamURL, token 
 	var a controlAttempt
 	req, err := http.NewRequestWithContext(context.WithValue(stream, controlMapAttemptKey{}, &a), http.MethodGet, streamURL, nil)
 	if err != nil {
-		return false
+		return false, 0
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 
@@ -306,14 +390,17 @@ func (e *Engine) readControlMapStream(session context.Context, streamURL, token 
 		a.directFailed = false
 	}
 	if err != nil {
-		return false
+		return false, 0
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		e.handleControlRejection(session, resp.StatusCode)
 		// An explicit authorization rejection won't be fixed by another route.
 		measure = resp.StatusCode >= 500
-		return false
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
+			retryAfter = parseRetryAfter(resp.Header.Get("Retry-After"), e.now())
+		}
+		return false, retryAfter
 	}
 
 	scanner := bufio.NewScanner(resp.Body)
@@ -321,11 +408,11 @@ func (e *Engine) readControlMapStream(session context.Context, streamURL, token 
 	for scanner.Scan() && stream.Err() == nil {
 		var ev types.MapStreamEvent
 		if json.Unmarshal(scanner.Bytes(), &ev) != nil {
-			return keepalive
+			return keepalive, 0
 		}
 		if !e.acceptControlEvent(session, ev) {
 			measure = false
-			return keepalive
+			return keepalive, 0
 		}
 		silence.Reset(controlStreamIdleTimeout)
 		if !e.isRunning() {
@@ -352,7 +439,7 @@ func (e *Engine) readControlMapStream(session context.Context, streamURL, token 
 		}
 	}
 	failed = validated.IsZero() || time.Since(validated) < shortMapStream
-	return keepalive
+	return keepalive, 0
 }
 
 func (e *Engine) requestImmediateHeartbeat() {

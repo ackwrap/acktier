@@ -221,9 +221,10 @@ type Engine struct {
 	pingMu      sync.Mutex
 	pingWaiters map[uint64]pingWaiter
 
-	closeOnce sync.Once
-	closedCh  chan struct{}
-	nowFn     func() time.Time
+	closeOnce      sync.Once
+	closedCh       chan struct{}
+	nowFn          func() time.Time
+	mapRetryJitter func(time.Duration) time.Duration
 }
 
 func (e *Engine) now() time.Time {
@@ -353,6 +354,7 @@ func New(opts Options) (*Engine, error) {
 		pendingStandardSTUN: make(map[protocol.STUNTransactionID]stunProbeEntry),
 		pingWaiters:         make(map[uint64]pingWaiter),
 		closedCh:            make(chan struct{}),
+		mapRetryJitter:      defaultMapRetryJitter,
 	}
 	e.syncPublicSTUNFallback(st.ServerURL)
 	e.loadPeerTransports(st.PeerTransports)
@@ -742,12 +744,15 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 	}
 	if e.underlay != nil {
 		go e.watchSystemNetwork(runCtx)
-	} else if e.enableNetMonitor {
-		nmMon := nat.NewNetMonitor(e.tunDev.Name(), e.netMonInterval, func(prev, curr string) {
-			log.Printf("[engine] host network change detected (%s -> %s); roaming endpoints...", prev, curr)
-			e.NotifyNetworkChange()
-		})
-		go nmMon.Run(runCtx)
+	} else {
+		go e.watchExitDNSGuard(runCtx)
+		if e.enableNetMonitor {
+			nmMon := nat.NewNetMonitor(e.tunDev.Name(), e.netMonInterval, func(prev, curr string) {
+				log.Printf("[engine] host network change detected (%s -> %s); roaming endpoints...", prev, curr)
+				e.NotifyNetworkChange()
+			})
+			go nmMon.Run(runCtx)
+		}
 	}
 	go e.mapStreamLoop(runCtx, serverURL, regResp.NodeToken)
 	go e.watchControlLease(runCtx)

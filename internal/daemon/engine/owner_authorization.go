@@ -174,7 +174,8 @@ func (e *Engine) acceptOwnerMapLocked(hints *types.NetMap) bool {
 		}
 		return false // Invalid hints never replace current authorization.
 	}
-	return e.installOwnerMapLocked(nm, v) == nil
+	err = e.installOwnerMapLocked(nm, v)
+	return err == nil || isLocalNetworkSyncError(err)
 }
 
 // controlDeadlineLocked is called with e.mu held.

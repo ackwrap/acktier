@@ -66,8 +66,8 @@ func TestSelfExitWaitsForRouteRemoval(t *testing.T) {
 	nm := testExitNetMap(st.Get().NodeKey.Public(), types.Overlay{})
 	nm.Self.ApprovedRoutes = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}
 	dev.syncErr = errors.New("route removal failed")
-	if eng.acceptControlEvent(ctx, types.MapStreamEvent{Type: "netmap", NetMap: &nm}) {
-		t.Fatal("accepted failed route removal")
+	if !eng.acceptControlEvent(ctx, types.MapStreamEvent{Type: "netmap", NetMap: &nm}) {
+		t.Fatal("local route removal failure should keep map stream alive for local recovery")
 	}
 	got := eng.Status()
 	if !got.SelfIsExitNode || got.ExitNode != "" || !got.ExitSystemRoutes || got.ExitConflictPending != "exit-gw" || got.ExitConflictCleared != "" || got.NetworkError == "" {

@@ -317,13 +317,16 @@ func (rt *tenantRuntime) cancelOfflineTimerByKeyLocked(key types.PublicKey) {
 }
 
 func (rt *tenantRuntime) scheduleNodeOfflineLocked(id types.NodeID, nodeKey types.PublicKey) {
+	rt.scheduleNodeOfflineAfterLocked(id, nodeKey, rt.server.offlineGracePeriod)
+}
+
+func (rt *tenantRuntime) scheduleNodeOfflineAfterLocked(id types.NodeID, nodeKey types.PublicKey, delay time.Duration) {
 	rt.cancelOfflineTimerLocked(id)
-	grace := rt.server.offlineGracePeriod
-	if grace <= 0 {
+	if delay <= 0 {
 		return
 	}
 	entry := &offlineGraceEntry{key: nodeKey}
-	entry.timer = time.AfterFunc(grace, func() {
+	entry.timer = time.AfterFunc(delay, func() {
 		rt.subMu.Lock()
 		if rt.offlineTimers[id] != entry {
 			rt.subMu.Unlock()
@@ -337,7 +340,7 @@ func (rt *tenantRuntime) scheduleNodeOfflineLocked(id types.NodeID, nodeKey type
 		wentOffline := rt.server.presence.SetOffline(rt.tenantID, nodeKey, time.Now().UTC())
 		rt.subMu.Unlock()
 		if wentOffline && rt.isOwnerApproved(nodeKey) {
-			rt.broadcastTopologyChange()
+			rt.triggerConnectivityBroadcast(nodeKey, time.Now(), true)
 		}
 	})
 	rt.offlineTimers[id] = entry
@@ -346,7 +349,7 @@ func (rt *tenantRuntime) scheduleNodeOfflineLocked(id types.NodeID, nodeKey type
 func (rt *tenantRuntime) scheduleTopologyBroadcast() {
 	delay := rt.server.broadcastCoalesce
 	if delay <= 0 {
-		rt.broadcastTopologyChange()
+		rt.emitTopologyBroadcast()
 		return
 	}
 	rt.broadcastSchedMu.Lock()
@@ -362,7 +365,7 @@ func (rt *tenantRuntime) scheduleTopologyBroadcast() {
 		rt.broadcastSchedMu.Lock()
 		rt.broadcastTimer = nil
 		rt.broadcastSchedMu.Unlock()
-		rt.broadcastTopologyChange()
+		rt.emitTopologyBroadcast()
 	})
 	rt.broadcastSchedMu.Unlock()
 }
@@ -382,12 +385,17 @@ func (rt *tenantRuntime) scheduleMetricBroadcast() {
 		rt.broadcastSchedMu.Lock()
 		rt.metricBroadcastTimer = nil
 		rt.broadcastSchedMu.Unlock()
-		rt.broadcastTopologyChange()
+		rt.emitTopologyBroadcast()
 	})
 	rt.broadcastSchedMu.Unlock()
 }
 
 func (rt *tenantRuntime) broadcastTopologyChange() {
+	rt.mapStats.policyBroadcasts.Add(1)
+	rt.emitTopologyBroadcast()
+}
+
+func (rt *tenantRuntime) emitTopologyBroadcast() {
 	rt.broadcastSchedMu.Lock()
 	if rt.broadcastTimer != nil {
 		rt.broadcastTimer.Stop()
@@ -519,9 +527,20 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized node")
 		return
 	}
-	approved := rt.isOwnerApproved(sn.Node.NodeKey)
 	oldSubID, replacing := rt.nodeSubscribers[sn.Node.ID]
 	oldSub = rt.subscribers[oldSubID]
+	if allowed, retryAfter := rt.allowMapStreamConnectLocked(sn.Node.ID, time.Now()); !allowed {
+		retrySeconds := retryAfterSeconds(retryAfter)
+		if oldSub == nil && rt.offlineTimers[sn.Node.ID] != nil {
+			rt.extendOfflineTimerForRateLimitLocked(sn.Node.ID, nodeKey, time.Duration(retrySeconds)*time.Second)
+		}
+		rt.mapStats.rateLimited.Add(1)
+		rt.subMu.Unlock()
+		w.Header().Set("Retry-After", strconv.Itoa(retrySeconds))
+		writeError(w, http.StatusTooManyRequests, "map stream reconnect rate limit exceeded")
+		return
+	}
+	approved := rt.isOwnerApproved(sn.Node.NodeKey)
 	draining := rt.liveStreams - len(rt.subscribers)
 	if rt.nodeLiveStreams[sn.Node.ID] >= maxLiveStreamsPerNode {
 		rt.subMu.Unlock()
@@ -546,10 +565,11 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			now := time.Now().UTC()
+			cw := &countingResponseWriter{ResponseWriter: w}
 			w.Header().Set("Content-Type", "application/x-ndjson")
 			w.Header().Set("Cache-Control", "no-cache")
 			_ = rc.SetWriteDeadline(now.Add(10 * time.Second))
-			_ = json.NewEncoder(w).Encode(types.MapStreamEvent{
+			err := json.NewEncoder(cw).Encode(types.MapStreamEvent{
 				Type:   "netmap",
 				SentAt: now.UnixMilli(),
 				NetMap: &types.NetMap{
@@ -560,6 +580,12 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 					UpdatedAt:          now,
 				},
 			})
+			if n := cw.written.Load(); n > 0 {
+				rt.mapStats.initMapBytes.Add(uint64(n))
+			}
+			if err == nil {
+				rt.mapStats.initMapsSent.Add(1)
+			}
 			return
 		}
 		rt.subMu.Unlock()
@@ -610,7 +636,7 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if cameOnline && approved {
-		rt.broadcastTopologyChange()
+		rt.triggerConnectivityBroadcast(nodeKey, time.Now(), true)
 	}
 
 	defer func() {
@@ -629,20 +655,22 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 		}
 		rt.subMu.Unlock()
 		if wentOffline && rt.isOwnerApproved(nodeKey) {
-			rt.broadcastTopologyChange()
+			rt.triggerConnectivityBroadcast(nodeKey, time.Now(), true)
 		}
 	}()
 
 	useGzip := acceptsGzipEncoding(r.Header.Values("Accept-Encoding"))
-	w.Header().Set("Content-Type", "application/x-ndjson")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Add("Vary", "Accept-Encoding")
+	cw := &countingResponseWriter{ResponseWriter: w}
+	rc = http.NewResponseController(cw)
+	cw.Header().Set("Content-Type", "application/x-ndjson")
+	cw.Header().Set("Cache-Control", "no-cache")
+	cw.Header().Set("Connection", "keep-alive")
+	cw.Header().Add("Vary", "Accept-Encoding")
 	var gz *gzip.Writer
-	var streamWriter io.Writer = w
+	var streamWriter io.Writer = cw
 	if useGzip {
-		if gw, err := gzip.NewWriterLevel(w, gzip.BestSpeed); err == nil {
-			w.Header().Set("Content-Encoding", "gzip")
+		if gw, err := gzip.NewWriterLevel(cw, gzip.BestSpeed); err == nil {
+			cw.Header().Set("Content-Encoding", "gzip")
 			gz = gw
 			streamWriter = gw
 			defer func() {
@@ -655,48 +683,58 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 			}()
 		}
 	}
-	w.WriteHeader(http.StatusOK)
+	cw.WriteHeader(http.StatusOK)
 
 	enc := json.NewEncoder(streamWriter)
-	writeEvent := func(ev types.MapStreamEvent) bool {
+	writeEvent := func(ev types.MapStreamEvent) (int64, bool) {
 		if !rt.authenticateNodeToken(nodeKey, bearer) {
-			return false
+			return 0, false
 		}
 		sub.deadlineMu.Lock()
 		if sub.closed {
 			sub.deadlineMu.Unlock()
-			return false
+			return 0, false
 		}
 		_ = rc.SetWriteDeadline(time.Now().Add(streamWriteDeadline))
 		sub.deadlineMu.Unlock()
 
+		before := cw.written.Load()
 		if err := enc.Encode(ev); err != nil {
-			return false
+			return cw.written.Load() - before, false
 		}
 		if gz != nil {
 			if err := gz.Flush(); err != nil {
-				return false
+				return cw.written.Load() - before, false
 			}
 		}
 		if err := rc.Flush(); err != nil {
-			return false
+			return cw.written.Load() - before, false
 		}
+		written := cw.written.Load() - before
 
 		sub.deadlineMu.Lock()
 		if !sub.closed {
 			_ = rc.SetWriteDeadline(time.Time{})
 		}
 		sub.deadlineMu.Unlock()
-		return true
+		return written, true
 	}
 	initMap, ok := rt.buildNetMapFor(sn.Node.ID)
-	if !ok || !writeEvent(types.MapStreamEvent{
+	if !ok {
+		return
+	}
+	initBytes, wroteInit := writeEvent(types.MapStreamEvent{
 		Type:   "netmap",
 		NetMap: &initMap,
 		SentAt: time.Now().UnixMilli(),
-	}) {
+	})
+	if initBytes > 0 {
+		rt.mapStats.initMapBytes.Add(uint64(initBytes))
+	}
+	if !wroteInit {
 		return
 	}
+	rt.mapStats.initMapsSent.Add(1)
 	sentRevision := initMap.Revision
 
 	keepalive := time.NewTicker(20 * time.Second)
@@ -712,13 +750,18 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 			if nm.Revision <= sentRevision {
 				continue
 			}
-			if !writeEvent(types.MapStreamEvent{
+			bcastBytes, wroteBcast := writeEvent(types.MapStreamEvent{
 				Type:   "netmap",
 				NetMap: &nm,
 				SentAt: time.Now().UnixMilli(),
-			}) {
+			})
+			if bcastBytes > 0 {
+				rt.mapStats.broadcastMapBytes.Add(uint64(bcastBytes))
+			}
+			if !wroteBcast {
 				return
 			}
+			rt.mapStats.broadcastMapsSent.Add(1)
 			sentRevision = nm.Revision
 		case <-keepalive.C:
 			// A broadcast increments the revision before delivering its snapshot.
@@ -726,11 +769,11 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 			if rt.revision.Load() != sentRevision {
 				continue
 			}
-			if !writeEvent(types.MapStreamEvent{
+			if _, ok := writeEvent(types.MapStreamEvent{
 				Type:     "keepalive",
 				Revision: sentRevision,
 				SentAt:   time.Now().UnixMilli(),
-			}) {
+			}); !ok {
 				return
 			}
 		}

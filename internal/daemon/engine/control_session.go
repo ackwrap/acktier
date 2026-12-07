@@ -55,7 +55,8 @@ func (e *Engine) acceptControlEvent(ctx context.Context, ev types.MapStreamEvent
 		if !e.isRunning() {
 			e.clearAuthorizationLocked()
 		}
-		return e.applyNetMap(*ev.NetMap, true) == nil
+		err := e.applyNetMap(*ev.NetMap, true)
+		return err == nil || isLocalNetworkSyncError(err)
 	case "keepalive":
 		e.mu.Lock()
 		defer e.mu.Unlock()

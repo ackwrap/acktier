@@ -110,6 +110,9 @@ func TestPinnedPeerRelayOverridesDirectAndDoesNotFallBack(t *testing.T) {
 
 func TestSourceRoutedPerHopProtocolsConfiguredOnOriginOnly(t *testing.T) {
 	ctrl := startSystemExitControl(t)
+	// This test exercises rapid multi-protocol startup plus immediate manual
+	// transport lock/unlock toggles on relay-b within ~1s (< 30s slow window).
+	ctrl.srv.SetNodeFlapLimit(0, 0)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	statePath := filepath.Join(t.TempDir(), "origin-a.json")

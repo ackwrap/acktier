@@ -25,6 +25,7 @@ import (
 type systemExitControl struct {
 	url, key string
 	admin    *client.AdminClient
+	srv      *control.Server
 }
 
 func startSystemExitControl(t *testing.T) systemExitControl {
@@ -37,9 +38,10 @@ func startSystemExitControl(t *testing.T) systemExitControl {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewServer(control.NewServer(control.Config{AdminToken: "adm", PublicHost: "127.0.0.1"}, db).Handler())
+	ctrlSrv := control.NewServer(control.Config{AdminToken: "adm", PublicHost: "127.0.0.1"}, db)
+	server := httptest.NewServer(ctrlSrv.Handler())
 	t.Cleanup(server.Close)
-	return systemExitControl{server.URL, key.Key, client.NewAdminClient(server.URL, "adm", nil)}
+	return systemExitControl{server.URL, key.Key, client.NewAdminClient(server.URL, "adm", nil), ctrlSrv}
 }
 
 func (c systemExitControl) startGateway(t *testing.T, ctx context.Context, v4, v6 netip.Addr) (*engine.Engine, types.NetMap) {

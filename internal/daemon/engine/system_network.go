@@ -15,6 +15,7 @@ import (
 	"github.com/ackwrap/acktier/internal/daemon/nat"
 	"github.com/ackwrap/acktier/internal/daemon/state"
 	"github.com/ackwrap/acktier/internal/daemon/tun"
+	"github.com/ackwrap/acktier/internal/daemon/underlay"
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
@@ -381,8 +382,18 @@ func (e *Engine) verifyExitNetwork(runCtx context.Context) {
 	if e.controlCtx == nil || (runCtx != nil && e.controlCtx != runCtx) {
 		return
 	}
-	if e.exitConflictPending == "" && (!e.exitCaptured || e.stateMgr.Get().ExitNode == "") && (e.kernelGateway == nil || !e.kernelGateway.Active()) {
+	hasNetworkErr := e.networkStatusError() != nil
+	if !hasNetworkErr && e.exitConflictPending == "" && (!e.exitCaptured || e.stateMgr.Get().ExitNode == "") && (e.kernelGateway == nil || !e.kernelGateway.Active()) {
 		return
+	}
+	if hasNetworkErr && e.underlay != nil {
+		parentCtx := runCtx
+		if parentCtx == nil {
+			parentCtx = context.Background()
+		}
+		ctx, cancel := context.WithTimeout(parentCtx, 3*time.Second)
+		_, _ = e.underlay.Refresh(ctx)
+		cancel()
 	}
 	e.mu.RLock()
 	nm := e.netMap
@@ -396,10 +407,22 @@ func (e *Engine) verifyExitNetwork(runCtx context.Context) {
 	}
 }
 
+func underlayEgressChanged(prev, next *underlay.Snapshot) bool {
+	if prev == nil || next == nil {
+		return prev != next
+	}
+	return !slices.Equal(prev.Routes, next.Routes) ||
+		!slices.Equal(prev.DNS, next.DNS) ||
+		!slices.Equal(prev.HostDNS, next.HostDNS)
+}
+
 func (e *Engine) refreshSystemNetwork(runCtx context.Context, force, addressesChanged bool) {
+	prevSnap := e.underlay.Snapshot()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	changed, err := e.underlay.Refresh(ctx)
 	cancel()
+	egressChanged := err == nil && underlayEgressChanged(prevSnap, e.underlay.Snapshot())
+	reconnectControl := egressChanged || force || addressesChanged
 	e.sessionMu.Lock()
 	if e.controlCtx == nil || (runCtx != nil && e.controlCtx != runCtx) {
 		e.sessionMu.Unlock()
@@ -417,7 +440,7 @@ func (e *Engine) refreshSystemNetwork(runCtx context.Context, force, addressesCh
 	stream := e.mapStreamCancel
 	e.mu.RUnlock()
 	if err == nil && (changed || force || addressesChanged || e.networkStatusError() != nil || e.networkStatusWarning() != "") {
-		if changed || force || addressesChanged {
+		if reconnectControl {
 			e.exitCenter = exitCenterRoutes{}
 		}
 		if err := e.syncNetworkLocked(nm, subnets); err != nil {
@@ -430,7 +453,7 @@ func (e *Engine) refreshSystemNetwork(runCtx context.Context, force, addressesCh
 		}
 	}
 	e.sessionMu.Unlock()
-	if changed || force || addressesChanged {
+	if reconnectControl {
 		if stream != nil {
 			stream()
 		}
