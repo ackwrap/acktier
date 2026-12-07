@@ -2,6 +2,7 @@ package store
 
 import (
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/ackwrap/acktier/pkg/types"
@@ -12,6 +13,7 @@ import (
 type stateChange struct {
 	addsActiveNode                                                bool
 	registrationRefresh                                           bool
+	registrationConnectivity                                      string
 	node                                                          types.NodeID
 	completedInvites                                              []types.NodeID
 	key, retiredKey, draft, inventory                             string
@@ -19,6 +21,28 @@ type stateChange struct {
 	publication                                                   *PublicationRecord
 	prunedVersion                                                 uint64
 	audit                                                         []AuditEntry
+}
+
+const registrationConnectivityPrefix = "registration-connectivity:"
+
+func registrationConnectivityKind(source string, key types.PublicKey) string {
+	return registrationConnectivityPrefix + source + ":" + key.String()
+}
+
+// RegistrationConnectivityNode identifies a committed connectivity-only change.
+// The writing center handles it after updating presence; only other replicas
+// should schedule a broadcast in response to the store notification.
+func (s *FileStore) RegistrationConnectivityNode(kind string) (key types.PublicKey, local bool, ok bool) {
+	payload, ok := strings.CutPrefix(kind, registrationConnectivityPrefix)
+	if !ok {
+		return key, false, false
+	}
+	source, rawKey, ok := strings.Cut(payload, ":")
+	if !ok || source == "" {
+		return key, false, false
+	}
+	key, err := types.ParsePublicKey(rawKey)
+	return key, source == s.registrationSource, err == nil && !key.IsZero()
 }
 
 func (s *FileStore) commitLocked(change stateChange, audit ...AuditEntry) error {

@@ -1,6 +1,7 @@
 package control
 
 import (
+	"encoding/json"
 	"math"
 	"net/http"
 	"sync"
@@ -19,8 +20,59 @@ const (
 )
 
 type mapStreamRateState struct {
-	tokens     float64
-	lastRefill time.Time
+	tokens              float64
+	lastRefill          time.Time
+	withdrawalSignature string
+	withdrawalInFlight  bool
+}
+
+// reserveWithdrawalLocked allows one priority response per signed publication.
+// Ordinary tokens still permit retransmission if the client lost the response.
+func (rt *tenantRuntime) reserveWithdrawalLocked(id types.NodeID, env *types.OwnerAuthorization, allowed bool) bool {
+	if st := rt.mapStreamRates[id]; st != nil {
+		signature := string(env.Signature)
+		if st.withdrawalSignature == signature && (!allowed || st.withdrawalInFlight) {
+			return false
+		}
+		st.withdrawalSignature = signature
+		st.withdrawalInFlight = true
+	}
+	return true
+}
+
+func (rt *tenantRuntime) writeWithdrawal(w *countingResponseWriter, rc *http.ResponseController, id types.NodeID, key types.PublicKey, bearer, networkID string, env *types.OwnerAuthorization) {
+	delivered := false
+	defer func() {
+		rt.subMu.Lock()
+		rt.releaseMapStreamLocked(id)
+		if st := rt.mapStreamRates[id]; st != nil && st.withdrawalSignature == string(env.Signature) {
+			st.withdrawalInFlight = false
+			if !delivered {
+				st.withdrawalSignature = ""
+			}
+		}
+		rt.subMu.Unlock()
+	}()
+	if !rt.authenticateNodeToken(key, bearer) {
+		writeError(w, http.StatusUnauthorized, "unauthorized node")
+		return
+	}
+	now := time.Now().UTC()
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("Cache-Control", "no-cache")
+	_ = rc.SetWriteDeadline(now.Add(10 * time.Second))
+	err := json.NewEncoder(w).Encode(types.MapStreamEvent{
+		Type: "netmap", SentAt: now.UnixMilli(),
+		NetMap: &types.NetMap{
+			OwnerNetworkID: networkID, OwnerAuthorization: env, Revision: rt.revision.Load(),
+			Self: types.PeerNode{ID: id, NodeKey: key}, UpdatedAt: now,
+		},
+	})
+	rt.mapStats.initMapBytes.Add(uint64(w.written.Load()))
+	if err == nil && rc.Flush() == nil {
+		delivered = true
+		rt.mapStats.initMapsSent.Add(1)
+	}
 }
 
 // NodeBroadcastCounts tracks per-node connectivity and metric broadcast triggers.
@@ -142,12 +194,12 @@ func (rt *tenantRuntime) recordPerNodeTrigger(nodeKey types.PublicKey, update fu
 	rt.mapStats.perNodeMu.Unlock()
 }
 
-// allowMapStreamConnectLocked enforces the per-(tenant, nodeID) token bucket for
-// /api/v1/node/map/stream connects. Caller must hold rt.subMu.Lock().
-func (rt *tenantRuntime) allowMapStreamConnectLocked(nodeID types.NodeID, now time.Time) (bool, time.Duration) {
+// mapStreamRetryDelayLocked refills the bucket without spending a token.
+// Admission holds subMu through the capacity checks and the final charge.
+func (rt *tenantRuntime) mapStreamRetryDelayLocked(nodeID types.NodeID, now time.Time) time.Duration {
 	refill := rt.server.mapStreamRateRefill
 	if refill <= 0 {
-		return true, 0
+		return 0
 	}
 	burst := rt.server.mapStreamRateBurst
 	if burst <= 0 {
@@ -169,18 +221,20 @@ func (rt *tenantRuntime) allowMapStreamConnectLocked(nodeID types.NodeID, now ti
 		st.lastRefill = now
 	}
 	if st.tokens+rateTokenEpsilon >= 1.0 {
-		st.tokens -= 1.0
-		if st.tokens < 0 {
-			st.tokens = 0
-		}
-		return true, 0
+		return 0
 	}
 	needed := 1.0 - st.tokens
 	retryAfter := time.Duration(math.Ceil(needed * float64(refill)))
 	if retryAfter < time.Nanosecond {
 		retryAfter = time.Nanosecond
 	}
-	return false, retryAfter
+	return retryAfter
+}
+
+func (rt *tenantRuntime) spendMapStreamTokenLocked(id types.NodeID) {
+	if st := rt.mapStreamRates[id]; st != nil && rt.server.mapStreamRateRefill > 0 {
+		st.tokens = max(0, st.tokens-1)
+	}
 }
 
 func retryAfterSeconds(d time.Duration) int {
@@ -242,15 +296,16 @@ func (rt *tenantRuntime) recordConnectivityFlap(nodeKey types.PublicKey, now tim
 	if rt.nodeFlapLastRev == nil {
 		rt.nodeFlapLastRev = make(map[types.PublicKey]uint64)
 	}
-	if pendingFast && rt.nodeFlapLastRev[nodeKey] == rev && len(rt.nodeFlapTimes[nodeKey]) > 0 {
-		return false, true
-	}
 	ts := rt.nodeFlapTimes[nodeKey]
 	keep := ts[:0]
 	for _, t := range ts {
 		if t.After(cutoff) {
 			keep = append(keep, t)
 		}
+	}
+	if len(keep) > 0 && len(keep) < threshold && pendingFast && rt.nodeFlapLastRev[nodeKey] == rev {
+		rt.nodeFlapTimes[nodeKey] = keep
+		return false, true
 	}
 	keep = append(keep, now)
 	if limit := threshold + 1; len(keep) > limit {
@@ -268,11 +323,8 @@ func (rt *tenantRuntime) recordConnectivityFlap(nodeKey types.PublicKey, now tim
 func (rt *tenantRuntime) triggerConnectivityBroadcast(nodeKey types.PublicKey, now time.Time, immediate bool) {
 	dampened, coalesced := rt.recordConnectivityFlap(nodeKey, now)
 	if coalesced {
-		if immediate {
-			rt.emitTopologyBroadcast()
-		} else {
-			rt.scheduleTopologyBroadcast()
-		}
+		// Presence was updated before we observed the pending wave. Even if
+		// the timer just fired, it already covers that update.
 		return
 	}
 	if dampened {

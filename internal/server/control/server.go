@@ -369,6 +369,10 @@ func compareEndpoints(a, b types.Endpoint) int {
 }
 
 func (rt *tenantRuntime) disconnectNodeSessions(nodeKey types.PublicKey) {
+	rt.flapMu.Lock()
+	delete(rt.nodeFlapTimes, nodeKey)
+	delete(rt.nodeFlapLastRev, nodeKey)
+	rt.flapMu.Unlock()
 	rt.server.relay.DisconnectTenantNode(rt.tenantID, nodeKey)
 	if rt.server.presence != nil {
 		rt.server.presence.SetOffline(rt.tenantID, nodeKey, time.Now().UTC())
@@ -499,8 +503,18 @@ func (s *Server) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[control] tenant=%s registered node #%d (%s) -> %s", rt.tenantID, sn.Node.ID, sn.Node.Name, sn.Node.IPv4)
 	}
 
-	if !rt.redeemManagedInvitation(sn) && (registration.Updated || presenceChanged) && rt.isOwnerApproved(sn.Node.NodeKey) {
-		rt.broadcastTopologyChange()
+	if !rt.redeemManagedInvitation(sn) {
+		switch {
+		case !registration.ReplacedKey.IsZero():
+			// Peers must discard the old identity even if the new key is pending.
+			rt.broadcastTopologyChange()
+		case (registration.Updated || presenceChanged) && rt.isOwnerApproved(sn.Node.NodeKey):
+			if registration.Updated && !registration.ConnectivityOnly {
+				rt.broadcastTopologyChange()
+			} else {
+				rt.triggerConnectivityBroadcast(sn.Node.NodeKey, time.Now(), false)
+			}
+		}
 	}
 	if metadataOnly {
 		w.WriteHeader(http.StatusNoContent)

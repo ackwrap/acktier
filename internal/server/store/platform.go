@@ -717,6 +717,8 @@ func changeKind(c stateChange) string {
 		return "owner"
 	case c.registrationRefresh:
 		return "registration-refresh"
+	case c.registrationConnectivity != "":
+		return c.registrationConnectivity
 	case c.node != 0 || len(c.completedInvites) != 0 || c.retiredKey != "":
 		return "node"
 	case c.key != "":

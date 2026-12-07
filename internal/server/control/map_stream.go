@@ -509,7 +509,8 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 	}
 	// Only the response is streamed. Keep the server's request-body
 	// timeout for other handlers without using it as a stream deadline.
-	rc := http.NewResponseController(w)
+	cw := &countingResponseWriter{ResponseWriter: w}
+	rc := http.NewResponseController(cw)
 	if err := rc.SetReadDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		writeError(w, http.StatusInternalServerError, "could not clear stream read deadline")
 		return
@@ -529,7 +530,30 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 	}
 	oldSubID, replacing := rt.nodeSubscribers[sn.Node.ID]
 	oldSub = rt.subscribers[oldSubID]
-	if allowed, retryAfter := rt.allowMapStreamConnectLocked(sn.Node.ID, time.Now()); !allowed {
+	now := time.Now()
+	approved := rt.isOwnerApproved(nodeKey)
+	pendingFull := !approved && (oldSub == nil || !oldSub.pending) && rt.pendingStreams >= s.pendingStreamLimit()
+	draining := rt.liveStreams - len(rt.subscribers)
+	nodeFull := rt.nodeLiveStreams[sn.Node.ID] >= maxLiveStreamsPerNode
+	retryAfter := rt.mapStreamRetryDelayLocked(sn.Node.ID, now)
+	allowed := retryAfter == 0
+	// A disconnected node may still hold a valid grant. Even if normal
+	// admission is closed, deliver the signed withdrawal without subscribing,
+	// displacing a live stream, or changing presence.
+	if !approved && (!allowed || pendingFull) && !nodeFull && draining < s.drainingStreamLimit() {
+		env := rt.store.OwnerWithdrawal(nodeKey, now)
+		if env != nil && rt.reserveWithdrawalLocked(sn.Node.ID, env, allowed) {
+			if allowed {
+				rt.spendMapStreamTokenLocked(sn.Node.ID)
+			}
+			rt.liveStreams++
+			rt.nodeLiveStreams[sn.Node.ID]++
+			rt.subMu.Unlock()
+			rt.writeWithdrawal(cw, rc, sn.Node.ID, nodeKey, bearer, ownerNetID, env)
+			return
+		}
+	}
+	if !allowed {
 		retrySeconds := retryAfterSeconds(retryAfter)
 		if oldSub == nil && rt.offlineTimers[sn.Node.ID] != nil {
 			rt.extendOfflineTimerForRateLimitLocked(sn.Node.ID, nodeKey, time.Duration(retrySeconds)*time.Second)
@@ -540,54 +564,12 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusTooManyRequests, "map stream reconnect rate limit exceeded")
 		return
 	}
-	approved := rt.isOwnerApproved(sn.Node.NodeKey)
-	draining := rt.liveStreams - len(rt.subscribers)
-	if rt.nodeLiveStreams[sn.Node.ID] >= maxLiveStreamsPerNode {
+	if nodeFull {
 		rt.subMu.Unlock()
 		writeError(w, http.StatusServiceUnavailable, "too many concurrent map streams for node")
 		return
 	}
-	if !approved && (oldSub == nil || !oldSub.pending) && rt.pendingStreams >= s.pendingStreamLimit() {
-		// Withdrawal delivery must not depend on free pending subscription
-		// slots. A bounded single response uses the shared draining budget.
-		env := rt.store.OwnerWithdrawal(nodeKey, time.Now())
-		if env != nil && draining < s.drainingStreamLimit() {
-			rt.liveStreams++
-			rt.nodeLiveStreams[sn.Node.ID]++
-			rt.subMu.Unlock()
-			defer func() {
-				rt.subMu.Lock()
-				rt.releaseMapStreamLocked(sn.Node.ID)
-				rt.subMu.Unlock()
-			}()
-			if !rt.authenticateNodeToken(nodeKey, bearer) {
-				writeError(w, http.StatusUnauthorized, "unauthorized node")
-				return
-			}
-			now := time.Now().UTC()
-			cw := &countingResponseWriter{ResponseWriter: w}
-			w.Header().Set("Content-Type", "application/x-ndjson")
-			w.Header().Set("Cache-Control", "no-cache")
-			_ = rc.SetWriteDeadline(now.Add(10 * time.Second))
-			err := json.NewEncoder(cw).Encode(types.MapStreamEvent{
-				Type:   "netmap",
-				SentAt: now.UnixMilli(),
-				NetMap: &types.NetMap{
-					OwnerNetworkID:     ownerNetID,
-					OwnerAuthorization: env,
-					Revision:           rt.revision.Load(),
-					Self:               types.PeerNode{ID: sn.Node.ID, NodeKey: nodeKey},
-					UpdatedAt:          now,
-				},
-			})
-			if n := cw.written.Load(); n > 0 {
-				rt.mapStats.initMapBytes.Add(uint64(n))
-			}
-			if err == nil {
-				rt.mapStats.initMapsSent.Add(1)
-			}
-			return
-		}
+	if pendingFull {
 		rt.subMu.Unlock()
 		writeError(w, http.StatusServiceUnavailable, "too many pending map streams")
 		return
@@ -605,6 +587,7 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	rt.spendMapStreamTokenLocked(sn.Node.ID)
 	rt.cancelOfflineTimerLocked(sn.Node.ID)
 	if replacing {
 		rt.removeSubscriberLocked(oldSubID)
@@ -660,8 +643,6 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	useGzip := acceptsGzipEncoding(r.Header.Values("Accept-Encoding"))
-	cw := &countingResponseWriter{ResponseWriter: w}
-	rc = http.NewResponseController(cw)
 	cw.Header().Set("Content-Type", "application/x-ndjson")
 	cw.Header().Set("Cache-Control", "no-cache")
 	cw.Header().Set("Connection", "keep-alive")

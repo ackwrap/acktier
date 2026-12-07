@@ -357,6 +357,12 @@ func (s *Server) processTenantChangeNotification(tenantID, kind string) {
 }
 
 func (rt *tenantRuntime) applyStoredTopologyChange(kind string) {
+	if key, local, ok := rt.store.RegistrationConnectivityNode(kind); ok {
+		if !local && rt.isOwnerApproved(key) {
+			rt.triggerConnectivityBroadcast(key, time.Now(), false)
+		}
+		return
+	}
 	switch kind {
 	case "audit", "inventory", "draft", "key", "password", "delegation", "registration-refresh":
 		// Cache reload already happened. These changes are not in a NetMap.
@@ -545,6 +551,7 @@ func (rt *tenantRuntime) recordRegistrationPresence(n types.PeerNode, metadataOn
 	rt.server.presence.Update(rt.tenantID, n.NodeKey, func(p *presence.NodePresence) bool {
 		changed = !p.Online || !endpointsEqual(p.Endpoints, n.Endpoints) ||
 			(n.TransportPorts != nil && !transportPortsEqual(p.TransportPorts, n.TransportPorts)) ||
+			(!metadataOnly && (p.ControlMapPath != "" || p.ControlViaRelay != "")) ||
 			p.CanRelay != n.CanRelay || p.MeshSourceRoute != n.MeshSourceRoute || p.PreferredRelayID != n.PreferredRelayID
 		p.Online = true
 		p.LastSeen = now

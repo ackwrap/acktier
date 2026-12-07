@@ -78,6 +78,7 @@ type Network struct {
 	tunnel     string
 	snapshot   atomic.Pointer[Snapshot]
 	active     atomic.Bool
+	refreshMu  sync.Mutex // Order discovery results without locking sockets or overlay policy during discovery.
 	mu         sync.Mutex
 	overlay    types.Overlay
 	sockets    []socket
@@ -119,14 +120,24 @@ func PhysicalDNSServers(ctx context.Context, tunnel string) []netip.Addr {
 }
 
 func (n *Network) Refresh(ctx context.Context) (bool, error) {
+	n.refreshMu.Lock()
+	defer n.refreshMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	n.mu.Lock()
-	defer n.mu.Unlock()
 	fn := discover
 	if n.discoverFn != nil {
 		fn = n.discoverFn
 	}
+	n.mu.Unlock()
 	s, err := fn(ctx, n.tunnel)
 	if err != nil {
+		return false, err
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if err := ctx.Err(); err != nil {
 		return false, err
 	}
 	s.DNS = slices.DeleteFunc(s.DNS, n.overlay.IsDNSAddr)

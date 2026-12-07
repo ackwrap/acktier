@@ -119,6 +119,118 @@ func TestStoredNotificationsOnlyBroadcastTopology(t *testing.T) {
 	}
 }
 
+func TestRegistrationConnectivityDampeningAndReplicaNotifications(t *testing.T) {
+	ps, err := store.OpenPlatformStore(t.Context(), store.PlatformConfig{Driver: "memory"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ps.Close()
+	srv := NewServer(Config{}, ps.DefaultTenant())
+	defer srv.Close()
+	replica, reg := newRegistrationFixture(t)
+	for _, s := range []*Server{srv, replica} {
+		s.SetNodeFlapLimit(time.Minute, 1)
+		s.broadcastCoalesce = 0
+		s.metricBroadcastCoalesce = time.Hour
+	}
+	pak, err := srv.store.CreatePreAuthKey("join", true, false, nil, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg.AuthKey = pak.Key
+	var token, notification string
+	defer ps.SubscribeTenantChanges(func(_, kind string) { notification = kind })()
+	register := func() {
+		t.Helper()
+		raw, err := json.Marshal(reg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/node/register", bytes.NewReader(raw))
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("register: %d %s", w.Code, w.Body)
+		}
+		var resp types.RegisterResponse
+		if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+			t.Fatal(err)
+		}
+		token = resp.NodeToken
+	}
+	register()
+	reg.AuthKey = ""
+	base := srv.MapTrafficStats().PolicyBroadcasts
+	for _, ep := range []string{"203.0.113.1:443", "203.0.113.2:443"} {
+		reg.Endpoints = []types.Endpoint{{Proto: types.ProtoUDP, Addr: ep}}
+		register()
+		srv.applyStoredTopologyChange(notification) // local echo, already handled
+		replica.applyStoredTopologyChange(notification)
+	}
+	for _, s := range []*Server{srv, replica} {
+		if got := s.MapTrafficStats().PerNodeTriggers[reg.NodeKey]; got != (NodeBroadcastCounts{Fast: 1, Dampened: 1}) {
+			t.Fatalf("registration triggers: %+v", got)
+		}
+	}
+	if srv.MapTrafficStats().PolicyBroadcasts != base {
+		t.Fatal("endpoint changes counted as policy")
+	}
+	reg.Hostname, reg.OS = "renamed", "linux"
+	register()
+	srv.presence.SetOnline(srv.tenantID, reg.NodeKey, time.Now(), "relay", "relay-a")
+	register()
+	if got := srv.MapTrafficStats().PerNodeTriggers[reg.NodeKey]; got != (NodeBroadcastCounts{Fast: 1, Dampened: 3}) {
+		t.Fatalf("hostname/OS update or clearing stale relay path bypassed dampening: %+v", got)
+	}
+	before := srv.revision.Load()
+	reg.AdvertisedRoutes = []netip.Prefix{}
+	register()
+	if srv.revision.Load() != before+1 || notification != "node" {
+		t.Fatal("route withdrawal incorrectly dampened")
+	}
+	reg.NodeKey = types.PublicKey{3}
+	register()
+	if srv.revision.Load() != before+2 || notification != "node" {
+		t.Fatal("key replacement incorrectly dampened")
+	}
+	srv.flapMu.Lock()
+	_, timesRetained := srv.nodeFlapTimes[types.PublicKey{2}]
+	_, revisionRetained := srv.nodeFlapLastRev[types.PublicKey{2}]
+	srv.flapMu.Unlock()
+	if timesRetained || revisionRetained {
+		t.Fatal("retired registration key still has flap history")
+	}
+}
+
+func TestDampenedNodeCannotAccelerateAnotherNodesFastWave(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv, _ := newRegistrationFixture(t)
+		a, b := types.PublicKey{1}, types.PublicKey{2}
+		for range 3 {
+			srv.triggerConnectivityBroadcast(a, time.Now(), true)
+		}
+		base := srv.revision.Load()
+		srv.triggerConnectivityBroadcast(a, time.Now(), false)
+		srv.triggerConnectivityBroadcast(b, time.Now(), false)
+		srv.triggerConnectivityBroadcast(a, time.Now(), true)
+		if got := srv.revision.Load(); got != base {
+			t.Fatalf("slow node advanced revision %d -> %d before the healthy timer fired", base, got)
+		}
+		srv.triggerConnectivityBroadcast(b, time.Now(), true)
+		if srv.revision.Load() != base {
+			t.Fatal("a coalesced fast trigger fired its existing timer early")
+		}
+		time.Sleep(srv.broadcastCoalesce)
+		synctest.Wait()
+		if srv.revision.Load() != base+1 || srv.MapTrafficStats().PerNodeTriggers[a].Dampened != 2 {
+			t.Fatal("expected only the healthy node's scheduled wave and two dampened triggers")
+		}
+	})
+}
+
 func TestKeepaliveWaitsForQueuedRevision(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		srv, reg := newRegistrationFixture(t)

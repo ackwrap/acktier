@@ -96,7 +96,7 @@ func (e *Engine) prepareSystemNetworkForUp(epoch uint64, capture, needsUnderlayD
 		return e.clearSystemNetworkLocked()
 	}
 	if !e.exitCaptured || !e.underlay.Active() || e.needsPhysicalDiscovery() || e.networkStatusError() != nil || e.networkStatusWarning() != "" {
-		return e.syncNetworkWithBootstrapLocked(types.NetMap{}, nil, needsUnderlayDNS)
+		return e.configureNetworkLocked(types.NetMap{}, nil, networkSyncOptions{needsUnderlayDNS: needsUnderlayDNS})
 	}
 	return nil
 }
@@ -104,7 +104,16 @@ func (e *Engine) prepareSystemNetworkForUp(epoch uint64, capture, needsUnderlayD
 // syncNetworkLocked runs after a NetMap or a local exit configuration change.
 // The desired default routes follow the local selection, not peer liveness.
 func (e *Engine) syncNetworkLocked(nm types.NetMap, subnets []netip.Prefix) error {
-	err := e.syncNetworkWithBootstrapLocked(nm, subnets, e.activeNeedsUnderlayDNS())
+	return e.syncNetworkWithOptionsLocked(nm, subnets, networkSyncOptions{needsUnderlayDNS: e.activeNeedsUnderlayDNS()})
+}
+
+type networkSyncOptions struct {
+	needsUnderlayDNS  bool
+	physicalRefreshed bool // The monitor already completed discovery outside sessionMu.
+}
+
+func (e *Engine) syncNetworkWithOptionsLocked(nm types.NetMap, subnets []netip.Prefix, opts networkSyncOptions) error {
+	err := e.configureNetworkLocked(nm, subnets, opts)
 	if err == nil && !e.exitCaptured && hasDefaultRoute(nm.Self.ApprovedRoutes) {
 		e.mu.Lock()
 		if e.exitConflictPending != "" {
@@ -116,7 +125,7 @@ func (e *Engine) syncNetworkLocked(nm types.NetMap, subnets []netip.Prefix) erro
 	return err
 }
 
-func (e *Engine) syncNetworkWithBootstrapLocked(nm types.NetMap, subnets []netip.Prefix, needsUnderlayDNS bool) error {
+func (e *Engine) configureNetworkLocked(nm types.NetMap, subnets []netip.Prefix, opts networkSyncOptions) error {
 	cfg := e.stateMgr.Get()
 	var kernelErr error
 	if e.kernelGateway != nil {
@@ -137,9 +146,9 @@ func (e *Engine) syncNetworkWithBootstrapLocked(nm types.NetMap, subnets []netip
 		}
 	}
 	if system, ok := e.tunDev.(tun.SystemDevice); ok {
-		err := e.syncSystemRoutesLocked(system, nm, subnets, cfg)
+		err := e.syncSystemRoutesLocked(system, nm, subnets, cfg, opts.physicalRefreshed)
 		err = errors.Join(err, kernelErr)
-		if err != nil && e.isAcceptedDegradedGuard(err, needsUnderlayDNS) {
+		if err != nil && e.isAcceptedDegradedGuard(err, opts.needsUnderlayDNS) {
 			log.Printf("[engine] system exit active under fallback DNS guard: %v", err)
 			e.setNetworkStatus(nil, err.Error(), e.exitCaptured)
 			return nil
@@ -173,7 +182,7 @@ func overlayAddresses(nm types.NetMap) (v4, v6 netip.Prefix) {
 	return v4, v6
 }
 
-func (e *Engine) syncSystemRoutesLocked(system tun.SystemDevice, nm types.NetMap, subnets []netip.Prefix, cfg state.ConfigState) error {
+func (e *Engine) syncSystemRoutesLocked(system tun.SystemDevice, nm types.NetMap, subnets []netip.Prefix, cfg state.ConfigState, physicalRefreshed bool) error {
 	capture := cfg.ExitNode != ""
 	addressPlan := e.overlayPlan()
 	var conflict error
@@ -245,7 +254,7 @@ func (e *Engine) syncSystemRoutesLocked(system tun.SystemDevice, nm types.NetMap
 		if e.unmanagedUnderlay {
 			return errors.New("system exit requires AckTier-managed underlay sockets")
 		}
-		if !e.exitCaptured || e.needsPhysicalDiscovery() {
+		if !physicalRefreshed && (!e.exitCaptured || e.needsPhysicalDiscovery()) {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			_, err := e.underlay.Refresh(ctx)
 			cancel()
@@ -378,22 +387,21 @@ func (e *Engine) watchExitDNSGuard(runCtx context.Context) {
 
 func (e *Engine) verifyExitNetwork(runCtx context.Context) {
 	e.sessionMu.Lock()
-	defer e.sessionMu.Unlock()
 	if e.controlCtx == nil || (runCtx != nil && e.controlCtx != runCtx) {
+		e.sessionMu.Unlock()
 		return
 	}
 	hasNetworkErr := e.networkStatusError() != nil
-	if !hasNetworkErr && e.exitConflictPending == "" && (!e.exitCaptured || e.stateMgr.Get().ExitNode == "") && (e.kernelGateway == nil || !e.kernelGateway.Active()) {
+	// Recovery must process physical changes through the same path as the
+	// network monitor; refreshing its shared snapshot here would consume them.
+	if hasNetworkErr && e.underlay != nil {
+		e.sessionMu.Unlock()
+		e.refreshSystemNetwork(runCtx, false, false)
 		return
 	}
-	if hasNetworkErr && e.underlay != nil {
-		parentCtx := runCtx
-		if parentCtx == nil {
-			parentCtx = context.Background()
-		}
-		ctx, cancel := context.WithTimeout(parentCtx, 3*time.Second)
-		_, _ = e.underlay.Refresh(ctx)
-		cancel()
+	defer e.sessionMu.Unlock()
+	if !hasNetworkErr && e.exitConflictPending == "" && (!e.exitCaptured || e.stateMgr.Get().ExitNode == "") && (e.kernelGateway == nil || !e.kernelGateway.Active()) {
+		return
 	}
 	e.mu.RLock()
 	nm := e.netMap
@@ -408,8 +416,11 @@ func (e *Engine) verifyExitNetwork(runCtx context.Context) {
 }
 
 func underlayEgressChanged(prev, next *underlay.Snapshot) bool {
-	if prev == nil || next == nil {
-		return prev != next
+	if prev == nil {
+		return false // Establishing the initial snapshot isn't a change of uplink.
+	}
+	if next == nil {
+		return true
 	}
 	return !slices.Equal(prev.Routes, next.Routes) ||
 		!slices.Equal(prev.DNS, next.DNS) ||
@@ -417,14 +428,22 @@ func underlayEgressChanged(prev, next *underlay.Snapshot) bool {
 }
 
 func (e *Engine) refreshSystemNetwork(runCtx context.Context, force, addressesChanged bool) {
+	e.netRefreshMu.Lock()
+	e.sessionMu.Lock()
+	session := e.controlCtx
+	e.sessionMu.Unlock()
+	if session == nil || (runCtx != nil && session != runCtx) {
+		e.netRefreshMu.Unlock()
+		return
+	}
 	prevSnap := e.underlay.Snapshot()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(session, 3*time.Second)
 	changed, err := e.underlay.Refresh(ctx)
 	cancel()
-	egressChanged := err == nil && underlayEgressChanged(prevSnap, e.underlay.Snapshot())
-	reconnectControl := egressChanged || force || addressesChanged
+	reconnectControl := force || addressesChanged || underlayEgressChanged(prevSnap, e.underlay.Snapshot())
 	e.sessionMu.Lock()
-	if e.controlCtx == nil || (runCtx != nil && e.controlCtx != runCtx) {
+	e.netRefreshMu.Unlock()
+	if e.controlCtx != session || session.Err() != nil {
 		e.sessionMu.Unlock()
 		return
 	}
@@ -443,7 +462,8 @@ func (e *Engine) refreshSystemNetwork(runCtx context.Context, force, addressesCh
 		if reconnectControl {
 			e.exitCenter = exitCenterRoutes{}
 		}
-		if err := e.syncNetworkLocked(nm, subnets); err != nil {
+		opts := networkSyncOptions{needsUnderlayDNS: e.activeNeedsUnderlayDNS(), physicalRefreshed: true}
+		if err := e.syncNetworkWithOptionsLocked(nm, subnets, opts); err != nil {
 			log.Printf("[engine] synchronize network after roaming: %v", err)
 		}
 	} else if err == nil && e.exitCaptured {

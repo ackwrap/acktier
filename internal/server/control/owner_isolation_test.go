@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -48,6 +49,7 @@ func setupOwnerControlTest(t *testing.T, database string) (*Server, ed25519.Priv
 func TestPendingNodeDoesNotReceiveLiveTopologyUntilApprovedAndRunningNodeGetsRevocation(t *testing.T) {
 	database := filepath.Join(t.TempDir(), "private", "center.sqlite")
 	srv, ownerKey, trust, authKey := setupOwnerControlTest(t, database)
+	srv.SetMapStreamRateLimit(1, time.Hour)
 	defer srv.store.Close()
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
@@ -200,6 +202,30 @@ func TestPendingNodeDoesNotReceiveLiveTopologyUntilApprovedAndRunningNodeGetsRev
 	// center database before the node has received that newer publication.
 	cancel()
 	resp.Body.Close()
+	// The approved stream used the only normal token. Failed priority writes
+	// must be retriable, but a delivered withdrawal cannot be replayed without
+	// bound during the same rate-limit window.
+	reconnectReq := httptest.NewRequest(http.MethodGet, streamPath, nil)
+	reconnectReq.Header.Set("Authorization", "Bearer "+regP2.NodeToken)
+	failed := &failingFlushRecorder{ResponseRecorder: httptest.NewRecorder(), flushErr: io.ErrClosedPipe}
+	srv.handleNodeMapStream(failed, reconnectReq)
+	priority := httptest.NewRecorder()
+	srv.handleNodeMapStream(priority, reconnectReq)
+	reader := json.NewDecoder(priority.Body)
+	var withdrawal types.MapStreamEvent
+	if err := reader.Decode(&withdrawal); err != nil || priority.Code != http.StatusOK ||
+		withdrawal.NetMap == nil || withdrawal.NetMap.OwnerAuthorization == nil || len(withdrawal.NetMap.Peers) != 0 {
+		t.Fatalf("priority withdrawal: status=%d event=%+v err=%v", priority.Code, withdrawal, err)
+	}
+	verified, err = owner.Verify(trust, *withdrawal.NetMap.OwnerAuthorization)
+	if err != nil || verified.Snapshot.Version != 3 || verified.Contains(nkP.Public()) || reader.Decode(&withdrawal) != io.EOF {
+		t.Fatalf("expected a single signed v3 withdrawal, got %v", err)
+	}
+	replay := httptest.NewRecorder()
+	srv.handleNodeMapStream(replay, reconnectReq)
+	if replay.Code != http.StatusTooManyRequests || replay.Header().Get("Retry-After") == "" {
+		t.Fatalf("repeat withdrawal bypassed admission: %d", replay.Code)
+	}
 	ts.Close()
 	snap.Version = 4
 	snap.Members = snap.Members[:2]

@@ -90,6 +90,7 @@ type FileStore struct {
 	sqlite               *sqliteState
 	backend              tenantBackend
 	pendingNotifications []string
+	registrationSource   string // identifies this store's own registration notifications
 	refreshAfterWrite    bool
 }
 
@@ -97,12 +98,16 @@ func newFileStore(tenantID string, backend tenantBackend) *FileStore {
 	if tenantID == "" {
 		tenantID = DefaultTenantID
 	}
-	return &FileStore{
+	st := &FileStore{
 		tenantID:  tenantID,
 		data:      emptySnapshot(),
 		byNodeKey: make(map[types.PublicKey]types.NodeID),
 		backend:   backend,
 	}
+	if backend != nil {
+		st.registrationSource = randomHex(12)
+	}
+	return st
 }
 
 // nextMonotonicTime returns a UTC timestamp aligned to microsecond precision
@@ -303,8 +308,9 @@ func GenerateNodeToken() string {
 }
 
 type RegistrationChange struct {
-	Updated     bool
-	ReplacedKey types.PublicKey
+	Updated          bool
+	ConnectivityOnly bool
+	ReplacedKey      types.PublicKey
 }
 
 // RegisterNode checks key ownership, authorizes the registration and saves the
@@ -440,7 +446,12 @@ func (s *FileStore) registerNodeLocked(req types.RegisterRequest, token string,
 	sn.Node.ControlMapPath = ""
 	sn.Node.ControlViaRelay = ""
 	sn.Node.Online = true
-	change.registrationRefresh = exists && sameRegistration(existing.Node, sn.Node)
+	samePolicy := exists && sameRegistrationPolicy(existing.Node, sn.Node)
+	change.registrationRefresh = samePolicy && sameRegistrationHints(existing.Node, sn.Node)
+	result.ConnectivityOnly = samePolicy && !change.registrationRefresh
+	if result.ConnectivityOnly && s.backend != nil {
+		change.registrationConnectivity = registrationConnectivityKind(s.registrationSource, sn.Node.NodeKey)
+	}
 	sn.Node.LastSeen = time.Now().UTC()
 	err = s.saveNodeChangeLocked(sn, result.ReplacedKey, change, audit...)
 	if err == nil {
@@ -450,11 +461,15 @@ func (s *FileStore) registerNodeLocked(req types.RegisterRequest, token string,
 	return sn, result, err
 }
 
-func sameRegistration(a, b types.PeerNode) bool {
-	return a.NodeKey == b.NodeKey && a.KeyRevoked == b.KeyRevoked &&
-		a.Hostname == b.Hostname && a.OS == b.OS && a.IPv6Support == b.IPv6Support &&
+func sameRegistrationHints(a, b types.PeerNode) bool {
+	return a.Hostname == b.Hostname && a.OS == b.OS &&
 		a.CanRelay == b.CanRelay && a.MeshSourceRoute == b.MeshSourceRoute && a.PreferredRelayID == b.PreferredRelayID &&
-		maps.Equal(a.TransportPorts, b.TransportPorts) && slices.Equal(a.Endpoints, b.Endpoints) &&
+		maps.Equal(a.TransportPorts, b.TransportPorts) && slices.Equal(a.Endpoints, b.Endpoints)
+}
+
+func sameRegistrationPolicy(a, b types.PeerNode) bool {
+	return a.NodeKey == b.NodeKey && a.KeyRevoked == b.KeyRevoked &&
+		a.IPv6Support == b.IPv6Support &&
 		slices.Equal(a.AdvertisedRoutes, b.AdvertisedRoutes)
 }
 

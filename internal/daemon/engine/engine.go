@@ -171,6 +171,7 @@ type Engine struct {
 	decentralized           atomic.Pointer[decentralizedRuntime]
 
 	sessionMu          sync.Mutex // Serializes session changes and NetMap installation.
+	netRefreshMu       sync.Mutex // Orders monitor and recovery refreshes without blocking control events.
 	hostnameMu         sync.Mutex // Serializes concurrent display-name updates.
 	sessionEpoch       uint64
 	controlCtx         context.Context

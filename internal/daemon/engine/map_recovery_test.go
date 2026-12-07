@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/netip"
@@ -506,8 +507,13 @@ func TestPolicyRouteConflictDoesNotCancelMapStream(t *testing.T) {
 	e.setOverlay(o)
 	e.netMap = types.NetMap{Self: types.PeerNode{ID: 1, IPv6: o.IPv6Pool.Addr().Next()}, Overlay: o, Revision: 1}
 	conflict := false
+	var discoveryErr error
+	gateway := netip.MustParseAddr("2001:db8::1")
 	e.underlay.SetDiscoverFunc(func(context.Context, string) (*underlay.Snapshot, error) {
-		s := &underlay.Snapshot{Routes: []underlay.Route{{Prefix: netip.MustParsePrefix("::/0"), Interface: 2}}}
+		if discoveryErr != nil {
+			return nil, discoveryErr
+		}
+		s := &underlay.Snapshot{Routes: []underlay.Route{{Prefix: netip.MustParsePrefix("::/0"), Interface: 2, Gateway: gateway}}}
 		if conflict {
 			s.OtherRoutes = []underlay.Route{{Prefix: o.IPv6Pool, Interface: 3, Table: "177"}}
 		}
@@ -530,5 +536,96 @@ func TestPolicyRouteConflictDoesNotCancelMapStream(t *testing.T) {
 	}
 	if cancels != 0 {
 		t.Errorf("policy-only route change cancelled map stream %d times, want 0", cancels)
+	}
+	// The guard ticks before the next route notification while recovering.
+	conflict = true
+	e.refreshSystemNetwork(ctx, false, false)
+	conflict = false
+	discoveryErr = errors.New("route discovery unavailable")
+	e.verifyExitNetwork(ctx)
+	if got := e.Status().NetworkError; !strings.Contains(got, discoveryErr.Error()) || cancels != 0 {
+		t.Fatalf("failed discovery: networkError=%q cancels=%d", got, cancels)
+	}
+	discoveryErr = nil
+	gateway = netip.MustParseAddr("2001:db8::2")
+	e.verifyExitNetwork(ctx)
+	e.refreshSystemNetwork(ctx, false, false)
+	if got := e.Status().NetworkError; got != "" || cancels != 1 {
+		t.Fatalf("same-interface gateway switch: networkError=%q cancels=%d, want one reconnect", got, cancels)
+	}
+}
+
+func TestSlowRouteDiscoveryDoesNotBlockControlLease(t *testing.T) {
+	st, err := state.LoadOrCreate("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev := &recordingSystemTUN{MemoryDevice: tun.NewMemoryDevice("slow-discovery", tun.DefaultMTU)}
+	e, err := New(Options{State: st, TUN: dev})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	e.systemDNS = &failingSystemDNS{}
+	ctx := t.Context()
+	e.controlCtx = ctx
+	e.running = true
+	e.netMap.Revision = 7
+	until := time.Now().Add(time.Minute)
+	e.controlUntil.Store(&until)
+	started, release := make(chan struct{}), make(chan struct{})
+	e.underlay.SetDiscoverFunc(func(context.Context, string) (*underlay.Snapshot, error) {
+		close(started)
+		<-release
+		return &underlay.Snapshot{}, nil
+	})
+	refreshDone := make(chan struct{})
+	go func() {
+		e.refreshSystemNetwork(ctx, false, false)
+		close(refreshDone)
+	}()
+	<-started
+	controlDone := make(chan bool, 1)
+	go func() {
+		accepted := e.acceptControlEvent(ctx, types.MapStreamEvent{Type: "keepalive", Revision: 7})
+		e.invalidateControlLease(ctx, false)
+		controlDone <- accepted && e.controlUntil.Load() == nil
+	}()
+	select {
+	case ok := <-controlDone:
+		if !ok {
+			t.Error("control lease was not renewed and then invalidated")
+		}
+	case <-time.After(time.Second):
+		t.Error("route discovery blocked control lease processing")
+	}
+	close(release)
+	<-refreshDone
+}
+
+func TestExitRouteMonitorUsesFreshDiscoveryOnce(t *testing.T) {
+	st, err := state.LoadOrCreate("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Update(func(c *state.ConfigState) { c.ExitNode = "gateway" }); err != nil {
+		t.Fatal(err)
+	}
+	dev := &recordingSystemTUN{MemoryDevice: tun.NewMemoryDevice("monitor-exit", tun.DefaultMTU)}
+	e, err := New(Options{State: st, TUN: dev})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	e.systemDNS = &failingSystemDNS{}
+	e.controlCtx = t.Context()
+	calls := 0
+	e.underlay.SetDiscoverFunc(func(context.Context, string) (*underlay.Snapshot, error) {
+		calls++
+		return &underlay.Snapshot{Routes: []underlay.Route{{Prefix: netip.MustParsePrefix("0.0.0.0/0"), Interface: 2}}}, nil
+	})
+	e.refreshSystemNetwork(e.controlCtx, false, false)
+	if status := e.Status(); calls != 1 || !status.ExitSystemRoutes || status.NetworkError != "" {
+		t.Fatalf("discoveries=%d, exit capture=%v, network error=%q", calls, status.ExitSystemRoutes, status.NetworkError)
 	}
 }

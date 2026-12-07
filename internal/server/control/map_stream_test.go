@@ -430,10 +430,12 @@ func TestMapStreamReplacementUnblocksBlockedWriterAndBoundsDrainingHandlers(t *t
 	srv.nodeLiveStreams[sn.Node.ID] = maxLiveStreamsPerNode
 	srv.subMu.Unlock()
 
-	rec3 := httptest.NewRecorder()
-	srv.handleNodeMapStream(rec3, makeReq())
-	if rec3.Code != http.StatusServiceUnavailable {
-		t.Fatalf("expected 503 when nodeLiveStreams at cap, got %d", rec3.Code)
+	for attempt := 1; attempt <= 4; attempt++ {
+		rec3 := httptest.NewRecorder()
+		srv.handleNodeMapStream(rec3, makeReq())
+		if rec3.Code != http.StatusServiceUnavailable {
+			t.Fatalf("capacity refusal #%d: got %d, want 503 without consuming tokens", attempt, rec3.Code)
+		}
 	}
 
 	srv.subMu.Lock()
@@ -441,6 +443,14 @@ func TestMapStreamReplacementUnblocksBlockedWriterAndBoundsDrainingHandlers(t *t
 	srv.subMu.Unlock()
 	_ = w2.SetWriteDeadline(time.Unix(1, 0))
 	<-done2
+	req := makeReq()
+	ctx, cancel := context.WithCancel(req.Context())
+	cancel() // Accept, write the initial map, then leave the handler.
+	recovered := httptest.NewRecorder()
+	srv.handleNodeMapStream(recovered, req.WithContext(ctx))
+	if recovered.Code != http.StatusOK || recovered.Body.Len() == 0 {
+		t.Fatalf("slot recovered: status %d, want a map using the remaining token", recovered.Code)
+	}
 }
 
 func TestTrimPeersPreservesCrossRegionBridgeConnectivity(t *testing.T) {
