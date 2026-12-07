@@ -21,13 +21,10 @@ type candidateRetry struct {
 	delay   time.Duration
 }
 
-func (r candidateRetry) due(now time.Time, punch bool) bool {
-	if r.delay == udpStartupWindow {
-		// Local calibration, inbound reachability challenges and the
-		// coordinated punch can race one another during first discovery.
-		return true
-	}
-	return r.delay == 0 || now.Sub(r.started) >= r.delay || (punch && now.Sub(r.started) < 120*time.Millisecond)
+func (r candidateRetry) due(now time.Time, proto types.TransportProto, punch bool) bool {
+	elapsed := now.Sub(r.started)
+	return elapsed >= r.delay || (proto == types.ProtoUDP &&
+		(r.delay == udpStartupWindow || (punch && elapsed < 120*time.Millisecond)))
 }
 
 func (r *candidateRetry) reserve(now time.Time, udp bool) {
@@ -73,15 +70,24 @@ func (s *Selector) WakeCandidateProbes(peer types.PublicKey, now time.Time) {
 }
 
 // AllowCandidateFanout keeps opportunistic control traffic from repeatedly
-// dialing an unverified path. Discovery probes own retries after startup.
+// dialing an unverified path. Reserve the first connection-oriented send
+// under the same lock as discovery so simultaneous fan-outs cannot all dial.
 func (s *Selector) AllowCandidateFanout(peer types.PublicKey, ep types.Endpoint) bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	ep, ok := s.sanitizeLocked(ep)
 	if !ok {
 		return false
 	}
-	pm := s.peers[peer][keyFor(ep)]
-	return pm == nil || pm.retry.delay == 0 ||
-		(pm.retry.delay == udpStartupWindow && time.Since(pm.retry.started) < udpStartupWindow)
+	now := time.Now()
+	pm := s.ensurePathLocked(peer, ep)
+	if pm.retry.delay != 0 {
+		return ep.Proto == types.ProtoUDP && pm.retry.delay == udpStartupWindow && now.Sub(pm.retry.started) < udpStartupWindow
+	}
+	if ep.Proto != types.ProtoUDP {
+		if _, verified := pm.Quality(now, s.blackholeTimeout); !verified {
+			pm.retry.reserve(now, false)
+		}
+	}
+	return true
 }

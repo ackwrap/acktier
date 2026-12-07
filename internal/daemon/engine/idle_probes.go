@@ -54,6 +54,7 @@ func (e *Engine) probeMaintenancePeer(peer types.PublicKey, now time.Time) bool 
 	if lost {
 		e.selector.ResetCandidateRetries(peer)
 	} else if woke {
+		e.wakeMeshRTT()
 		e.selector.WakeCandidateProbes(peer, now)
 	}
 	if scan {

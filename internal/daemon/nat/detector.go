@@ -60,6 +60,7 @@ const (
 const (
 	selfHostedFailoverMisses   = 3
 	selfHostedRecoveryInterval = 2 * time.Minute
+	stableSelfSTUNInterval     = time.Minute
 	publicSTUNRefreshTTL       = 5 * time.Minute
 	publicSTUNMaxJitter        = 90 * time.Second
 	publicSTUNMinRetry         = 15 * time.Second
@@ -78,6 +79,7 @@ type stunObservation struct {
 	untranslated   bool
 	fromPeer       bool
 	publicSTUN     bool
+	stableSelf     bool // Same mapping from this center target in two distinct rounds.
 	observedAt     time.Time
 }
 
@@ -104,6 +106,7 @@ type Detector struct {
 	publicJitter          time.Duration
 	selfMisses            int
 	lastSelfProbe         time.Time
+	lastPunchDemand       time.Time
 	lastSelfReply         time.Time
 	lastNativeReply       time.Time
 	lastPublicProbe       time.Time
@@ -170,6 +173,7 @@ func (d *Detector) resetObservationsLocked() {
 	d.updatedAt = time.Time{}
 	d.lastPublicProbe = time.Time{}
 	d.lastSelfProbe = time.Time{}
+	d.lastPunchDemand = time.Time{}
 	d.selfMisses = 0
 	d.lastSelfReply = time.Time{}
 	d.lastNativeReply = time.Time{}
@@ -255,8 +259,8 @@ func (d *Detector) shouldProbePublicLocked(now time.Time, manual bool) bool {
 	return true
 }
 
-// ShouldProbeTargets returns the STUN targets to probe at now. Active self-hosted
-// targets are always returned; once failed over to public STUN, a recovery probe
+// ShouldProbeTargets returns the STUN targets to probe at now. Stable self-hosted
+// mappings refresh once a minute; once failed over to public STUN, a recovery probe
 // of self-hosted STUN is scheduled every 2 minutes, and public STUN targets are
 // gated by ShouldProbePublicSTUN(now).
 func (d *Detector) ShouldProbeTargets(now time.Time) [2]STUNTarget {
@@ -286,6 +290,9 @@ func (d *Detector) BeginSTUNRound(now time.Time, manual bool) [2]STUNTarget {
 func (d *Detector) shouldProbeTargetsLocked(now time.Time, manual bool) [2]STUNTarget {
 	if d.primarySTUN != "" {
 		if !d.isFailedOverLocked() {
+			if !manual && now.Sub(d.lastSelfProbe) < stableSelfSTUNInterval && d.stableSelfMappingLocked(now) {
+				return [2]STUNTarget{}
+			}
 			return d.selfTargetsLocked()
 		}
 		if d.lastSelfProbe.IsZero() || now.Sub(d.lastSelfProbe) >= selfHostedRecoveryInterval {
@@ -303,6 +310,31 @@ func (d *Detector) shouldProbeTargetsLocked(now time.Time, manual bool) [2]STUNT
 		return [2]STUNTarget{}
 	}
 	return d.selfTargetsLocked()
+}
+
+// A coordinated punch needs an up-to-date mapping on the normal maintenance
+// tick. It need not start a separate STUN round for every peer or datagram.
+func (d *Detector) NotePunchDemand(now time.Time) {
+	d.mu.Lock()
+	d.lastPunchDemand = now
+	d.mu.Unlock()
+}
+
+func (d *Detector) stableSelfMappingLocked(now time.Time) bool {
+	if d.selfMisses != 0 || now.Sub(d.lastPunchDemand) < stableSelfSTUNInterval {
+		return false
+	}
+	found := false
+	for _, obs := range []stunObservation{d.v4.primary, d.v4.alternate, d.v6.primary, d.v6.alternate} {
+		if !isFreshDirectSTUN(obs, now) || obs.publicSTUN {
+			continue
+		}
+		if !obs.stableSelf {
+			return false
+		}
+		found = true
+	}
+	return found
 }
 
 // RecordSTUNProbeSent starts an attempt, including its DNS lookup.
@@ -400,6 +432,9 @@ func (d *Detector) RecordObservation(target STUNTarget, server, mapped netip.Add
 	slot, other := &pair.primary, &pair.alternate
 	if target.alternate {
 		slot, other = other, slot
+	}
+	if !target.Public && !slot.publicSTUN && !slot.fromPeer && slot.server == server && slot.mapped == mapped {
+		observation.stableSelf = slot.stableSelf || slot.observedAt.Before(d.lastSelfProbe)
 	}
 	*slot = observation
 	if other.mapped.IsValid() && !other.fromPeer && other.publicSTUN != target.Public {

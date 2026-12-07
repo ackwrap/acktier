@@ -2,6 +2,8 @@ package transport
 
 import (
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -74,12 +76,18 @@ func TestCandidateRetryScopeAndRecovery(t *testing.T) {
 		if !s.AllowCandidateFanout(a, hy2) || s.AllowCandidateFanout(b, hy2) {
 			t.Fatal("removal did not reset only the changed peer")
 		}
-		s.BeginCandidateProbe(a, hy2, 2, false, false)
+		time.Sleep(time.Second)
+		if !s.BeginCandidateProbe(a, hy2, 2, false, false) {
+			t.Fatal("missing discovery retry after fanout")
+		}
 		s.RecordRx(a, tcp, time.Millisecond)
 		if !s.RecordSendFailure(a, tcp) || !s.AllowCandidateFanout(a, hy2) {
 			t.Fatal("loss of active path did not unlock standby")
 		}
-		s.BeginCandidateProbe(a, hy2, 3, false, false)
+		time.Sleep(time.Second)
+		if !s.BeginCandidateProbe(a, hy2, 3, false, false) {
+			t.Fatal("missing discovery retry after path loss")
+		}
 		if s.RecordSendFailure(a, tcp) || s.AllowCandidateFanout(a, hy2) {
 			t.Fatal("repeat failure released cooldown")
 		}
@@ -111,6 +119,45 @@ func TestPunchBurstSharesRetry(t *testing.T) {
 			t.Fatal("a second punch burst escaped cooldown")
 		}
 	})
+}
+
+func TestConcurrentHandshakeFanoutSharesCandidateBudget(t *testing.T) {
+	for _, proto := range []types.TransportProto{types.ProtoHY2, types.ProtoTCP, types.ProtoAnyTLS} {
+		t.Run(string(proto), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := NewSelector()
+				peer := types.PublicKey{1}
+				ep := types.Endpoint{Proto: proto, Addr: "192.0.2.1:443"}
+				var wg sync.WaitGroup
+				var admitted atomic.Int32
+				for i := range 32 {
+					wg.Go(func() {
+						ok := false
+						if i%2 == 0 {
+							ok = s.AllowCandidateFanout(peer, ep)
+						} else {
+							ok = s.BeginCandidateProbe(peer, ep, uint64(i+1), false, true)
+						}
+						if ok {
+							admitted.Add(1)
+						}
+					})
+				}
+				wg.Wait()
+				if admitted.Load() != 1 {
+					t.Fatalf("concurrent startup admitted %d handshakes", admitted.Load())
+				}
+				time.Sleep(time.Second)
+				if s.AllowCandidateFanout(peer, ep) || !s.BeginCandidateProbe(peer, ep, 100, false, true) {
+					t.Fatal("first retry must belong to discovery")
+				}
+				time.Sleep(2 * time.Second)
+				if s.AllowCandidateFanout(peer, ep) || s.BeginCandidateProbe(peer, ep, 101, false, true) {
+					t.Fatal("non-UDP carrier used the UDP punch window")
+				}
+			})
+		})
+	}
 }
 
 func TestUnchangedLargeMapPreservesCandidateRetries(t *testing.T) {

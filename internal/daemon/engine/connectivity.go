@@ -135,6 +135,7 @@ func (e *Engine) executePunchBurst(peerKey types.PublicKey, cands []types.Endpoi
 		}
 		var punch *udpPunchAttempt
 		if coordinated && len(udpTargets) > 0 {
+			e.natDetector.NotePunchDemand(e.now())
 			punch = e.beginUDPPunch(pr, peerKind, cands)
 		}
 		for round := 0; round < 3; round++ {
@@ -252,13 +253,10 @@ func (e *Engine) sendControlOrProbeToPeer(pr *peerRuntime, pkt []byte) {
 	}
 	cands := e.selector.AllCandidates(peerKey)
 	for _, ep := range cands {
-		if !e.selector.AllowCandidateFanout(peerKey, ep) {
-			continue
-		}
 		if ep.Proto.UsesUDP() && e.disableUDP {
 			continue
 		}
-		if !e.hub.HasProto(ep.Proto) {
+		if !e.hub.HasProto(ep.Proto) || !e.selector.AllowCandidateFanout(peerKey, ep) {
 			continue
 		}
 		go func(targetEp types.Endpoint) {

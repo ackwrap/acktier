@@ -392,3 +392,9 @@ then 300 seconds. New payload traffic permits an early discovery round.
 Changed endpoints, a local network switch, or loss of the active path reopen
 discovery. These intervals do not limit payloads or established QUIC session
 keepalives.
+
+Idle mesh RTT checks use the last *attempt*, even if its reply was lost.
+Peer-relay-only paths are measured at most once every five minutes in steady
+state; center-only paths send no mesh RTT probes. Stable self-hosted STUN
+mappings are checked once a minute, and successful NAT behavior measurements
+are reused for two minutes. A network change restarts discovery immediately.

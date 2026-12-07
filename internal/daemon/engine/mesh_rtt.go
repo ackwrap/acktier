@@ -11,13 +11,20 @@ import (
 )
 
 const (
-	meshProbeInterval     = 5 * time.Second
-	meshProbeTimeout      = 2 * time.Second
-	meshProbeWorkers      = 4
-	meshProbeTTL          = 15 * time.Second
-	meshRTTSampleTTL      = 45 * time.Second
-	idleMeshProbeInterval = time.Minute
+	meshProbeInterval        = 5 * time.Second
+	meshProbeTimeout         = 2 * time.Second
+	meshProbeWorkers         = 4
+	meshProbeTTL             = 15 * time.Second
+	meshRTTSampleTTL         = 45 * time.Second
+	idleMeshProbeInterval    = time.Minute
+	maxIdleMeshProbeInterval = 5 * time.Minute
 )
+
+type meshProbeSchedule struct {
+	path         meshRTTPath
+	at           time.Time
+	idleInterval time.Duration // zero for a probe sent while active
+}
 
 type meshRTTPath struct {
 	firstEndpoint types.Endpoint
@@ -69,8 +76,8 @@ func (e *Engine) measuredMeshRTTMillis(pr *peerRuntime, rt mesh.Route) float64 {
 	defer pr.mu.RUnlock()
 	sample := pr.lastMeshRTT
 	ttl := meshRTTSampleTTL
-	if time.Since(pr.lastTrafficAt) >= idlePeerAfter && sample.sentAt.Equal(pr.lastMeshProbeAt) {
-		ttl = idleMeshProbeInterval + meshProbeInterval
+	if time.Since(pr.lastTrafficAt) >= idlePeerAfter && sample.sentAt.Equal(pr.meshSchedule.at) {
+		ttl = max(ttl, pr.meshSchedule.idleInterval+meshProbeInterval)
 	}
 	if sample.path != path || time.Since(sample.receivedAt) > ttl {
 		return 0
@@ -128,6 +135,13 @@ func (e *Engine) setMeshPingProbe(id uint64, probe *meshRTTProbe) {
 	}
 }
 
+func (e *Engine) wakeMeshRTT() {
+	select {
+	case e.meshProbeTrigger <- struct{}{}:
+	default:
+	}
+}
+
 // Use a separate, bounded set of workers: a stalled data-plane send must not
 // hold up a heartbeat or create a goroutine for every peer on every status poll.
 func (e *Engine) meshRTTProbeLoop(ctx context.Context) {
@@ -180,6 +194,9 @@ func (e *Engine) probePeerMeshRTT(ctx context.Context, pr *peerRuntime) {
 	}
 	mode, _, rt, _ := e.peekPathDecision(pr, peer)
 	if mode != pathDecisionPeerMesh {
+		pr.mu.Lock()
+		pr.meshSchedule = meshProbeSchedule{}
+		pr.mu.Unlock()
 		return
 	}
 	plan, ok := e.meshPlanForRoute(peer, rt)
@@ -188,19 +205,10 @@ func (e *Engine) probePeerMeshRTT(ctx context.Context, pr *peerRuntime) {
 	}
 
 	probe := meshRTTProbe{id: cryptoRandUint64(), path: e.meshRTTPathForPlan(plan), sentAt: time.Now()}
-	pr.mu.Lock()
-	interval := meshProbeInterval
-	if probe.sentAt.Sub(pr.lastTrafficAt) >= idlePeerAfter && pr.lastMeshRTT.path == probe.path &&
-		pr.lastMeshRTT.sentAt.Equal(pr.lastMeshProbeAt) && !pr.lastMeshProbeAt.IsZero() {
-		interval = idleMeshProbeInterval
-	}
-	if probe.sentAt.Sub(pr.lastMeshProbeAt) < interval || !pr.outboundProbeWindow.allow(probe.sentAt, false) {
-		pr.mu.Unlock()
+	_, direct := e.directPathQuality(pr, peer)
+	if !pr.reserveMeshRTTProbe(probe, direct) {
 		return
 	}
-	pr.lastMeshProbeAt = probe.sentAt
-	pr.pendingMeshProbe = probe
-	pr.mu.Unlock()
 
 	pkt, err := e.buildAuthProbe(protocol.PacketPing, peer, probe.id, probe.sentAt.UnixNano(), peerDiagnosticRequest)
 	if err == nil {
@@ -211,6 +219,33 @@ func (e *Engine) probePeerMeshRTT(ctx context.Context, pr *peerRuntime) {
 	if err != nil {
 		pr.takeMeshProbe(probe.id)
 	}
+}
+
+func (pr *peerRuntime) reserveMeshRTTProbe(probe meshRTTProbe, direct bool) bool {
+	pr.mu.Lock()
+	defer pr.mu.Unlock()
+	last := pr.meshSchedule
+	interval := meshProbeInterval
+	nextIdle := time.Duration(0)
+	if probe.sentAt.Sub(pr.lastTrafficAt) >= idlePeerAfter {
+		base := idleMeshProbeInterval
+		if !direct {
+			base = maxIdleMeshProbeInterval
+		}
+		interval, nextIdle = base, base
+		if last.path == probe.path && !last.at.IsZero() && !pr.lastMeshRTT.sentAt.Equal(last.at) {
+			interval = max(base, last.idleInterval)
+			nextIdle = min(2*interval, maxIdleMeshProbeInterval)
+		}
+	} else if last.idleInterval != 0 {
+		interval = 0 // First payload after idle: do not wait for the idle deadline.
+	}
+	if (last.path == probe.path && probe.sentAt.Sub(last.at) < interval) || !pr.outboundProbeWindow.allow(probe.sentAt, false) {
+		return false
+	}
+	pr.meshSchedule = meshProbeSchedule{path: probe.path, at: probe.sentAt, idleInterval: nextIdle}
+	pr.pendingMeshProbe = probe
+	return true
 }
 
 // This estimate is for the mesh diagnostics table. Peer status only publishes

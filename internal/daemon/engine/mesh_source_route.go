@@ -225,14 +225,11 @@ func (e *Engine) SetPeerRelayPath(target, via string, specs []types.PeerRelayHop
 	}
 	e.recomputeMeshRoutes()
 	peer.mu.Lock()
-	peer.lastMeshProbeAt = time.Time{}
+	peer.meshSchedule = meshProbeSchedule{}
 	peer.pendingMeshProbe = meshRTTProbe{}
 	peer.lastMeshRTT = meshRTTSample{}
 	peer.mu.Unlock()
-	select {
-	case e.meshProbeTrigger <- struct{}{}:
-	default:
-	}
+	e.wakeMeshRTT()
 	return nil
 }
 

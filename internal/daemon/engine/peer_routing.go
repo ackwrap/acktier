@@ -49,7 +49,7 @@ type peerRuntime struct {
 	lastRTTMicros        int64
 	autoPath             atomic.Pointer[autoPathState]
 	lastProtoProbeNano   atomic.Int64
-	lastMeshProbeAt      time.Time
+	meshSchedule         meshProbeSchedule
 	probeTrafficBytes    uint64 // protected by mu; excludes control packets
 	lastTrafficAt        time.Time
 	lastIdleDirectProbe  time.Time

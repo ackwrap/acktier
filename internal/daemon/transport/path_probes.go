@@ -75,7 +75,7 @@ func (s *Selector) beginProbe(peer types.PublicKey, ep types.Endpoint, probeID u
 	}
 	if discovery {
 		if _, verified := pm.Quality(now, s.blackholeTimeout); !verified {
-			if !pm.retry.due(now, punch && ep.Proto == types.ProtoUDP) {
+			if !pm.retry.due(now, ep.Proto, punch) {
 				return false
 			}
 			pm.retry.reserve(now, ep.Proto == types.ProtoUDP)

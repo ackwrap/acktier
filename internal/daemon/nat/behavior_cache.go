@@ -24,11 +24,16 @@ func (d *Detector) BeginBehaviorProbe(force bool) (probe *BehaviorProbe, inProgr
 	if d.behaviorDone != nil {
 		return nil, d.behaviorDone
 	}
+	now := time.Now()
+	interval := behaviorRetryInterval
+	if d.behavior.Type != "" && now.Sub(d.behaviorAt) < behaviorReportTTL && d.stableSelfMappingLocked(now) {
+		interval = 2 * time.Minute
+	}
 	if d.primarySTUN == "" || d.altSTUN == "" || d.primarySTUN == d.altSTUN ||
-		(!force && time.Since(d.lastBehaviorTry) < behaviorRetryInterval) {
+		(!force && now.Sub(d.lastBehaviorTry) < interval) {
 		return nil, nil
 	}
-	d.lastBehaviorTry = time.Now()
+	d.lastBehaviorTry = now
 	d.behaviorDone = make(chan struct{})
 	return &BehaviorProbe{Primary: d.primarySTUN, Alternate: d.altSTUN, epoch: d.epoch}, nil
 }

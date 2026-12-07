@@ -585,15 +585,22 @@ func (e *Engine) broadcastPolicyDigest(rt *decentralizedRuntime, exclude types.P
 }
 
 func (e *Engine) sendDigestToPeer(rt *decentralizedRuntime, peerKey types.PublicKey) {
+	if rt == nil || rt.ctx.Err() != nil {
+		return
+	}
+	frame := e.buildLocalPolicyDigestFrame(rt, peerKey)
+	if frame == nil {
+		return
+	}
 	cands := mergeEndpoints(e.selector.AllCandidates(peerKey), rt.peerHintEndpoints(peerKey))
-	cands = slices.DeleteFunc(cands, func(ep types.Endpoint) bool { return !e.selector.AllowCandidateFanout(peerKey, ep) })
-	if len(cands) > 0 {
-		e.sendDigestToEndpoints(rt, peerKey, cands)
+	for _, ep := range cands {
+		if (e.disableUDP && ep.Proto.UsesUDP()) || !e.hub.HasProto(ep.Proto) || !e.selector.AllowCandidateFanout(peerKey, ep) {
+			continue
+		}
+		e.sendDecentralizedWireFrame(rt.ctx, ep, frame)
 	}
 	if e.isRunning() {
-		if frame := e.buildLocalPolicyDigestFrame(rt, peerKey); frame != nil {
-			_ = e.sendPeerMeshPacket(rt.ctx, peerKey, frame, 0)
-		}
+		_ = e.sendPeerMeshPacket(rt.ctx, peerKey, frame, 0)
 	}
 }
 
