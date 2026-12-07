@@ -123,7 +123,7 @@ func discover(ctx context.Context, tunnel string) (*Snapshot, error) {
 		if r.Flags&unix.RTF_IFSCOPE != 0 {
 			metric = 1
 		}
-		s.Routes = append(s.Routes, Route{netip.PrefixFrom(dst, bits).Masked(), r.Index, gateway, metric})
+		s.Routes = append(s.Routes, Route{Prefix: netip.PrefixFrom(dst, bits).Masked(), Interface: r.Index, Gateway: gateway, Metric: metric})
 	}
 	out, _ := exec.CommandContext(ctx, "scutil", "--dns").Output()
 	for line := range strings.SplitSeq(string(out), "\n") {

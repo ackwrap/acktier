@@ -20,6 +20,7 @@ import (
 
 	"github.com/ackwrap/acktier/internal/daemon/linuxnet"
 	"github.com/ackwrap/acktier/internal/daemon/tun"
+	"github.com/ackwrap/acktier/internal/daemon/underlay"
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
@@ -39,6 +40,7 @@ type forwarder struct {
 
 	mu             sync.RWMutex
 	dev            tun.Device
+	interfaceIndex int
 	active         bool
 	table          bool
 	lock           *os.File
@@ -90,6 +92,21 @@ func (f *forwarder) Active() bool {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 	return f.active
+}
+
+// OwnsReturnRoute only recognizes direct routes installed on this forwarder's
+// live TUN. Other routes in the same policy table must still be checked.
+func (f *forwarder) OwnsReturnRoute(r underlay.Route) bool {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	if !f.active || r.Table != returnTable || r.Interface != f.interfaceIndex || r.Gateway.IsValid() {
+		return false
+	}
+	if r.Prefix.Addr().Is6() {
+		_, v6 := f.overlay.Pools()
+		return f.hasV6 && r.Prefix == v6
+	}
+	return slices.Contains(f.overlay.IPv4Prefixes(), r.Prefix)
 }
 
 func (f *forwarder) Sync(routes []netip.Prefix, acl []types.FilterRule, protected netip.Addr, overlay types.Overlay) error {
@@ -271,6 +288,11 @@ func (f *forwarder) start() error {
 		return err
 	}
 	f.dev = dev
+	iface, err := net.InterfaceByName(dev.Name())
+	if err != nil {
+		return err
+	}
+	f.interfaceIndex = iface.Index
 	if err := command("", "ip", "link", "set", "dev", dev.Name(), "mtu", strconv.Itoa(dev.MTU()), "up"); err != nil {
 		return err
 	}

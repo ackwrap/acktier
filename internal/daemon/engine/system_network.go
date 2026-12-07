@@ -182,7 +182,7 @@ func (e *Engine) syncSystemRoutesLocked(system tun.SystemDevice, nm types.NetMap
 			_, conflict = e.underlay.Refresh(ctx)
 			cancel()
 		}
-		conflict = errors.Join(conflict, overlayConflict(addressPlan, e.underlay.Snapshot()))
+		conflict = errors.Join(conflict, e.overlayConflict(addressPlan, e.underlay.Snapshot()))
 	}
 	v4, v6 := overlayAddresses(nm)
 	desired := slices.Clone(subnets)

@@ -28,6 +28,7 @@ type Route struct {
 	Interface int
 	Gateway   netip.Addr
 	Metric    uint64
+	Table     string // Numeric Linux policy table; empty for ordinary routes.
 }
 
 func (r Route) Connected() bool { return !r.Gateway.IsValid() || r.Gateway.IsUnspecified() }
@@ -132,7 +133,7 @@ func (n *Network) Refresh(ctx context.Context) (bool, error) {
 	s.HostDNS = slices.DeleteFunc(s.HostDNS, n.overlay.IsDNSAddr)
 	order := func(a, b Route) int {
 		return cmp.Or(cmp.Compare(b.Prefix.Bits(), a.Prefix.Bits()), cmp.Compare(a.Metric, b.Metric),
-			a.Prefix.Addr().Compare(b.Prefix.Addr()), cmp.Compare(a.Interface, b.Interface), a.Gateway.Compare(b.Gateway))
+			a.Prefix.Addr().Compare(b.Prefix.Addr()), cmp.Compare(a.Interface, b.Interface), a.Gateway.Compare(b.Gateway), cmp.Compare(a.Table, b.Table))
 	}
 	slices.SortFunc(s.Routes, order)
 	slices.SortFunc(s.OtherRoutes, order)

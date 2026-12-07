@@ -54,7 +54,7 @@ func discover(ctx context.Context, tunnel string) (*Snapshot, error) {
 	}
 	s := new(Snapshot)
 	for _, family := range []string{"-4", "-6"} {
-		out, err := exec.CommandContext(ctx, "ip", "-j", family, "route", "show", "table", "all").Output()
+		out, err := exec.CommandContext(ctx, "ip", "-j", "-N", family, "route", "show", "table", "all").Output()
 		if err != nil {
 			// The IPv6 main table can be absent with IPv6 disabled.
 			if e, ok := err.(*exec.ExitError); ok && strings.Contains(string(e.Stderr), "FIB table does not exist") {
@@ -92,11 +92,12 @@ func discover(ctx context.Context, tunnel string) (*Snapshot, error) {
 				prefix = netip.PrefixFrom(addr, addr.BitLen())
 			}
 			gateway, _ := netip.ParseAddr(route.Gateway)
-			r := Route{prefix, index[route.Dev], gateway, route.Metric}
+			r := Route{Prefix: prefix, Interface: index[route.Dev], Gateway: gateway, Metric: route.Metric}
 			switch route.Table {
 			case "", "main", "254":
 				s.Routes = append(s.Routes, r)
 			default:
+				r.Table = route.Table
 				s.OtherRoutes = append(s.OtherRoutes, r)
 			}
 		}

@@ -114,7 +114,7 @@ func discover(_ context.Context, tunnel string) (*Snapshot, error) {
 		p := row.DestinationPrefix.Prefix()
 		if p.IsValid() {
 			metric := uint64(row.Metric) + uint64(metrics[key{row.InterfaceIndex, p.Addr().Is6()}])
-			s.Routes = append(s.Routes, Route{p.Masked(), int(row.InterfaceIndex), row.NextHop.Addr(), metric})
+			s.Routes = append(s.Routes, Route{Prefix: p.Masked(), Interface: int(row.InterfaceIndex), Gateway: row.NextHop.Addr(), Metric: metric})
 		}
 	}
 	adapters, err := winipcfg.GetAdaptersAddresses(windows.AF_UNSPEC, 0)

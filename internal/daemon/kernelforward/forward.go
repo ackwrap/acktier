@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"strings"
 
+	"github.com/ackwrap/acktier/internal/daemon/underlay"
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
@@ -34,5 +35,6 @@ type Forwarder interface {
 	Sync(routes []netip.Prefix, rules []types.FilterRule, protected netip.Addr, overlay types.Overlay) error
 	HandlePacket([]byte) bool
 	Active() bool
+	OwnsReturnRoute(underlay.Route) bool
 	Stats() uint64
 }

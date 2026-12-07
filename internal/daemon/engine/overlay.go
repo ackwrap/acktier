@@ -81,13 +81,16 @@ func overlayHostRoutes(nm types.NetMap) []netip.Prefix {
 	return routes
 }
 
-func overlayConflict(plan types.Overlay, physical *underlay.Snapshot) error {
+func (e *Engine) overlayConflict(plan types.Overlay, physical *underlay.Snapshot) error {
 	if plan == (types.Overlay{}) || physical == nil {
 		return nil
 	}
 	for _, paths := range [][]underlay.Route{physical.Routes, physical.OtherRoutes} {
 		for _, route := range paths {
 			if route.Prefix.Bits() <= 0 || !plan.Overlaps(route.Prefix) {
+				continue
+			}
+			if e.kernelGateway != nil && e.kernelGateway.OwnsReturnRoute(route) {
 				continue
 			}
 			family, pool := "IPv6", plan.IPv6Pool.String()
