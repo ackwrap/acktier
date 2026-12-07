@@ -48,10 +48,15 @@ typedef _SelectMenuRoom = ({
 });
 
 class _CockpitSelectTrigger<T> extends StatefulWidget {
-  const _CockpitSelectTrigger({required this.items, required this.field});
+  const _CockpitSelectTrigger({
+    required this.items,
+    required this.field,
+    this.selectedItemBuilder,
+  });
 
   final List<DropdownMenuItem<T>> items;
   final FormFieldState<T> field;
+  final DropdownButtonBuilder? selectedItemBuilder;
 
   @override
   State<_CockpitSelectTrigger<T>> createState() =>
@@ -153,6 +158,12 @@ class _CockpitSelectTriggerState<T> extends State<_CockpitSelectTrigger<T>> {
       (controlHeight - fontSize * 1.25) / 2 - densityPad,
     );
     final selected = items.indexWhere((item) => item.value == field.value);
+    final selectedWidgets = widget.selectedItemBuilder?.call(context);
+    final selectedChild = selected < 0
+        ? const SizedBox.shrink()
+        : (selectedWidgets != null && selected < selectedWidgets.length
+              ? selectedWidgets[selected]
+              : items[selected].child);
     final focusIndex = selected >= 0 && items[selected].enabled
         ? selected
         : items.indexWhere((item) => item.enabled);
@@ -205,6 +216,7 @@ class _CockpitSelectTriggerState<T> extends State<_CockpitSelectTrigger<T>> {
         for (final (index, item) in items.indexed)
           Semantics(
             selected: index == selected,
+            enabled: enabled && item.enabled,
             child: MenuItemButton(
               autofocus: index == focusIndex,
               style: ButtonStyle(
@@ -215,7 +227,7 @@ class _CockpitSelectTriggerState<T> extends State<_CockpitSelectTrigger<T>> {
                 ),
                 textStyle: WidgetStatePropertyAll(style),
                 foregroundColor: WidgetStatePropertyAll(
-                  item.enabled ? p.ink : p.muted,
+                  item.enabled ? p.ink : p.disabledText,
                 ),
                 backgroundColor: WidgetStateProperty.resolveWith((states) {
                   if (index == selected) {
@@ -292,9 +304,7 @@ class _CockpitSelectTriggerState<T> extends State<_CockpitSelectTrigger<T>> {
                           style: style ?? const TextStyle(fontSize: fontSize),
                           overflow: TextOverflow.ellipsis,
                           maxLines: 1,
-                          child: selected < 0
-                              ? const SizedBox.shrink()
-                              : items[selected].child,
+                          child: selectedChild,
                         ),
                       ),
                     ),

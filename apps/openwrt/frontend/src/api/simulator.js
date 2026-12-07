@@ -531,7 +531,7 @@ export function createSimulatorBridge() {
 
   return {
     mode: 'sim',
-    initialTheme: window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark',
+    initialTheme: typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark',
     locale: 'zh',
     async overview() {
       if (!daemonRunning) return { daemonRunning: false, status: null, mesh: null };
@@ -612,6 +612,8 @@ export function createSimulatorBridge() {
       exitNode = '';
       exitBypass = [];
       allowLanAccess = true;
+      blockDirectBypass = false;
+      exitNoFallback = false;
       peerTransports.clear();
       peerRelays.clear();
       peerRelayChains.clear();
@@ -625,12 +627,18 @@ export function createSimulatorBridge() {
         tls_ca: '',
         insecure_http: false,
         exit_node: '',
+        block_direct_bypass: false,
+        exit_no_fallback: false,
         advertised_routes: '',
       });
       return { ok: true, daemonRunning };
     },
     async setExitNode(node, allowLan, bypass, strictBypass, noFallback) {
-      exitNode = node || '';
+      const target = node || '';
+      if (!target && noFallback === true) {
+        return { ok: false, error: 'exit no-fallback requires a global exit node' };
+      }
+      exitNode = target;
       allowLanAccess = allowLan !== false;
       if (typeof strictBypass === 'boolean') blockDirectBypass = strictBypass;
       if (!exitNode) exitNoFallback = false;

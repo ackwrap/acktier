@@ -277,49 +277,46 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
     }
   }
 
-  Future<void> _toggleBlockDirectBypass(bool value) async {
+  Future<void> _changeExitProtection(
+    ExitProtectionLevel level, {
+    String? expectedExitNode,
+  }) async {
     final client = _client;
     final runtime = _runtime;
-    await _runAction(
-      () async {
-        await client.updateRuntimeConfig({'blockDirectBypass': value});
-        if (mounted &&
-            _runtime == runtime &&
-            _client == client &&
-            runtime is DesktopConfigRuntime) {
-          (runtime as DesktopConfigRuntime).saveNodeConfig(
-            _nodeConfig.copyWith(blockDirectBypass: value),
+    final activeExit = '${_status?['exitNode'] ?? ''}'.trim();
+    if (level == ExitProtectionLevel.strictNoFallback) {
+      if (activeExit.isEmpty ||
+          (expectedExitNode != null && activeExit != expectedExitNode.trim())) {
+        if (mounted) {
+          showNotice(
+            context,
+            'The global exit node changed while confirming; exit protection was not enabled.',
           );
         }
-      },
-      notice: 'Direct bypass blocking updated',
-      notifyFailure: true,
-    );
-  }
-
-  Future<bool> _toggleExitNoFallback(bool value) async {
-    final activeExit = '${_status?['exitNode'] ?? ''}'.trim();
-    if (value && activeExit.isEmpty) return false;
-    final client = _client;
-    final runtime = _runtime;
+        return;
+      }
+    }
+    final allowLan = _status?['allowLanAccess'] != false;
     final ok = await _runAction(() async {
-      await client.updateRuntimeConfig({'exitNoFallback': value});
+      await client.setExitNode(
+        activeExit,
+        allowLanAccess: allowLan,
+        blockDirectBypass: level.blockDirectBypass,
+        exitNoFallback: level.exitNoFallback,
+      );
     }, notifyFailure: true);
-    if (!ok || !mounted || _client != client) return false;
+    if (!ok || !mounted || _client != client || _runtime != runtime) return;
     if (runtime is DesktopConfigRuntime) {
       _updateState(
         () => (runtime as DesktopConfigRuntime).saveNodeConfig(
-          _nodeConfig.copyWith(exitNoFallback: value),
+          _nodeConfig.copyWith(
+            blockDirectBypass: level.blockDirectBypass,
+            exitNoFallback: level.exitNoFallback,
+          ),
         ),
       );
     }
-    showNotice(
-      context,
-      value
-          ? 'Block fallback to direct Internet enabled'
-          : 'Block fallback to direct Internet disabled',
-    );
-    return true;
+    showNotice(context, 'Exit protection updated');
   }
 
   Future<bool?> _saveNodeConfig(
@@ -339,9 +336,7 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
     }
     if (_status != null) {
       final hotOk = await _runAction(
-        () => _client.updateRuntimeConfig(
-          effectiveCfg.toRuntimeConfigUpdate(hasExitNode: hasExitNode),
-        ),
+        () => _client.updateRuntimeConfig(effectiveCfg.toRuntimeConfigUpdate()),
         notifyFailure: true,
       );
       if (!hotOk || !mounted) return null;

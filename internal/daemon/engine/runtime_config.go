@@ -248,7 +248,13 @@ func (e *Engine) updateRuntimeExitGuardLocked(upd RuntimeConfigUpdate) (func() e
 			return nil
 		}
 		if nm.Self.ID != 0 {
-			return e.applyNetMap(nm, false)
+			err := e.applyNetMap(nm, false)
+			// A colliding pool is still reported in status, but it must
+			// not prevent the user from disarming ExitNoFallback.
+			if previous.ExitNoFallback && !noFallback && isOnlyOverlayConflict(err) {
+				return nil
+			}
+			return err
 		}
 		return e.syncNetworkLocked(nm, nil)
 	}

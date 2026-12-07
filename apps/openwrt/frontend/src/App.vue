@@ -1,14 +1,16 @@
 <script setup>
-import { computed, defineAsyncComponent, onBeforeUnmount, onBeforeUpdate, onMounted, reactive, ref, useId, useSlots, watch } from 'vue';
+import { computed, defineAsyncComponent, onBeforeUnmount, onBeforeUpdate, onMounted, reactive, ref, useSlots, watch } from 'vue';
 import { messages } from './i18n.js';
 import { canShowPolicy, configGroups, hasMethod } from './api/capabilities.js';
+import { exitProtectionFlags, exitProtectionFromFlags } from './utils/exitProtection.js';
 import { formatPeerRtt, summarizePeers } from './utils/peers.js';
-import { useDialogClose } from './utils/useDialog.js';
 import { useOverviewTelemetry } from './utils/overviewTelemetry.js';
 import AckTierLogo from '../../../../web/shared/AckTierLogo.vue';
 import OverviewKpiRow from './components/OverviewKpiRow.vue';
 import OverviewAnalyticsRow from './components/OverviewAnalyticsRow.vue';
 import MeshTopologyCanvas from './components/MeshTopologyCanvas.vue';
+import ExitProtectionDialog from './components/ExitProtectionDialog.vue';
+import NodeSetupDialogs from './components/NodeSetupDialogs.vue';
 
 // Lazy-loaded tabs: only fetched on demand when clicked (ordinary nodes never download TrustedPolicyStudio)
 const PeerMatrixTable = defineAsyncComponent(() => import('./components/PeerMatrixTable.vue'));
@@ -26,7 +28,6 @@ const props = defineProps({
 const bridge = props.bridge;
 const slots = useSlots();
 const hasPolicySlot = ref(Boolean(slots.policy));
-const uid = useId();
 const supports = (capability, method) => hasMethod(bridge, capability, method);
 
 const locale = ref(bridge.locale === 'en' ? 'en' : 'zh');
@@ -58,8 +59,12 @@ const pingMap = reactive({});
 const selectedExit = ref('');
 const allowLan = ref(true);
 const blockDirectBypass = ref(false);
+const exitNoFallback = ref(false);
+const exitProtection = computed(() => exitProtectionFromFlags(blockDirectBypass.value, exitNoFallback.value));
 const exitBypassList = ref([]);
 const bypassDialogRef = ref(null);
+const protectionDialogRef = ref(null);
+const pendingStrictExit = ref('');
 const exitBypassPreview = computed(() => {
   const list = exitBypassList.value;
   if (!list.length) return t.value.exitBypassEmpty;
@@ -164,14 +169,17 @@ async function loadOverview() {
     daemonRunning.value = Boolean(res?.daemonRunning);
     if (daemonRunning.value && res?.status && !res.status.error) {
       // Keep unsaved exit changes while the server snapshot is being refreshed.
-      if (selectedExit.value === (status.value?.exitNode || '')) {
+      if (!status.value || selectedExit.value === (status.value.exitNode || '')) {
         selectedExit.value = res.status.exitNode || '';
       }
-      if (allowLan.value === (status.value?.allowLanAccess !== false)) {
+      if (!status.value || allowLan.value === (status.value.allowLanAccess !== false)) {
         allowLan.value = res.status.allowLanAccess !== false;
       }
-      if (blockDirectBypass.value === (status.value?.blockDirectBypass === true)) {
+      if (!status.value || blockDirectBypass.value === (status.value.blockDirectBypass === true)) {
         blockDirectBypass.value = res.status.blockDirectBypass === true;
+      }
+      if (!status.value || exitNoFallback.value === (status.value.exitNoFallback === true)) {
+        exitNoFallback.value = res.status.exitNoFallback === true;
       }
       exitBypassList.value = [...(res.status.exitBypass || [])];
       status.value = res.status;
@@ -262,7 +270,7 @@ async function runDaemonAction(action, successMessage, verify) {
   try {
     const res = await action();
     await refreshOverviewAfterAction();
-    const error = res?.error || verify?.(status.value);
+    const error = res?.error || (res?.ok === false ? t.value.toastExitUnconfirmed : '') || verify?.(status.value);
     if (error) notify(error, true);
     else notify(res?.pendingApproval ? t.value.toastJoinPending : successMessage);
   } catch (err) {
@@ -278,21 +286,75 @@ function handleRestart() {
   return runDaemonAction(() => bridge.restart(), t.value.toastRestarted);
 }
 
-async function handleSetExit(target = selectedExit.value, explicitBypass, strictBypass) {
+function syncExitStateFromStatus(st) {
+  if (!st) return;
+  selectedExit.value = st.exitNode || '';
+  allowLan.value = st.allowLanAccess !== false;
+  blockDirectBypass.value = st.blockDirectBypass === true;
+  exitNoFallback.value = st.exitNoFallback === true;
+  exitBypassList.value = [...(st.exitBypass || [])];
+}
+
+async function handleSetExit(target = selectedExit.value, explicitBypass, strictBypass, noFallback) {
   if (!supports('setExitNode') || busyAction.value || savingConfig.value) return;
+  const nextNoFallback = typeof noFallback === 'boolean' ? noFallback : (target ? undefined : false);
   selectedExit.value = target;
   await runDaemonAction(
-    () => bridge.setExitNode(target, allowLan.value, explicitBypass, strictBypass),
+    () => bridge.setExitNode(target, allowLan.value, explicitBypass, strictBypass, nextNoFallback),
     t.value.toastExitUpdated,
-    (st) => st && (st.exitNode || '') === target && st.exitSystemRoutes === Boolean(target)
-      ? st.exitNodeWarning : t.value.toastExitUnconfirmed,
+    (st) => {
+      if (!st || (st.exitNode || '') !== target || st.exitSystemRoutes !== Boolean(target)) {
+        return t.value.toastExitUnconfirmed;
+      }
+      if (typeof strictBypass === 'boolean' && (st.blockDirectBypass === true) !== strictBypass) {
+        return t.value.toastExitUnconfirmed;
+      }
+      if (typeof nextNoFallback === 'boolean' && (st.exitNoFallback === true) !== nextNoFallback) {
+        return t.value.toastExitUnconfirmed;
+      }
+      return st.exitNodeWarning;
+    },
   );
-  if (status.value) {
-    selectedExit.value = status.value.exitNode || '';
-    allowLan.value = status.value.allowLanAccess !== false;
-    blockDirectBypass.value = status.value.blockDirectBypass === true;
-    exitBypassList.value = [...(status.value.exitBypass || [])];
+  syncExitStateFromStatus(status.value);
+}
+
+async function handleChangeExitProtection(event) {
+  const nextLevel = event.target?.value || 'off';
+  // Keep native <select> strictly controlled until confirmed and saved.
+  if (event.target) event.target.value = exitProtection.value;
+  if (!supports('setExitNode') || busyAction.value || savingConfig.value) return;
+  if (nextLevel === exitProtection.value) return;
+
+  if (nextLevel === 'strict') {
+    const activeExit = status.value?.exitNode || '';
+    if (!selectedExit.value || !activeExit || selectedExit.value !== activeExit) {
+      notify(t.value.exitProtectionNeedExit, true);
+      return;
+    }
+    pendingStrictExit.value = selectedExit.value;
+    protectionDialogRef.value?.open();
+    return;
   }
+
+  const flags = exitProtectionFlags(nextLevel);
+  await handleSetExit(selectedExit.value, undefined, flags.blockDirectBypass, flags.exitNoFallback);
+}
+
+async function confirmStrictProtection() {
+  const snapshotExit = pendingStrictExit.value;
+  pendingStrictExit.value = '';
+  await protectionDialogRef.value?.close();
+  const activeExit = status.value?.exitNode || '';
+  if (!snapshotExit || selectedExit.value !== snapshotExit || activeExit !== snapshotExit) {
+    notify(t.value.exitProtectionExitChanged, true);
+    return;
+  }
+  const flags = exitProtectionFlags('strict');
+  await handleSetExit(snapshotExit, undefined, flags.blockDirectBypass, flags.exitNoFallback);
+}
+
+function cancelStrictProtection() {
+  pendingStrictExit.value = '';
 }
 
 function handlePeerTransport(peer, protocol) {
@@ -407,6 +469,7 @@ async function handleDeleteEnrollment() {
     selectedExit.value = '';
     exitBypassList.value = [];
     blockDirectBypass.value = false;
+    exitNoFallback.value = false;
     allowLan.value = true;
     selectedOverviewPeer.value = null;
     lastPing.value = null;
@@ -424,22 +487,14 @@ async function handleDeleteEnrollment() {
   }
 }
 
-const joinDialogRef = ref(null);
-const trustDialogRef = ref(null);
-const pairDialogRef = ref(null);
-const closeJoinModal = useDialogClose(joinDialogRef);
-const closeTrustModal = useDialogClose(trustDialogRef);
-const closePairModal = useDialogClose(pairDialogRef);
-const joinForm = reactive({ serverUrl: '', authKey: '', hostname: '' });
-const trustText = ref('');
-const pairForm = reactive({ serverUrl: '', code: '' });
+const setupDialogsRef = ref(null);
 const pairingBusy = ref(false);
 
 function openJoinModal() {
-  joinForm.serverUrl = serverUrl.value;
-  joinForm.hostname = joinDefaults.value.hostname || status.value?.selfName || '';
-  joinForm.authKey = '';
-  joinDialogRef.value?.showModal();
+  setupDialogsRef.value?.openJoin({
+    serverUrl: serverUrl.value,
+    hostname: joinDefaults.value.hostname || status.value?.selfName || '',
+  });
 }
 
 const pendingJoin = ref(null);
@@ -448,19 +503,19 @@ const isNonLoopbackHttp = (raw) => {
   try { const u = new URL(String(raw || '').trim()), h = u.hostname.toLowerCase(); return u.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]', '::1'].includes(h); } catch { return false; }
 };
 
-async function submitJoinModal() {
+async function submitJoinModal(form) {
   if (!supports('join', 'up')) return;
-  if (!allowInsecureHttp.value && isNonLoopbackHttp(joinForm.serverUrl)) {
+  if (!allowInsecureHttp.value && isNonLoopbackHttp(form.serverUrl)) {
     notify(t.value.joinHttpBlocked, true);
-    await closeJoinModal();
+    await setupDialogsRef.value?.closeJoin();
     activeTab.value = 'config';
     return;
   }
-  await closeJoinModal();
+  await setupDialogsRef.value?.closeJoin();
   const payload = {
-    serverUrl: joinForm.serverUrl,
-    authKey: joinForm.authKey,
-    hostname: joinForm.hostname,
+    serverUrl: form.serverUrl,
+    authKey: form.authKey,
+    hostname: form.hostname,
     allowLanAccess: allowLan.value,
     trustOnFirstUse: true,
     ...(allowInsecureHttp.value ? { allowInsecureHttp: true } : {}),
@@ -477,38 +532,36 @@ async function submitJoinModal() {
 }
 
 function openTrustModal() {
-  trustDialogRef.value?.showModal();
+  setupDialogsRef.value?.openTrust();
 }
 
-async function submitTrustModal() {
+async function submitTrustModal(text) {
   if (!supports('saveTrust')) return;
-  const res = await bridge.saveTrust(trustText.value);
+  const res = await bridge.saveTrust(text);
   if (res?.error) {
     notify(res.error, true);
     return;
   }
   notify(t.value.toastTrustSaved);
-  await closeTrustModal();
+  await setupDialogsRef.value?.closeTrust();
   await refreshConfig();
 }
 
 function openPairModal() {
-  pairForm.serverUrl = serverUrl.value;
-  pairForm.code = '';
-  pairDialogRef.value?.showModal();
+  setupDialogsRef.value?.openPair(serverUrl.value);
 }
 
-async function submitPairModal() {
+async function submitPairModal(form) {
   if (!supports('trustedPair')) return;
   pairingBusy.value = true;
   try {
-    const res = await bridge.trustedPair(pairForm.code, pairForm.serverUrl);
+    const res = await bridge.trustedPair(form.code, form.serverUrl);
     if (!res?.ok) {
       notify(res?.error || 'Pairing failed', true);
       return;
     }
     notify(res.message || t.value.tnPairedOk);
-    await closePairModal();
+    await setupDialogsRef.value?.closePair();
     await Promise.all([refreshTrustedRole(), refreshConfig(), refreshOverviewAfterAction()]);
     if (showPolicy.value) activeTab.value = 'policy';
   } finally {
@@ -640,13 +693,23 @@ onBeforeUnmount(() => {
                     {{ p.name }} ({{ p.ipv4 }}) · {{ formatPeerRtt(p) }}
                   </option>
                 </select>
+                <label class="cmd-protection">
+                  <span class="cmd-label">{{ t.exitProtectionLabel }}</span>
+                  <select
+                    :value="exitProtection"
+                    class="field-select cmd-select cmd-protection-select"
+                    :aria-label="t.exitProtectionLabel"
+                    :disabled="busyAction || savingConfig"
+                    @change="handleChangeExitProtection"
+                  >
+                    <option value="off">{{ t.exitProtectionOff }}</option>
+                    <option value="runtime">{{ t.exitProtectionRuntime }}</option>
+                    <option value="strict" :disabled="!selectedExit">{{ t.exitProtectionStrict }}</option>
+                  </select>
+                </label>
                 <label class="cmd-check">
                   <input v-model="allowLan" type="checkbox" :disabled="busyAction || savingConfig" @change="handleSetExit()" />
                   <span>{{ t.allowLan }}</span>
-                </label>
-                <label class="cmd-check">
-                  <input v-model="blockDirectBypass" type="checkbox" :disabled="busyAction || savingConfig" @change="handleSetExit(selectedExit, undefined, blockDirectBypass)" />
-                  <span>{{ t.blockDirectBypass }}</span>
                 </label>
                 <button type="button" class="btn btn-sm" :disabled="busyAction || savingConfig" :title="exitBypassPreview" @click="bypassDialogRef?.open()">
                   {{ t.exitBypass }} ({{ exitBypassList.length }}) · {{ t.exitBypassEdit }}
@@ -848,89 +911,31 @@ onBeforeUnmount(() => {
       @save="(items) => handleSetExit(selectedExit, items)"
     />
 
-    <!-- Native Modal 1: Quick Join -->
-    <dialog
-      v-if="supports('join', 'up')"
-      ref="joinDialogRef"
-      class="cockpit-dialog"
-      closedby="any"
-      :aria-labelledby="`${uid}-join`"
-    >
-      <form class="dialog-inner" @submit.prevent="submitJoinModal">
-        <h1 :id="`${uid}-join`" class="dialog-title">{{ t.dlgJoinTitle }}</h1>
-        <div class="field-group">
-          <label class="field-label" :for="`${uid}-join-srv`">{{ t.lblServerUrl }}</label>
-          <input :id="`${uid}-join-srv`" v-model="joinForm.serverUrl" type="url" class="field-input" autofocus required placeholder="https://ctrl.example.com" />
-          <p v-if="!allowInsecureHttp && isNonLoopbackHttp(joinForm.serverUrl)" class="sec-desc" style="color:var(--warn)">{{ t.joinHttpBlocked }}</p>
-        </div>
-        <div class="field-group">
-          <label class="field-label" :for="`${uid}-join-key`">{{ t.joinCodeOptional }}</label>
-          <input :id="`${uid}-join-key`" v-model.trim="joinForm.authKey" type="password" class="field-input" autocomplete="off" placeholder="ak_live_..." />
-          <p v-if="!joinForm.authKey" class="sec-desc">{{ t.joinNoCodeHint }}</p>
-        </div>
-        <div class="field-group">
-          <label class="field-label" :for="`${uid}-join-host`">{{ t.lblHostname }}</label>
-          <input :id="`${uid}-join-host`" v-model="joinForm.hostname" type="text" class="field-input" />
-        </div>
-        <div class="dialog-footer">
-          <button type="button" class="btn-link" @click="closeJoinModal">{{ t.dlgCancel }}</button>
-          <button type="submit" class="btn btn-primary">{{ joinForm.authKey ? t.dlgConfirm : t.joinRequest }}</button>
-        </div>
-      </form>
-    </dialog>
+    <ExitProtectionDialog
+      v-if="supports('setExitNode')"
+      ref="protectionDialogRef"
+      :t="t"
+      :exit-node="pendingStrictExit || selectedExit"
+      :allow-lan="allowLan"
+      :exit-bypass="exitBypassList"
+      :busy="busyAction || savingConfig"
+      @confirm="confirmStrictProtection"
+      @cancel="cancelStrictProtection"
+    />
 
-    <!-- Native Modal 2: Owner Trust -->
-    <dialog
-      v-if="supports('saveTrust')"
-      ref="trustDialogRef"
-      class="cockpit-dialog"
-      closedby="any"
-      :aria-labelledby="`${uid}-trust`"
-    >
-      <form class="dialog-inner" @submit.prevent="submitTrustModal">
-        <h1 :id="`${uid}-trust`" class="dialog-title">{{ t.dlgTrustTitle }}</h1>
-        <p class="sec-desc">{{ t.dlgTrustDesc }}</p>
-        <textarea
-          v-model="trustText"
-          rows="8"
-          class="field-textarea mono"
-          autofocus
-          placeholder='{"ownerPublicKey":"...","version":1}'
-        ></textarea>
-        <div class="dialog-footer">
-          <button type="button" class="btn-link" @click="closeTrustModal">{{ t.dlgCancel }}</button>
-          <button type="submit" class="btn btn-primary">{{ t.dlgSaveTrust }}</button>
-        </div>
-      </form>
-    </dialog>
-
-    <!-- Native Modal 3: Pair as Trusted Node -->
-    <dialog
-      v-if="supports('trustedPair')"
-      ref="pairDialogRef"
-      class="cockpit-dialog"
-      closedby="any"
-      :aria-labelledby="`${uid}-pair`"
-    >
-      <form class="dialog-inner" @submit.prevent="submitPairModal">
-        <h1 :id="`${uid}-pair`" class="dialog-title">{{ t.tnUnpairedTitle }}</h1>
-        <p class="sec-desc">{{ t.tnUnpairedDesc }}</p>
-        <div class="field-group">
-          <label class="field-label" :for="`${uid}-pair-srv`">{{ t.lblServerUrl }}</label>
-          <input :id="`${uid}-pair-srv`" v-model="pairForm.serverUrl" type="url" class="field-input" required placeholder="https://mesh.example.com:8443" />
-        </div>
-        <div class="field-group">
-          <label class="field-label" :for="`${uid}-pair-code`">{{ t.tnPairCode }}</label>
-          <input :id="`${uid}-pair-code`" v-model="pairForm.code" type="text" class="field-input mono" autofocus required minlength="32" maxlength="64" placeholder="32-character code from /admin/" />
-        </div>
-        <div class="dialog-footer">
-          <button type="button" class="btn-link" @click="closePairModal">{{ t.dlgCancel }}</button>
-          <button type="submit" class="btn btn-primary" :disabled="pairingBusy">
-            {{ pairingBusy ? t.tnPairing : t.tnPairBtn }}
-          </button>
-        </div>
-      </form>
-    </dialog>
+    <NodeSetupDialogs
+      ref="setupDialogsRef"
+      :t="t"
+      :can-join="supports('join', 'up')"
+      :can-save-trust="supports('saveTrust')"
+      :can-pair="supports('trustedPair')"
+      :allow-insecure-http="allowInsecureHttp"
+      :pairing-busy="pairingBusy"
+      :is-non-loopback-http="isNonLoopbackHttp"
+      @submit-join="submitJoinModal"
+      @submit-trust="submitTrustModal"
+      @submit-pair="submitPairModal"
+    />
 
     <!-- Toast Notifications -->
     <div class="toast-stack" aria-live="polite">
@@ -941,58 +946,4 @@ onBeforeUnmount(() => {
   </div>
 </template>
 
-<style scoped>
-.command-slot {
-  grid-column: 1 / -1;
-}
-.command-slot .command-bar { border-block-start: 0; }
-
-@container (min-width: 680px) and (max-width: 1119px) {
-  .command-slot {
-    display: flex;
-    flex-direction: column;
-  }
-  .command-slot .command-bar {
-    flex: 1;
-    padding: 9px 13px;
-    flex-direction: column;
-    align-items: stretch;
-    justify-content: space-between;
-    gap: 6px;
-  }
-  .command-slot .cmd-exit {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 5px 7px;
-    align-items: center;
-  }
-  .command-slot .cmd-label {
-    order: 1;
-    margin-right: auto;
-    font-size: 0.74rem;
-    color: var(--text-muted);
-    font-weight: 600;
-  }
-  .command-slot .cmd-check {
-    order: 2;
-    font-size: 0.71rem;
-  }
-  .command-slot .cmd-select {
-    order: 3;
-    flex: 1 1 calc(100% - 66px);
-    width: 0;
-    min-width: 0;
-    height: 28px;
-    line-height: 26px;
-    font-size: 0.74rem;
-    padding-inline: 8px 20px;
-  }
-  .command-slot .cmd-listeners {
-    gap: 2px 6px;
-    font-size: 0.65rem;
-    justify-content: space-between;
-  }
-  .command-slot .cmd-tr { gap: 3px; }
-  .command-slot .dot { width: 5px; height: 5px; }
-}
-</style>
+<style scoped src="./app-command-bar.css"></style>

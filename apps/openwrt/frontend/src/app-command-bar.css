@@ -1,0 +1,98 @@
+.command-slot {
+  grid-column: 1 / -1;
+}
+.command-slot .command-bar { border-block-start: 0; }
+.command-slot .cmd-protection {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+.command-slot .cmd-protection-select {
+  width: 248px;
+  max-width: 100%;
+}
+
+@container (min-width: 680px) and (max-width: 1119px) {
+  .command-slot {
+    display: flex;
+    flex-direction: column;
+  }
+  .command-slot .command-bar {
+    flex: 1;
+    padding: 9px 13px;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .command-slot .cmd-exit {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 8px;
+    align-items: center;
+  }
+  .command-slot .cmd-label {
+    font-size: 0.74rem;
+    color: var(--text-muted);
+    font-weight: 600;
+  }
+  .command-slot .cmd-check {
+    font-size: 0.72rem;
+  }
+  .command-slot .cmd-select {
+    flex: 1 1 200px;
+    width: auto;
+    min-width: 0;
+    max-width: 100%;
+    height: 28px;
+    line-height: 26px;
+    font-size: 0.74rem;
+    padding-inline: 8px 20px;
+  }
+  .command-slot .cmd-protection {
+    flex: 1 1 260px;
+    gap: 6px;
+  }
+  .command-slot .cmd-protection-select {
+    flex: 1 1 180px;
+    width: auto;
+  }
+  .command-slot .cmd-listeners {
+    gap: 2px 6px;
+    font-size: 0.65rem;
+    justify-content: space-between;
+  }
+  .command-slot .cmd-tr { gap: 3px; }
+  .command-slot .dot { width: 5px; height: 5px; }
+}
+
+@container (max-width: 679px) {
+  .command-slot .cmd-exit {
+    width: 100%;
+    gap: 6px 8px;
+  }
+  .command-slot .cmd-exit > .cmd-select {
+    flex: 1 1 100%;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .command-slot .cmd-protection {
+    display: flex;
+    flex-wrap: wrap;
+    flex: 1 1 100%;
+    width: 100%;
+    gap: 4px 8px;
+  }
+  .command-slot .cmd-protection-select {
+    flex: 1 1 100%;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .command-slot .cmd-exit button {
+    max-width: 100%;
+  }
+}

@@ -6,13 +6,15 @@ class _ExitOrStartCard {
     required this.selectedExit,
     required this.candidates,
     required this.allowLan,
-    this.blockDirectBypass = false,
+    this.exitProtection = ExitProtectionLevel.off,
+    this.exitProtectionRevision = 0,
+    this.canArmStrictProtection = false,
     required this.exitBypass,
     required this.transportStatus,
     required this.busy,
     required this.onExitChanged,
     required this.onAllowLanChanged,
-    this.onBlockDirectBypassChanged,
+    this.onExitProtectionChanged,
     required this.onApplyExit,
     this.onManageBypass,
     required this.onStartDaemon,
@@ -27,13 +29,15 @@ class _ExitOrStartCard {
   final String selectedExit;
   final List<({String value, String label})> candidates;
   final bool allowLan;
-  final bool blockDirectBypass;
+  final ExitProtectionLevel exitProtection;
+  final int exitProtectionRevision;
+  final bool canArmStrictProtection;
   final TextEditingController exitBypass;
   final Json? transportStatus;
   final bool busy;
   final ValueChanged<String> onExitChanged;
   final ValueChanged<bool> onAllowLanChanged;
-  final ValueChanged<bool>? onBlockDirectBypassChanged;
+  final ValueChanged<ExitProtectionLevel>? onExitProtectionChanged;
   final VoidCallback? onApplyExit;
   final VoidCallback? onManageBypass;
   final VoidCallback? onStartDaemon;
@@ -132,6 +136,91 @@ class _ExitOrStartCard {
         onChanged: busy ? null : (value) => onExitChanged(value ?? ''),
       );
 
+  Widget _protectionSelector(BuildContext context) {
+    final p = CockpitPalette.of(context);
+    final theme = Theme.of(context);
+    final enabled = !busy && onExitProtectionChanged != null;
+    final levels = ExitProtectionLevel.values;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      spacing: 4,
+      children: [
+        CockpitSelectField<ExitProtectionLevel>(
+          key: const ValueKey('exit-protection-select'),
+          fieldKey: ValueKey((exitProtection, exitProtectionRevision)),
+          label: tr(context, 'Exit protection'),
+          value: exitProtection,
+          selectedItemBuilder: (context) => [
+            for (final level in levels)
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: Text(
+                  tr(context, level.labelKey),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+          ],
+          items: [
+            for (final level in levels)
+              DropdownMenuItem<ExitProtectionLevel>(
+                value: level,
+                enabled:
+                    level != ExitProtectionLevel.strictNoFallback ||
+                    canArmStrictProtection,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 2,
+                    children: [
+                      Text(
+                        tr(context, level.labelKey),
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontSize: 13,
+                          color:
+                              (level == ExitProtectionLevel.strictNoFallback &&
+                                  !canArmStrictProtection)
+                              ? p.disabledText
+                              : p.ink,
+                        ),
+                      ),
+                      if (level == ExitProtectionLevel.strictNoFallback &&
+                          !canArmStrictProtection)
+                        Text(
+                          tr(context, 'Select a global exit node first'),
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            fontSize: 11,
+                            color: p.muted,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+          onChanged: !enabled
+              ? null
+              : (value) {
+                  if (value != null) onExitProtectionChanged!(value);
+                },
+        ),
+        Text(
+          tr(context, exitProtection.descriptionKey),
+          style: theme.textTheme.bodySmall?.copyWith(
+            fontSize: 11.5,
+            color: exitProtection == ExitProtectionLevel.strictNoFallback
+                ? p.warn
+                : p.muted,
+            height: 1.3,
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget buildPanel(
     BuildContext context, {
     required bool sideBySide,
@@ -139,8 +228,6 @@ class _ExitOrStartCard {
   }) {
     final p = CockpitPalette.of(context);
     final style = Theme.of(context).textTheme.bodySmall;
-    final twoCol =
-        sideBySide && MediaQuery.textScalerOf(context).scale(12) <= 14.4;
     final lan = InkWell(
       borderRadius: BorderRadius.circular(6),
       onTap: busy ? null : () => onAllowLanChanged(!allowLan),
@@ -168,38 +255,6 @@ class _ExitOrStartCard {
         ],
       ),
     );
-    final strictBypass = onBlockDirectBypassChanged == null
-        ? null
-        : InkWell(
-            borderRadius: BorderRadius.circular(6),
-            onTap: busy
-                ? null
-                : () => onBlockDirectBypassChanged!(!blockDirectBypass),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Checkbox(
-                  value: blockDirectBypass,
-                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  visualDensity: VisualDensity.compact,
-                  onChanged: busy
-                      ? null
-                      : (value) =>
-                            onBlockDirectBypassChanged!(value == true),
-                ),
-                Flexible(
-                  child: Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: Text(
-                      tr(context, 'Block direct bypass'),
-                      style: style,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          );
     final apply = CockpitActionButton(
       label: tr(context, 'Apply'),
       compact: true,
@@ -291,11 +346,13 @@ class _ExitOrStartCard {
                   ),
                 ),
             ],
-            if (onApplyExit != null) ...[
-              if (twoCol)
+            if (onApplyExit != null || onExitProtectionChanged != null) ...[
+              if (onApplyExit != null &&
+                  sideBySide &&
+                  MediaQuery.textScalerOf(context).scale(12) <= 14.4)
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
-                  spacing: 8,
+                  spacing: 10,
                   children: [
                     Expanded(
                       child: _selector(
@@ -303,33 +360,24 @@ class _ExitOrStartCard {
                         label: tr(context, 'Global exit node'),
                       ),
                     ),
-                    Expanded(child: _bypassField(context)),
+                    Expanded(child: _protectionSelector(context)),
                   ],
                 )
-              else
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+              else ...[
+                if (onApplyExit != null)
+                  _selector(context, label: tr(context, 'Global exit node')),
+                _protectionSelector(context),
+              ],
+              if (onApplyExit != null) ...[
+                _bypassField(context),
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   spacing: 8,
-                  children: [
-                    _selector(context, label: tr(context, 'Global exit node')),
-                    _bypassField(context),
-                  ],
+                  runSpacing: 6,
+                  children: [lan, apply],
                 ),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                spacing: 8,
-                children: [
-                  Expanded(
-                    child: Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [lan, ?strictBypass],
-                    ),
-                  ),
-                  apply,
-                ],
-              ),
+              ],
             ],
             ?exitLink,
           ],

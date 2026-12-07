@@ -87,8 +87,9 @@ func (e *Engine) SetExitNodeConfig(target string, allowLAN, blockDirectBypass, e
 		if nm.Self.ID != 0 {
 			err := e.applyNetMap(nm, false)
 			// A colliding pool is still reported in status, but it must
-			// not prevent the user from turning an exit off.
-			if e.stateMgr.Get().ExitNode == "" && errors.Is(err, errOverlayConflict) {
+			// not prevent the user from turning an exit off or disarming ExitNoFallback.
+			cur := e.stateMgr.Get()
+			if (cur.ExitNode == "" || (previous.ExitNoFallback && !cur.ExitNoFallback)) && isOnlyOverlayConflict(err) {
 				return nil
 			}
 			return err

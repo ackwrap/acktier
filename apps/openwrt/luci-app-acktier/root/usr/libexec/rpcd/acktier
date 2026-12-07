@@ -410,7 +410,8 @@ handle_delete_enrollment() {
 		rpc_error "could not remove local enrollment files"
 		return
 	fi
-	set -- "${UCI_PKG}.main.owner_trust=$DEFAULT_TRUST" "${UCI_PKG}.main.insecure_http=0"
+	set -- "${UCI_PKG}.main.owner_trust=$DEFAULT_TRUST" "${UCI_PKG}.main.insecure_http=0" \
+		"${UCI_PKG}.main.block_direct_bypass=0" "${UCI_PKG}.main.exit_no_fallback=0"
 	for key in server_url auth_key hostname tls_ca exit_node advertised_routes; do
 		set -- "$@" "${UCI_PKG}.main.${key}="
 	done

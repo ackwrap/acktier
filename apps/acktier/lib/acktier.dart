@@ -76,6 +76,11 @@ export 'src/ui/cockpit_widgets.dart'
         CockpitSearchField,
         CockpitStatusPill,
         PillTone;
+export 'src/ui/exit_protection.dart'
+    show
+        ExitProtectionLevel,
+        exitProtectionFromFlags,
+        exitProtectionFromStatus;
 export 'src/ui/local_node_console.dart'
     show DesktopNodeControls, LocalNodeConsole, NodeTabBuilder;
 export 'src/ui/local_node_lab_view.dart' show LocalNodeDiagnosticsTab;

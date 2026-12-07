@@ -39,30 +39,34 @@ async function checkView(source) {
     let exitNode = '';
     let allowLanAccess = true;
     let exitBypass = [];
-    let exitSystemRoutes = false;
+    let exitSystemRoutesEnabled = false;
     let exitAvailability = 'online';
     let blockDirectBypass = false;
     let exitNoFallback = false;
-    let rejectGuard = true;
+    let rejectExitSave = false;
     const savedConfig = { block_direct_bypass: true, exit_no_fallback: false };
     const configWrites = [];
     const exitWrites = result.exitWrites = [];
     const rpc = { declare: ({ method, params }) => async (...args) => {
       if (method === 'set_exit_node') {
         exitWrites.push(args);
-        [exitNode, allowLanAccess] = args;
-        if (args[2] != null) exitBypass = args[2];
-        if (args[3] != null) blockDirectBypass = args[3];
+        const [nextExit, nextLan, nextBypass, nextStrict, nextNoFallback] = args;
+        if (rejectExitSave) return { ok: false, error: 'test exit protection failure' };
+        if (!nextExit && nextNoFallback === true) {
+          return { ok: false, error: 'exit no-fallback requires a global exit node' };
+        }
+        exitNode = nextExit || '';
+        allowLanAccess = nextLan !== false;
+        if (nextBypass != null) exitBypass = [...nextBypass];
+        if (typeof nextStrict === 'boolean') blockDirectBypass = nextStrict;
+        if (!exitNode) exitNoFallback = false;
+        else if (typeof nextNoFallback === 'boolean') exitNoFallback = nextNoFallback;
         return { exitNode };
       }
       if (method === 'set_config') {
         const update = Object.fromEntries(params.map((p, index) => [p, args[index]]));
         configWrites.push(update);
         await new Promise((done) => setTimeout(done, 100));
-        if (Object.hasOwn(update, 'exit_no_fallback')) {
-          if (rejectGuard) return { ok: false, error: 'test guard failure' };
-          exitNoFallback = update.exit_no_fallback;
-        }
         Object.assign(savedConfig, update);
         return { ok: true, restarted: false, daemonRunning: running };
       }
@@ -84,7 +88,7 @@ async function checkView(source) {
         return { daemonRunning: true, status: {
           state: 'Running',
           networkAuthorized: true,
-          exitNode, allowLanAccess, exitBypass, exitSystemRoutes, blockDirectBypass, exitNoFallback,
+          exitNode, allowLanAccess, exitBypass, exitSystemRoutes: exitSystemRoutesEnabled && Boolean(exitNode), blockDirectBypass, exitNoFallback,
           exitNodeWarning: exitAvailability === 'online' ? '' : 'Selected exit is unavailable. Captured traffic is blocked until it returns or the exit is changed.',
           centerNodeKey: 'nodekey:center',
           serverUrl: 'https://center.example.test:15662',
@@ -125,13 +129,21 @@ async function checkView(source) {
     result.initialTheme = cockpit().dataset.theme;
     const workspace = root.querySelector('.workspace');
     const header = root.querySelector('.topbar-inner');
+    const exitSelectInitial = root.querySelector('.cmd-exit select');
+    const protectionSelectInitial = root.querySelector('.cmd-protection-select');
     const bypassButton = root.querySelector('.cmd-exit button');
     result.wideBypass = bypassButton.getBoundingClientRect().width > 0;
+    result.wideProtection = protectionSelectInitial.getBoundingClientRect().width > 0
+      && exitSelectInitial.nextElementSibling?.contains(protectionSelectInitial);
     result.wideLayout = cockpit().clientWidth > 1360
       && workspace.clientWidth === cockpit().clientWidth
       && header.clientWidth === workspace.clientWidth;
+    surface.style.width = '768px';
+    result.mediumLayout = workspace.scrollWidth <= workspace.clientWidth
+      && protectionSelectInitial.getBoundingClientRect().right <= workspace.getBoundingClientRect().right;
     surface.style.width = '390px';
-    result.narrowBypass = bypassButton.getBoundingClientRect().right <= workspace.getBoundingClientRect().right;
+    result.narrowBypass = bypassButton.getBoundingClientRect().right <= workspace.getBoundingClientRect().right
+      && protectionSelectInitial.getBoundingClientRect().right <= workspace.getBoundingClientRect().right;
     result.narrowLayout = workspace.clientWidth === 390
       && workspace.scrollWidth <= workspace.clientWidth
       && header.scrollWidth <= header.clientWidth;
@@ -216,13 +228,15 @@ async function checkView(source) {
       .map((line) => line.dataset.link);
     result.fallbackLabel = fallback.textContent.trim();
     const select = root.querySelector('.cmd-exit select');
+    const protectionSelect = root.querySelector('.cmd-protection-select');
+    result.strictDisabledWithoutExit = protectionSelect.querySelector('option[value="strict"]').disabled;
     select.value = 'measured-peer';
     select.dispatchEvent(new Event('change', { bubbles: true }));
     await waitFor(() => root.querySelector('.toast-item.err')?.textContent.includes('system routes'));
     result.prematureExitSuccess = [...root.querySelectorAll('.toast-item')].some(el => el.textContent.includes('Exit node updated'));
     root.querySelector('.cmd-check input').click();
     await waitFor(() => root.querySelectorAll('.toast-item.err').length >= 2 && !select.disabled);
-    exitSystemRoutes = true;
+    exitSystemRoutesEnabled = true;
     root.querySelector('.cmd-exit button').click();
     const bypassDialog = await waitFor(() => root.querySelector('.bypass-dialog[open]'));
     const draft = bypassDialog.querySelector('input');
@@ -230,43 +244,132 @@ async function checkView(source) {
     draft.dispatchEvent(new Event('input', { bubbles: true }));
     bypassDialog.querySelector('form').requestSubmit();
     await waitFor(() => [...root.querySelectorAll('.toast-item:not(.err)')].some(el => el.textContent.includes('Exit node updated')));
+
+    // Verify all 4 legacy boolean combinations map cleanly into the 3-tier selector.
+    result.legacyCombinations = [];
+    for (const [b, n, expected] of [
+      [true, false, 'runtime'],
+      [false, true, 'strict'],
+      [false, false, 'off'],
+      [true, true, 'strict'],
+      [false, false, 'off'],
+    ]) {
+      blockDirectBypass = b;
+      exitNoFallback = n;
+      await waitFor(() => protectionSelect.value === expected, 200);
+      result.legacyCombinations.push([b, n, protectionSelect.value]);
+    }
+
+    // Switch off -> runtime (single set_exit_node call with both booleans explicit).
+    const beforeRuntime = exitWrites.length;
+    protectionSelect.value = 'runtime';
+    protectionSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    await waitFor(() => exitWrites.length === beforeRuntime + 1 && !protectionSelect.disabled && protectionSelect.value === 'runtime');
+
+    // Open strict confirm dialog: inspect details and cancel (0 requests).
+    const beforeCancel = exitWrites.length;
+    protectionSelect.value = 'strict';
+    protectionSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    const confirmDialog = await waitFor(() => root.querySelector('dialog[open] .nf-dialog'));
+    result.strictDialogDetails = confirmDialog.textContent.includes('measured-peer')
+      && confirmDialog.textContent.includes('Currently not allowed')
+      && confirmDialog.textContent.includes('192.168.50.0/24')
+      && confirmDialog.textContent.includes('Direct local WAN');
+    result.controlledDuringDialog = protectionSelect.value === 'runtime';
+    confirmDialog.querySelector('button[type="button"]').click();
+    await waitFor(() => !root.querySelector('dialog[open] .nf-dialog'));
+    result.cancelSentZero = exitWrites.length === beforeCancel && protectionSelect.value === 'runtime';
+
+    // Race safety: exit node changes while dialog is open -> abort with 0 requests and error toast.
+    const beforeRace = exitWrites.length;
+    protectionSelect.value = 'strict';
+    protectionSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    const raceDialog = await waitFor(() => root.querySelector('dialog[open] .nf-dialog'));
+    exitNode = 'other-peer';
+    await waitFor(() => select.value === 'other-peer', 200);
+    raceDialog.requestSubmit();
+    await waitFor(() => !root.querySelector('dialog[open] .nf-dialog'));
+    await waitFor(() => [...root.querySelectorAll('.toast-item.err')].some(el => el.textContent.includes('changed or was cleared')));
+    result.raceAborted = exitWrites.length === beforeRace && protectionSelect.value === 'runtime';
+    exitNode = 'measured-peer';
+    await waitFor(() => select.value === 'measured-peer', 200);
+
+    // Save failure on strict -> error toast, no new success toast, no partial state.
+    rejectExitSave = true;
+    const beforeFail = exitWrites.length;
+    const okToastsBeforeFail = root.querySelectorAll('.toast-item:not(.err)').length;
+    protectionSelect.value = 'strict';
+    protectionSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    const failDialog = await waitFor(() => root.querySelector('dialog[open] .nf-dialog'));
+    failDialog.requestSubmit();
+    await waitFor(() => exitWrites.length === beforeFail + 1 && !protectionSelect.disabled);
+    await waitFor(() => [...root.querySelectorAll('.toast-item.err')].some(el => el.textContent.includes('test exit protection failure')));
+    result.saveFailureClean = protectionSelect.value === 'runtime'
+      && blockDirectBypass === true && exitNoFallback === false
+      && root.querySelectorAll('.toast-item:not(.err)').length <= okToastsBeforeFail;
+    rejectExitSave = false;
+
+    // Confirm strict save succeeds (single call with both booleans true).
+    const beforeStrict = exitWrites.length;
+    protectionSelect.value = 'strict';
+    protectionSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    const okDialog = await waitFor(() => root.querySelector('dialog[open] .nf-dialog'));
+    okDialog.requestSubmit();
+    await waitFor(() => exitWrites.length === beforeStrict + 1 && !protectionSelect.disabled && protectionSelect.value === 'strict');
+
+    // Switch strict -> off (single call with both booleans false).
+    const beforeOff = exitWrites.length;
+    protectionSelect.value = 'off';
+    protectionSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    await waitFor(() => exitWrites.length === beforeOff + 1 && !protectionSelect.disabled && protectionSelect.value === 'off');
+
+    // Re-enable strict, then clear exit node -> exitNoFallback cleared persistently across simulated reload.
+    protectionSelect.value = 'strict';
+    protectionSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    const reloadDialog = await waitFor(() => root.querySelector('dialog[open] .nf-dialog'));
+    reloadDialog.requestSubmit();
+    await waitFor(() => !protectionSelect.disabled && protectionSelect.value === 'strict');
+    const beforeClear = exitWrites.length;
+    select.value = '';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    await waitFor(() => exitWrites.length === beforeClear + 1
+      && !select.disabled
+      && select.value === ''
+      && protectionSelect.value === 'runtime');
+    result.clearExitDisarmed = exitNoFallback === false
+      && blockDirectBypass === true
+      && protectionSelect.value === 'runtime'
+      && protectionSelect.querySelector('option[value="strict"]').disabled;
+
+    // Simulated daemon reload/restart keeps exitNoFallback cleared.
+    running = false;
+    await waitFor(() => root.textContent.includes('Offline'), 200);
+    running = true;
+    await waitFor(() => root.textContent.includes('Connected') && protectionSelect.value === 'runtime', 200);
+    result.reloadPreservedClear = exitNoFallback === false && protectionSelect.value === 'runtime';
+
+    // Re-select exit node to verify offline/missing exit label preservation.
+    select.value = 'measured-peer';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    await waitFor(() => !select.disabled && select.value === 'measured-peer');
     exitAvailability = 'offline';
     await waitFor(() => root.querySelector('.exit-warn-banner'));
     result.offlineExitLabel = select.selectedOptions[0]?.textContent.trim();
     exitAvailability = 'missing';
     await waitFor(() => ![...select.options].some(option => option.textContent.includes('100.64.0.2')));
     result.missingExitValue = select.value;
+
     (await button('Settings')).click();
     const configForm = await waitFor(() => root.querySelector('form.cfg-studio'));
-    const guard = configForm.querySelector('.cfg-toggle-row:has(.cfg-toggle-hint) input');
-    const strict = [...configForm.querySelectorAll('.cfg-toggle-row')].find(row =>
-      row.textContent.toLowerCase().includes('bypass')).querySelector('input');
-    if (strict.checked || guard.checked) throw new Error('stale UCI value took precedence over daemon status');
+    const cfgStudio = configForm.parentElement;
+    const configText = cfgStudio.textContent.toLowerCase();
+    result.configNoDuplicateExitProtection = !configText.includes('bypass') && !configText.includes('fallback');
+    const saveBtn = cfgStudio.querySelector('.cfg-actions .btn-primary');
     const hostname = configForm.querySelector('input[id$="-hostname"]');
     hostname.value = 'test-router';
     hostname.dispatchEvent(new Event('input', { bubbles: true }));
     configForm.requestSubmit();
-    await waitFor(() => guard.disabled);
-    await waitFor(() => configWrites.length === 1 && configForm.querySelector('button[type=submit]').disabled && !guard.disabled);
-    async function toggleGuard(next, reject) {
-      const before = configWrites.length;
-      rejectGuard = reject;
-      if (!guard.isConnected || guard.disabled || guard.checked === next) {
-        throw new Error(`unexpected guard before ${next}: connected=${guard.isConnected}, disabled=${guard.disabled}, checked=${guard.checked}`);
-      }
-      guard.click();
-      if (next) {
-        const dialog = await waitFor(() => root.querySelector('dialog[open] .nf-dialog'));
-        dialog.requestSubmit();
-      }
-      await waitFor(() => configWrites.length === before + 1 && guard.disabled);
-      await waitFor(() => !guard.disabled);
-      if (guard.checked !== exitNoFallback) throw new Error('guard checkbox differs from daemon after save');
-    }
-    await toggleGuard(true, true);
-    await toggleGuard(true, false);
-    await toggleGuard(false, true);
-    await toggleGuard(false, false);
+    await waitFor(() => configWrites.length === 1 && saveBtn.disabled);
     result.configWrites = configWrites;
     document.documentElement.lang = 'zh-cn';
     (await button('配置')).click();
@@ -324,33 +427,56 @@ try {
   await once(server, 'listening');
   const { stdout } = await promisify(execFile)(resolve(chrome), [
     '--headless', '--disable-background-networking', '--no-first-run', '--no-default-browser-check',
-    `--user-data-dir=${profile}`, '--dump-dom', '--virtual-time-budget=20000', '--window-size=1440,1000',
+    `--user-data-dir=${profile}`, '--dump-dom', '--virtual-time-budget=60000', '--window-size=1440,1000',
     `http://127.0.0.1:${server.address().port}/`,
-  ], { timeout: 35000 });
+  ], { timeout: 60000 });
   const result = JSON.parse(stdout.match(/<pre>([^<]+)<\/pre>/)?.[1] || 'null');
   assert.ok(result, 'Chrome did not produce a LuCI test result');
   assert.deepEqual(result.errors, [], JSON.stringify(result));
   assert.equal(result.manifestCache, 'no-store');
   assert.equal(result.initialTheme, 'dark');
   assert.equal(result.wideBypass, true);
+  assert.equal(result.wideProtection, true);
+  assert.equal(result.mediumLayout, true);
   assert.equal(result.narrowBypass, true);
   assert.equal(result.wideLayout, true);
   assert.equal(result.narrowLayout, true);
   assert.equal(result.localLanguageControl, false);
   assert.equal(result.localThemeControl, false);
   assert.equal(result.followedSystem, true);
+  assert.equal(result.strictDisabledWithoutExit, true);
   assert.equal(result.prematureExitSuccess, false);
+  assert.deepEqual(result.legacyCombinations, [
+    [true, false, 'runtime'],
+    [false, true, 'strict'],
+    [false, false, 'off'],
+    [true, true, 'strict'],
+    [false, false, 'off'],
+  ]);
+  assert.equal(result.strictDialogDetails, true);
+  assert.equal(result.controlledDuringDialog, true);
+  assert.equal(result.cancelSentZero, true);
+  assert.equal(result.raceAborted, true);
+  assert.equal(result.saveFailureClean, true);
+  assert.equal(result.clearExitDisarmed, true);
+  assert.equal(result.reloadPreservedClear, true);
+  assert.equal(result.configNoDuplicateExitProtection, true);
   assert.match(result.offlineExitLabel, /^measured-peer \(100\.64\.0\.2\)/);
   assert.equal(result.missingExitValue, 'measured-peer');
   assert.deepEqual(result.exitWrites, [
     ['measured-peer', true, null, null, null],
     ['measured-peer', false, null, null, null],
     ['measured-peer', false, ['192.168.50.0/24'], null, null],
+    ['measured-peer', false, null, true, false],
+    ['measured-peer', false, null, true, true],
+    ['measured-peer', false, null, true, true],
+    ['measured-peer', false, null, false, false],
+    ['measured-peer', false, null, true, true],
+    ['', false, null, null, false],
+    ['measured-peer', false, null, null, null],
   ]);
   assert.deepEqual(result.configWrites, [
     { hostname: 'test-router' },
-    { exit_no_fallback: true }, { exit_no_fallback: true },
-    { exit_no_fallback: false }, { exit_no_fallback: false },
   ]);
   assert.equal(result.pairStatus, true);
   assert.equal(result.deleteWarnsAboutSigner, true);

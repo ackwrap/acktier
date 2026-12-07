@@ -11,6 +11,30 @@ import (
 
 var errOverlayConflict = errors.New("overlay address conflict")
 
+// isOnlyOverlayConflict reports whether err is non-nil and every underlying
+// error is an errOverlayConflict, so real system-network failures are never masked.
+func isOnlyOverlayConflict(err error) bool {
+	if err == nil {
+		return false
+	}
+	if multi, ok := err.(interface{ Unwrap() []error }); ok {
+		errs := multi.Unwrap()
+		if len(errs) == 0 {
+			return false
+		}
+		for _, sub := range errs {
+			if !isOnlyOverlayConflict(sub) {
+				return false
+			}
+		}
+		return true
+	}
+	if wrapped := errors.Unwrap(err); wrapped != nil {
+		return err == errOverlayConflict || isOnlyOverlayConflict(wrapped)
+	}
+	return errors.Is(err, errOverlayConflict)
+}
+
 func (e *Engine) overlayPlan() types.Overlay {
 	if p := e.overlay.Load(); p != nil {
 		return *p

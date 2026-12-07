@@ -16,6 +16,7 @@ import '../services/local_node.dart';
 import '../services/local_node_runtime.dart';
 import '../services/node_backend.dart';
 import 'desktop_pages.dart';
+import 'exit_protection.dart';
 import 'local_node_config_dialogs.dart'
     show
         showActiveExitDisruptionDialog,
@@ -601,7 +602,9 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
   }) async {
     final client = _client;
     final runtime = _runtime;
-    final wantsSystemExit = exitNode.trim().isNotEmpty && runtime != null;
+    final clearingExit = exitNode.trim().isEmpty;
+    final wantsSystemExit = !clearingExit && runtime != null;
+    final currentBlockDirectBypass = _status?['blockDirectBypass'] == true;
     final routing = runtime is DesktopSystemRoutingRuntime
         ? runtime as DesktopSystemRoutingRuntime
         : null;
@@ -623,19 +626,21 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
       await client.setExitNode(
         exitNode,
         allowLanAccess: allowLan,
+        blockDirectBypass: clearingExit ? currentBlockDirectBypass : null,
+        exitNoFallback: clearingExit ? false : null,
         exitBypass: bypass,
       );
       if (runtime != null) {
         appliedStatus = await client.status();
         if ((appliedStatus?['exitNode'] ?? '') != exitNode ||
-            appliedStatus?['exitSystemRoutes'] != wantsSystemExit) {
+            (appliedStatus?['exitSystemRoutes'] == true) != wantsSystemExit) {
           if (mounted) setState(() => _status = appliedStatus);
           throw const AppFailure('daemon_exit_routes_inactive');
         }
       }
     }, notifyFailure: true);
     if (!ok || !mounted || _client != client || _runtime != runtime) return;
-    if (exitNode.trim().isEmpty) _clearSavedExitNoFallback();
+    if (clearingExit) _clearSavedExitNoFallback();
     final warning = '${(appliedStatus ?? _status)?['exitNodeWarning'] ?? ''}'
         .trim();
     showNotice(context, warning.isNotEmpty ? warning : 'Exit node updated');
@@ -743,9 +748,9 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
                         allowLan: allowLan,
                         bypass: bypass,
                       ),
-                onToggleBlockDirectBypass: !_has(NodeCapability.exitNode)
+                onChangeExitProtection: !_has(NodeCapability.exitNode)
                     ? null
-                    : _toggleBlockDirectBypass,
+                    : _changeExitProtection,
                 onStartDaemon: canStartDaemon ? _startDaemon : null,
                 requiresServiceInstall:
                     canStartDaemon && _requiresSystemServiceInstall(),
@@ -893,12 +898,6 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
             onSaveNodeConfig: runtime is DesktopConfigRuntime
                 ? (cfg) =>
                       _saveNodeConfig(cfg, canRestartDaemon: canRestartDaemon)
-                : null,
-            onToggleExitNoFallback: _status != null
-                ? _toggleExitNoFallback
-                : null,
-            onToggleBlockDirectBypass: _status != null
-                ? _toggleBlockDirectBypass
                 : null,
             onTransportListenersSaved: _status != null
                 ? () async {

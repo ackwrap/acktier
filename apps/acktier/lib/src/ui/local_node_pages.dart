@@ -10,7 +10,6 @@ import '../services/local_node.dart';
 import '../services/node_backend.dart';
 import '../services/transport_listeners.dart';
 import 'cockpit_widgets.dart';
-import 'exit_no_fallback_dialog.dart';
 import 'local_node_config_dialogs.dart';
 import 'local_node_enrollment.dart';
 import 'p2p_mesh_card.dart';
@@ -50,8 +49,6 @@ class LocalNodeConfigTab extends StatefulWidget {
     required this.onApplyDaemonSettings,
     this.onNodeConfigChanged,
     this.onSaveNodeConfig,
-    this.onToggleExitNoFallback,
-    this.onToggleBlockDirectBypass,
     this.onTransportListenersSaved,
     this.onDeleteEnrollment,
     required this.onDetectTrustedDir,
@@ -91,8 +88,6 @@ class LocalNodeConfigTab extends StatefulWidget {
   final void Function(String apiUrl, String executable) onApplyDaemonSettings;
   final ValueChanged<DesktopNodeConfig>? onNodeConfigChanged;
   final Future<bool?> Function(DesktopNodeConfig)? onSaveNodeConfig;
-  final Future<bool> Function(bool value)? onToggleExitNoFallback;
-  final ValueChanged<bool>? onToggleBlockDirectBypass;
   final Future<bool?> Function()? onTransportListenersSaved;
   final Future<void> Function()? onDeleteEnrollment;
   final ValueChanged<String> onDetectTrustedDir;
@@ -143,17 +138,7 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
   late String _relayMode = widget.nodeConfig.relayMode;
   late bool _enableUpnp = widget.nodeConfig.enableUpnp;
   late bool _enableLanDiscovery = widget.nodeConfig.enableLanDiscovery;
-  late bool _blockDirectBypass =
-      widget.status?['blockDirectBypass'] as bool? ??
-      widget.nodeConfig.blockDirectBypass;
-  late bool _exitNoFallback = _effectiveExitNoFallback(widget.nodeConfig);
   late bool _canRelay = widget.nodeConfig.canRelay;
-
-  String get _activeExitNode => '${widget.status?['exitNode'] ?? ''}'.trim();
-  bool get _hasExitNode => _activeExitNode.isNotEmpty;
-  bool _effectiveExitNoFallback(DesktopNodeConfig cfg) =>
-      _hasExitNode &&
-      (widget.status?['exitNoFallback'] as bool? ?? cfg.exitNoFallback);
   late bool _allowInsecureHttp = widget.nodeConfig.allowInsecureHttp;
   bool _syncingFromWidget = false;
 
@@ -230,19 +215,6 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
       if (oldWidget.nodeConfig != widget.nodeConfig) {
         _applyNodeConfig(widget.nodeConfig);
       }
-      if (oldWidget.nodeConfig != widget.nodeConfig ||
-          oldWidget.status?['blockDirectBypass'] !=
-              widget.status?['blockDirectBypass']) {
-        _blockDirectBypass =
-            widget.status?['blockDirectBypass'] as bool? ??
-            widget.nodeConfig.blockDirectBypass;
-      }
-      final prevExit = '${oldWidget.status?['exitNode'] ?? ''}'.trim();
-      if (prevExit != _activeExitNode ||
-          oldWidget.status?['exitNoFallback'] !=
-              widget.status?['exitNoFallback']) {
-        _exitNoFallback = _effectiveExitNoFallback(widget.nodeConfig);
-      }
     } finally {
       _syncingFromWidget = false;
     }
@@ -271,8 +243,6 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
       _relayMode = cfg.relayMode;
       _enableUpnp = cfg.enableUpnp;
       _enableLanDiscovery = cfg.enableLanDiscovery;
-      _blockDirectBypass = cfg.blockDirectBypass;
-      _exitNoFallback = _effectiveExitNoFallback(cfg);
       _canRelay = cfg.canRelay;
       _allowInsecureHttp = cfg.allowInsecureHttp;
     } finally {
@@ -293,8 +263,8 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
       exitForwarding: _exitForwarding,
       enableUpnp: _enableUpnp,
       enableLanDiscovery: _enableLanDiscovery,
-      blockDirectBypass: _blockDirectBypass,
-      exitNoFallback: _hasExitNode && _exitNoFallback,
+      blockDirectBypass: widget.nodeConfig.blockDirectBypass,
+      exitNoFallback: widget.nodeConfig.exitNoFallback,
       allowInsecureHttp: _allowInsecureHttp,
       relayMode: _relayMode,
       canRelay: _canRelay,
@@ -304,25 +274,6 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
       hostname: _hostnameCtrl.text.trim(),
       autoStartAfterApproval: widget.nodeConfig.autoStartAfterApproval,
     );
-  }
-
-  Future<void> _handleToggleExitNoFallback(bool next) async {
-    if (!_hasExitNode) return;
-    if (next) {
-      final confirmed = await showExitNoFallbackConfirmDialog(
-        context,
-        exitNode: _activeExitNode,
-      );
-      if (!confirmed || !mounted) return;
-    }
-    if (widget.onToggleExitNoFallback != null) {
-      final ok = await widget.onToggleExitNoFallback!(next);
-      if (ok && mounted) {
-        setState(() => _exitNoFallback = next);
-      }
-      return;
-    }
-    _updateConfigOption(() => _exitNoFallback = next);
   }
 
   Future<void> _saveNodeConfig({bool notify = true}) async {
@@ -781,31 +732,6 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
                   title: tr(context, 'Relay-capable'),
                   value: _canRelay,
                   onChanged: (v) => _updateConfigOption(() => _canRelay = v),
-                ),
-                CockpitSwitchTile(
-                  title: tr(context, 'Block direct bypass (keep LAN)'),
-                  value: _blockDirectBypass,
-                  onChanged: widget.busy
-                      ? null
-                      : widget.onToggleBlockDirectBypass ??
-                            (v) => _updateConfigOption(
-                              () => _blockDirectBypass = v,
-                            ),
-                ),
-                CockpitSwitchTile(
-                  title: tr(context, 'Block fallback to direct Internet'),
-                  subtitle: tr(
-                    context,
-                    !_hasExitNode
-                        ? 'Available only when a global exit node is selected'
-                        : _exitNoFallback
-                        ? 'Active: drops direct public traffic on exit failure'
-                        : 'Drop direct public traffic if the exit node or relay fails',
-                  ),
-                  value: _hasExitNode && _exitNoFallback,
-                  onChanged: (!_hasExitNode || widget.busy)
-                      ? null
-                      : (v) => unawaited(_handleToggleExitNoFallback(v)),
                 ),
                 CockpitSwitchTile(
                   title: tr(context, 'Allow plaintext HTTP (lab only)'),

@@ -62,4 +62,27 @@ if json_is_a exitNoFallback boolean; then exit 1; fi
 printf '{"exitNode":"router"}' >"$work/result"
 handle_set_exit_node '{"exitNode":"router","blockDirectBypass":false}' >/dev/null
 [ "$(uci_get block_direct_bypass)" = 0 ]
+
+# Simultaneous 3-tier strict save writes both UCI guards atomically and rolls both back on failure.
+printf '{"exitNode":"router"}' >"$work/result"
+reply="$(handle_set_exit_node '{"exitNode":"router","blockDirectBypass":true,"exitNoFallback":true}')"
+json_load "$reply"
+json_is_a exitNode string
+[ "$(uci_get block_direct_bypass)" = 1 ]
+[ "$(uci_get exit_no_fallback)" = 1 ]
+
+printf '{"error":"strict-rejected"}' >"$work/result"
+reply="$(handle_set_exit_node '{"exitNode":"router","blockDirectBypass":false,"exitNoFallback":false}')"
+json_load "$reply"
+json_is_a error string
+[ "$(uci_get block_direct_bypass)" = 1 ]
+[ "$(uci_get exit_no_fallback)" = 1 ]
+
+# Clearing exit node resets exit_no_fallback=0 in UCI while preserving block_direct_bypass=1.
+printf '{"exitNode":""}' >"$work/result"
+reply="$(handle_set_exit_node '{"exitNode":"","exitNoFallback":false}')"
+json_load "$reply"
+json_is_a exitNode string
+[ "$(uci_get block_direct_bypass)" = 1 ]
+[ "$(uci_get exit_no_fallback)" = 0 ]
 echo 'OpenWrt exit guards: UCI persistence, unrelated edits and failure rollback passed.'

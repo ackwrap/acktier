@@ -218,6 +218,7 @@ class CockpitSelectField<T> extends StatelessWidget {
     this.label,
     required this.items,
     required this.onChanged,
+    this.selectedItemBuilder,
     this.isExpanded = true,
   });
 
@@ -226,6 +227,7 @@ class CockpitSelectField<T> extends StatelessWidget {
   final String? label;
   final List<DropdownMenuItem<T>> items;
   final ValueChanged<T?>? onChanged;
+  final DropdownButtonBuilder? selectedItemBuilder;
   final bool isExpanded;
 
   @override
@@ -247,14 +249,19 @@ class CockpitSelectField<T> extends StatelessWidget {
             initialValue: value,
             enabled: onChanged != null && items.isNotEmpty,
             onChanged: onChanged,
-            builder: (field) =>
-                _CockpitSelectTrigger<T>(items: items, field: field),
+            builder: (field) => _CockpitSelectTrigger<T>(
+              items: items,
+              field: field,
+              selectedItemBuilder: selectedItemBuilder,
+            ),
           )
         : DropdownButtonFormField<T>(
             key: fieldKey,
             initialValue: value,
             isExpanded: isExpanded,
             isDense: true,
+            itemHeight: selectedItemBuilder != null ? null : kMinInteractiveDimension,
+            selectedItemBuilder: selectedItemBuilder,
             dropdownColor: p.elevated,
             borderRadius: BorderRadius.circular(p.radiusField),
             alignment: AlignmentDirectional.centerStart,

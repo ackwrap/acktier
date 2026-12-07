@@ -3,30 +3,54 @@ import 'package:material_ui/material_ui.dart';
 import '../l10n.dart';
 import 'theme.dart';
 
-/// Displays a detailed explanation modal before arming the persistent
-/// fail-closed kill-switch (`ExitNoFallback`). Returns true only if the user
-/// explicitly confirms enabling fail-closed mode.
+/// Displays a detailed explanation modal before arming the highest exit
+/// protection tier (`blockDirectBypass: true, exitNoFallback: true`).
+/// Returns true only if the user explicitly confirms enabling fail-closed mode.
 Future<bool> showExitNoFallbackConfirmDialog(
   BuildContext context, {
   required String exitNode,
+  bool allowLan = true,
+  List<String> exitBypass = const [],
 }) async {
   final result = await showDialog<bool>(
     context: context,
-    builder: (dialogContext) =>
-        _ExitNoFallbackConfirmDialog(exitNode: exitNode),
+    builder: (dialogContext) => _ExitNoFallbackConfirmDialog(
+      exitNode: exitNode,
+      allowLan: allowLan,
+      exitBypass: exitBypass,
+    ),
   );
   return result == true;
 }
 
 class _ExitNoFallbackConfirmDialog extends StatelessWidget {
-  const _ExitNoFallbackConfirmDialog({required this.exitNode});
+  const _ExitNoFallbackConfirmDialog({
+    required this.exitNode,
+    required this.allowLan,
+    required this.exitBypass,
+  });
 
   final String exitNode;
+  final bool allowLan;
+  final List<String> exitBypass;
 
   @override
   Widget build(BuildContext context) {
     final p = CockpitPalette.of(context);
     final theme = Theme.of(context);
+    final trimmedExit = exitNode.trim();
+    final bypassItems = exitBypass
+        .map((item) => item.trim())
+        .where((item) => item.isNotEmpty)
+        .toList(growable: false);
+    final lanSummary = tr(
+      context,
+      allowLan ? 'Local LAN: Allowed' : 'Local LAN: Blocked',
+    );
+    final bypassSummary = bypassItems.isEmpty
+        ? tr(context, 'Direct bypass (IP/CIDR): None configured')
+        : '${tr(context, 'Direct bypass (IP/CIDR)')}: ${bypassItems.join(', ')}';
+
     return AlertDialog(
       title: Row(
         spacing: 10,
@@ -34,7 +58,10 @@ class _ExitNoFallbackConfirmDialog extends StatelessWidget {
           Icon(Icons.gpp_maybe_outlined, size: 22, color: p.warn),
           Expanded(
             child: Text(
-              tr(context, 'Enable "Block fallback to direct Internet"?'),
+              tr(
+                context,
+                'Enable "Block bypass and block direct fallback"?',
+              ),
               style: theme.textTheme.titleMedium?.copyWith(
                 fontWeight: FontWeight.w700,
               ),
@@ -43,14 +70,14 @@ class _ExitNoFallbackConfirmDialog extends StatelessWidget {
         ],
       ),
       content: SizedBox(
-        width: 500,
+        width: 520,
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             spacing: 12,
             children: [
-              if (exitNode.trim().isNotEmpty)
+              if (trimmedExit.isNotEmpty)
                 Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 12,
@@ -67,7 +94,7 @@ class _ExitNoFallbackConfirmDialog extends StatelessWidget {
                       Icon(Icons.alt_route_rounded, size: 16, color: p.teal),
                       Expanded(
                         child: Text(
-                          '${tr(context, 'Current global exit node')}: ${exitNode.trim()}',
+                          '${tr(context, 'Current global exit node')}: $trimmedExit',
                           style: theme.textTheme.bodySmall?.copyWith(
                             fontWeight: FontWeight.w600,
                             color: p.ink,
@@ -83,25 +110,29 @@ class _ExitNoFallbackConfirmDialog extends StatelessWidget {
                 title: tr(context, 'Block fallback to local broadband'),
                 body: tr(
                   context,
-                  'When enabled, if the exit node goes offline, an intermediate relay hop fails, the control stream drops, or acktierd restarts/crashes, the OS-level kill-switch will keep dropping all direct public Internet traffic instead of falling back to local broadband.',
+                  'Includes runtime bypass blocking. If the exit node goes offline, an intermediate relay hop fails, the control stream drops, or acktierd restarts/crashes, the OS-level kill-switch will keep dropping direct public Internet traffic instead of falling back to local broadband.',
                 ),
               ),
               _ExplainCard(
                 icon: Icons.verified_user_outlined,
                 accent: p.teal,
                 title: tr(context, 'What remains reachable'),
-                body: tr(
-                  context,
-                  'Loopback (localhost), allowed local LAN (such as SSH or router management), your explicit Direct Bypass IP/CIDR list, and AckTier encrypted underlay traffic stay reachable.',
-                ),
+                bullets: [
+                  tr(
+                    context,
+                    'Loopback (localhost) and AckTier encrypted underlay',
+                  ),
+                  lanSummary,
+                  bypassSummary,
+                ],
               ),
               _ExplainCard(
                 icon: Icons.restart_alt_rounded,
                 accent: p.muted,
-                title: tr(context, 'How to restore direct Internet'),
+                title: tr(context, 'How to disarm protection'),
                 body: tr(
                   context,
-                  'Disable this switch or switch the Global Exit Node back to Direct local broadband at any time. The kill-switch disarms immediately without restarting.',
+                  'Switch "Exit protection" to "Off" or "Block bypass while connected", or switch "Global exit node" back to Direct local broadband at any time. Protection disarms immediately without restarting.',
                 ),
               ),
             ],
@@ -128,18 +159,24 @@ class _ExplainCard extends StatelessWidget {
     required this.icon,
     required this.accent,
     required this.title,
-    required this.body,
+    this.body,
+    this.bullets = const [],
   });
 
   final IconData icon;
   final Color accent;
   final String title;
-  final String body;
+  final String? body;
+  final List<String> bullets;
 
   @override
   Widget build(BuildContext context) {
     final p = CockpitPalette.of(context);
     final theme = Theme.of(context);
+    final bodyStyle = theme.textTheme.bodySmall?.copyWith(
+      color: p.muted,
+      height: 1.4,
+    );
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -167,13 +204,9 @@ class _ExplainCard extends StatelessWidget {
                     fontSize: 13,
                   ),
                 ),
-                Text(
-                  body,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: p.muted,
-                    height: 1.4,
-                  ),
-                ),
+                if (body case final text?) Text(text, style: bodyStyle),
+                for (final item in bullets)
+                  Text('• $item', style: bodyStyle),
               ],
             ),
           ),

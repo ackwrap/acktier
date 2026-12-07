@@ -26,13 +26,6 @@ const groups = [
       field('exit_forwarding', 'lblExitFwd', 'auto', { type: 'select', options: ['auto', 'kernel', 'userspace'], summary: true }),
       field('advertised_routes', 'lblAdvertisedRoutes', '', { placeholder: '192.168.1.0/24', capability: 'advertiseRoutes' }),
       field('firewall_masquerade', 'lblFirewallMasq', true, { type: 'checkbox', summary: true }),
-      field('block_direct_bypass', 'lblBlockDirectBypass', false, { type: 'checkbox', summary: true }),
-      field('exit_no_fallback', 'lblExitNoFallback', false, {
-        type: 'checkbox',
-        summary: true,
-        requiresExit: true,
-        confirmEnable: true,
-      }),
       field('upnp', 'lblUpnp', true, { type: 'checkbox', summary: true }),
       field('lan_discovery', 'lblLanDiscovery', true, { type: 'checkbox', summary: true }),
     ],

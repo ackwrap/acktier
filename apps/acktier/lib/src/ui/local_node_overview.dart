@@ -10,6 +10,8 @@ import 'cockpit_charts.dart';
 import 'cockpit_widgets.dart';
 import 'exit_bypass_dialog.dart';
 import 'exit_link_settings.dart';
+import 'exit_no_fallback_dialog.dart';
+import 'exit_protection.dart';
 import 'local_node_enrollment.dart';
 import 'nat_labels.dart';
 import 'netmap_path.dart';
@@ -36,7 +38,7 @@ class LocalNodeOverview extends StatefulWidget {
     required this.apiUrl,
     required this.onRefresh,
     this.onApplyExitNode,
-    this.onToggleBlockDirectBypass,
+    this.onChangeExitProtection,
     this.onStartDaemon,
     this.requiresServiceInstall = false,
     this.onInstallSystemService,
@@ -68,8 +70,11 @@ class LocalNodeOverview extends StatefulWidget {
     List<String>? bypass,
   )?
   onApplyExitNode;
-  final Future<void> Function(bool blockDirectBypass)?
-  onToggleBlockDirectBypass;
+  final Future<void> Function(
+    ExitProtectionLevel level, {
+    String? expectedExitNode,
+  })?
+  onChangeExitProtection;
   final VoidCallback? onStartDaemon;
   final bool requiresServiceInstall;
   final VoidCallback? onInstallSystemService;
@@ -94,7 +99,8 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
   final _exitBypass = TextEditingController();
   String _selectedExit = '';
   bool _allowLan = true;
-  bool _blockDirectBypass = false;
+  int _exitProtectionRevision = 0;
+  bool _confirmingExitProtection = false;
   String? _pingingKey;
   final _pingResults = <String, String>{};
 
@@ -119,10 +125,6 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
           _allowLan == (oldWidget.status?['allowLanAccess'] != false)) {
         _allowLan = widget.status?['allowLanAccess'] != false;
       }
-      if (actionFinished ||
-          _blockDirectBypass == (oldWidget.status?['blockDirectBypass'] == true)) {
-        _blockDirectBypass = widget.status?['blockDirectBypass'] == true;
-      }
       if (_exitBypass.text == _savedBypass(oldWidget.status)) {
         final saved = _savedBypass(widget.status);
         if (_exitBypass.text != saved) _exitBypass.text = saved;
@@ -135,8 +137,79 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
     if (status == null) return;
     _selectedExit = '${status['exitNode'] ?? ''}';
     _allowLan = status['allowLanAccess'] != false;
-    _blockDirectBypass = status['blockDirectBypass'] == true;
     _exitBypass.text = _savedBypass(status);
+  }
+
+  String get _liveExitNode => '${widget.status?['exitNode'] ?? ''}'.trim();
+
+  bool get _canArmStrictProtection =>
+      _liveExitNode.isNotEmpty &&
+      _selectedExit.trim().isNotEmpty &&
+      _liveExitNode == _selectedExit.trim();
+
+  ExitProtectionLevel get _exitProtection =>
+      exitProtectionFromStatus(widget.status);
+
+  Future<void> _handleExitProtectionChanged(ExitProtectionLevel next) async {
+    final change = widget.onChangeExitProtection;
+    if (change == null || widget.busy || _confirmingExitProtection) {
+      setState(() => _exitProtectionRevision++);
+      return;
+    }
+    if (next == _exitProtection) {
+      setState(() => _exitProtectionRevision++);
+      return;
+    }
+    setState(() => _exitProtectionRevision++);
+
+    String? confirmedExit;
+    if (next == ExitProtectionLevel.strictNoFallback) {
+      final liveExit = _liveExitNode;
+      final selectedExit = _selectedExit.trim();
+      if (liveExit.isEmpty ||
+          selectedExit.isEmpty ||
+          liveExit != selectedExit) {
+        return;
+      }
+      confirmedExit = liveExit;
+      final liveBypass = (widget.status?['exitBypass'] as List? ?? const [])
+          .map((item) => '$item'.trim())
+          .where((item) => item.isNotEmpty)
+          .toList(growable: false);
+      final effectiveAllowLan = widget.status?['allowLanAccess'] != false;
+      _confirmingExitProtection = true;
+      var confirmed = false;
+      try {
+        confirmed = await showExitNoFallbackConfirmDialog(
+          context,
+          exitNode: confirmedExit,
+          allowLan: effectiveAllowLan,
+          exitBypass: liveBypass,
+        );
+      } finally {
+        _confirmingExitProtection = false;
+      }
+      if (!mounted) return;
+      setState(() => _exitProtectionRevision++);
+      if (!confirmed) return;
+      final latestLiveExit = _liveExitNode;
+      final latestSelectedExit = _selectedExit.trim();
+      if (latestLiveExit.isEmpty ||
+          latestSelectedExit.isEmpty ||
+          latestLiveExit != confirmedExit ||
+          latestSelectedExit != confirmedExit) {
+        showNotice(
+          context,
+          'The global exit node changed while confirming; exit protection was not enabled.',
+        );
+        return;
+      }
+    }
+
+    await change(next, expectedExitNode: confirmedExit);
+    if (mounted) {
+      setState(() => _exitProtectionRevision++);
+    }
   }
 
   String _savedBypass(Json? status) =>
@@ -331,18 +404,17 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
       selectedExit: _selectedExit,
       candidates: exitCandidates,
       allowLan: _allowLan,
-      blockDirectBypass: _blockDirectBypass,
+      exitProtection: _exitProtection,
+      exitProtectionRevision: _exitProtectionRevision,
+      canArmStrictProtection: _canArmStrictProtection,
       exitBypass: _exitBypass,
       transportStatus: status,
       busy: widget.busy,
       onExitChanged: (v) => _applyExitChange(exitNode: v),
       onAllowLanChanged: (v) => _applyExitChange(allowLan: v),
-      onBlockDirectBypassChanged: widget.onToggleBlockDirectBypass == null
+      onExitProtectionChanged: widget.onChangeExitProtection == null
           ? null
-          : (v) {
-              setState(() => _blockDirectBypass = v);
-              unawaited(widget.onToggleBlockDirectBypass!(v));
-            },
+          : (level) => unawaited(_handleExitProtectionChanged(level)),
       onApplyExit: widget.onApplyExitNode == null
           ? null
           : () => _applyExitChange(submitBypass: true),
@@ -364,7 +436,10 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
           )
         : null;
     final exitPanelBuilder =
-        daemonOnline && (widget.onApplyExitNode != null || exitLink != null)
+        daemonOnline &&
+            (widget.onApplyExitNode != null ||
+                widget.onChangeExitProtection != null ||
+                exitLink != null)
         ? (bool sideBySide) => controlCard.buildPanel(
             context,
             sideBySide: sideBySide,

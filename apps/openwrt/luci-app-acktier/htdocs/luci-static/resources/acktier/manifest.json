@@ -42,13 +42,13 @@
     ]
   },
   "src/api/simulator.js": {
-    "file": "chunks/simulator-DNL4N77B.js",
+    "file": "chunks/simulator-CWnSI8IC.js",
     "name": "simulator",
     "src": "src/api/simulator.js",
     "isDynamicEntry": true
   },
   "src/components/ConfigStudio.vue": {
-    "file": "chunks/ConfigStudio-ezoDkHbr.js",
+    "file": "chunks/ConfigStudio-ZppitVgF.js",
     "name": "ConfigStudio",
     "src": "src/components/ConfigStudio.vue",
     "isDynamicEntry": true,
@@ -93,7 +93,7 @@
     ]
   },
   "src/components/NetCheckLab.vue": {
-    "file": "chunks/NetCheckLab-BjPhR5Rz.js",
+    "file": "chunks/NetCheckLab-CSl0F42s.js",
     "name": "NetCheckLab",
     "src": "src/components/NetCheckLab.vue",
     "isDynamicEntry": true,
@@ -105,7 +105,7 @@
     ]
   },
   "src/components/PeerMatrixTable.vue": {
-    "file": "chunks/PeerMatrixTable-DpVcnwsd.js",
+    "file": "chunks/PeerMatrixTable-kQDBX4Xw.js",
     "name": "PeerMatrixTable",
     "src": "src/components/PeerMatrixTable.vue",
     "isDynamicEntry": true,
@@ -129,7 +129,7 @@
     ]
   },
   "src/main.js": {
-    "file": "app-DXEb4cnh.js",
+    "file": "app-D8ftfTkE.js",
     "name": "main",
     "src": "src/main.js",
     "isEntry": true,
@@ -137,10 +137,10 @@
       "_runtime-dom.esm-bundler-CsH6MYjb.js",
       "__plugin-vue_export-helper-BjV4ftQ0.js",
       "_peers-Cfj3YzUk.js",
-      "_useDialog-BIix4YFK.js",
       "_nat-Cg3F5awj.js",
       "_formatBytes-C4lbVlnZ.js",
       "_logs-IGsjSVbI.js",
+      "_useDialog-BIix4YFK.js",
       "_transport_listeners-BzG0NEUg.js"
     ],
     "dynamicImports": [
@@ -155,7 +155,7 @@
     ]
   },
   "style.css": {
-    "file": "app-Dc9vX94M.css",
+    "file": "app-DIPuvQ1Q.css",
     "src": "style.css"
   }
 }

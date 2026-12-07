@@ -1,25 +1,35 @@
 part of 'l10n.dart';
 
 const _zhExit = {
-  'Block fallback to direct Internet': '禁止回退直连',
-  'Available only when a global exit node is selected':
-      '仅在选择全局出口节点后可用',
-  'Drop direct public traffic if the exit node or relay fails':
-      '出口或中继故障时阻断公网直连，避免回退到本地宽带',
-  'Active: drops direct public traffic on exit failure':
-      '已启用：出口异常、中继中断或守护重启时将阻断公网直连',
-  'Enable "Block fallback to direct Internet"?': '确认开启「禁止回退直连」？',
+  'Exit protection': '出口保护',
+  'Off': '关闭',
+  'No extra bypass blocking or disconnect protection; keeps the selected exit node.':
+      '不启用额外的防绕过或断线保护，不取消已选择的出口节点。',
+  'Block bypass while connected': '仅运行时防绕过',
+  'Blocks public Internet bypass while the exit tunnel is active, without disconnect blocking.':
+      '出口隧道运行时阻止公网流量绕过隧道，不启用断线阻断。',
+  'Block bypass and block direct fallback': '防绕过并在断线时阻断直连',
+  'Includes runtime bypass blocking; keeps blocking direct fallback if the exit fails.':
+      '包含运行时防绕过；出口失效时仍阻止回退到本地公网。',
+  'Select a global exit node first': '请先选择全局出口节点',
+  'The global exit node changed while confirming; exit protection was not enabled.':
+      '确认期间全局出口节点已变更，未启用断线阻断。',
+  'Exit protection updated': '出口保护已更新',
+  'Enable "Block bypass and block direct fallback"?':
+      '确认开启「防绕过并在断线时阻断直连」？',
   'Current global exit node': '当前全局出口节点',
   'Block fallback to local broadband': '严格防回退，绝不切回本地宽带',
-  'When enabled, if the exit node goes offline, an intermediate relay hop fails, the control stream drops, or acktierd restarts/crashes, the OS-level kill-switch will keep dropping all direct public Internet traffic instead of falling back to local broadband.':
-      '开启后，一旦所选出口节点宕机、中间中继节点断开、控制面失联，甚至 acktierd 重启或异常退出，系统级防泄漏规则仍会持续阻断所有公网直连流量，宁愿断网也不会回退到本地宽带出口。',
+  'Includes runtime bypass blocking. If the exit node goes offline, an intermediate relay hop fails, the control stream drops, or acktierd restarts/crashes, the OS-level kill-switch will keep dropping direct public Internet traffic instead of falling back to local broadband.':
+      '包含运行时防绕过。开启后，一旦所选出口节点宕机、中间中继节点断开、控制面失联，甚至 acktierd 重启或异常退出，系统级防泄漏规则仍会持续阻断所有公网直连流量，宁愿断网也不会回退到本地宽带出口。',
   'What remains reachable': '仍保持放行的通信',
-  'Loopback (localhost), allowed local LAN (such as SSH or router management), your explicit Direct Bypass IP/CIDR list, and AckTier encrypted underlay traffic stay reachable.':
-      '本地回环（localhost）、已放行的本地局域网（如 SSH/内网管理）、你手动配置的「直连例外（IP/CIDR）」列表，以及 AckTier 自身加密隧道底层通信仍保持放行。',
-  'How to restore direct Internet': '如何随时恢复直连',
-  'Disable this switch or switch the Global Exit Node back to Direct local broadband at any time. The kill-switch disarms immediately without restarting.':
-      '随时关闭本开关，或在总览页将「全局出口节点」切回「直出本地宽带」，系统会自动解除阻断并立即恢复直连，无需重启。',
+  'Loopback (localhost) and AckTier encrypted underlay':
+      '本地回环（localhost）与 AckTier 加密底层通信',
+  'Local LAN: Allowed': '本地局域网：已放行',
+  'Local LAN: Blocked': '本地局域网：未放行（已阻断）',
+  'Direct bypass (IP/CIDR)': '直连例外（IP/CIDR）',
+  'Direct bypass (IP/CIDR): None configured': '直连例外（IP/CIDR）：未配置',
+  'How to disarm protection': '如何解除保护',
+  'Switch "Exit protection" to "Off" or "Block bypass while connected", or switch "Global exit node" back to Direct local broadband at any time. Protection disarms immediately without restarting.':
+      '随时将「出口保护」切回「关闭」或「仅运行时防绕过」，或将「全局出口节点」切回「直连 / 关闭」，系统会自动解除阻断并立即恢复直连，无需重启。',
   'Confirm enable': '确认开启',
-  'Block fallback to direct Internet enabled': '已开启禁止回退直连',
-  'Block fallback to direct Internet disabled': '已关闭禁止回退直连',
 };

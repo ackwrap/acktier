@@ -160,7 +160,12 @@ class DesktopNodeConfig {
 
   /// Payload for `PUT /local/v1/runtime-config` (applied in-process without
   /// restarting `acktierd` or interrupting TUN / exit routes).
-  Json toRuntimeConfigUpdate({bool hasExitNode = false}) {
+  ///
+  /// Exit protection flags (`blockDirectBypass` and `exitNoFallback`) are owned
+  /// by the Overview exit-protection control via `POST /local/v1/exit-node` and
+  /// intentionally omitted here so saving unrelated Config settings never
+  /// clobbers live daemon protection state.
+  Json toRuntimeConfigUpdate() {
     final routes = advertisedRoutes
         .split(RegExp(r'[,;\n]+'))
         .map((e) => e.trim())
@@ -174,8 +179,6 @@ class DesktopNodeConfig {
       'maxRelayMbps': maxRelayMbps,
       'enableUpnp': enableUpnp,
       'enableLanDiscovery': enableLanDiscovery,
-      'blockDirectBypass': blockDirectBypass,
-      'exitNoFallback': hasExitNode && exitNoFallback,
       if (controlLeaseTtl.trim().isNotEmpty)
         'controlLeaseTTL': controlLeaseTtl.trim(),
     };
