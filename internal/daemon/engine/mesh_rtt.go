@@ -189,7 +189,7 @@ func (e *Engine) meshRTTProbeLoop(ctx context.Context) {
 
 func (e *Engine) probePeerMeshRTT(ctx context.Context, pr *peerRuntime) {
 	peer := pr.nodeKey
-	if ctx.Err() != nil || !e.isRunning() || e.getPeerRuntime(peer) != pr {
+	if ctx.Err() != nil || pr.sleeping.Load() || !e.isRunning() || e.getPeerRuntime(peer) != pr {
 		return
 	}
 	mode, _, rt, _ := e.peekPathDecision(pr, peer)

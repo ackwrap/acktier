@@ -206,6 +206,7 @@ func (e *Engine) acceptDecryptedInboundDataWithReturn(peerKey types.PublicKey, p
 	if !e.pktFilter.AllowInboundParsed(parsedPkt) {
 		return nil
 	}
+	e.wakeSleepingPeer(pr)
 
 	var isSelf bool
 	if cache != nil {

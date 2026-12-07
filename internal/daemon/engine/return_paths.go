@@ -226,6 +226,13 @@ func (e *Engine) resolveReturnMeshPlan(dstPeer types.PublicKey, reply returnRout
 }
 
 func (e *Engine) sendDataBatch(pr *peerRuntime, wire [][]byte, flows []uint64, reply returnRoute) {
+	if e.wakeSleepingPeer(pr) && !e.peerDirectOnly(pr.nodeKey) && e.fixedPeerTransport(pr) == "" &&
+		e.pinnedPeerRelay(pr.nodeKey).IsZero() && e.relayCli.canRelayData() {
+		if _, live := e.directPathQuality(pr, pr.nodeKey); !live {
+			e.sendWireBatchOnPath(context.Background(), pr, wire, pathDecisionCenterRelay, types.Endpoint{}, false)
+			return
+		}
+	}
 	if !reply.active() || !e.pinnedPeerRelay(pr.nodeKey).IsZero() {
 		e.sendWireBatch(pr, wire, flows)
 		return

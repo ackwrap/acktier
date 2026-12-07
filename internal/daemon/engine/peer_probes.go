@@ -140,8 +140,17 @@ func (e *Engine) sendPeerProbe(ctx context.Context, pr *peerRuntime, rawEp types
 	}
 	now := time.Now()
 	pr.mu.Lock()
-	if !pr.outboundProbeWindow.available(now, measure) ||
-		!e.selector.BeginCandidateProbe(pr.nodeKey, ep, probeID, measure, punch != nil) {
+	if !pr.outboundProbeWindow.available(now, measure) {
+		pr.mu.Unlock()
+		return
+	}
+	var reserved bool
+	if measure && punch == nil && pr.idleForProbesLocked(now) {
+		reserved = e.selector.BeginIdleMeasurement(pr.nodeKey, ep, probeID)
+	} else {
+		reserved = e.selector.BeginCandidateProbe(pr.nodeKey, ep, probeID, measure, punch != nil)
+	}
+	if !reserved {
 		pr.mu.Unlock()
 		return
 	}

@@ -13,6 +13,7 @@ type probeSlot struct {
 	id        uint64
 	sentAt    time.Time
 	acked     bool
+	idle      bool
 	sentBytes uint64
 }
 
@@ -49,16 +50,22 @@ func (pm *PathMetrics) findProbe(probeID uint64) (*probeSlot, bool) {
 // discovery traffic has a separate history and cannot fill the loss window.
 // ep must be a sanitized candidate.
 func (s *Selector) BeginProbe(peer types.PublicKey, ep types.Endpoint, probeID uint64, measure bool) bool {
-	return s.beginProbe(peer, ep, probeID, measure, false, false)
+	return s.beginProbe(peer, ep, probeID, measure, false, false, false)
 }
 
 // BeginCandidateProbe applies discovery backoff without changing measurement
 // cadence on verified paths. Concurrent senders share one reservation.
 func (s *Selector) BeginCandidateProbe(peer types.PublicKey, ep types.Endpoint, probeID uint64, measure, punch bool) bool {
-	return s.beginProbe(peer, ep, probeID, measure, true, punch)
+	return s.beginProbe(peer, ep, probeID, measure, true, punch, false)
 }
 
-func (s *Selector) beginProbe(peer types.PublicKey, ep types.Endpoint, probeID uint64, measure, discovery, punch bool) bool {
+// BeginIdleMeasurement still samples RTT, but an isolated missed keepalive
+// must not by itself penalize an otherwise healthy route.
+func (s *Selector) BeginIdleMeasurement(peer types.PublicKey, ep types.Endpoint, probeID uint64) bool {
+	return s.beginProbe(peer, ep, probeID, true, true, false, true)
+}
+
+func (s *Selector) beginProbe(peer types.PublicKey, ep types.Endpoint, probeID uint64, measure, discovery, punch, idle bool) bool {
 	if probeID == 0 {
 		return false
 	}
@@ -81,7 +88,7 @@ func (s *Selector) beginProbe(peer types.PublicKey, ep types.Endpoint, probeID u
 			pm.retry.reserve(now, ep.Proto == types.ProtoUDP)
 		}
 	}
-	probe := probeSlot{id: probeID, sentAt: now}
+	probe := probeSlot{id: probeID, sentAt: now, idle: idle}
 	if !measure {
 		pm.verification.add(probe)
 		return true
@@ -104,6 +111,15 @@ func (s *Selector) FinishProbe(peer types.PublicKey, ep types.Endpoint, probeID 
 	if pm == nil {
 		return
 	}
+	if slot, _ := pm.findProbe(probeID); slot != nil && !slot.acked && !slot.sentAt.Before(pm.proofAt) {
+		if !sent {
+			pm.proofAt = time.Time{}
+		} else if pm.proofProbe.IsZero() {
+			pm.proofProbe = slot.sentAt
+		} else if pm.proofConfirmation.IsZero() && slot.sentAt.Sub(pm.proofProbe) >= proofReplyTimeout {
+			pm.proofConfirmation = slot.sentAt
+		}
+	}
 	if pm.pendingMeasurement.id == probeID {
 		if sent {
 			pm.measurements.add(pm.pendingMeasurement)
@@ -114,6 +130,32 @@ func (s *Selector) FinishProbe(peer types.PublicKey, ep types.Endpoint, probeID 
 			*slot = probeSlot{}
 		}
 	}
+}
+
+const proofReplyTimeout = 15 * time.Second
+
+func (pm *PathMetrics) reportable(now time.Time, primary bool) bool {
+	deadline := pm.proofProbe
+	if primary {
+		deadline = pm.proofConfirmation
+	}
+	return !pm.proofAt.IsZero() && (deadline.IsZero() || now.Sub(deadline) <= proofReplyTimeout)
+}
+
+func (s *Selector) HasIdleProof(peer types.PublicKey, ep types.Endpoint) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	pm := s.peers[peer][keyFor(ep)]
+	return pm != nil && pm.reportable(time.Now(), true)
+}
+
+// AwaitingIdleConfirmation prevents deep sleep from abandoning a real probe
+// after only one miss. Once two probes time out there is no proof to preserve.
+func (s *Selector) AwaitingIdleConfirmation(peer types.PublicKey, ep types.Endpoint) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	pm := s.peers[peer][keyFor(ep)]
+	return pm != nil && !pm.proofProbe.IsZero() && pm.reportable(time.Now(), true)
 }
 
 // A probe that could not be written does not count as network packet loss.

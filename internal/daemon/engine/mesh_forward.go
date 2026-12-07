@@ -220,6 +220,9 @@ func (e *Engine) sendViaPeerMeshBatch(dstPeer types.PublicKey, innerPkts [][]byt
 }
 
 func (e *Engine) sendViaPeerMeshPlan(dstPeer types.PublicKey, plan outboundMeshPlan, innerPkts [][]byte) (int, error) {
+	if len(innerPkts) > 0 {
+		e.recordMeshPayloadHop(plan.nextHop, innerPkts[0])
+	}
 	if len(innerPkts) == 0 {
 		return 0, nil
 	}
@@ -779,6 +782,7 @@ func (e *Engine) processInboundMeshFrame(pkt []byte, pType protocol.PacketType, 
 	if pType != protocol.PacketMeshCircuitData {
 		e.onAuthenticatedInboundDirectRx(hop, frame.Previous, srcEp)
 	}
+	e.recordMeshPayloadHop(frame.Previous, frame.Inner)
 	if frame.Target == e.cryptoMgr.LocalPublicKey() {
 		ret := meshReturnRoute(frame.Source, frame.Previous, srcEp.Proto, frame.Return)
 		e.handleIncomingWirePacketWithReturn(frame.Inner, types.Endpoint{}, sourcePeerRelay, frame.Source, ret, 0)
@@ -808,6 +812,7 @@ func (e *Engine) processInboundMeshFrame(pkt []byte, pType protocol.PacketType, 
 		frame.Route = remRoute
 	}
 	frame.Return = e.appendMeshReturnTrail(frame.Source, frame.Previous, srcEp.Proto, frame.Return, nextPeer, nil)
+	e.recordMeshPayloadHop(nextPeer, frame.Inner)
 	wire, connID, err := e.reencodeMeshRelayFrame(pkt, pType, dst, nextPeer, ep, frame)
 	if err != nil {
 		return queuedRelayFrame{}, false

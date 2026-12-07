@@ -375,10 +375,11 @@ payload. `perNodeTriggers` identifies the node and the reported fields that
 changed. Several changes can coalesce into one broadcast; trigger counts are
 not a byte attribution. Counters restart with the tenant runtime.
 
-Heartbeats keep their 15-second cadence, omitting unchanged link reports and
-refreshing the full list at least once a minute while connected. A healthy
-idle direct peer normally checks only its preferred path about every 30
-seconds; this fits within the 45-second direct-path lifetime. Private peer
+With a healthy map stream, a node sends unchanged heartbeats once every four
+minutes, omitting the acknowledged link list. Changes are reported promptly.
+Without a map stream, heartbeats run every 15 seconds; reconnecting sends a
+full report. An idle direct peer normally checks its preferred path every 30
+seconds (15 seconds for native UDP behind a detected NAT). Private peer
 endpoints require a directly connected LAN and may not target this machine's
 own private addresses. Wildcard listeners omit common container and tunnel
 interfaces when advertising peer endpoints.
@@ -392,6 +393,13 @@ then 300 seconds. New payload traffic permits an early discovery round.
 Changed endpoints, a local network switch, or loss of the active path reopen
 discovery. These intervals do not limit payloads or established QUIC session
 keepalives.
+
+After 15 minutes without payload, ordinary peers stop direct and mesh RTT
+probes. Selected exits, pinned relay paths and active forwarding hops stay
+awake. An expired direct path cannot carry payload; a new packet wakes
+discovery and can use an available relay immediately when policy allows.
+An idle node retains proven protocol capabilities for source routing until
+there is evidence of failure or an endpoint or network change.
 
 Idle mesh RTT checks use the last *attempt*, even if its reply was lost.
 Peer-relay-only paths are measured at most once every five minutes in steady

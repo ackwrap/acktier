@@ -827,6 +827,7 @@ func (e *Engine) processInboundMeshFrameCached(
 	if pType != protocol.PacketMeshCircuitData {
 		e.onAuthenticatedInboundDirectRx(hop, frame.Previous, srcEp)
 	}
+	e.recordMeshPayloadHop(frame.Previous, frame.Inner)
 	if frame.Target == e.cryptoMgr.LocalPublicKey() {
 		ret := meshReturnRoute(frame.Source, frame.Previous, srcEp.Proto, frame.Return)
 		return queuedRelayFrame{}, false, frame.Source, frame.Inner, ret, true
@@ -881,6 +882,7 @@ func (e *Engine) processInboundMeshFrameCached(
 		frame.Route = remRoute
 	}
 	ownedInner, pb := cloneRelayInnerOwned(frame.Inner)
+	e.recordMeshPayloadHop(nextPeer, frame.Inner)
 	frame.Return = e.appendMeshReturnTrail(frame.Source, frame.Previous, srcEp.Proto, frame.Return, nextPeer, cache)
 	frame.Inner = ownedInner
 	retryFrame.Inner = ownedInner

@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"maps"
 	"net"
 	"net/netip"
 	"strings"
@@ -104,6 +105,10 @@ func (s *Selector) RefreshPeerNetworks(overlay string, physical *underlay.Networ
 	p := localPeerNetworks(overlay, physical)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if old := s.networks; old != nil && (!maps.Equal(old.self, p.self) ||
+		!maps.Equal(old.connected, p.connected) || !maps.Equal(old.lanInterfaces, p.lanInterfaces)) {
+		s.resetNetworkProofsLocked()
+	}
 	s.networks = p
 	for peer, paths := range s.peers {
 		for key := range paths {

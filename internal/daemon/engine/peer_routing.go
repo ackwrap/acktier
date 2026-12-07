@@ -52,6 +52,10 @@ type peerRuntime struct {
 	meshSchedule         meshProbeSchedule
 	probeTrafficBytes    uint64 // protected by mu; excludes control packets
 	lastTrafficAt        time.Time
+	idleSince            time.Time
+	sleeping             atomic.Bool
+	lastTransitNano      atomic.Int64
+	reportedPrimary      transport.PathQuality
 	lastIdleDirectProbe  time.Time
 	lastCandidateScan    time.Time
 	lastMaintenancePath  types.Endpoint
@@ -143,6 +147,10 @@ func (e *Engine) recomputeMeshRoutesLocked() []types.PeerLink {
 }
 
 func (e *Engine) collectDirectLinks() []types.PeerLink {
+	return e.collectLinks(false)
+}
+
+func (e *Engine) collectLinks(report bool) []types.PeerLink {
 	e.mu.RLock()
 	peers := make([]*peerRuntime, 0, len(e.peersByKey))
 	for _, peer := range e.peersByKey {
@@ -153,7 +161,23 @@ func (e *Engine) collectDirectLinks() []types.PeerLink {
 	var out []types.PeerLink
 	for _, peer := range peers {
 		k := peer.nodeKey
-		if q, ok := e.meshHopQuality(k); ok {
+		q, ok := e.meshHopQuality(k)
+		var idle bool
+		if report {
+			peer.mu.Lock()
+			idle = peer.idleForProbesLocked(time.Now())
+			if ok {
+				peer.reportedPrimary = q
+			} else if idle && peer.meta.Online {
+				q = peer.reportedPrimary
+				ok = q.Endpoint.Addr != "" && e.selector.HasIdleProof(k, q.Endpoint)
+			}
+			if !ok {
+				peer.reportedPrimary = transport.PathQuality{}
+			}
+			peer.mu.Unlock()
+		}
+		if ok {
 			rttMs := q.RTTMillis
 			if q.ObservedRTTMillis <= 0 {
 				if q.Endpoint.IsLAN {
@@ -167,7 +191,13 @@ func (e *Engine) collectDirectLinks() []types.PeerLink {
 				rttMs = 5.0
 			}
 			manual := e.manualPeerTransport(k)
-			protos := slices.DeleteFunc(e.selector.VerifiedProtos(k), func(proto types.TransportProto) bool {
+			var protos []types.TransportProto
+			if idle {
+				protos = e.selector.ReportedProtos(k, q.Endpoint)
+			} else {
+				protos = e.selector.VerifiedProtos(k)
+			}
+			protos = slices.DeleteFunc(protos, func(proto types.TransportProto) bool {
 				return !e.hub.HasProto(proto) || (e.disableUDP && proto.UsesUDP()) || (manual != "" && manual != proto)
 			})
 			if !slices.Contains(protos, q.Endpoint.Proto) {

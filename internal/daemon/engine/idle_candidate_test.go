@@ -3,13 +3,77 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/ackwrap/acktier/internal/daemon/mesh"
+	"github.com/ackwrap/acktier/pkg/protocol"
 	"github.com/ackwrap/acktier/pkg/types"
 )
+
+type idleScanDriver struct {
+	*scriptedRelayDriver
+	proto types.TransportProto
+}
+
+func (d idleScanDriver) Proto() types.TransportProto { return d.proto }
+
+func TestIdleRescanRetainsRemoteHopProtocols(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		wire := &scriptedRelayDriver{}
+		nodes := newMeshRTTTestNodes(t, wire)
+		e, key := nodes.local, nodes.relay.NodeKey
+		order := types.PeerTransports()
+		eps := map[string]types.Endpoint{nodes.endpoint.Addr: nodes.endpoint}
+		for i, proto := range order[1:] {
+			ep := types.Endpoint{Proto: proto, Addr: fmt.Sprintf("192.0.2.10:%d", 50000+i)}
+			e.hub.Register(idleScanDriver{wire, proto})
+			e.selector.RecordRx(key, ep, time.Second)
+			eps[ep.Addr] = ep
+		}
+		lease := time.Now().Add(time.Hour)
+		e.controlUntil.Store(&lease)
+		var scans, primary atomic.Int32
+		wire.setOnSend(func(addr string, frames [][]byte) (int, error) {
+			ep := eps[addr]
+			for _, frame := range frames {
+				_, _, id, _, _, err := protocol.DecodeProbePacket(frame)
+				if err != nil {
+					continue
+				}
+				delay := time.Second
+				if ep.Proto == types.ProtoUDP {
+					// Healthy enough to keep sending, jittery enough to rescan.
+					delay = time.Duration(20+160*(primary.Add(1)%2)) * time.Millisecond
+				} else {
+					scans.Add(1)
+				}
+				time.AfterFunc(delay, func() { e.selector.ValidateAndRecordProbeRxExact(key, ep, id, 0, peerProbeReplyTTL) })
+			}
+			return len(frames), nil
+		})
+		source := types.PeerNode{NodeKey: e.cryptoMgr.LocalPublicKey(), Online: true, CanRelay: true, MeshSourceRoute: true}
+		router := mesh.NewRouter(nodes.target.NodeKey)
+		for tick := 0; tick < 80; tick++ {
+			e.probeMaintenancePeer(key, time.Now())
+			synctest.Wait()
+			source.Links = e.collectLinks(true)
+			router.Recompute(nil, []types.PeerNode{source, nodes.relay})
+			for _, proto := range order {
+				if !router.HasLinkProtocol(source.NodeKey, key, proto) {
+					t.Fatalf("tick %d: reported hop lost %s: %+v", tick, proto, source.Links)
+				}
+			}
+			time.Sleep(15 * time.Second)
+		}
+		if scans.Load() < 3 || !e.getPeerRuntime(key).sleeping.Load() {
+			t.Fatalf("standby probes=%d, expected scan before deep sleep", scans.Load())
+		}
+	})
+}
 
 type blockedHY2Driver struct{ dials atomic.Int32 }
 

@@ -66,7 +66,7 @@ func (e *Engine) warmMissingPeerSessions(ctx context.Context) {
 		if sent == warmSessionBurst || ctx.Err() != nil || !e.isRunning() {
 			return
 		}
-		if e.cryptoMgr.HasActiveSession(pr.nodeKey) {
+		if pr.sleeping.Load() || e.cryptoMgr.HasActiveSession(pr.nodeKey) {
 			continue
 		}
 		decision, endpoint, _, _ := e.selectPathDecision(pr, pr.nodeKey)

@@ -233,7 +233,7 @@ func (e *Engine) publishDecentralizedBeacon(rt *decentralizedRuntime, kind rende
 		Timestamp:     e.now().Unix(),
 	}
 	if kind == rendezvous.BeaconAnnounce {
-		for _, link := range e.collectDirectLinks() {
+		for _, link := range e.collectLinks(true) {
 			b.Links = append(b.Links, rendezvous.LinkHint{Target: link.Target, Proto: link.Proto, RTT: link.RTTMillis})
 		}
 	}

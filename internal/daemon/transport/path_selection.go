@@ -32,6 +32,7 @@ func (s *Selector) invalidatePathLocked(peer types.PublicKey, pm *PathMetrics) b
 	// Data-plane write failure on a previously proven path. A repeated
 	// failure on an already invalidated address is not another outage.
 	recover := pm.lastRxNano.Load() != 0
+	pm.proofAt = time.Time{}
 	pm.lastRxNano.Store(0)
 	pm.unansweredTxNano.Store(0)
 	pm.tcpConnID = 0

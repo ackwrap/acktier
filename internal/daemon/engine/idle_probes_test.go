@@ -14,9 +14,9 @@ func TestHeartbeatLinkPayload(t *testing.T) {
 	now := time.Now()
 	r := heartbeatLinkReport{}
 	links := []types.PeerLink{{Target: types.PublicKey{1}, RTTMillis: 50, Proto: types.ProtoUDP}}
-	wire := func(at time.Time, list []types.PeerLink) string {
+	wire := func(list []types.PeerLink) string {
 		t.Helper()
-		raw, err := json.Marshal(types.HeartbeatRequest{Links: r.payload(at, list)})
+		raw, err := json.Marshal(types.HeartbeatRequest{Links: r.payload(list)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -26,20 +26,17 @@ func TestHeartbeatLinkPayload(t *testing.T) {
 		}
 		return string(fields["links"])
 	}
-	if wire(now, nil) != "[]" {
+	if wire(nil) != "[]" {
 		t.Fatal("first empty report missing")
 	}
 	r = heartbeatLinkReport{links: links, at: now}
 	jitter := append([]types.PeerLink(nil), links...)
 	jitter[0].RTTMillis = 55
-	if wire(now.Add(15*time.Second), jitter) != "" {
+	if wire(jitter) != "" {
 		t.Fatal("routine jitter sent a full report")
 	}
-	if wire(now.Add(time.Minute), jitter) == "" {
-		t.Fatal("no recovery snapshot")
-	}
 	jitter[0].RTTMillis = 85
-	if wire(now, jitter) == "" || wire(now, nil) != "[]" {
+	if wire(jitter) == "" || wire(nil) != "[]" {
 		t.Fatal("metric change or withdrawal suppressed")
 	}
 }
@@ -100,7 +97,7 @@ func TestFiftyNodeHeartbeatSize(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := heartbeatLinkReport{links: hb.Links, at: now}
-	hb.Links = r.payload(now.Add(15*time.Second), hb.Links)
+	hb.Links = r.payload(hb.Links)
 	light, err := json.Marshal(hb)
 	if err != nil {
 		t.Fatal(err)
@@ -124,4 +121,46 @@ func TestProbeActivityRequiresPayload(t *testing.T) {
 	if active, _ := pr.probeActivityLocked(now.Add(idlePeerAfter)); active {
 		t.Fatal("quiet peer stayed active")
 	}
+}
+
+func TestDeepIdleSkipsOnlyUnusedPeers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		nodes := newMeshRTTTestNodes(t, &scriptedRelayDriver{})
+		e := nodes.local
+		hop := e.getPeerRuntime(nodes.relay.NodeKey)
+		lease := time.Now().Add(time.Hour)
+		e.controlUntil.Store(&lease)
+		// The scripted transport does not generate replies on its own.
+		round := func() {
+			e.probeMaintenancePeer(hop.nodeKey, time.Now())
+			synctest.Wait()
+			if !hop.sleeping.Load() {
+				e.selector.RecordRx(hop.nodeKey, nodes.endpoint, time.Millisecond)
+			}
+		}
+		round()
+		time.Sleep(deepIdleAfter)
+		e.exitNodePeer = hop
+		round()
+		if hop.sleeping.Load() {
+			t.Fatal("exit slept")
+		}
+		e.exitNodePeer = nil
+		e.loadPeerRelayState(map[string]types.PublicKey{nodes.target.NodeKey.String(): hop.nodeKey}, nil)
+		round()
+		if hop.sleeping.Load() {
+			t.Fatal("configured relay slept")
+		}
+		e.loadPeerRelayState(nil, nil)
+		e.recordMeshPayloadHop(hop.nodeKey, buildDummyInnerData(nodes.target.NodeKey, 1))
+		round()
+		if hop.sleeping.Load() {
+			t.Fatal("payload next hop slept")
+		}
+		time.Sleep(deepIdleAfter)
+		e.probeMaintenancePeer(hop.nodeKey, time.Now())
+		if !hop.sleeping.Load() {
+			t.Fatal("unused hop never slept")
+		}
+	})
 }

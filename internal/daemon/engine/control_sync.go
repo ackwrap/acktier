@@ -467,15 +467,17 @@ func (e *Engine) sendHeartbeatOnce(ctx context.Context, serverURL, token string)
 
 // Owned by one maintenance loop; a new session always starts with a full report.
 type heartbeatLinkReport struct {
-	links []types.PeerLink
-	at    time.Time
+	links      []types.PeerLink
+	at         time.Time
+	fields     []byte // encoded non-link fields of the last acknowledged POST
+	generation uint64
 }
 
-func (r *heartbeatLinkReport) payload(now time.Time, links []types.PeerLink) []types.PeerLink {
+func (r *heartbeatLinkReport) payload(links []types.PeerLink) []types.PeerLink {
 	if links == nil {
 		links = []types.PeerLink{}
 	}
-	if now.Sub(r.at) < time.Minute && types.CompareReportedLinks(r.links, links) == types.LinksUnchanged {
+	if !r.at.IsZero() && types.CompareReportedLinks(r.links, links) == types.LinksUnchanged {
 		return nil
 	}
 	return links
@@ -485,14 +487,19 @@ func (e *Engine) sendHeartbeat(ctx context.Context, serverURL, token string, rep
 	if !e.isRunning() {
 		return
 	}
-	links := report.payload(time.Now(), e.recomputeMeshRoutes())
+	e.recomputeMeshRoutes()
+	e.ctrlMu.Lock()
+	path, generation := e.controlConnectionStatus.live, e.controlConnectionStatus.generation
+	e.ctrlMu.Unlock()
+	if report.generation != generation {
+		*report = heartbeatLinkReport{}
+	}
+	links := report.payload(e.collectLinks(true))
 	st := e.stateMgr.Get()
-	path := e.currentControlMapPath()
 	hb := types.HeartbeatRequest{
 		NodeKey:          st.NodeKey.Public(),
 		TransportPorts:   e.collectLocalTransportPorts(),
 		Endpoints:        e.collectLocalEndpoints(),
-		Links:            links,
 		AdvertisedRoutes: reportedRoutes(st.AdvertisedRoutes),
 		CanRelay:         e.effectiveCanRelay(),
 		MeshSourceRoute:  true,
@@ -501,7 +508,21 @@ func (e *Engine) sendHeartbeat(ctx context.Context, serverURL, token string, rep
 		OwnerNetworkID:   e.ownerNetworkID,
 		NAT:              e.natDetector.Report(),
 	}
-	raw, _ := json.Marshal(hb)
+	fields, err := json.Marshal(hb)
+	if err != nil {
+		return
+	}
+	if path.connected && links == nil && bytes.Equal(fields, report.fields) && time.Since(report.at) < 4*time.Minute {
+		return
+	}
+	raw := fields
+	if links != nil {
+		hb.Links = links
+		raw, err = json.Marshal(hb)
+		if err != nil {
+			return
+		}
+	}
 	req, err := http.NewRequestWithContext(context.WithValue(ctx, controlHeartbeatKey{}, true), http.MethodPost, serverURL+"/api/v1/node/heartbeat", bytes.NewReader(raw))
 	if err != nil {
 		return
@@ -515,10 +536,13 @@ func (e *Engine) sendHeartbeat(ctx context.Context, serverURL, token string, rep
 	}
 	e.handleControlRejection(ctx, resp.StatusCode)
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
 		*report = heartbeatLinkReport{}
-	} else if links != nil {
-		*report = heartbeatLinkReport{links: links, at: time.Now()}
+		return
+	}
+	report.fields, report.at, report.generation = fields, time.Now(), generation
+	if links != nil {
+		report.links = links
 	}
 }
 

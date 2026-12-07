@@ -51,6 +51,9 @@ func (e *Engine) setControlMapPath(session context.Context, path controlMapPath)
 func (e *Engine) updateControlMapPathLocked(path controlMapPath) {
 	e.ctrlMu.Lock()
 	prev := e.controlConnectionStatus.live
+	if prev != path {
+		e.controlConnectionStatus.generation++
+	}
 	e.controlConnectionStatus.live = path
 	e.ctrlMu.Unlock()
 	if prev != path {
@@ -61,8 +64,9 @@ func (e *Engine) updateControlMapPathLocked(path controlMapPath) {
 // The three traffic classes share HTTP connections, but a successful heartbeat
 // says nothing about whether direct can sustain a long-lived map stream.
 type controlPaths struct {
-	live   controlMapPath
-	health *controlHealthByRequest // Replaced on session change; in-flight outcomes retain the old counters.
+	live       controlMapPath
+	generation uint64
+	health     *controlHealthByRequest // Replaced on session change; in-flight outcomes retain the old counters.
 }
 
 type controlHealthByRequest struct{ stream, heartbeat, other controlRouteHealth }

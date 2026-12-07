@@ -132,6 +132,10 @@ type PathMetrics struct {
 	load               pathLoad
 	probeBlockedUntil  time.Time
 	retry              candidateRetry
+	// A protocol capability is a round-trip proof, not a lease on a live route.
+	proofAt           time.Time
+	proofProbe        time.Time
+	proofConfirmation time.Time
 }
 
 func newPathMetrics(ep types.Endpoint) *PathMetrics {
@@ -158,6 +162,7 @@ func (pm *PathMetrics) probeLossLocked(now time.Time) (float64, bool) {
 	}
 	eligible := 0
 	acked := 0
+	idleMisses := 0
 	for i := range pm.measurements.slots {
 		sl := &pm.measurements.slots[i]
 		if sl.id == 0 {
@@ -168,7 +173,13 @@ func (pm *PathMetrics) probeLossLocked(now time.Time) (float64, bool) {
 			acked++
 		} else if now.Sub(sl.sentAt) >= grace {
 			eligible++
+			if sl.idle {
+				idleMisses++
+			}
 		}
+	}
+	if idleMisses == 1 && eligible-acked == 1 {
+		eligible--
 	}
 	if eligible == 0 {
 		return 0, false
@@ -351,6 +362,11 @@ func (s *Selector) SyncCandidates(peer types.PublicKey, authoritative []types.En
 	if changed {
 		resetCandidateRetries(m)
 		s.advertised[peer] = current
+		for k := range previous {
+			if !current[k] {
+				delete(m, k)
+			}
+		}
 	}
 	if changed && len(current) > 0 {
 		prevHosts := make(map[string]bool, len(previous))
@@ -465,8 +481,18 @@ func (s *Selector) HasVerifiedEndpoint(peer types.PublicKey, ep types.Endpoint) 
 	return alive
 }
 
-// VerifiedProtos returns all currently active verified transport protocols for peer in canonical order.
+// VerifiedProtos lists currently usable transports for local forwarding.
 func (s *Selector) VerifiedProtos(peer types.PublicKey) []types.TransportProto {
+	return s.linkProtos(peer, types.Endpoint{}, false)
+}
+
+// ReportedProtos also retains capabilities not probed during idle maintenance.
+// It must never be used to select an endpoint for an actual write.
+func (s *Selector) ReportedProtos(peer types.PublicKey, primary types.Endpoint) []types.TransportProto {
+	return s.linkProtos(peer, primary, true)
+}
+
+func (s *Selector) linkProtos(peer types.PublicKey, primary types.Endpoint, idle bool) []types.TransportProto {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	m := s.peers[peer]
@@ -477,9 +503,18 @@ func (s *Selector) VerifiedProtos(peer types.PublicKey) []types.TransportProto {
 	var active [4]bool
 	order := types.PeerTransports()
 	for _, pm := range m {
-		if q, ok := pm.Quality(now, s.blackholeTimeout); ok {
+		if pm.proofAt.IsZero() {
+			continue
+		}
+		var ok bool
+		if idle {
+			ok = pm.reportable(now, keyFor(pm.Endpoint) == keyFor(primary))
+		} else {
+			_, ok = pm.Quality(now, s.blackholeTimeout)
+		}
+		if ok {
 			for i, p := range order {
-				if q.Endpoint.Proto == p {
+				if pm.Endpoint.Proto == p {
 					active[i] = true
 				}
 			}
@@ -557,6 +592,8 @@ func (s *Selector) ensurePathLocked(peer types.PublicKey, ep types.Endpoint) *Pa
 }
 
 func (s *Selector) applyMetricsLocked(pm *PathMetrics, ep types.Endpoint, now time.Time, rttSample time.Duration) {
+	pm.proofAt = now
+	pm.proofProbe, pm.proofConfirmation = time.Time{}, time.Time{}
 	pm.retry = candidateRetry{}
 	if ep.IsLAN {
 		pm.isLAN.Store(true)
@@ -586,11 +623,17 @@ func (s *Selector) applyMetricsLocked(pm *PathMetrics, ep types.Endpoint, now ti
 
 func (s *Selector) OnLocalNetworkChange() {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.resetNetworkProofsLocked()
+}
+
+func (s *Selector) resetNetworkProofsLocked() {
 	backdated := time.Now().Add(-s.fastProbeAfter).UnixNano()
 	clear(s.preferred)
 	for _, m := range s.peers {
 		for _, pm := range m {
 			pm.retry = candidateRetry{}
+			pm.proofAt = time.Time{}
 			pm.verification = probeHistory{}
 			pm.measurements = probeHistory{}
 			pm.pendingMeasurement = probeSlot{}
@@ -607,7 +650,6 @@ func (s *Selector) OnLocalNetworkChange() {
 			}
 		}
 	}
-	s.mu.Unlock()
 }
 
 // EndpointQuality reports the quality of an exact verified direct endpoint.
