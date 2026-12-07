@@ -308,7 +308,7 @@ func (e *Engine) Status() StatusResponse {
 		gwPkts += e.kernelGateway.Stats()
 	}
 	gatewayForwarding := "userspace"
-	if !e.exitUpstreamActive() && (e.forwardingMode == kernelforward.ModeKernel || (e.kernelGateway != nil && e.kernelGateway.Active())) {
+	if !e.exitUpstreamEnabled() && (e.forwardingMode == kernelforward.ModeKernel || (e.kernelGateway != nil && e.kernelGateway.Active())) {
 		gatewayForwarding = "kernel"
 	}
 	aclRules, aclDropIn, aclDropOut := e.pktFilter.Stats()

@@ -47,7 +47,9 @@ async function checkView(source) {
     const savedConfig = { block_direct_bypass: false, exit_no_fallback: true };
     const configWrites = [];
     const exitWrites = result.exitWrites = [];
+    let upstream = { enabled: true, poolSize: 1, mode: 'random', activeExitIp: '192.0.2.42' };
     const rpc = { declare: ({ method, params }) => async (...args) => {
+      if (method === 'exit_upstream_status') return upstream || { enabled: false };
       if (method === 'set_exit_protection') {
         exitWrites.push(args);
         const [expected, block, noFallback] = args;
@@ -97,6 +99,7 @@ async function checkView(source) {
         return { daemonRunning: true, status: {
           state: 'Running',
           networkAuthorized: true,
+          exitUpstream: upstream,
           exitNode, allowLanAccess, exitBypass, exitSystemRoutes: exitSystemRoutesEnabled && Boolean(exitNode), blockDirectBypass, exitNoFallback,
           exitNodeWarning: exitAvailability === 'online' ? '' : 'Selected exit is unavailable. Captured traffic is blocked until it returns or the exit is changed.',
           centerNodeKey: 'nodekey:center',
@@ -386,6 +389,16 @@ async function checkView(source) {
 
     (await button('Settings')).click();
     const configForm = await waitFor(() => root.querySelector('form.cfg-studio'));
+    const upstreamPanel = await waitFor(() => root.querySelector('.eu-meta-grid')?.closest('section, article'));
+    await waitFor(() => upstreamPanel.textContent.includes('192.0.2.42'));
+    result.singleUpstreamCannotRotate = [...upstreamPanel.querySelectorAll('button')]
+      .find(el => el.textContent.includes('Random switch'))?.disabled;
+    upstream = { enabled: true, mode: 'per-flow', poolSize: 3 };
+    await waitFor(() => upstreamPanel.textContent.includes('no fixed IP'), 200);
+    upstream = undefined;
+    await waitFor(() => !upstreamPanel.querySelector('.eu-meta-grid'), 200);
+    result.externalUpstreamClear = upstreamPanel.textContent.includes('Disabled')
+      && !upstreamPanel.textContent.includes('192.0.2.42');
     const cfgStudio = configForm.parentElement;
     const configText = cfgStudio.textContent.toLowerCase();
     result.configNoDuplicateExitProtection = !configText.includes('bypass') && !configText.includes('fallback');
@@ -539,6 +552,8 @@ try {
   assert.equal(result.measuredTraffic, true);
   assert.equal(result.wideChartAxes, true);
   assert.equal(result.narrowChartAxes, true);
+  assert.equal(result.singleUpstreamCannotRotate, true);
+  assert.equal(result.externalUpstreamClear, true);
   assert.deepEqual(result.measuredPeer, ['37 ms', '—', '0.00%']);
   assert.equal(result.mergedCenter, true);
   assert.equal(result.narrowMerged, true);

@@ -28,6 +28,7 @@ const (
 // ErrDisabled is returned when an operation requires an active exit upstream
 // (such as Rotate or ExchangeDNS) while exit upstream is disabled.
 var ErrDisabled = errors.New("exit upstream is disabled")
+var ErrNoProxy = errors.New("exit upstream has no available proxies")
 
 // Config configures the exit-node upstream SOCKS5 proxy pool.
 type Config struct {
@@ -93,7 +94,12 @@ func NewManager(baseDial DialFunc, httpCli *http.Client) *Manager {
 // Configure validates and applies a new exit upstream configuration.
 // Passing empty Proxies and empty Sub2ProxyURL disables upstream proxying cleanly.
 func (m *Manager) Configure(ctx context.Context, cfg Config) (Status, error) {
-	return m.configure(ctx, cfg, false)
+	return m.configure(ctx, cfg, false, nil)
+}
+
+// ConfigureAndPersist commits the normalized configuration before publishing it to dialers.
+func (m *Manager) ConfigureAndPersist(ctx context.Context, cfg Config, persist func(Config) error) (Status, error) {
+	return m.configure(ctx, cfg, false, persist)
 }
 
 // Restore validates and restores a persisted exit upstream configuration on startup.
@@ -101,10 +107,21 @@ func (m *Manager) Configure(ctx context.Context, cfg Config) (Status, error) {
 // Restore keeps the configuration active with LastError populated and starts background
 // polling so the pool recovers automatically once sub2proxy becomes reachable.
 func (m *Manager) Restore(ctx context.Context, cfg Config) (Status, error) {
-	return m.configure(ctx, cfg, true)
+	return m.configure(ctx, cfg, true, nil)
 }
 
-func (m *Manager) configure(ctx context.Context, cfg Config, allowDeferredSub2Proxy bool) (Status, error) {
+func (m *Manager) configure(ctx context.Context, cfg Config, allowDeferredSub2Proxy bool, persist func(Config) error) (Status, error) {
+	m.mu.RLock()
+	previousGeneration := m.generation
+	if !allowDeferredSub2Proxy {
+		var err error
+		cfg, err = m.resolveDisplayedConfigLocked(cfg)
+		if err != nil {
+			m.mu.RUnlock()
+			return m.Status(), err
+		}
+	}
+	m.mu.RUnlock()
 	mode, err := normalizeMode(cfg.Mode)
 	if err != nil {
 		return m.Status(), err
@@ -149,31 +166,7 @@ func (m *Manager) configure(ctx context.Context, cfg Config, allowDeferredSub2Pr
 		sub2Shown = redactHTTPURL(primaryURL)
 	}
 
-	// Empty configuration disables upstream cleanly.
-	if len(staticPool) == 0 && sub2Raw == "" {
-		m.mu.Lock()
-		if m.closed {
-			m.mu.Unlock()
-			return Status{}, errors.New("exit upstream manager is closed")
-		}
-		m.stopRefresherLocked()
-		m.generation++
-		m.enabled = false
-		m.cfg = Config{}
-		m.mode = ""
-		m.sub2ProxyRaw = ""
-		m.sub2ProxyShown = ""
-		m.dnsServers = nil
-		m.staticPool = nil
-		m.pool = nil
-		m.active = ProxySpec{}
-		m.hasActive = false
-		m.lastRefresh = time.Time{}
-		m.lastError = ""
-		st := m.statusLocked()
-		m.mu.Unlock()
-		return st, nil
-	}
+	enabled := len(staticPool) != 0 || sub2Raw != ""
 
 	// Fetch live pool immediately when sub2proxy is configured (outside m.mu).
 	var fetched []ProxySpec
@@ -196,7 +189,7 @@ func (m *Manager) configure(ctx context.Context, cfg Config, allowDeferredSub2Pr
 	}
 
 	pool := mergeProxyPools(fetched, staticPool)
-	if len(pool) == 0 {
+	if enabled && len(pool) == 0 {
 		if !allowDeferredSub2Proxy {
 			return m.Status(), errors.New("sub2proxy feed returned no SOCKS5 proxies")
 		}
@@ -221,14 +214,25 @@ func (m *Manager) configure(ctx context.Context, cfg Config, allowDeferredSub2Pr
 	}
 
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.closed {
-		m.mu.Unlock()
 		return Status{}, errors.New("exit upstream manager is closed")
+	}
+	if m.generation != previousGeneration {
+		return m.statusLocked(), errors.New("exit upstream configuration changed; refresh and retry")
+	}
+	if !enabled {
+		storedCfg = Config{}
+	}
+	if persist != nil {
+		if err := persist(storedCfg); err != nil {
+			return m.statusLocked(), err
+		}
 	}
 	m.stopRefresherLocked()
 	m.generation++
 	gen := m.generation
-	m.enabled = true
+	m.enabled = enabled
 	m.cfg = storedCfg
 	m.mode = mode
 	m.sub2ProxyRaw = sub2Raw
@@ -247,9 +251,7 @@ func (m *Manager) configure(ctx context.Context, cfg Config, allowDeferredSub2Pr
 		m.wg.Add(1)
 		go m.runRefresher(refreshCtx, gen, sub2Raw, interval)
 	}
-	st := m.statusLocked()
-	m.mu.Unlock()
-	return st, deferredErr
+	return m.statusLocked(), deferredErr
 }
 
 // Rotate switches to a different random proxy from the pool (refreshing from sub2proxy first if configured).
@@ -263,6 +265,11 @@ func (m *Manager) Rotate(ctx context.Context) (Status, error) {
 		st := m.statusLocked()
 		m.mu.RUnlock()
 		return st, ErrDisabled
+	}
+	if m.mode == ModePerFlow {
+		st := m.statusLocked()
+		m.mu.RUnlock()
+		return st, errors.New("per-flow mode has no fixed upstream to rotate")
 	}
 	sub2Raw := m.sub2ProxyRaw
 	gen := m.generation
@@ -283,7 +290,10 @@ func (m *Manager) Rotate(ctx context.Context) (Status, error) {
 	if !m.enabled {
 		return m.statusLocked(), ErrDisabled
 	}
-	if sub2Raw != "" && m.generation == gen {
+	if m.generation != gen {
+		return m.statusLocked(), errors.New("exit upstream configuration changed; refresh and retry")
+	}
+	if sub2Raw != "" {
 		if fetchErr != nil {
 			m.lastError = fetchErr.Error()
 			if len(m.pool) == 0 {
@@ -309,17 +319,20 @@ func (m *Manager) Rotate(ctx context.Context) (Status, error) {
 	if m.hasActive {
 		exclude = m.active.RawURL
 	}
-	next, _ := pickRandomProxy(m.pool, exclude)
+	next, changed := pickRandomProxy(m.pool, exclude)
+	if !changed {
+		return m.statusLocked(), errors.New("no other upstream proxy is available")
+	}
 	m.active = next
 	m.hasActive = true
 	return m.statusLocked(), nil
 }
 
-// Active reports whether exit upstream proxying is currently enabled with at least one proxy.
-func (m *Manager) Active() bool {
+// Enabled includes a restored configuration whose feed is not yet available.
+func (m *Manager) Enabled() bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return !m.closed && m.enabled && len(m.pool) > 0
+	return !m.closed && m.enabled
 }
 
 // Status returns a credential-redacted snapshot of the manager's runtime state.
@@ -359,9 +372,12 @@ func (m *Manager) Close() error {
 // DialTCP dials a TCP connection directly when disabled, or via SOCKS5 CONNECT when enabled.
 // When multiple proxies are available, a failed dial automatically retries once on a different random proxy.
 func (m *Manager) DialTCP(ctx context.Context, network, address string) (net.Conn, error) {
-	first, mode, poolLen, gen, active := m.selectForDial()
-	if !active {
+	first, mode, poolLen, gen, _, err := m.selectProxy()
+	if err == ErrDisabled {
 		return m.baseDial(ctx, network, address)
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	conn, err := DialTCP(ctx, m.baseDial, first, address)
@@ -386,9 +402,12 @@ func (m *Manager) DialTCP(ctx context.Context, network, address string) (net.Con
 // DialUDP dials a UDP connection directly when disabled, or via SOCKS5 UDP ASSOCIATE when enabled.
 // When multiple proxies are available, a failed dial automatically retries once on a different random proxy.
 func (m *Manager) DialUDP(ctx context.Context, network, address string) (net.Conn, error) {
-	first, mode, poolLen, gen, active := m.selectForDial()
-	if !active {
+	first, mode, poolLen, gen, _, err := m.selectProxy()
+	if err == ErrDisabled {
 		return m.baseDial(ctx, network, address)
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	conn, err := DialUDP(ctx, m.baseDial, first, address)
@@ -413,9 +432,9 @@ func (m *Manager) DialUDP(ctx context.Context, network, address string) (net.Con
 // ExchangeDNS resolves a raw DNS wire query over the active SOCKS5 proxy pool.
 // Returns ErrDisabled when exit upstream is not active.
 func (m *Manager) ExchangeDNS(ctx context.Context, query []byte) ([]byte, error) {
-	first, mode, poolLen, gen, dnsServers, active := m.selectForDNS()
-	if !active {
-		return nil, ErrDisabled
+	first, mode, poolLen, gen, dnsServers, err := m.selectProxy()
+	if err != nil {
+		return nil, err
 	}
 
 	reply, err := ExchangeDNS(ctx, m.baseDial, first, query, dnsServers)
@@ -437,24 +456,20 @@ func (m *Manager) ExchangeDNS(ctx context.Context, query []byte) ([]byte, error)
 	return nil, retryErr
 }
 
-func (m *Manager) selectForDial() (spec ProxySpec, mode string, poolLen int, gen uint64, active bool) {
+func (m *Manager) selectProxy() (spec ProxySpec, mode string, poolLen int, gen uint64, dnsServers []string, err error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if m.closed || !m.enabled || len(m.pool) == 0 {
-		return ProxySpec{}, "", 0, 0, false
+	if m.closed {
+		return ProxySpec{}, "", 0, 0, nil, errors.New("exit upstream manager is closed")
 	}
-	spec = m.pickForDialLocked()
-	return spec, m.mode, len(m.pool), m.generation, true
-}
-
-func (m *Manager) selectForDNS() (spec ProxySpec, mode string, poolLen int, gen uint64, dnsServers []string, active bool) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	if m.closed || !m.enabled || len(m.pool) == 0 {
-		return ProxySpec{}, "", 0, 0, nil, false
+	if !m.enabled {
+		return ProxySpec{}, "", 0, 0, nil, ErrDisabled
 	}
-	spec = m.pickForDialLocked()
-	return spec, m.mode, len(m.pool), m.generation, slices.Clone(m.dnsServers), true
+	if len(m.pool) == 0 {
+		return ProxySpec{}, "", 0, 0, nil, ErrNoProxy
+	}
+	// The published DNS slice is immutable; reconfiguration replaces it.
+	return m.pickForDialLocked(), m.mode, len(m.pool), m.generation, m.dnsServers, nil
 }
 
 func (m *Manager) pickForDialLocked() ProxySpec {
@@ -566,7 +581,7 @@ func (m *Manager) statusLocked() Status {
 			}
 		}
 	}
-	if m.hasActive {
+	if m.hasActive && m.mode != ModePerFlow {
 		st.ActiveProxy = m.active.RedactedURL()
 		st.ActiveNodeName = m.active.NodeName
 		st.ActivePool = m.active.PoolName

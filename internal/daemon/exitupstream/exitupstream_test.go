@@ -417,7 +417,7 @@ func TestManagerRotateFailoverPerFlowAndRace(t *testing.T) {
 	// 1. Disabled manager delegates directly to baseDial and returns ErrDisabled for DNS/Rotate.
 	mgr := NewManager(nil, nil)
 	defer mgr.Close()
-	if mgr.Active() {
+	if mgr.Enabled() {
 		t.Fatal("new manager should be inactive")
 	}
 	if _, err := mgr.Rotate(context.Background()); !errors.Is(err, ErrDisabled) {
@@ -589,7 +589,7 @@ func TestManagerRotateFailoverPerFlowAndRace(t *testing.T) {
 				}
 				_, _ = mgr.ExchangeDNS(context.Background(), sampleDNSQuery(uint16(id*100+j)))
 				_ = mgr.Status()
-				_ = mgr.Active()
+				_ = mgr.Enabled()
 				if j%3 == 0 {
 					_, _ = mgr.Rotate(context.Background())
 				}
@@ -600,7 +600,7 @@ func TestManagerRotateFailoverPerFlowAndRace(t *testing.T) {
 
 	// Disable cleanly via empty Configure.
 	st, err = mgr.Configure(context.Background(), Config{})
-	if err != nil || st.Enabled || mgr.Active() {
+	if err != nil || st.Enabled || mgr.Enabled() {
 		t.Fatalf("expected clean disable, got status=%+v err=%v", st, err)
 	}
 }
@@ -657,19 +657,27 @@ func TestStatusRedactsStaticProxiesAndRestoreRetriesSub2Proxy(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected Restore to return initial fetch error while feed is unavailable")
 	}
-	if !st.Enabled || st.LastError == "" || st.PoolSize != 0 || mgrRestore.Active() {
-		t.Fatalf("unexpected degraded Restore status: %+v active=%v", st, mgrRestore.Active())
+	if !st.Enabled || st.LastError == "" || st.PoolSize != 0 || !mgrRestore.Enabled() {
+		t.Fatalf("unexpected degraded Restore status: %+v", st)
+	}
+	for _, dial := range []DialFunc{mgrRestore.DialTCP, mgrRestore.DialUDP} {
+		if _, err := dial(t.Context(), "unused", "unused"); !errors.Is(err, ErrNoProxy) {
+			t.Fatalf("degraded dial: %v", err)
+		}
+	}
+	if _, err := mgrRestore.ExchangeDNS(t.Context(), sampleDNSQuery(1)); !errors.Is(err, ErrNoProxy) {
+		t.Fatalf("degraded DNS: %v", err)
 	}
 
 	ready.Store(true)
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if mgrRestore.Active() {
+		if mgrRestore.Status().PoolSize != 0 {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if !mgrRestore.Active() {
+	if mgrRestore.Status().PoolSize == 0 {
 		t.Fatalf("expected Restore background refresh to recover, status=%+v", mgrRestore.Status())
 	}
 	got := mgrRestore.Status()

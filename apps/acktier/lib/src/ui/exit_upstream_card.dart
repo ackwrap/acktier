@@ -77,9 +77,7 @@ class _ExitUpstreamCardState extends State<ExitUpstreamCard> {
   void didUpdateWidget(ExitUpstreamCard oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.status != widget.status) {
-      if (widget.status != null) {
-        _overrideStatus = null;
-      }
+      _overrideStatus = null;
       if (!_dirty && !_actionBusy) {
         _syncFromStatus(_upstream);
       }
@@ -211,6 +209,8 @@ class _ExitUpstreamCardState extends State<ExitUpstreamCard> {
     final activeCountry = '${data?['activeCountry'] ?? ''}'.trim();
     final lastRefresh = '${data?['lastRefresh'] ?? ''}'.trim();
     final lastError = '${data?['lastError'] ?? ''}'.trim();
+    final waiting = enabled && poolSize == 0;
+    final activeLabel = waiting ? 'Waiting for a proxy' : 'Active';
 
     final exitIpDisplay = switch ((
       activeExitIp.isNotEmpty,
@@ -230,8 +230,8 @@ class _ExitUpstreamCardState extends State<ExitUpstreamCard> {
       subtitle:
           'Outbound TCP, UDP, and exit DNS use the upstream SOCKS5 / sub2proxy proxy pool while ICMP stays on this machine\'s NIC.',
       trailing: CockpitStatusPill(
-        label: tr(context, enabled ? 'Active' : 'Not configured'),
-        tone: enabled ? PillTone.ok : PillTone.neutral,
+        label: tr(context, enabled ? activeLabel : 'Not configured'),
+        tone: waiting ? PillTone.warn : enabled ? PillTone.ok : PillTone.neutral,
         dot: enabled,
         compact: true,
       ),
@@ -254,8 +254,8 @@ class _ExitUpstreamCardState extends State<ExitUpstreamCard> {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     CockpitStatusPill(
-                      label: tr(context, 'Active'),
-                      tone: PillTone.ok,
+                      label: tr(context, activeLabel),
+                      tone: waiting ? PillTone.warn : PillTone.ok,
                       dot: true,
                       compact: true,
                     ),
@@ -307,10 +307,12 @@ class _ExitUpstreamCardState extends State<ExitUpstreamCard> {
                         activeNodeName.isNotEmpty ||
                         activePool.isNotEmpty,
                   ),
-                if (exitIpDisplay.isNotEmpty)
+                if (activeMode == 'per-flow' || exitIpDisplay.isNotEmpty)
                   CockpitMetaRow(
-                    label: 'Exit IP',
-                    value: exitIpDisplay,
+                    label: 'Exit IP (feed-reported)',
+                    value: activeMode == 'per-flow'
+                        ? tr(context, 'Assigned per connection; no fixed IP')
+                        : exitIpDisplay,
                     monospace: true,
                     divider:
                         activeProxy.isNotEmpty ||
@@ -415,7 +417,7 @@ class _ExitUpstreamCardState extends State<ExitUpstreamCard> {
             ),
             OutlinedButton.icon(
               key: const ValueKey('exit_upstream_rotate'),
-              onPressed: !_isBusy && enabled && widget.onRotate != null
+              onPressed: !_isBusy && enabled && activeMode == 'random' && poolSize > 1 && widget.onRotate != null
                   ? _handleRotate
                   : null,
               icon: const Icon(Icons.shuffle_rounded, size: 17),

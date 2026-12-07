@@ -40,6 +40,11 @@ function cleanList(items) {
   return out;
 }
 
+function displayURL(raw) {
+  return raw.replace(/(\/\/)[^/?#]*@/, '$1***@')
+    .replace(/#.*/, '').replace(/\?(?!alive=1$).+$/, '?***');
+}
+
 export function createSimulatorExitUpstream({ pushLog }) {
   let pool = [];
   let state = {
@@ -62,7 +67,9 @@ export function createSimulatorExitUpstream({ pushLog }) {
   function snapshot() {
     return {
       ...state,
-      proxies: [...state.proxies],
+      activeProxy: displayURL(state.activeProxy),
+      sub2proxy: displayURL(state.sub2proxy),
+      proxies: state.proxies.map(displayURL),
       dnsServers: [...state.dnsServers],
     };
   }
@@ -110,8 +117,22 @@ export function createSimulatorExitUpstream({ pushLog }) {
       return snapshot();
     },
     async setExitUpstream(req = {}) {
-      const sub2proxy = String(req.sub2proxy || '').trim();
-      const proxies = cleanList(req.proxies);
+      let sub2proxy = String(req.sub2proxy || '').trim();
+      if (sub2proxy === displayURL(state.sub2proxy)) sub2proxy = state.sub2proxy;
+      const entries = Array.isArray(req.proxies) ? req.proxies.map(p => String(p).trim()) : [];
+      const unchanged = entries.length === state.proxies.length
+        && entries.every((p, i) => p === displayURL(state.proxies[i]));
+      const resolved = [];
+      for (const raw of entries) {
+        if (!unchanged && raw.includes('://***@')) {
+          const matches = state.proxies.filter(p => displayURL(p) === raw);
+          if (matches.length !== 1) return { ok: false, error: 're-enter credentials for the masked proxy' };
+          resolved.push(matches[0]);
+        } else {
+          resolved.push(raw);
+        }
+      }
+      const proxies = unchanged ? state.proxies : cleanList(resolved);
       const dnsServers = cleanList(req.dnsServers);
       const rawMode = String(req.mode || '').trim().toLowerCase();
       const mode = rawMode || 'random';
@@ -119,12 +140,12 @@ export function createSimulatorExitUpstream({ pushLog }) {
       if (mode !== 'random' && mode !== 'per-flow') {
         return { ok: false, error: `unsupported exit upstream mode "${mode}" (expected random or per-flow)` };
       }
-      if (sub2proxy && !/^https?:\/\/\S+$/i.test(sub2proxy)) {
+      if (sub2proxy && sub2proxy !== 'auto' && !/^https?:\/\/\S+$/i.test(sub2proxy)) {
         return { ok: false, error: 'sub2proxy URL must start with http:// or https://' };
       }
       for (const proxy of proxies) {
         if (!/^socks5h?:\/\/\S+$/i.test(proxy)) {
-          return { ok: false, error: `invalid SOCKS5 proxy URL: ${proxy}` };
+          return { ok: false, error: 'invalid SOCKS5 proxy URL' };
         }
       }
 
@@ -163,20 +184,22 @@ export function createSimulatorExitUpstream({ pushLog }) {
       }
 
       state.enabled = true;
-      const chosen = pickEntry('');
-      applyEntry(chosen);
-      pushLog('MESH', `exit-upstream: enabled (mode=${mode}, pool=${pool.length}, active=${chosen.proxy})`);
+      applyEntry(mode === 'per-flow' ? null : pickEntry());
+      pushLog('MESH', `exit-upstream: enabled (mode=${mode}, pool=${pool.length})`);
       return snapshot();
     },
     async rotateExitUpstream() {
       if (!state.enabled || !pool.length) {
         return { ok: false, error: 'exit upstream proxy is not active' };
       }
+      if (state.mode === 'per-flow' || pool.length < 2) {
+        return { ok: false, error: 'no other fixed upstream proxy is available' };
+      }
       const next = pickEntry(state.activeProxy);
       applyEntry(next);
       state.lastRefresh = new Date().toISOString();
       state.lastError = '';
-      pushLog('MESH', `exit-upstream: rotated active proxy to ${next.proxy}${next.nodeName ? ` (${next.nodeName})` : ''}`);
+      pushLog('MESH', `exit-upstream: rotated active proxy to ${displayURL(next.proxy)}`);
       return snapshot();
     },
   };

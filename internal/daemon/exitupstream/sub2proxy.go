@@ -297,6 +297,10 @@ func redactHTTPURL(raw string) string {
 	if err != nil {
 		return "<invalid-url>"
 	}
+	u.Fragment = ""
+	if u.RawQuery != "" && u.RawQuery != "alive=1" {
+		u.RawQuery = "***"
+	}
 	if u.User != nil {
 		copied := *u
 		copied.User = nil

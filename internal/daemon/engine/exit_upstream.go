@@ -64,24 +64,44 @@ func (e *Engine) initExitUpstream(explicit *exitupstream.Config, persisted *stat
 		return nil
 	}
 	if _, err := e.exitUpstream.Restore(ctx, cfg); err != nil {
+		if !e.exitUpstream.Enabled() {
+			return fmt.Errorf("restore exit upstream: %w", err)
+		}
 		log.Printf("[engine] restore exit upstream: %v (background refresh will retry)", err)
 	}
 	return nil
 }
 
-func (e *Engine) exitUpstreamActive() bool {
-	return e != nil && e.exitUpstream != nil && e.exitUpstream.Active()
+func (e *Engine) exitUpstreamEnabled() bool {
+	return e != nil && e.exitUpstream != nil && e.exitUpstream.Enabled()
+}
+
+// Explicit subnet advertisements take precedence over an exit default route.
+// Gateway admission has already checked the destination and ACL before dialing.
+func (e *Engine) isApprovedSubnetAddress(address string) bool {
+	dst, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return false
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	for _, prefix := range e.selfApprovedRoutes {
+		if prefix.Bits() > 0 && prefix.Contains(dst.Addr().Unmap()) {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Engine) dialGatewayTCP(ctx context.Context, network, address string) (net.Conn, error) {
-	if e.exitUpstream != nil && e.exitUpstream.Active() {
+	if e.exitUpstream != nil && !e.isApprovedSubnetAddress(address) {
 		return e.exitUpstream.DialTCP(ctx, network, address)
 	}
 	return e.gatewayBaseDial(ctx, network, address)
 }
 
 func (e *Engine) dialGatewayUDP(ctx context.Context, network, address string) (net.Conn, error) {
-	if e.exitUpstream != nil && e.exitUpstream.Active() {
+	if e.exitUpstream != nil && !e.isApprovedSubnetAddress(address) {
 		return e.exitUpstream.DialUDP(ctx, network, address)
 	}
 	return e.gatewayBaseDial(ctx, network, address)
@@ -105,25 +125,23 @@ func (e *Engine) SetExitUpstream(ctx context.Context, cfg exitupstream.Config) (
 		return e.ExitUpstreamStatus(), errors.New(errExitUpstreamKernelMode)
 	}
 
-	status, err := e.exitUpstream.Configure(ctx, cfg)
+	status, err := e.exitUpstream.ConfigureAndPersist(ctx, cfg, func(applied exitupstream.Config) error {
+		err := e.stateMgr.Update(func(s *state.ConfigState) {
+			s.ExitUpstream = nil
+			if exitUpstreamConfigConfigured(applied) {
+				s.ExitUpstream = &state.ExitUpstreamState{
+					Proxies: applied.Proxies, Sub2ProxyURL: applied.Sub2ProxyURL,
+					Mode: applied.Mode, DNSServers: applied.DNSServers,
+				}
+			}
+		})
+		if err != nil {
+			return fmt.Errorf("persist exit upstream: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
 		return status, err
-	}
-
-	var persisted *state.ExitUpstreamState
-	if status.Enabled {
-		applied := e.exitUpstream.Config()
-		persisted = &state.ExitUpstreamState{
-			Proxies:      applied.Proxies,
-			Sub2ProxyURL: applied.Sub2ProxyURL,
-			Mode:         applied.Mode,
-			DNSServers:   applied.DNSServers,
-		}
-	}
-	if err := e.stateMgr.Update(func(s *state.ConfigState) {
-		s.ExitUpstream = persisted
-	}); err != nil {
-		return status, fmt.Errorf("persist exit upstream: %w", err)
 	}
 
 	e.syncKernelGatewayForExitUpstream()
@@ -155,7 +173,7 @@ func (e *Engine) syncKernelGatewayForExitUpstream() {
 	}
 	e.sessionMu.Lock()
 	defer e.sessionMu.Unlock()
-	if e.exitUpstreamActive() {
+	if e.exitUpstreamEnabled() {
 		if err := e.kernelGateway.Sync(nil, nil, netip.Addr{}, types.Overlay{}); err != nil {
 			log.Printf("[engine] disarm kernel forwarding for exit upstream: %v", err)
 		}

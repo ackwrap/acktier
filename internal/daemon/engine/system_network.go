@@ -110,7 +110,7 @@ func (e *Engine) syncNetworkWithBootstrapLocked(nm types.NetMap, subnets []netip
 	cfg := e.stateMgr.Get()
 	var kernelErr error
 	if e.kernelGateway != nil {
-		if e.exitUpstreamActive() {
+		if e.exitUpstreamEnabled() {
 			if err := e.kernelGateway.Sync(nil, nil, netip.Addr{}, types.Overlay{}); err != nil {
 				kernelErr = fmt.Errorf("disarm kernel exit forwarding: %w", err)
 			}

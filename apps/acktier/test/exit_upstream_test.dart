@@ -391,6 +391,36 @@ void main() {
     expect(find.text('Switched to a new upstream proxy'), findsNothing);
   });
 
+  testWidgets('upstream status distinguishes a fixed exit, per-flow and an external clear', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    Future<void> show(Json? status) async {
+      await tester.pumpWidget(_wrapApp(ExitUpstreamCard(
+        status: status,
+        onApply: (_) async => null,
+        onRotate: () async => null,
+      )));
+      await tester.pumpAndSettle();
+    }
+
+    final fixed = <String, dynamic>{
+      'enabled': true, 'mode': 'random', 'poolSize': 1, 'activeExitIp': '192.0.2.42',
+    };
+    final rotate = find.byKey(const ValueKey('exit_upstream_rotate'));
+    await show(fixed);
+    expect(find.text('192.0.2.42'), findsOneWidget);
+    expect(tester.widget<OutlinedButton>(rotate).onPressed, isNull);
+
+    await show({...fixed, 'mode': 'per-flow', 'poolSize': 3});
+    expect(find.text('Assigned per connection; no fixed IP'), findsOneWidget);
+    expect(find.text('192.0.2.42'), findsNothing);
+    expect(tester.widget<OutlinedButton>(rotate).onPressed, isNull);
+
+    await show(null);
+    expect(find.text('Not configured'), findsOneWidget);
+    expect(find.text('Assigned per connection; no fixed IP'), findsNothing);
+  });
+
   testWidgets('ExitUpstreamCard renders Chinese localization cleanly', (
     tester,
   ) async {
@@ -422,7 +452,7 @@ void main() {
     expect(find.text('当前节点'), findsOneWidget);
     expect(find.text('代理池'), findsOneWidget);
     expect(find.text('节点分组'), findsOneWidget);
-    expect(find.text('出口 IP'), findsOneWidget);
+    expect(find.text('出口 IP（订阅上报）'), findsOneWidget);
     expect(find.text('sub2proxy 接口地址'), findsOneWidget);
     expect(find.text('SOCKS5 代理地址'), findsOneWidget);
     expect(find.text('代理池策略'), findsOneWidget);

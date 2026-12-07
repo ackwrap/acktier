@@ -176,7 +176,17 @@ test('simulator supports exit upstream proxy configuration, random rotation, and
   assert.equal(cleared.poolSize, 0);
   assert.equal(cleared.activeProxy, '');
 
-  await sim.setExitUpstream({ proxies: ['socks5://127.0.0.1:1080'], mode: 'per-flow' });
+  const accounts = await sim.setExitUpstream({
+    proxies: ['socks5://one:a@localhost:1080', 'socks5://two:b@localhost:1080'],
+  });
+  assert.deepEqual(accounts.proxies, Array(2).fill('socks5://***@localhost:1080'));
+  const edited = await sim.setExitUpstream({ proxies: accounts.proxies, mode: 'per-flow' });
+  assert.equal(edited.poolSize, 2);
+  assert.equal(edited.activeProxy, '');
+  assert.equal((await sim.rotateExitUpstream()).ok, false);
+  assert.equal((await sim.setExitUpstream({ proxies: accounts.proxies.slice(0, 1) })).ok, false);
+  await sim.setExitUpstream({ proxies: ['socks5://127.0.0.1:1080'] });
+  assert.equal((await sim.rotateExitUpstream()).ok, false);
   await sim.deleteEnrollment();
   assert.equal((await sim.exitUpstreamStatus()).enabled, false);
 });

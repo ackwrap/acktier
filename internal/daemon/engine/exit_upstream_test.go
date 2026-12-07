@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -510,6 +513,12 @@ func TestExitUpstreamPersistenceAndRestart(t *testing.T) {
 		_ = eng1.Close()
 		t.Fatalf("password leaked in status: %+v", st)
 	}
+	if _, err := eng1.SetExitUpstream(t.Context(), exitupstream.Config{
+		Proxies: st.Proxies, DNSServers: []string{"192.0.2.53:53"},
+	}); err != nil {
+		_ = eng1.Close()
+		t.Fatalf("edit DNS using the redacted status: %v", err)
+	}
 	_ = eng1.Close()
 
 	// Restart a fresh Engine from the same state file and verify restoration.
@@ -522,6 +531,9 @@ func TestExitUpstreamPersistenceAndRestart(t *testing.T) {
 	restored := eng2.ExitUpstreamStatus()
 	if !restored.Enabled || restored.ActiveProxy != "socks5://***@"+proxy.addr {
 		t.Fatalf("expected persisted upstream restored, got %+v", restored)
+	}
+	if len(restored.DNSServers) != 1 || restored.DNSServers[0] != "192.0.2.53:53" {
+		t.Fatalf("DNS edit was not persisted: %+v", restored)
 	}
 	c, err := eng2.dialGatewayTCP(context.Background(), "tcp", tcpEcho)
 	if err != nil {
@@ -554,6 +566,70 @@ func TestExitUpstreamPersistenceAndRestart(t *testing.T) {
 	st3 := eng3.ExitUpstreamStatus()
 	if !st3.Enabled || st3.LastError == "" {
 		t.Fatalf("expected restored unreachable sub2proxy to stay enabled with LastError, got %+v", st3)
+	}
+	if _, err := eng3.dialGatewayTCP(t.Context(), "tcp", tcpEcho); !errors.Is(err, exitupstream.ErrNoProxy) {
+		t.Fatalf("empty pool allowed direct TCP or returned wrong error: %v", err)
+	}
+	if _, err := eng3.dialGatewayUDP(t.Context(), "udp", tcpEcho); !errors.Is(err, exitupstream.ErrNoProxy) {
+		t.Fatalf("empty pool allowed direct UDP or returned wrong error: %v", err)
+	}
+	if _, err := eng3.resolveOnExit(t.Context(), buildSampleDNSQuery(1)); !errors.Is(err, exitupstream.ErrNoProxy) {
+		t.Fatalf("empty pool allowed direct DNS or returned wrong error: %v", err)
+	}
+}
+
+func TestExitUpstreamFailedClearAndSubnetDial(t *testing.T) {
+	var called string
+	record := func(_ context.Context, _, addr string) (net.Conn, error) {
+		called = addr
+		return nil, errors.New("recorded dial")
+	}
+	path := filepath.Join(t.TempDir(), "state.json")
+	eng, err := newTestExitUpstreamEngine(t, path, func(o *Options) {
+		o.GatewayTCPDial, o.GatewayUDPDial = record, record
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	const proxy = "127.0.0.1:1080"
+	_, err = eng.SetExitUpstream(t.Context(), exitupstream.Config{Proxies: []string{"socks5://" + proxy}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = eng.RotateExitUpstream(t.Context()); err == nil {
+		t.Fatal("single proxy rotation reported success")
+	}
+	// Replace only the disposable state file with a directory so the atomic write fails.
+	if err := os.Rename(path, path+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	st, err := eng.SetExitUpstream(t.Context(), exitupstream.Config{})
+	if err == nil || !st.Enabled || eng.stateMgr.Get().ExitUpstream == nil {
+		t.Fatalf("failed clear changed state: %+v %v", st, err)
+	}
+	eng.selfApprovedRoutes = []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0"),
+		netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("2001:db8:1::/48"),
+	}
+	for dst, want := range map[string]string{
+		"192.0.2.2:80": "192.0.2.2:80", "[2001:db8:1::2]:80": "[2001:db8:1::2]:80",
+		"203.0.113.2:80": proxy, "[2001:db8:2::2]:80": proxy,
+	} {
+		for _, network := range []string{"tcp", "udp"} {
+			called = ""
+			if network == "tcp" {
+				_, _ = eng.dialGatewayTCP(t.Context(), network, dst)
+			} else {
+				_, _ = eng.dialGatewayUDP(t.Context(), network, dst)
+			}
+			if called != want {
+				t.Fatalf("%s to %s dialed %q, want %q", network, dst, called, want)
+			}
+		}
 	}
 }
 

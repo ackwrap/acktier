@@ -168,9 +168,14 @@ func writeExitUpstreamStatus(w io.Writer, st *client.ExitUpstreamStatus) {
 		}
 		fmt.Fprintf(w, "  Active     : %s\n", active)
 	}
-	if st.ActiveExitIP != "" || st.ActiveCountry != "" {
+	if st.Mode == "per-flow" {
+		fmt.Fprintln(w, "  Exit IP    : assigned per connection (no fixed IP)")
+	} else if st.ActiveExitIP != "" || st.ActiveCountry != "" {
 		meta := strings.TrimSpace(strings.Join([]string{st.ActiveExitIP, st.ActiveCountry}, " "))
-		fmt.Fprintf(w, "  Exit IP    : %s\n", meta)
+		fmt.Fprintf(w, "  Feed-reported exit IP: %s\n", meta)
+	}
+	if st.PoolSize == 0 {
+		fmt.Fprintln(w, "  Waiting for a proxy; public exit traffic is blocked.")
 	}
 	fmt.Fprintf(w, "  Pool size  : %d\n", st.PoolSize)
 	if len(st.Proxies) > 0 {

@@ -385,8 +385,17 @@ func New(opts Options) (*Engine, error) {
 	if physical != nil {
 		gatewayBaseDial = physical.DialContext
 	}
-	e.gatewayBaseDial = gatewayBaseDial
-	e.exitUpstream = exitupstream.NewManager(gatewayBaseDial, nil)
+	tcpDial, udpDial := opts.GatewayTCPDial, opts.GatewayUDPDial
+	e.gatewayBaseDial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if network == "tcp" && tcpDial != nil {
+			return tcpDial(ctx, network, address)
+		}
+		if network == "udp" && udpDial != nil {
+			return udpDial(ctx, network, address)
+		}
+		return gatewayBaseDial(ctx, network, address)
+	}
+	e.exitUpstream = exitupstream.NewManager(e.gatewayBaseDial, nil)
 	fwMode := opts.ExitForwarding
 	if opts.KernelForwarding && fwMode == "" {
 		fwMode = kernelforward.ModeKernel
@@ -401,16 +410,8 @@ func New(opts Options) (*Engine, error) {
 		_ = e.exitUpstream.Close()
 		return nil, err
 	}
-	gatewayTCPDial := opts.GatewayTCPDial
-	if gatewayTCPDial == nil {
-		gatewayTCPDial = e.dialGatewayTCP
-	}
-	gatewayUDPDial := opts.GatewayUDPDial
-	if gatewayUDPDial == nil {
-		gatewayUDPDial = e.dialGatewayUDP
-	}
 	e.gateway = netstack.NewGateway(netstack.GatewayOptions{
-		MTU: opts.TUN.MTU(), DialTCP: gatewayTCPDial, DialUDP: gatewayUDPDial, Underlay: physical,
+		MTU: opts.TUN.MTU(), DialTCP: e.dialGatewayTCP, DialUDP: e.dialGatewayUDP, Underlay: physical,
 		HostProtected: e.isHostManagementOrLocalIP, IsOverlayAddr: e.isOverlayAddr,
 		AllowFlow: e.gatewayAllowsFlow, SendBack: e.sendPlainPacketToOverlay,
 	})

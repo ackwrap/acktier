@@ -16,6 +16,7 @@ const saving = ref(false);
 const rotating = ref(false);
 const dirty = ref(false);
 const localState = ref(null);
+let statusRevision = 0;
 
 const form = reactive({
   sub2proxy: '',
@@ -70,8 +71,10 @@ const effectiveState = computed(() => {
 });
 
 const busy = computed(() => saving.value || rotating.value);
+const ready = computed(() => effectiveState.value.enabled && effectiveState.value.poolSize > 0);
 const canRotate = computed(() =>
-  typeof props.bridge.rotateExitUpstream === 'function' && effectiveState.value.enabled && !busy.value,
+  typeof props.bridge.rotateExitUpstream === 'function' && effectiveState.value.enabled
+    && effectiveState.value.mode === 'random' && effectiveState.value.poolSize > 1 && !busy.value,
 );
 const hasFormInput = computed(() =>
   Boolean(form.sub2proxy.trim() || form.proxiesText.trim() || form.dnsText.trim()),
@@ -82,6 +85,7 @@ const poolGroupText = computed(() => {
   return parts.length ? parts.join(' / ') : '—';
 });
 const exitIpText = computed(() => {
+  if (effectiveState.value.mode === 'per-flow') return props.t.exitUpstreamNoFixedIp;
   const ip = effectiveState.value.activeExitIp;
   const country = effectiveState.value.activeCountry;
   if (ip && country) return `${ip} (${country})`;
@@ -116,18 +120,21 @@ function hasError(res) {
   return !res || Boolean(res.error) || res.ok === false;
 }
 
-watch(() => props.status?.exitUpstream, (next) => {
-  if (!next || typeof next !== 'object') return;
-  const normalized = normalizeState(next);
+watch(() => props.status, (next) => {
+  if (!next) return;
+  statusRevision++;
+  const normalized = normalizeState(next.exitUpstream);
   localState.value = normalized;
   if (!dirty.value) syncFormFromState(normalized);
 }, { immediate: true });
 
 async function fetchStatus(reportError = false, forceSync = false) {
   if (typeof props.bridge.exitUpstreamStatus !== 'function') return;
+  const revision = statusRevision;
   loading.value = true;
   try {
     const res = await props.bridge.exitUpstreamStatus();
+    if (revision !== statusRevision) return;
     if (hasError(res)) {
       if (reportError) emit('notify', { text: res?.error || props.t.exitUpstreamErrFailed, err: true });
       return;
@@ -163,6 +170,7 @@ async function handleSave() {
     const normalized = normalizeState(res);
     localState.value = normalized;
     syncFormFromState(normalized);
+    statusRevision++;
     emit('notify', {
       text: normalized.enabled ? props.t.exitUpstreamSavedToast : props.t.exitUpstreamClearedToast,
       err: false,
@@ -187,6 +195,7 @@ async function handleRotate() {
     const normalized = normalizeState(res);
     localState.value = normalized;
     if (!dirty.value) syncFormFromState(normalized);
+    statusRevision++;
     emit('notify', { text: props.t.exitUpstreamRotatedToast, err: false });
     emit('refresh');
   } catch (err) {
@@ -213,6 +222,7 @@ async function handleClear() {
     const normalized = normalizeState(res);
     localState.value = normalized;
     syncFormFromState(normalized);
+    statusRevision++;
     emit('notify', { text: props.t.exitUpstreamClearedToast, err: false });
     emit('refresh');
   } catch (err) {
@@ -233,9 +243,9 @@ onMounted(() => {
       <div class="eu-title-block">
         <div class="eu-title-row">
           <h3 class="sec-heading">{{ t.exitUpstreamTitle }}</h3>
-          <span class="eu-pill" :class="effectiveState.enabled ? 'is-active' : 'is-off'">
-            <span class="dot" :class="{ ok: effectiveState.enabled }"></span>
-            {{ effectiveState.enabled ? t.exitUpstreamStateActive : t.exitUpstreamStateOff }}
+          <span class="eu-pill" :class="ready ? 'is-active' : 'is-off'">
+            <span class="dot" :class="{ ok: ready }"></span>
+            {{ !effectiveState.enabled ? t.exitUpstreamStateOff : effectiveState.poolSize ? t.exitUpstreamStateActive : t.exitUpstreamWaiting }}
           </span>
           <span v-if="effectiveState.poolSize > 0" class="eu-pill is-info num">
             {{ poolBadgeText }}
