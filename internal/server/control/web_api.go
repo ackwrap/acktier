@@ -20,6 +20,7 @@ import (
 
 func (a *webAdmin) mountConsoleAPI(mux *http.ServeMux) {
 	mux.HandleFunc("GET /admin/api/overview", a.pinned(a.overview))
+	mux.HandleFunc("GET /admin/api/map-traffic", a.pinned(a.mapTraffic))
 	mux.HandleFunc("GET /admin/api/requests", a.pinned(a.requests))
 	mux.HandleFunc("GET /admin/api/nodes", a.pinned(a.nodes))
 	mux.HandleFunc("GET /admin/api/nodes/{key}", a.pinned(a.nodeDetail))

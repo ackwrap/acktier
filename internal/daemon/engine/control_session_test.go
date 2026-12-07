@@ -82,10 +82,10 @@ func TestPeerSendValidatesTheActualDestination(t *testing.T) {
 			t.Errorf("unsafe endpoint %q was sent", addr)
 		}
 	}
-	if err := e.sendPeerPacket(t.Context(), types.Endpoint{Proto: types.ProtoUDP, Addr: "[::ffff:192.168.1.2]:51820"}, nil); err != nil {
+	if err := e.sendPeerPacket(t.Context(), types.Endpoint{Proto: types.ProtoUDP, Addr: "[::ffff:192.0.2.2]:51820"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(driver.targets, []string{"192.168.1.2:51820"}) {
+	if !slices.Equal(driver.targets, []string{"192.0.2.2:51820"}) {
 		t.Fatalf("unexpected transport destinations: %v", driver.targets)
 	}
 }

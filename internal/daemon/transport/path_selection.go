@@ -95,7 +95,7 @@ func (s *Selector) DegradedPathChallenger(peer types.PublicKey) ([2]types.Endpoi
 	defer s.mu.RUnlock()
 	now := time.Now()
 	current, ok := s.preferredQualityLocked(peer, now)
-	if !ok || (current.reliabilityTier() == 0 && current.JitterMillis < pathRecheckJitterMs && current.loadPenaltyMs() == 0) {
+	if !ok || current.HealthyForIdleProbe() {
 		return [2]types.Endpoint{}, false
 	}
 	best, challenger := s.pathChallengerLocked(peer, current, now)
@@ -103,6 +103,10 @@ func (s *Selector) DegradedPathChallenger(peer types.PublicKey) ([2]types.Endpoi
 		return [2]types.Endpoint{}, false
 	}
 	return [2]types.Endpoint{current.Endpoint, best.Endpoint}, true
+}
+
+func (q PathQuality) HealthyForIdleProbe() bool {
+	return q.reliabilityTier() == 0 && q.JitterMillis < pathRecheckJitterMs && q.loadPenaltyMs() == 0
 }
 
 func clearlyBetterPath(candidate, current PathQuality) bool {

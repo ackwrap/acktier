@@ -363,7 +363,7 @@ func (s *FileStore) registerNodeLocked(req types.RegisterRequest, token string,
 			if pak.Direct && s.owner.verified != nil && s.owner.verified.Contains(req.NodeKey) {
 				return StoredNode{}, result, ErrInvalidAuthKey
 			}
-				v4, v6, err = s.allocateNodeAddressLocked(allocate)
+			v4, v6, err = s.allocateNodeAddressLocked(allocate)
 			if err != nil {
 				return StoredNode{}, result, err
 			}
@@ -448,6 +448,12 @@ func (s *FileStore) registerNodeLocked(req types.RegisterRequest, token string,
 	sn.Node.Online = true
 	samePolicy := exists && sameRegistrationPolicy(existing.Node, sn.Node)
 	change.registrationRefresh = samePolicy && sameRegistrationHints(existing.Node, sn.Node)
+	if s.signedMapsLocked() {
+		old, next := existing.Node, sn.Node
+		samePolicy = exists && old.NodeKey == next.NodeKey && old.KeyRevoked == next.KeyRevoked
+		change.registrationRefresh = samePolicy && old.Hostname == next.Hostname && old.CanRelay == next.CanRelay &&
+			old.MeshSourceRoute == next.MeshSourceRoute && slices.Equal(old.Endpoints, next.Endpoints)
+	}
 	result.ConnectivityOnly = samePolicy && !change.registrationRefresh
 	if result.ConnectivityOnly && s.backend != nil {
 		change.registrationConnectivity = registrationConnectivityKind(s.registrationSource, sn.Node.NodeKey)
@@ -494,20 +500,35 @@ func (s *FileStore) authenticateNodeLocked(key types.PublicKey, token string) (S
 		!s.keylessRequestExpiredLocked(sn, time.Now())
 }
 
-// UpdateAuthenticatedNode authorizes against the current record under the same
-// lock as the update. A concurrent deletion or rotation cannot be rolled back.
-// The callback updates metadata only and returns whether it changed the record.
+// UpdateAdvertisedRoutes authenticates and stores the request atomically.
+// In signed mode only an owner's publication can change distributed routes.
+func (s *FileStore) UpdateAdvertisedRoutes(key types.PublicKey, token string, routes []netip.Prefix) (bool, error) {
+	return s.updateAuthenticatedNode(key, token, true, func(n *types.PeerNode) bool {
+		if slices.Equal(n.AdvertisedRoutes, routes) {
+			return false
+		}
+		n.AdvertisedRoutes = routes
+		return true
+	})
+}
+
 func (s *FileStore) UpdateAuthenticatedNode(key types.PublicKey, token string, update func(*types.PeerNode) bool) error {
+	_, err := s.updateAuthenticatedNode(key, token, false, update)
+	return err
+}
+
+func (s *FileStore) updateAuthenticatedNode(key types.PublicKey, token string, routesOnly bool, update func(*types.PeerNode) bool) (bool, error) {
 	s.mu.Lock()
 	defer s.finishWrite()
 	sn, ok := s.authenticateNodeLocked(key, token)
 	if !ok {
-		return ErrNodeAuth
+		return false, ErrNodeAuth
 	}
 	if !update(&sn.Node) {
-		return nil
+		return false, nil
 	}
-	return s.saveNodeLocked(sn, types.PublicKey{})
+	err := s.saveNodeChangeLocked(sn, types.PublicKey{}, stateChange{registrationRefresh: routesOnly && s.signedMapsLocked()})
+	return err == nil, err
 }
 
 // RekeyNode always retires the old data-plane key. Without a replacement the

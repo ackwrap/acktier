@@ -208,6 +208,10 @@ func (s *FileStore) OwnerTrust() (owner.Trust, bool) {
 	return trust, true
 }
 
+func (s *FileStore) signedMapsLocked() bool {
+	return s.data.Owner != nil && s.data.Owner.Mode != OwnerManagedPending && s.data.Owner.Mode != OwnerTrustedWaiting && s.data.Owner.Mode != OwnerUnbound
+}
+
 // OwnerSetup also returns any prepared, but not yet pinned, managed trust.
 func (s *FileStore) OwnerSetup() (owner.Trust, OwnerMode) {
 	s.mu.RLock()

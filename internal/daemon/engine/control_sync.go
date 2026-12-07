@@ -458,14 +458,31 @@ func reportedRoutes(routes []netip.Prefix) []netip.Prefix {
 }
 
 func (e *Engine) sendHeartbeatOnce(ctx context.Context, serverURL, token string) {
-	if !e.isRunning() {
-		return
-	}
-	links := e.recomputeMeshRoutes()
-	st := e.stateMgr.Get()
+	e.sendHeartbeat(ctx, serverURL, token, &heartbeatLinkReport{})
+}
+
+// Owned by one maintenance loop; a new session always starts with a full report.
+type heartbeatLinkReport struct {
+	links []types.PeerLink
+	at    time.Time
+}
+
+func (r *heartbeatLinkReport) payload(now time.Time, links []types.PeerLink) []types.PeerLink {
 	if links == nil {
 		links = []types.PeerLink{}
 	}
+	if now.Sub(r.at) < time.Minute && types.CompareReportedLinks(r.links, links) == types.LinksUnchanged {
+		return nil
+	}
+	return links
+}
+
+func (e *Engine) sendHeartbeat(ctx context.Context, serverURL, token string, report *heartbeatLinkReport) {
+	if !e.isRunning() {
+		return
+	}
+	links := report.payload(time.Now(), e.recomputeMeshRoutes())
+	st := e.stateMgr.Get()
 	path := e.currentControlMapPath()
 	hb := types.HeartbeatRequest{
 		NodeKey:          st.NodeKey.Public(),
@@ -487,9 +504,17 @@ func (e *Engine) sendHeartbeatOnce(ctx context.Context, serverURL, token string)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
-	if resp, err := e.httpClient.Do(req); err == nil {
-		e.handleControlRejection(ctx, resp.StatusCode)
-		_ = resp.Body.Close()
+	resp, err := e.httpClient.Do(req)
+	if err != nil {
+		*report = heartbeatLinkReport{}
+		return
+	}
+	e.handleControlRejection(ctx, resp.StatusCode)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		*report = heartbeatLinkReport{}
+	} else if links != nil {
+		*report = heartbeatLinkReport{links: links, at: time.Now()}
 	}
 }
 
@@ -499,6 +524,7 @@ func (e *Engine) maintenanceLoop(ctx context.Context, serverURL, token string) {
 	defer ticker.Stop()
 	go e.probeBusyPaths(ctx)
 	go e.meshRTTProbeLoop(ctx)
+	var report heartbeatLinkReport
 
 	e.sendSTUNProbes(ctx, false)
 	go e.refreshNATBehavior(ctx, false)
@@ -516,9 +542,12 @@ func (e *Engine) maintenanceLoop(ctx context.Context, serverURL, token string) {
 			case <-e.hbTriggerCh:
 			default:
 			}
-			e.sendHeartbeatOnce(ctx, serverURL, token)
+			e.sendHeartbeat(ctx, serverURL, token, &report)
 
 		case <-ticker.C:
+			if e.underlay == nil {
+				e.selector.RefreshPeerNetworks(e.tunDev.Name(), nil)
+			}
 			e.sendSTUNProbes(ctx, false)
 			go e.refreshNATBehavior(ctx, false)
 			if e.isPortMapEnabled() {
@@ -538,13 +567,13 @@ func (e *Engine) maintenanceLoop(ctx context.Context, serverURL, token string) {
 			}
 			e.mu.RUnlock()
 			for _, pk := range peers {
-				e.probePeerCandidates(pk, e.selector.AllCandidates(pk), true)
+				e.probeMaintenancePeer(pk, time.Now())
 			}
 			if len(peers) != 0 {
 				go e.recheckDegradedPaths(ctx, peers)
 				e.schedulePathLoadProbe(ctx, peers)
 			}
-			e.sendHeartbeatOnce(ctx, serverURL, token)
+			e.sendHeartbeat(ctx, serverURL, token, &report)
 		}
 	}
 }

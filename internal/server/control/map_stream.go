@@ -340,6 +340,7 @@ func (rt *tenantRuntime) scheduleNodeOfflineAfterLocked(id types.NodeID, nodeKey
 		wentOffline := rt.server.presence.SetOffline(rt.tenantID, nodeKey, time.Now().UTC())
 		rt.subMu.Unlock()
 		if wentOffline && rt.isOwnerApproved(nodeKey) {
+			rt.recordPerNodeTrigger(nodeKey, func(c *NodeBroadcastCounts) { c.Reasons.StreamPresence++ })
 			rt.triggerConnectivityBroadcast(nodeKey, time.Now(), true)
 		}
 	})
@@ -619,6 +620,7 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if cameOnline && approved {
+		rt.recordPerNodeTrigger(nodeKey, func(c *NodeBroadcastCounts) { c.Reasons.StreamPresence++ })
 		rt.triggerConnectivityBroadcast(nodeKey, time.Now(), true)
 	}
 
@@ -638,6 +640,7 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 		}
 		rt.subMu.Unlock()
 		if wentOffline && rt.isOwnerApproved(nodeKey) {
+			rt.recordPerNodeTrigger(nodeKey, func(c *NodeBroadcastCounts) { c.Reasons.StreamPresence++ })
 			rt.triggerConnectivityBroadcast(nodeKey, time.Now(), true)
 		}
 	}()

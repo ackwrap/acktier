@@ -364,3 +364,21 @@ acktierd down                           # Disconnect and restore system routes/D
    - AckTier enforces **default deny**. Open **Access controls → Access preview** to verify an Allow rule covers the source, destination, protocol, and port, and confirm the signed policy was published.
 4. **Backups & upgrades**:
    - Stop `acktier-server` before copying `server.sqlite` (and companion `-wal`/`-shm`/`-journal` files). Always maintain an offline backup of `signer.json`. See [Owner Control & Storage](OWNER_CONTROL.md) for full details.
+
+### Measuring node and center control traffic
+
+On the authenticated center admin listener, `GET /admin/api/map-traffic` reports
+process-local counters for the selected tenant. Compare two samples:
+`initMapBytes` and `broadcastMapBytes` count map stream response body bytes
+(after optional compression), excluding keepalives, HTTP/TLS overhead and relay
+payload. `perNodeTriggers` identifies the node and the reported fields that
+changed. Several changes can coalesce into one broadcast; trigger counts are
+not a byte attribution. Counters restart with the tenant runtime.
+
+Heartbeats keep their 15-second cadence, omitting unchanged link reports and
+refreshing the full list at least once a minute while connected. A healthy
+idle direct peer normally checks only its preferred path about every 30
+seconds; this fits within the 45-second direct-path lifetime. Private peer
+endpoints require a directly connected LAN and may not target this machine's
+own private addresses. Wildcard listeners omit common container and tunnel
+interfaces when advertising peer endpoints.

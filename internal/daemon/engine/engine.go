@@ -357,6 +357,7 @@ func New(opts Options) (*Engine, error) {
 		closedCh:            make(chan struct{}),
 		mapRetryJitter:      defaultMapRetryJitter,
 	}
+	e.selector.RefreshPeerNetworks(e.tunDev.Name(), e.underlay)
 	e.syncPublicSTUNFallback(st.ServerURL)
 	e.loadPeerTransports(st.PeerTransports)
 	e.loadPeerRelayState(st.PeerRelays, st.PeerRoutes)
@@ -606,6 +607,7 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 	}
 
 	defer e.clearControlBootstrap()
+	e.selector.RefreshPeerNetworks(e.tunDev.Name(), e.underlay)
 	e.selector.SetAllowLoopback(isLoopbackCtrl && hasLoopTransport)
 
 	regResp, err := e.registerNode(ctx, serverURL, regReq, originToken, cur)

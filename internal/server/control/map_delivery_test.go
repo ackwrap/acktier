@@ -171,7 +171,7 @@ func TestRegistrationConnectivityDampeningAndReplicaNotifications(t *testing.T) 
 		replica.applyStoredTopologyChange(notification)
 	}
 	for _, s := range []*Server{srv, replica} {
-		if got := s.MapTrafficStats().PerNodeTriggers[reg.NodeKey]; got != (NodeBroadcastCounts{Fast: 1, Dampened: 1}) {
+		if got := s.MapTrafficStats().PerNodeTriggers[reg.NodeKey]; got != (NodeBroadcastCounts{Fast: 1, Dampened: 1, Reasons: NodeTriggerReasons{Registration: 2}}) {
 			t.Fatalf("registration triggers: %+v", got)
 		}
 	}
@@ -182,7 +182,7 @@ func TestRegistrationConnectivityDampeningAndReplicaNotifications(t *testing.T) 
 	register()
 	srv.presence.SetOnline(srv.tenantID, reg.NodeKey, time.Now(), "relay", "relay-a")
 	register()
-	if got := srv.MapTrafficStats().PerNodeTriggers[reg.NodeKey]; got != (NodeBroadcastCounts{Fast: 1, Dampened: 3}) {
+	if got := srv.MapTrafficStats().PerNodeTriggers[reg.NodeKey]; got != (NodeBroadcastCounts{Fast: 1, Dampened: 3, Reasons: NodeTriggerReasons{Registration: 4}}) {
 		t.Fatalf("hostname/OS update or clearing stale relay path bypassed dampening: %+v", got)
 	}
 	before := srv.revision.Load()

@@ -479,8 +479,8 @@ waitForData:
 		}
 		return eng, tunDev, nm
 	}
-	engTLS, tunTLS1, nmTLS1 := newAnyTLSNode("corp-tls-1", "172.16.0.10")
-	_, tunTLS2, nmTLS2 := newAnyTLSNode("corp-tls-2", "172.16.0.20")
+	engTLS, tunTLS1, nmTLS1 := newAnyTLSNode("corp-tls-1", "192.0.2.110")
+	_, tunTLS2, nmTLS2 := newAnyTLSNode("corp-tls-2", "192.0.2.120")
 
 	// A probe may get a relay reply before the direct path is verified.
 	tlsCtx, cancelTLS := context.WithTimeout(ctx, 3*time.Second)

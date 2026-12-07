@@ -54,8 +54,10 @@ func (e *Engine) startLANDiscoveryLocked(runCtx context.Context, selfKey types.P
 	e.lanCancel = lanCancel
 	ld := nat.NewLANDiscovery(selfKey, e.hub.LocalPorts, func(peerKey types.PublicKey, eps []types.Endpoint) {
 		if e.getPeerRuntime(peerKey) != nil {
-			e.selector.SetCandidates(peerKey, eps)
-			e.probePeerCandidates(peerKey, eps, false)
+			added := e.selector.SetCandidates(peerKey, eps)
+			if _, _, verified := e.selector.BestEndpoint(peerKey); added || !verified {
+				e.probePeerCandidates(peerKey, eps, false)
+			}
 		}
 	})
 	if e.underlay != nil {

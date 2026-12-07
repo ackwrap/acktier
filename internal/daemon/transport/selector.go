@@ -233,6 +233,7 @@ type Selector struct {
 	fastProbeAfter   time.Duration
 	blackholeTimeout time.Duration
 	allowLoopback    bool
+	networks         *peerNetworks
 	overlay          types.Overlay
 }
 
@@ -264,7 +265,7 @@ func (s *Selector) SetOverlay(overlay types.Overlay) {
 func (s *Selector) SanitizeEndpoint(ep types.Endpoint) (types.Endpoint, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return sanitizeCandidateEndpoint(ep, s.allowLoopback, s.overlay)
+	return s.sanitizeLocked(ep)
 }
 
 // Reset clears all peer candidate tables and active path metrics (e.g. on `acktierd down`).
@@ -325,7 +326,7 @@ func (s *Selector) SyncCandidates(peer types.PublicKey, authoritative []types.En
 	activeTransports := make(map[types.TransportProto]bool)
 	added := false
 	for _, rawEp := range authoritative {
-		ep, ok := sanitizeCandidateEndpoint(rawEp, s.allowLoopback, s.overlay)
+		ep, ok := s.sanitizeLocked(rawEp)
 		if !ok {
 			continue
 		}
@@ -360,6 +361,11 @@ func (s *Selector) SyncCandidates(peer types.PublicKey, authoritative []types.En
 			}
 		}
 		for k := range m {
+			// A roaming peer can prove its new endpoint before the control
+			// map catches up. The matching advertisement confirms that path.
+			if current[k] {
+				continue
+			}
 			host, _, _ := net.SplitHostPort(k.addr)
 			if (prevHosts[host] && !activeHosts[host]) || (replaced[k.proto] && !retained[k.proto]) {
 				delete(m, k)
@@ -380,7 +386,7 @@ func (s *Selector) SyncCandidates(peer types.PublicKey, authoritative []types.En
 }
 
 // SetCandidates merges additional candidate endpoints within per-peer capacity limits without evicting existing ones.
-func (s *Selector) SetCandidates(peer types.PublicKey, endpoints []types.Endpoint) {
+func (s *Selector) SetCandidates(peer types.PublicKey, endpoints []types.Endpoint) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m := s.peers[peer]
@@ -388,8 +394,9 @@ func (s *Selector) SetCandidates(peer types.PublicKey, endpoints []types.Endpoin
 		m = make(map[endpointKey]*PathMetrics)
 		s.peers[peer] = m
 	}
+	added := false
 	for _, rawEp := range endpoints {
-		ep, ok := sanitizeCandidateEndpoint(rawEp, s.allowLoopback, s.overlay)
+		ep, ok := s.sanitizeLocked(rawEp)
 		if !ok {
 			continue
 		}
@@ -397,10 +404,12 @@ func (s *Selector) SetCandidates(peer types.PublicKey, endpoints []types.Endpoin
 		if existing, exists := m[k]; !exists {
 			trimCandidatesLocked(m)
 			m[k] = newPathMetrics(ep)
+			added = true
 		} else if ep.IsLAN {
 			existing.isLAN.Store(true)
 		}
 	}
+	return added
 }
 
 // RecordTx records an outbound data transmission on ep and returns shouldFastProbe=true when
@@ -504,7 +513,7 @@ func (s *Selector) RefreshVerifiedRx(peer types.PublicKey, ep types.Endpoint) bo
 func (s *Selector) RecordRx(peer types.PublicKey, rawEp types.Endpoint, rttSample time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ep, ok := sanitizeCandidateEndpoint(rawEp, s.allowLoopback, s.overlay)
+	ep, ok := s.sanitizeLocked(rawEp)
 	if !ok {
 		return
 	}

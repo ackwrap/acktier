@@ -74,6 +74,16 @@ func TestManagedOwnerWebSetupPublishTrustAndNodeVerify(t *testing.T) {
 		Version   uint64 `json:"version"`
 	}
 	cli.doJSON(http.MethodPost, "/admin/api/setup/managed", map[string]any{"confirm": true}, http.StatusOK, &initResp)
+	var traffic struct {
+		PerNode      map[string]json.RawMessage `json:"perNodeTriggers"`
+		InitMapBytes *uint64                    `json:"initMapBytes"`
+	}
+	cli.doJSON(http.MethodGet, "/admin/api/map-traffic", nil, http.StatusOK, &traffic)
+	if traffic.PerNode == nil || traffic.InitMapBytes == nil {
+		t.Fatal("map traffic diagnostics missing tenant counters")
+	}
+	anonymous := &adminSessionClient{t: t, h: srv.AdminHandler()}
+	anonymous.doJSON(http.MethodGet, "/admin/api/map-traffic", nil, http.StatusUnauthorized, nil)
 	if initResp.OwnerMode != "managed" || initResp.Version != 1 || initResp.NetworkID == "" {
 		t.Fatalf("unexpected managed init response: %+v", initResp)
 	}

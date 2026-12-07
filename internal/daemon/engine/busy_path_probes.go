@@ -26,8 +26,15 @@ func (e *Engine) probeBusyPaths(ctx context.Context) {
 			return
 		case now := <-ticker.C:
 			var selected *peerRuntime
+			var waking []*peerRuntime
 			e.mu.RLock()
 			for _, pr := range e.peersByKey {
+				pr.mu.Lock()
+				_, woke := pr.probeActivityLocked(now)
+				pr.mu.Unlock()
+				if woke {
+					waking = append(waking, pr)
+				}
 				total := pr.txBytes.Load() + pr.rxBytes.Load()
 				old, exists := previous[pr]
 				current[pr] = busyPathProbeState{bytes: total, last: old.last}
@@ -37,6 +44,9 @@ func (e *Engine) probeBusyPaths(ctx context.Context) {
 				}
 			}
 			e.mu.RUnlock()
+			for _, pr := range waking {
+				e.probePeerCandidates(pr.nodeKey, e.selector.AllCandidates(pr.nodeKey), true)
+			}
 			if selected != nil {
 				state := current[selected]
 				state.last = now

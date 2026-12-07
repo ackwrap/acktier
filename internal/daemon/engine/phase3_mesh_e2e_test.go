@@ -128,11 +128,11 @@ func TestPhase3ThreeHopPeerRelayAndSelfHealingReroute(t *testing.T) {
 
 	fab := newSegmentedFabric()
 	const (
-		addrWest   = "10.10.0.1:51820"
-		addrT1     = "10.20.0.1:51820"
-		addrT2     = "10.30.0.1:51820"
-		addrBackup = "10.40.0.1:51820"
-		addrEast   = "10.50.0.1:51820"
+		addrWest   = "192.0.2.10:51820"
+		addrT1     = "192.0.2.20:51820"
+		addrT2     = "192.0.2.30:51820"
+		addrBackup = "192.0.2.40:51820"
+		addrEast   = "192.0.2.50:51820"
 	)
 
 	// Primary 3-hop fast path: Edge-West <-> Transit-1 <-> Transit-2 <-> Edge-East

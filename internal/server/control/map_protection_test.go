@@ -715,11 +715,11 @@ func TestPerNodeFlapDampeningIsolationAndTrafficStats(t *testing.T) {
 		if stats.MetricBroadcasts != 1 {
 			t.Fatalf("MetricBroadcasts=%d, want 1", stats.MetricBroadcasts)
 		}
-		wantA := NodeBroadcastCounts{Fast: 3, Dampened: 5, Metric: 0}
+		wantA := NodeBroadcastCounts{Fast: 3, Dampened: 5, Reasons: NodeTriggerReasons{Endpoints: 8}}
 		if gotA := stats.PerNodeTriggers[nkA.Public()]; gotA != wantA {
 			t.Fatalf("PerNodeTriggers[A]=%+v, want %+v", gotA, wantA)
 		}
-		wantB := NodeBroadcastCounts{Fast: 2, Dampened: 0, Metric: 1}
+		wantB := NodeBroadcastCounts{Fast: 2, Metric: 1, Reasons: NodeTriggerReasons{Endpoints: 1, LinkStructure: 1, LinkMetrics: 1}}
 		if gotB := stats.PerNodeTriggers[nkB.Public()]; gotB != wantB {
 			t.Fatalf("PerNodeTriggers[B]=%+v, want %+v", gotB, wantB)
 		}

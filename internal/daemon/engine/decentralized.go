@@ -756,6 +756,7 @@ func (e *Engine) startDecentralizedSessionLocked(p decentralizedStartParams) err
 	}
 	e.stopSessionLocked()
 	e.selector.SetAllowLoopback(e.hasLoopbackPeerTransport())
+	e.selector.RefreshPeerNetworks(e.tunDev.Name(), e.underlay)
 	e.controlCtx = runCtx
 	e.ownerTrust = &trust
 	e.ownerNetworkID = trust.NetworkID()

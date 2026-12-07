@@ -355,7 +355,7 @@ type HeartbeatRequest struct {
 	NodeKey          PublicKey      `json:"nodeKey"`
 	TransportPorts   TransportPorts `json:"transportPorts,omitempty"`
 	Endpoints        []Endpoint     `json:"endpoints,omitempty"`
-	Links            []PeerLink     `json:"links"` // nil leaves links unchanged; an empty array withdraws all links.
+	Links            []PeerLink     `json:"links,omitzero"`            // nil leaves links unchanged; an empty array withdraws all links.
 	AdvertisedRoutes []netip.Prefix `json:"advertisedRoutes,omitzero"` // Same semantics as RegisterRequest.
 	CanRelay         bool           `json:"canRelay,omitempty"`
 	MeshSourceRoute  bool           `json:"meshSourceRoute,omitempty"`

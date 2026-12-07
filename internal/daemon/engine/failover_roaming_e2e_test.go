@@ -263,6 +263,11 @@ func TestFastBlackholeFailover_CenterRelayCostComparison_And_InstantRoaming(t *t
 	// =========================================================================
 	// 2. Host Network Handoff (Wi-Fi -> 5G Hotspot) Instant Roaming!
 	// =========================================================================
+	// Isolate direct-path roaming from the previous blackhole's relay
+	// hold-down. The return packet below must use the new address, not relay.
+	if err := engServer.SetPeerTransport("mobile-laptop", "direct"); err != nil {
+		t.Fatal(err)
+	}
 	connMobile.RebindWAN("172.20.10.4:55111", "192.0.2.88:60123")
 	engMobile.NotifyNetworkChange()
 
@@ -299,8 +304,8 @@ func TestFastBlackholeFailover_CenterRelayCostComparison_And_InstantRoaming(t *t
 	segFab := newSegmentedFabric()
 	// Slow edge peer relay: EdgeA <-> SlowRelay (90ms) + SlowRelay <-> EdgeB (90ms) => ~181.5ms total!
 	// Center Relay RTT is < 2ms (+ 6ms penalty = ~8ms) => Center Relay MUST beat SlowRelay!
-	segFab.ConnectBidirectional("10.80.1.1:51820", "10.80.2.1:51820", 90*time.Millisecond)
-	segFab.ConnectBidirectional("10.80.2.1:51820", "10.80.3.1:51820", 90*time.Millisecond)
+	segFab.ConnectBidirectional("192.0.2.81:51820", "192.0.2.82:51820", 90*time.Millisecond)
+	segFab.ConnectBidirectional("192.0.2.82:51820", "192.0.2.83:51820", 90*time.Millisecond)
 
 	spawnSeg := func(name, addr string, canRelay bool) (*engine.Engine, *tun.MemoryDevice) {
 		sm, _ := state.LoadOrCreate(filepath.Join(tmp, name+".json"))
@@ -315,11 +320,11 @@ func TestFastBlackholeFailover_CenterRelayCostComparison_And_InstantRoaming(t *t
 		return eng, td
 	}
 
-	engEdgeA, tunEdgeA := spawnSeg("edge-a", "10.80.1.1:51820", false)
+	engEdgeA, tunEdgeA := spawnSeg("edge-a", "192.0.2.81:51820", false)
 	defer engEdgeA.Close()
-	engSlowRelay, _ := spawnSeg("slow-home-relay", "10.80.2.1:51820", true)
+	engSlowRelay, _ := spawnSeg("slow-home-relay", "192.0.2.82:51820", true)
 	defer engSlowRelay.Close()
-	engEdgeB, tunEdgeB := spawnSeg("edge-b", "10.80.3.1:51820", false)
+	engEdgeB, tunEdgeB := spawnSeg("edge-b", "192.0.2.83:51820", false)
 	defer engEdgeB.Close()
 
 	nmEdgeA, _ := engEdgeA.Up(ctx, engine.UpRequest{ServerURL: "http://acktier.test", AuthKey: pak.Key, Hostname: "edge-a"})

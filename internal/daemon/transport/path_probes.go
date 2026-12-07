@@ -54,7 +54,7 @@ func (s *Selector) BeginProbe(peer types.PublicKey, ep types.Endpoint, probeID u
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ep, ok := sanitizeCandidateEndpoint(ep, s.allowLoopback, s.overlay)
+	ep, ok := s.sanitizeLocked(ep)
 	if !ok {
 		return false
 	}
@@ -132,7 +132,7 @@ func (s *Selector) ValidateProbeDelivery(peer types.PublicKey, rawEp types.Endpo
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ep, ok := sanitizeCandidateEndpoint(rawEp, s.allowLoopback, s.overlay)
+	ep, ok := s.sanitizeLocked(rawEp)
 	if !ok {
 		return 0, false, false
 	}

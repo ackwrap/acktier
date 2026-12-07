@@ -137,14 +137,14 @@ func NewServer(cfg Config, st *store.FileStore) *Server {
 	}
 
 	s := &Server{
-		cfg:                cfg,
-		platform:           cfg.Platform,
-		vault:              cfg.Vault,
-		presence:           presence.New(),
-		tenants:            make(map[string]*tenantRuntime),
-		offlineGracePeriod: defaultOfflineGrace,
-		hbMinInterval:      500 * time.Millisecond,
-		hbBurst:            4,
+		cfg:                     cfg,
+		platform:                cfg.Platform,
+		vault:                   cfg.Vault,
+		presence:                presence.New(),
+		tenants:                 make(map[string]*tenantRuntime),
+		offlineGracePeriod:      defaultOfflineGrace,
+		hbMinInterval:           500 * time.Millisecond,
+		hbBurst:                 4,
 		hbPersistWindow:         30 * time.Second,
 		broadcastCoalesce:       50 * time.Millisecond,
 		metricBroadcastCoalesce: 30 * time.Second,
@@ -496,7 +496,7 @@ func (s *Server) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	metadataOnly := rawToken != "" && rawToken == sn.NodeToken && r.Header.Get("Prefer") == "return=minimal"
-	presenceChanged := rt.recordRegistrationPresence(sn.Node, metadataOnly, time.Now().UTC())
+	presenceChanged := rt.recordRegistrationPresence(sn.Node, metadataOnly, req.OwnerNetworkID != "", time.Now().UTC())
 	if req.OwnerNetworkID != "" {
 		log.Printf("[control] tenant=%s registered coordination record #%d (%s)", rt.tenantID, sn.Node.ID, sn.Node.Name)
 	} else {
@@ -512,6 +512,7 @@ func (s *Server) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 			if registration.Updated && !registration.ConnectivityOnly {
 				rt.broadcastTopologyChange()
 			} else {
+				rt.recordPerNodeTrigger(sn.Node.NodeKey, func(c *NodeBroadcastCounts) { c.Reasons.Registration++ })
 				rt.triggerConnectivityBroadcast(sn.Node.NodeKey, time.Now(), false)
 			}
 		}
@@ -650,6 +651,8 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 	var structuralChanged bool
 	var metricChanged bool
 	var metaChanged bool
+	var online, relayCapability, sourceRoute, endpoints, legacyHints bool
+	var linkChange types.LinkChange
 	rt.subMu.Lock()
 	s.presence.Update(rt.tenantID, req.NodeKey, func(p *presence.NodePresence) bool {
 		portsChanged := req.TransportPorts != nil && !transportPortsEqual(p.TransportPorts, cleanPorts)
@@ -657,13 +660,15 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 		if published, ok := rt.lastBroadcast[req.NodeKey]; ok {
 			baseline = published.Links
 		}
-		linkChange := classifyLinksChange(baseline, links)
-		structuralChanged = !p.Online || p.CanRelay != req.CanRelay || p.MeshSourceRoute != req.MeshSourceRoute || portsChanged ||
-			p.PreferredRelayID != req.PreferredRelayID ||
-			!endpointsEqual(p.Endpoints, cleanEps) || linkChange == linkChangeStructural
+		linkChange = classifyLinksChange(baseline, links)
+		legacyHintsChanged := portsChanged || p.PreferredRelayID != req.PreferredRelayID
+		online, relayCapability, sourceRoute = !p.Online, p.CanRelay != req.CanRelay, p.MeshSourceRoute != req.MeshSourceRoute
+		endpoints = !endpointsEqual(p.Endpoints, cleanEps)
+		legacyHints = req.OwnerNetworkID == "" && legacyHintsChanged
+		structuralChanged = online || relayCapability || sourceRoute || legacyHints || endpoints || linkChange == linkChangeStructural
 		metricChanged = !structuralChanged && linkChange == linkChangeMetric
 		changed := structuralChanged || metricChanged
-		metaChanged = changed || p.NAT != natReport || p.ControlViaRelay != ctrlRelay || p.ControlMapPath != mapPath
+		metaChanged = changed || legacyHintsChanged || p.NAT != natReport || p.ControlViaRelay != ctrlRelay || p.ControlMapPath != mapPath
 
 		if req.TransportPorts != nil {
 			p.TransportPorts = cleanPorts
@@ -694,15 +699,7 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 	// Only write to durable SQLite/PG store if AdvertisedRoutes actually changed!
 	routesChanged := routes != nil && !prefixesEqual(sn.Node.AdvertisedRoutes, routes)
 	if routesChanged {
-		var wrote bool
-		err := rt.store.UpdateAuthenticatedNode(req.NodeKey, rawToken, func(node *types.PeerNode) bool {
-			if prefixesEqual(node.AdvertisedRoutes, routes) {
-				return false
-			}
-			node.AdvertisedRoutes = routes
-			wrote = true
-			return true
-		})
+		wrote, err := rt.store.UpdateAdvertisedRoutes(req.NodeKey, rawToken, routes)
 		if err != nil {
 			if errors.Is(err, store.ErrNodeAuth) {
 				writeError(w, http.StatusUnauthorized, "unauthorized node")
@@ -724,6 +721,35 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 	// Only approved nodes participate in fleet topology; coalesce rapid structural
 	// bursts quickly, dampen flapping nodes, and throttle metric-only link quality updates.
 	if rt.isOwnerApproved(req.NodeKey) {
+		if structuralChanged || metricChanged || (routesChanged && req.OwnerNetworkID == "") {
+			rt.recordPerNodeTrigger(req.NodeKey, func(c *NodeBroadcastCounts) {
+				r := &c.Reasons
+				if online {
+					r.Online++
+				}
+				if endpoints {
+					r.Endpoints++
+				}
+				if relayCapability {
+					r.RelayCapability++
+				}
+				if sourceRoute {
+					r.MeshSourceRoute++
+				}
+				if legacyHints {
+					r.LegacyHints++
+				}
+				if linkChange == linkChangeStructural {
+					r.LinkStructure++
+				}
+				if linkChange == linkChangeMetric {
+					r.LinkMetrics++
+				}
+				if routesChanged && req.OwnerNetworkID == "" {
+					r.Routes++
+				}
+			})
+		}
 		if routesChanged && req.OwnerNetworkID == "" {
 			rt.triggerUnthrottledStructuralBroadcast(req.NodeKey)
 		} else if structuralChanged {
@@ -770,47 +796,18 @@ func endpointsEqual(a, b []types.Endpoint) bool {
 	return len(counts) == 0
 }
 
-type linkChangeKind uint8
+type linkChangeKind = types.LinkChange
 
 const (
-	linkChangeNone linkChangeKind = iota
-	linkChangeMetric
-	linkChangeStructural
+	linkChangeNone       = types.LinksUnchanged
+	linkChangeMetric     = types.LinkMetricsChanged
+	linkChangeStructural = types.LinkStructureChanged
 )
 
 // classifyLinksChange separates reachability/protocol changes (structural) from
 // large quality/cost shifts (metric) while filtering routine WAN jitter.
 func classifyLinksChange(oldLinks, newLinks []types.PeerLink) linkChangeKind {
-	if newLinks == nil {
-		return linkChangeNone
-	}
-	if oldLinks == nil || len(oldLinks) != len(newLinks) {
-		return linkChangeStructural
-	}
-	oldMap := make(map[types.PublicKey]types.PeerLink, len(oldLinks))
-	for _, l := range oldLinks {
-		oldMap[l.Target] = l
-	}
-	metricChanged := false
-	for _, nl := range newLinks {
-		previous, ok := oldMap[nl.Target]
-		if !ok || previous.Proto != nl.Proto || !slices.Equal(previous.Protos, nl.Protos) {
-			return linkChangeStructural
-		}
-		oldCost := previous.EffectiveCostMs()
-		newCost := nl.EffectiveCostMs()
-		diff := newCost - oldCost
-		if diff < 0 {
-			diff = -diff
-		}
-		if (oldCost > 0 && diff/oldCost > 0.35 && diff > 15.0) || (oldCost == 0 && newCost > 15.0) {
-			metricChanged = true
-		}
-	}
-	if metricChanged {
-		return linkChangeMetric
-	}
-	return linkChangeNone
+	return types.CompareReportedLinks(oldLinks, newLinks)
 }
 
 // linksEquivalent treats small quality changes as noise while preserving reachability and protocol changes.

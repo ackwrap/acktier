@@ -11,11 +11,12 @@ import (
 )
 
 const (
-	meshProbeInterval = 5 * time.Second
-	meshProbeTimeout  = 2 * time.Second
-	meshProbeWorkers  = 4
-	meshProbeTTL      = 15 * time.Second
-	meshRTTSampleTTL  = 45 * time.Second
+	meshProbeInterval     = 5 * time.Second
+	meshProbeTimeout      = 2 * time.Second
+	meshProbeWorkers      = 4
+	meshProbeTTL          = 15 * time.Second
+	meshRTTSampleTTL      = 45 * time.Second
+	idleMeshProbeInterval = time.Minute
 )
 
 type meshRTTPath struct {
@@ -67,7 +68,11 @@ func (e *Engine) measuredMeshRTTMillis(pr *peerRuntime, rt mesh.Route) float64 {
 	pr.mu.RLock()
 	defer pr.mu.RUnlock()
 	sample := pr.lastMeshRTT
-	if sample.path != path || time.Since(sample.receivedAt) > meshRTTSampleTTL {
+	ttl := meshRTTSampleTTL
+	if time.Since(pr.lastTrafficAt) >= idlePeerAfter && sample.sentAt.Equal(pr.lastMeshProbeAt) {
+		ttl = idleMeshProbeInterval + meshProbeInterval
+	}
+	if sample.path != path || time.Since(sample.receivedAt) > ttl {
 		return 0
 	}
 	return float64(sample.micros) / 1000
@@ -184,7 +189,12 @@ func (e *Engine) probePeerMeshRTT(ctx context.Context, pr *peerRuntime) {
 
 	probe := meshRTTProbe{id: cryptoRandUint64(), path: e.meshRTTPathForPlan(plan), sentAt: time.Now()}
 	pr.mu.Lock()
-	if probe.sentAt.Sub(pr.lastMeshProbeAt) < meshProbeInterval || !pr.outboundProbeWindow.allow(probe.sentAt, false) {
+	interval := meshProbeInterval
+	if probe.sentAt.Sub(pr.lastTrafficAt) >= idlePeerAfter && pr.lastMeshRTT.path == probe.path &&
+		pr.lastMeshRTT.sentAt.Equal(pr.lastMeshProbeAt) && !pr.lastMeshProbeAt.IsZero() {
+		interval = idleMeshProbeInterval
+	}
+	if probe.sentAt.Sub(pr.lastMeshProbeAt) < interval || !pr.outboundProbeWindow.allow(probe.sentAt, false) {
 		pr.mu.Unlock()
 		return
 	}

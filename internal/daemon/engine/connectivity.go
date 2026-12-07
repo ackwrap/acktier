@@ -62,6 +62,7 @@ func (e *Engine) restartEndpointDiscovery() {
 	clear(e.pendingStandardSTUN)
 	e.stunMu.Unlock()
 	e.portMapper.Reset()
+	e.selector.RefreshPeerNetworks(e.tunDev.Name(), e.underlay)
 	e.selector.OnLocalNetworkChange()
 	e.sendSTUNProbes(context.Background(), false)
 	go e.refreshNATBehavior(context.Background(), false)
@@ -75,11 +76,13 @@ func (e *Engine) restartEndpointDiscovery() {
 			pr.mu.Lock()
 			online := pr.meta.Online
 			peerKey := pr.meta.NodeKey
+			endpoints := pr.meta.Endpoints
 			pr.lastPunch = time.Time{} // bypass punch cooldown on local network switch
 			pr.udpPunch = nil
 			pr.mu.Unlock()
 			pr.resetAutoPathState()
 			e.resetPeerPathMTU(pr)
+			e.selector.SetCandidates(peerKey, endpoints)
 			if !online {
 				continue
 			}
@@ -301,7 +304,7 @@ func (e *Engine) sendSanitizedPeerBatch(ctx context.Context, ep types.Endpoint, 
 	if !e.isRunning() {
 		return 0, errors.New("data plane is not authorized")
 	}
-	if ep.Addr == "" || (e.disableUDP && ep.Proto.UsesUDP()) {
+	if _, ok := e.selector.SanitizeEndpoint(ep); !ok || (e.disableUDP && ep.Proto.UsesUDP()) {
 		return 0, errors.New("invalid or disabled peer endpoint")
 	}
 	return e.hub.SendBatch(ctx, ep, pkts)
@@ -311,7 +314,7 @@ func (e *Engine) sendBoundPeerBatch(ctx context.Context, ep types.Endpoint, conn
 	if !e.isRunning() {
 		return 0, errors.New("data plane is not authorized")
 	}
-	if ep.Addr == "" || (e.disableUDP && ep.Proto.UsesUDP()) {
+	if _, ok := e.selector.SanitizeEndpoint(ep); !ok || (e.disableUDP && ep.Proto.UsesUDP()) {
 		return 0, errors.New("invalid or disabled peer endpoint")
 	}
 	if ep.Proto == types.ProtoTCP {

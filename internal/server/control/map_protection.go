@@ -77,24 +77,40 @@ func (rt *tenantRuntime) writeWithdrawal(w *countingResponseWriter, rc *http.Res
 
 // NodeBroadcastCounts tracks per-node connectivity and metric broadcast triggers.
 type NodeBroadcastCounts struct {
-	Fast     uint64
-	Dampened uint64
-	Metric   uint64
+	Fast     uint64             `json:"fast"`
+	Dampened uint64             `json:"dampened"`
+	Metric   uint64             `json:"metric"`
+	Reasons  NodeTriggerReasons `json:"reasons"`
+}
+
+// Fields co-occurring in one heartbeat are counted independently, even if
+// their eventual deliveries share a single coalesced wave.
+type NodeTriggerReasons struct {
+	Online          uint64 `json:"online,omitempty"`
+	Endpoints       uint64 `json:"endpoints,omitempty"`
+	RelayCapability uint64 `json:"relayCapability,omitempty"`
+	MeshSourceRoute uint64 `json:"meshSourceRoute,omitempty"`
+	LegacyHints     uint64 `json:"legacyHints,omitempty"`
+	LinkStructure   uint64 `json:"linkStructure,omitempty"`
+	LinkMetrics     uint64 `json:"linkMetrics,omitempty"`
+	Routes          uint64 `json:"routes,omitempty"`
+	Registration    uint64 `json:"registration,omitempty"`
+	StreamPresence  uint64 `json:"streamPresence,omitempty"`
 }
 
 // MapTrafficStats is a point-in-time snapshot of map stream egress, rate-limiting,
 // and broadcast trigger counters for a tenant runtime.
 type MapTrafficStats struct {
-	InitMapsSent         uint64
-	InitMapBytes         uint64
-	BroadcastMapsSent    uint64
-	BroadcastMapBytes    uint64
-	RateLimited          uint64
-	PolicyBroadcasts     uint64
-	StructuralBroadcasts uint64
-	MetricBroadcasts     uint64
-	DampenedBroadcasts   uint64
-	PerNodeTriggers      map[types.PublicKey]NodeBroadcastCounts
+	InitMapsSent         uint64                                  `json:"initMapsSent"`
+	InitMapBytes         uint64                                  `json:"initMapBytes"`
+	BroadcastMapsSent    uint64                                  `json:"broadcastMapsSent"`
+	BroadcastMapBytes    uint64                                  `json:"broadcastMapBytes"`
+	RateLimited          uint64                                  `json:"rateLimited"`
+	PolicyBroadcasts     uint64                                  `json:"policyBroadcasts"`
+	StructuralBroadcasts uint64                                  `json:"structuralBroadcasts"`
+	MetricBroadcasts     uint64                                  `json:"metricBroadcasts"`
+	DampenedBroadcasts   uint64                                  `json:"dampenedBroadcasts"`
+	PerNodeTriggers      map[types.PublicKey]NodeBroadcastCounts `json:"-"`
 }
 
 type mapTrafficCounters struct {

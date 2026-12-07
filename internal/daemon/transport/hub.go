@@ -344,7 +344,7 @@ func (h *Hub) LocalEndpoints(excludeIfName string, extraPublic []types.Endpoint)
 	// Enumerate non-loopback interfaces for wildcard listeners.
 	ifaces, _ := net.Interfaces()
 	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || iface.Name == excludeIfName {
+		if !peerLANInterface(iface.Name, excludeIfName, iface.Flags) {
 			continue
 		}
 		addrs, _ := iface.Addrs()

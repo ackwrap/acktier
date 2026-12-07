@@ -50,7 +50,7 @@ type tenantRuntime struct {
 	pendingStreams  int
 	nextSubID       uint64
 
-	flapMu        sync.Mutex
+	flapMu          sync.Mutex
 	nodeFlapTimes   map[types.PublicKey][]time.Time
 	nodeFlapLastRev map[types.PublicKey]uint64
 
@@ -359,6 +359,7 @@ func (s *Server) processTenantChangeNotification(tenantID, kind string) {
 func (rt *tenantRuntime) applyStoredTopologyChange(kind string) {
 	if key, local, ok := rt.store.RegistrationConnectivityNode(kind); ok {
 		if !local && rt.isOwnerApproved(key) {
+			rt.recordPerNodeTrigger(key, func(c *NodeBroadcastCounts) { c.Reasons.Registration++ })
 			rt.triggerConnectivityBroadcast(key, time.Now(), false)
 		}
 		return
@@ -543,16 +544,16 @@ func (rt *tenantRuntime) overlayPresence(records []store.StoredNode) []store.Sto
 	return records
 }
 
-func (rt *tenantRuntime) recordRegistrationPresence(n types.PeerNode, metadataOnly bool, now time.Time) bool {
+func (rt *tenantRuntime) recordRegistrationPresence(n types.PeerNode, metadataOnly, signed bool, now time.Time) bool {
 	if rt.server.presence == nil || n.NodeKey.IsZero() {
 		return false
 	}
 	var changed bool
 	rt.server.presence.Update(rt.tenantID, n.NodeKey, func(p *presence.NodePresence) bool {
-		changed = !p.Online || !endpointsEqual(p.Endpoints, n.Endpoints) ||
-			(n.TransportPorts != nil && !transportPortsEqual(p.TransportPorts, n.TransportPorts)) ||
-			(!metadataOnly && (p.ControlMapPath != "" || p.ControlViaRelay != "")) ||
-			p.CanRelay != n.CanRelay || p.MeshSourceRoute != n.MeshSourceRoute || p.PreferredRelayID != n.PreferredRelayID
+		legacyHintsChanged := (n.TransportPorts != nil && !transportPortsEqual(p.TransportPorts, n.TransportPorts)) ||
+			(!metadataOnly && (p.ControlMapPath != "" || p.ControlViaRelay != "")) || p.PreferredRelayID != n.PreferredRelayID
+		changed = !p.Online || !endpointsEqual(p.Endpoints, n.Endpoints) || p.CanRelay != n.CanRelay ||
+			p.MeshSourceRoute != n.MeshSourceRoute || (!signed && legacyHintsChanged)
 		p.Online = true
 		p.LastSeen = now
 		p.Endpoints = n.Endpoints

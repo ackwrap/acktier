@@ -122,6 +122,9 @@ func (e *Engine) decentralizedLoop(ctx context.Context, rt *decentralizedRuntime
 			e.broadcastPolicyDigest(rt, types.PublicKey{})
 			e.probeDecentralizedPeers()
 		case <-announceTicker.C:
+			if e.underlay == nil {
+				e.selector.RefreshPeerNetworks(e.tunDev.Name(), nil)
+			}
 			if !rt.hasPolicy() {
 				continue
 			}
@@ -175,9 +178,7 @@ func (e *Engine) probeDecentralizedPeers() {
 	}
 	e.mu.RUnlock()
 	for _, pk := range peers {
-		if cands := e.selector.AllCandidates(pk); len(cands) > 0 {
-			e.probePeerCandidates(pk, cands, true)
-		}
+		e.probeMaintenancePeer(pk, time.Now())
 	}
 }
 
