@@ -47,6 +47,10 @@ type daemonFlags struct {
 	ifName            string
 	mtu               int
 	exitForwarding    string
+	exitUpstream      string
+	sub2ProxyURL      string
+	exitUpstreamMode  string
+	exitUpstreamDNS   string
 	relayMode         string
 	maxRelayMbps      float64
 	canRelay          bool
@@ -82,6 +86,10 @@ func newDaemonFlagSet() (*flag.FlagSet, *daemonFlags) {
 	fs.StringVar(&opts.ifName, "ifname", tun.DefaultInterfaceName, "System TUN name on Linux and Windows (macOS assigns utunN)")
 	fs.IntVar(&opts.mtu, "mtu", tun.DefaultMTU, "Inner tunnel MTU in bytes")
 	fs.StringVar(&opts.exitForwarding, "exit-forwarding", "auto", "Gateway forwarding: auto | userspace | kernel (auto prefers Linux kernel forwarding when safe)")
+	fs.StringVar(&opts.exitUpstream, "exit-upstream", "", "Comma-separated upstream SOCKS5 proxy URLs (socks5://[user:pass@]host:port) for exit-node traffic")
+	fs.StringVar(&opts.sub2ProxyURL, "sub2proxy", "", "Optional sub2proxy HTTP Feed URL (e.g. http://127.0.0.1:38470 or auto) for exit-node upstream pool")
+	fs.StringVar(&opts.exitUpstreamMode, "exit-upstream-mode", "random", "Exit upstream proxy selection mode: random | per-flow")
+	fs.StringVar(&opts.exitUpstreamDNS, "exit-upstream-dns", defaultExitUpstreamDNS, "Comma-separated DNS servers queried over SOCKS5 upstream")
 	fs.StringVar(&opts.relayMode, "relay-mode", "auto", "Peer relay mode: auto (public IP auto-enables) | on | off")
 	fs.Float64Var(&opts.maxRelayMbps, "relay-max-mbps", 0, "Optional transit relay bandwidth limit in Mbps (0 = unlimited)")
 	fs.BoolVar(&opts.canRelay, "can-relay", false, "Force enable peer relay (alias for -relay-mode=on)")
@@ -124,6 +132,11 @@ func parseDaemonOptions(args []string) *daemonFlags {
 	}
 	if opts.exitForwarding != "auto" && opts.exitForwarding != "userspace" && opts.exitForwarding != "kernel" {
 		log.Fatalf("invalid -exit-forwarding=%s: expected auto, userspace, or kernel", opts.exitForwarding)
+	}
+	switch strings.ToLower(strings.TrimSpace(opts.exitUpstreamMode)) {
+	case "", "random", "per-flow":
+	default:
+		log.Fatalf("invalid -exit-upstream-mode=%s: expected random or per-flow", opts.exitUpstreamMode)
 	}
 	if opts.mtu < 1280 || opts.mtu > 65535 {
 		log.Fatalf("invalid -mtu=%d: expected 1280–65535", opts.mtu)
@@ -231,6 +244,9 @@ func serveDaemonWithRestartStatus(runCtx context.Context, opts *daemonFlags, asS
 	cfg.MTU = opts.mtu
 	cfg.ExitForwarding = opts.exitForwarding
 	cfg.KernelForwarding = opts.exitForwarding == "kernel"
+	if eu := buildDaemonExitUpstreamConfig(opts); eu != nil {
+		cfg.ExitUpstream = eu
+	}
 	cfg.UDPListenAddr = opts.udpAddr
 	cfg.TCPListenAddr = opts.tcpAddr
 	cfg.HY2ListenAddr = opts.hy2Addr

@@ -14,7 +14,8 @@
 					"trusted_status",
 					"trusted_requests",
 					"trusted_keys",
-					"p2p_status"
+					"p2p_status",
+					"exit_upstream_status"
 				]
 			},
 			"uci": [ "acktier" ]
@@ -49,7 +50,9 @@
 					"p2p_approve",
 					"p2p_revoke",
 					"p2p_recovery_export",
-					"p2p_recovery_import"
+					"p2p_recovery_import",
+					"set_exit_upstream",
+					"rotate_exit_upstream"
 				]
 			},
 			"uci": [ "acktier" ]

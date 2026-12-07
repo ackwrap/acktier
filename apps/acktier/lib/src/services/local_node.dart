@@ -29,6 +29,16 @@ Json? decentralizedInfo(Json? status) {
   return null;
 }
 
+Json? exitUpstreamInfo(Json? status) {
+  final direct = status?['exitUpstream'];
+  if (direct is Json) return direct;
+  final nested = status?['nodeStatus'];
+  if (nested is Json && nested['exitUpstream'] is Json) {
+    return nested['exitUpstream'] as Json;
+  }
+  return null;
+}
+
 bool isDecentralizedStatus(Json? status) {
   if (status == null) return false;
   if (status['networkMode'] == 'decentralized') return true;
@@ -272,6 +282,19 @@ class LocalNodeClient extends LocalNodeBackend {
       'exitNoFallback': exitNoFallback,
     });
   }
+
+  @override
+  Future<Json> exitUpstreamStatus() async =>
+      await _call('GET', '/local/v1/exit-upstream') as Json;
+
+  @override
+  Future<Json> setExitUpstream(Json body) async =>
+      await _call('PUT', '/local/v1/exit-upstream', body: body) as Json;
+
+  @override
+  Future<Json> rotateExitUpstream() async =>
+      await _call('POST', '/local/v1/exit-upstream/rotate', body: const {})
+          as Json;
 
   @override
   Future<void> setPeerTransport(String peer, String protocol) async {

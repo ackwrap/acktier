@@ -4,6 +4,7 @@ import { downloadText } from '../utils/download.js';
 import { useDialogClose } from '../utils/useDialog.js';
 import TransportListenersPanel from './TransportListenersPanel.vue';
 import DecentralizedStudio from './DecentralizedStudio.vue';
+import ExitUpstreamStudio from './ExitUpstreamStudio.vue';
 
 const props = defineProps({
   bridge: { type: Object, default: null },
@@ -56,6 +57,9 @@ const combineSave = computed(() => props.canSave && typeof props.schema.saveWith
 const canSubmit = computed(() => !props.saving && (configChanges.value || (combineSave.value && listenersRef.value?.dirty)));
 const canBackup = computed(() => props.schema.backup && props.config !== null);
 const showP2P = computed(() => Boolean(props.bridge && typeof props.bridge.p2pStatus === 'function'));
+const showExitUpstream = computed(() =>
+  Boolean(props.bridge && props.bridge.capabilities?.exitUpstream !== false && typeof props.bridge.setExitUpstream === 'function'),
+);
 const hasOpsCard = computed(() =>
   Boolean(props.canImportTrust || props.canPair || canBackup.value || props.deleteEnrollment),
 );
@@ -194,6 +198,17 @@ async function importConfig(event) {
       :bridge="bridge"
       :status="status"
       :config="config"
+      :daemon-running="daemonRunning"
+      :t="t"
+      @notify="emit('notify', $event)"
+      @copy="emit('copy', $event)"
+      @refresh="emit('refresh')"
+    />
+
+    <ExitUpstreamStudio
+      v-if="showExitUpstream"
+      :bridge="bridge"
+      :status="status"
       :daemon-running="daemonRunning"
       :t="t"
       @notify="emit('notify', $event)"

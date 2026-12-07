@@ -1,4 +1,5 @@
 import { createSimulatorP2P } from './simulator_p2p.js';
+import { createSimulatorExitUpstream } from './simulator_exit_upstream.js';
 
 // Dual-mode API bridge:
 // - On OpenWrt LuCI: routes all calls through authenticated ubus (/usr/libexec/rpcd/acktier)
@@ -400,6 +401,7 @@ export function createSimulatorBridge() {
     }));
   }
   let activeListeners = configuredListeners();
+  const simExitUpstream = createSimulatorExitUpstream({ pushLog });
   const simP2P = createSimulatorP2P({
     config,
     getPeers: () => peers,
@@ -421,6 +423,7 @@ export function createSimulatorBridge() {
       state,
       networkMode: isDecentralized ? 'decentralized' : 'center',
       decentralized,
+      exitUpstream: simExitUpstream.getSnapshot(),
       networkAuthorized: state === 'Running' && !decentralized.pendingApproval,
       tunName: config.ifname || 'acktier0',
       selfName: config.hostname || 'openwrt-core-gw',
@@ -608,6 +611,7 @@ export function createSimulatorBridge() {
       daemonRunning = false;
       state = 'Stopped';
       simP2P.reset();
+      simExitUpstream.reset();
       activeListeners = {};
       exitNode = '';
       exitBypass = [];
@@ -878,6 +882,9 @@ export function createSimulatorBridge() {
     p2pRevoke: (nodeKey) => simP2P.p2pRevoke(nodeKey),
     p2pRecoveryExport: (req) => simP2P.p2pRecoveryExport(req),
     p2pRecoveryImport: (req) => simP2P.p2pRecoveryImport(req),
+    exitUpstreamStatus: () => simExitUpstream.exitUpstreamStatus(),
+    setExitUpstream: (req) => simExitUpstream.setExitUpstream(req),
+    rotateExitUpstream: () => simExitUpstream.rotateExitUpstream(),
     // Simulator-only helper for previewing normal node vs trusted node UI
     setSimTrustedMode(enabled) {
       trustedPaired = Boolean(enabled);

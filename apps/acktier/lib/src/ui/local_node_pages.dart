@@ -10,6 +10,7 @@ import '../services/local_node.dart';
 import '../services/node_backend.dart';
 import '../services/transport_listeners.dart';
 import 'cockpit_widgets.dart';
+import 'exit_upstream_card.dart';
 import 'local_node_config_dialogs.dart';
 import 'local_node_enrollment.dart';
 import 'p2p_mesh_card.dart';
@@ -63,6 +64,8 @@ class LocalNodeConfigTab extends StatefulWidget {
     required this.onOpenTrustedPolicy,
     this.p2pBackend,
     this.onP2pChanged,
+    this.onSetExitUpstream,
+    this.onRotateExitUpstream,
   });
 
   final String apiUrl;
@@ -102,6 +105,8 @@ class LocalNodeConfigTab extends StatefulWidget {
   final VoidCallback onOpenTrustedPolicy;
   final LocalNodeBackend? p2pBackend;
   final VoidCallback? onP2pChanged;
+  final Future<Json?> Function(Json body)? onSetExitUpstream;
+  final Future<Json?> Function()? onRotateExitUpstream;
 
   String get joinUrl => centerUrl ?? trustedIdentity?.centerUrl ?? '';
 
@@ -814,6 +819,14 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
         ),
         // Row 4: Full-width compact Local daemon & OS service
         _buildDaemonServiceCard(context, p, serviceInstalled, canChangeService),
+        // Row 5: Exit upstream proxy pool (desktop exit-capable nodes only)
+        if (widget.onSetExitUpstream case final setExitUpstream?)
+          ExitUpstreamCard(
+            status: exitUpstreamInfo(widget.status),
+            busy: widget.busy,
+            onApply: setExitUpstream,
+            onRotate: widget.onRotateExitUpstream,
+          ),
       ],
     );
   }

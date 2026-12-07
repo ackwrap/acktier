@@ -36,4 +36,35 @@ const _zhExit = {
   'Switch "Exit protection" to "Off" or "Block bypass while connected", or switch "Global exit node" back to Direct local broadband at any time. Protection disarms immediately without restarting.':
       '随时将「出口保护」切回「关闭」或「仅运行时防绕过」，或将「全局出口节点」切回「直连 / 关闭」，系统会自动解除阻断并立即恢复直连，无需重启。',
   'Confirm enable': '确认开启',
+  'Exit upstream proxy': '出口上游代理',
+  'Outbound TCP, UDP, and exit DNS use the upstream SOCKS5 / sub2proxy proxy pool while ICMP stays on this machine\'s NIC.':
+      '出站 TCP、UDP 与出口 DNS 将经由上游 SOCKS5 / sub2proxy 代理池转发，ICMP 保持通过本机网卡直出。',
+  'proxy': '个代理',
+  'proxies': '个代理',
+  'Sticky random': '固定随机',
+  'Per-connection random': '按连接逐流随机',
+  'Active proxy': '当前代理',
+  'Active node': '当前节点',
+  'Proxy pool': '代理池',
+  'Node group': '节点分组',
+  'Exit IP': '出口 IP',
+  'Last refresh': '上次刷新',
+  'sub2proxy Feed API URL': 'sub2proxy 接口地址',
+  'http://127.0.0.1:38470 or auto': 'http://127.0.0.1:38470 或 auto',
+  'Enable HTTP Feed API in sub2proxy Settings, or enter "auto" for local discovery.':
+      '请在 sub2proxy 设置中启用 HTTP Feed API，或填写 auto 自动探测本地端口。',
+  'Pool selection mode': '代理池策略',
+  'Sticky random (rotate on demand)': '固定随机（支持一键换 IP）',
+  'SOCKS5 proxy URL(s)': 'SOCKS5 代理地址',
+  'Optional comma- or newline-separated socks5://[user:pass@]host:port entries.':
+      '可选，支持逗号或换行分隔多个 socks5://[user:pass@]host:port 地址。',
+  'Upstream DNS servers': '上游 DNS 服务器',
+  'Optional DNS servers queried through the upstream proxy.':
+      '可选，通过上游代理池解析出口 DNS 的服务器列表。',
+  'Apply upstream': '保存并生效',
+  'Random switch': '随机切换节点',
+  'Clear upstream': '清除上游代理',
+  'Exit upstream proxy updated': '出口上游代理已更新',
+  'Exit upstream proxy cleared': '已清除出口上游代理',
+  'Switched to a new upstream proxy': '已随机切换上游代理节点',
 };

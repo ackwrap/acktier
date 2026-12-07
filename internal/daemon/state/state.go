@@ -58,6 +58,26 @@ type ControlRelayEntry struct {
 	Endpoints []types.Endpoint `json:"endpoints,omitempty"`
 }
 
+// ExitUpstreamState persists optional exit-node upstream SOCKS5 proxy configuration.
+type ExitUpstreamState struct {
+	Proxies      []string `json:"proxies,omitempty"`
+	Sub2ProxyURL string   `json:"sub2proxy,omitempty"`
+	Mode         string   `json:"mode,omitempty"`
+	DNSServers   []string `json:"dnsServers,omitempty"`
+}
+
+func (s *ExitUpstreamState) Clone() *ExitUpstreamState {
+	if s == nil {
+		return nil
+	}
+	return &ExitUpstreamState{
+		Proxies:      append([]string(nil), s.Proxies...),
+		Sub2ProxyURL: s.Sub2ProxyURL,
+		Mode:         s.Mode,
+		DNSServers:   append([]string(nil), s.DNSServers...),
+	}
+}
+
 // ConfigState persists daemon identity keys and per-origin control server credentials on disk.
 type ConfigState struct {
 	MachineKey         types.PrivateKey                `json:"machineKey"`
@@ -74,6 +94,7 @@ type ConfigState struct {
 	BlockDirectBypass  bool                            `json:"blockDirectBypass,omitempty"`
 	ExitNoFallback     bool                            `json:"exitNoFallback,omitempty"`
 	ExitBypass         []netip.Prefix                  `json:"exitBypass,omitempty"`
+	ExitUpstream       *ExitUpstreamState              `json:"exitUpstream,omitempty"`
 	PeerTransport      types.TransportProto            `json:"peerTransport,omitempty"`
 	PeerTransports     map[string]types.TransportProto `json:"peerTransports,omitempty"`
 	PeerRelays         map[string]types.PublicKey      `json:"peerRelays,omitempty"`
@@ -182,6 +203,7 @@ func (m *Manager) cloneLocked() ConfigState {
 	}
 	cp.AdvertisedRoutes = append([]netip.Prefix(nil), m.state.AdvertisedRoutes...)
 	cp.ExitBypass = append([]netip.Prefix(nil), m.state.ExitBypass...)
+	cp.ExitUpstream = cp.ExitUpstream.Clone()
 	cp.PeerTransports = maps.Clone(m.state.PeerTransports)
 	cp.PeerRelays = maps.Clone(m.state.PeerRelays)
 	if m.state.PeerRoutes != nil {

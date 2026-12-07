@@ -7,6 +7,7 @@
 . /usr/share/libubox/jshn.sh
 . /usr/share/acktier/runtime-config.sh
 . /usr/share/acktier/p2p.sh
+. /usr/share/acktier/exit-upstream.sh
 
 UCI_PKG="acktier"
 TOKEN_ROOT="/var/run/acktier/acktier"
@@ -207,7 +208,10 @@ json_list_methods() {
 	"p2p_approve": { "nodeKey": "str" },
 	"p2p_revoke": { "nodeKey": "str" },
 	"p2p_recovery_export": { "passphrase": "str" },
-	"p2p_recovery_import": { "recovery": {}, "passphrase": "str", "hostname": "str", "autoIpv6": true, "relays": [], "minVersion": 0 }
+	"p2p_recovery_import": { "recovery": {}, "passphrase": "str", "hostname": "str", "autoIpv6": true, "relays": [], "minVersion": 0 },
+	"exit_upstream_status": {},
+	"set_exit_upstream": { "proxies": [], "sub2proxy": "str", "mode": "str", "dnsServers": [] },
+	"rotate_exit_upstream": {}
 }
 EOF
 }
@@ -940,7 +944,7 @@ case "$1" in
 	call)
 		read -r input
 		case "$2" in
-			up|down|delete_enrollment|service|set_config|set_exit_node|set_exit_protection|set_transport_listeners|save_trust|trusted_pair|trusted_join_local|trusted_apply|trusted_renew|trusted_request_reject|trusted_key_create|trusted_key_revoke|p2p_init|p2p_invite|p2p_join|p2p_approve|p2p_revoke|p2p_recovery_export|p2p_recovery_import)
+			up|down|delete_enrollment|service|set_config|set_exit_node|set_exit_protection|set_transport_listeners|save_trust|trusted_pair|trusted_join_local|trusted_apply|trusted_renew|trusted_request_reject|trusted_key_create|trusted_key_revoke|p2p_init|p2p_invite|p2p_join|p2p_approve|p2p_revoke|p2p_recovery_export|p2p_recovery_import|set_exit_upstream|rotate_exit_upstream)
 				exec 9>/var/lock/acktier-rpcd.lock
 				if ! flock -n 9; then
 					rpc_error "another AckTier configuration change is running; retry shortly"
@@ -985,6 +989,7 @@ case "$1" in
 			trusted_key_create) handle_trusted_key_create "$input" ;;
 			trusted_key_revoke) handle_trusted_key_revoke "$input" ;;
 			p2p_*) handle_p2p_method "$2" "$input" ;;
+			exit_upstream_status|set_exit_upstream|rotate_exit_upstream) handle_exit_upstream_method "$2" "$input" ;;
 			*) printf '{"ok":false,"error":"unknown method"}' ;;
 		esac
 		;;

@@ -47,7 +47,10 @@ const rpcCall = {
 	p2pApprove: rpc.declare({ object: 'acktier', method: 'p2p_approve', params: ['nodeKey'] }),
 	p2pRevoke: rpc.declare({ object: 'acktier', method: 'p2p_revoke', params: ['nodeKey'] }),
 	p2pRecoveryExport: rpc.declare({ object: 'acktier', method: 'p2p_recovery_export', params: ['passphrase'] }),
-	p2pRecoveryImport: rpc.declare({ object: 'acktier', method: 'p2p_recovery_import', params: ['recovery', 'passphrase', 'hostname', 'autoIpv6', 'relays', 'minVersion'] })
+	p2pRecoveryImport: rpc.declare({ object: 'acktier', method: 'p2p_recovery_import', params: ['recovery', 'passphrase', 'hostname', 'autoIpv6', 'relays', 'minVersion'] }),
+	exitUpstreamStatus: rpc.declare({ object: 'acktier', method: 'exit_upstream_status' }),
+	setExitUpstream: rpc.declare({ object: 'acktier', method: 'set_exit_upstream', params: ['proxies', 'sub2proxy', 'mode', 'dnsServers'] }),
+	rotateExitUpstream: rpc.declare({ object: 'acktier', method: 'rotate_exit_upstream' })
 };
 
 function luciAppearance(host) {
@@ -215,7 +218,15 @@ return view.extend({
 				req.autoIpv6 !== false,
 				Array.isArray(req.relays) ? req.relays : [],
 				Number(req.minVersion || 0)
-			)
+			),
+			exitUpstreamStatus: () => rpcCall.exitUpstreamStatus(),
+			setExitUpstream: (req = {}) => rpcCall.setExitUpstream(
+				Array.isArray(req.proxies) ? req.proxies : [],
+				req.sub2proxy || '',
+				req.mode || '',
+				Array.isArray(req.dnsServers) ? req.dnsServers : []
+			),
+			rotateExitUpstream: () => rpcCall.rotateExitUpstream()
 		};
 
 		mountApp(shadow, mountEl, bridge).catch((error) => {

@@ -91,3 +91,92 @@ test('simulator enforces exit-node guard invariants and resets guards on enrollm
   assert.equal(cfg.block_direct_bypass, false);
   assert.equal(cfg.exit_no_fallback, false);
 });
+
+test('OpenWrt bridge adapts exit upstream proxy methods and capability flag', async () => {
+  const withoutUpstream = adaptOpenWrtBridge({
+    getConfig: async () => ({}),
+    setConfig: async () => ({ ok: true }),
+    service: async () => ({ ok: true }),
+  });
+  assert.equal(withoutUpstream.capabilities.exitUpstream, false);
+  assert.equal(withoutUpstream.setExitUpstream, undefined);
+
+  const calls = [];
+  const bridge = adaptOpenWrtBridge({
+    getConfig: async () => ({}),
+    setConfig: async () => ({ ok: true }),
+    service: async () => ({ ok: true }),
+    exitUpstreamStatus: async () => ({ enabled: false, mode: 'random', poolSize: 0 }),
+    setExitUpstream: async (req) => {
+      calls.push(['set', req]);
+      return { enabled: true, ...req, poolSize: 2, activeProxy: 'socks5://127.0.0.1:1080' };
+    },
+    rotateExitUpstream: async () => {
+      calls.push(['rotate']);
+      return { enabled: true, mode: 'random', poolSize: 2, activeProxy: 'socks5://127.0.0.1:1081' };
+    },
+  });
+  assert.equal(bridge.capabilities.exitUpstream, true);
+  assert.equal((await bridge.exitUpstreamStatus()).enabled, false);
+  const saved = await bridge.setExitUpstream({
+    sub2proxy: 'http://127.0.0.1:38470',
+    proxies: ['socks5://127.0.0.1:1080'],
+    mode: 'random',
+    dnsServers: ['1.1.1.1'],
+  });
+  assert.equal(saved.enabled, true);
+  assert.equal(saved.activeProxy, 'socks5://127.0.0.1:1080');
+  const rotated = await bridge.rotateExitUpstream();
+  assert.equal(rotated.activeProxy, 'socks5://127.0.0.1:1081');
+  assert.deepEqual(calls, [
+    ['set', {
+      proxies: ['socks5://127.0.0.1:1080'],
+      sub2proxy: 'http://127.0.0.1:38470',
+      mode: 'random',
+      dnsServers: ['1.1.1.1'],
+    }],
+    ['rotate'],
+  ]);
+});
+
+test('simulator supports exit upstream proxy configuration, random rotation, and reset', async () => {
+  const sim = createSimulatorBridge();
+  const initial = await sim.exitUpstreamStatus();
+  assert.equal(initial.enabled, false);
+  assert.equal(initial.poolSize, 0);
+
+  const badRotate = await sim.rotateExitUpstream();
+  assert.equal(badRotate.ok, false);
+
+  const badUrl = await sim.setExitUpstream({ proxies: ['ftp://127.0.0.1:21'] });
+  assert.equal(badUrl.ok, false);
+
+  const configured = await sim.setExitUpstream({
+    sub2proxy: 'http://127.0.0.1:38470',
+    proxies: ['socks5://127.0.0.1:1080'],
+    mode: 'random',
+    dnsServers: ['1.1.1.1', '8.8.8.8'],
+  });
+  assert.equal(configured.enabled, true);
+  assert.equal(configured.mode, 'random');
+  assert.equal(configured.poolSize, 4);
+  assert.ok(configured.activeProxy.startsWith('socks5://'));
+  assert.deepEqual(configured.dnsServers, ['1.1.1.1', '8.8.8.8']);
+
+  const firstProxy = configured.activeProxy;
+  const rotated = await sim.rotateExitUpstream();
+  assert.equal(rotated.enabled, true);
+  assert.notEqual(rotated.activeProxy, firstProxy);
+
+  const statusSnapshot = await sim.status();
+  assert.equal(statusSnapshot.exitUpstream.activeProxy, rotated.activeProxy);
+
+  const cleared = await sim.setExitUpstream({ proxies: [], sub2proxy: '', mode: 'random', dnsServers: [] });
+  assert.equal(cleared.enabled, false);
+  assert.equal(cleared.poolSize, 0);
+  assert.equal(cleared.activeProxy, '');
+
+  await sim.setExitUpstream({ proxies: ['socks5://127.0.0.1:1080'], mode: 'per-flow' });
+  await sim.deleteEnrollment();
+  assert.equal((await sim.exitUpstreamStatus()).enabled, false);
+});

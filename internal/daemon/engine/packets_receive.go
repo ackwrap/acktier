@@ -224,7 +224,7 @@ func (e *Engine) acceptDecryptedInboundDataWithReturn(peerKey types.PublicKey, p
 		return plainIP
 	}
 	if e.isSelfApprovedDestination(parsedPkt.DstIP) {
-		if e.kernelGateway != nil && e.kernelGateway.Active() {
+		if e.kernelGateway != nil && e.kernelGateway.Active() && !e.exitUpstreamActive() {
 			if e.isAssignedPeerIP(pr, parsedPkt.SrcIP) && !e.gateway.IsForbiddenDestination(parsedPkt.DstIP) {
 				e.returnPaths.observe(pr, parsedPkt, reply)
 				e.kernelGateway.HandlePacket(plainIP)

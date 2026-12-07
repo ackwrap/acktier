@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ackwrap/acktier/internal/daemon/exitupstream"
 	"github.com/ackwrap/acktier/internal/daemon/kernelforward"
 	"github.com/ackwrap/acktier/internal/daemon/nat"
 	"github.com/ackwrap/acktier/internal/daemon/tun"
@@ -71,6 +72,7 @@ type StatusResponse struct {
 	BlockDirectBypass     bool                            `json:"blockDirectBypass"`
 	ExitNoFallback        bool                            `json:"exitNoFallback"`
 	ExitBypass            []netip.Prefix                  `json:"exitBypass,omitempty"`
+	ExitUpstream          *exitupstream.Status            `json:"exitUpstream,omitempty"`
 	NetworkError          string                          `json:"networkError,omitempty"`
 	NetworkWarning        string                          `json:"networkWarning,omitempty"`
 	WantRunning           bool                            `json:"wantRunning"`
@@ -306,7 +308,7 @@ func (e *Engine) Status() StatusResponse {
 		gwPkts += e.kernelGateway.Stats()
 	}
 	gatewayForwarding := "userspace"
-	if e.forwardingMode == kernelforward.ModeKernel || (e.kernelGateway != nil && e.kernelGateway.Active()) {
+	if !e.exitUpstreamActive() && (e.forwardingMode == kernelforward.ModeKernel || (e.kernelGateway != nil && e.kernelGateway.Active())) {
 		gatewayForwarding = "kernel"
 	}
 	aclRules, aclDropIn, aclDropOut := e.pktFilter.Stats()
@@ -358,6 +360,12 @@ func (e *Engine) Status() StatusResponse {
 		MagicDNSSuffix:        nm.DNS.MagicDNSSuffix,
 		Revision:              nm.Revision,
 		Peers:                 peers,
+	}
+	if e.exitUpstream != nil {
+		eu := e.exitUpstream.Status()
+		if eu.Enabled || eu.LastError != "" || eu.Sub2ProxyURL != "" {
+			res.ExitUpstream = &eu
+		}
 	}
 	res.CenterRelaySignalingOnly = authorized && centerMode == centerRelaySignalingOnly
 	path := e.currentControlMapPath()

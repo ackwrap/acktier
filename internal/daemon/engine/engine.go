@@ -21,6 +21,7 @@ import (
 	"github.com/ackwrap/acktier/internal/daemon/crypto"
 	"github.com/ackwrap/acktier/internal/daemon/ctrlproxy"
 	"github.com/ackwrap/acktier/internal/daemon/dns"
+	"github.com/ackwrap/acktier/internal/daemon/exitupstream"
 	"github.com/ackwrap/acktier/internal/daemon/filter"
 	"github.com/ackwrap/acktier/internal/daemon/kernelforward"
 	"github.com/ackwrap/acktier/internal/daemon/mesh"
@@ -71,6 +72,7 @@ type Options struct {
 	UnmanagedUnderlay      bool                    // An injected socket/dialer cannot be rebound by the engine.
 	ExitForwarding         kernelforward.Mode                                                  // "auto", "userspace", or "kernel" (empty defaults to userspace unless KernelForwarding is set).
 	KernelForwarding       bool                                                                // Force Linux kernel forwarding for approved routes served by this node.
+	ExitUpstream           *exitupstream.Config                                                // Optional startup exit-node upstream SOCKS5 proxy pool configuration.
 	RendezvousProvider     func(rendezvousKey []byte, relays []string) (rendezvous.Provider, error) // Optional signaling provider factory for decentralized mode (defaults to rendezvous.NewMQTTPoolProvider).
 }
 
@@ -125,6 +127,8 @@ type Engine struct {
 	dnsMu                   sync.Mutex
 	dnsQueries              map[uint64]*exitDNSWait
 	gateway                 *netstack.Gateway
+	gatewayBaseDial         func(ctx context.Context, network, address string) (net.Conn, error)
+	exitUpstream            *exitupstream.Manager
 	kernelGateway           kernelforward.Forwarder
 	forwardingMode          kernelforward.Mode
 	exitFlows               exitFlowTracker
@@ -377,25 +381,36 @@ func New(opts Options) (*Engine, error) {
 	}
 
 	customGatewayDial := opts.GatewayTCPDial != nil || opts.GatewayUDPDial != nil
+	gatewayBaseDial := (&net.Dialer{}).DialContext
 	if physical != nil {
-		if opts.GatewayTCPDial == nil {
-			opts.GatewayTCPDial = dial
-		}
-		if opts.GatewayUDPDial == nil {
-			opts.GatewayUDPDial = dial
-		}
+		gatewayBaseDial = physical.DialContext
 	}
+	e.gatewayBaseDial = gatewayBaseDial
+	e.exitUpstream = exitupstream.NewManager(gatewayBaseDial, nil)
 	fwMode := opts.ExitForwarding
 	if opts.KernelForwarding && fwMode == "" {
 		fwMode = kernelforward.ModeKernel
 	}
 	fwMode, err = kernelforward.ParseMode(string(fwMode))
 	if err != nil {
+		_ = e.exitUpstream.Close()
 		return nil, err
 	}
 	e.forwardingMode = fwMode
+	if err := e.initExitUpstream(opts.ExitUpstream, st.ExitUpstream, fwMode); err != nil {
+		_ = e.exitUpstream.Close()
+		return nil, err
+	}
+	gatewayTCPDial := opts.GatewayTCPDial
+	if gatewayTCPDial == nil {
+		gatewayTCPDial = e.dialGatewayTCP
+	}
+	gatewayUDPDial := opts.GatewayUDPDial
+	if gatewayUDPDial == nil {
+		gatewayUDPDial = e.dialGatewayUDP
+	}
 	e.gateway = netstack.NewGateway(netstack.GatewayOptions{
-		MTU: opts.TUN.MTU(), DialTCP: opts.GatewayTCPDial, DialUDP: opts.GatewayUDPDial, Underlay: physical,
+		MTU: opts.TUN.MTU(), DialTCP: gatewayTCPDial, DialUDP: gatewayUDPDial, Underlay: physical,
 		HostProtected: e.isHostManagementOrLocalIP, IsOverlayAddr: e.isOverlayAddr,
 		AllowFlow: e.gatewayAllowsFlow, SendBack: e.sendPlainPacketToOverlay,
 	})
@@ -404,6 +419,7 @@ func New(opts Options) (*Engine, error) {
 	case kernelforward.ModeKernel:
 		kernel, err := kernelforward.New(opts.TUN.MTU(), e.sendPlainPacketToOverlay)
 		if err != nil {
+			_ = e.exitUpstream.Close()
 			return nil, err
 		}
 		e.kernelGateway = kernel
@@ -790,6 +806,9 @@ func (e *Engine) Close() error {
 		closeErr = e.clearSystemNetworkWithPolicyLocked(keepKillSwitch)
 		if e.kernelGateway != nil {
 			closeErr = errors.Join(closeErr, e.kernelGateway.Sync(nil, nil, netip.Addr{}, types.Overlay{}))
+		}
+		if e.exitUpstream != nil {
+			_ = e.exitUpstream.Close()
 		}
 		_ = e.gateway.Close()
 		_ = e.dnsGateway.Close()

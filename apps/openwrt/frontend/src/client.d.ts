@@ -72,11 +72,36 @@ export interface P2PInviteResult {
   autoApprove: boolean;
 }
 
+export interface ExitUpstreamStatus {
+  enabled: boolean;
+  mode: 'random' | 'per-flow' | string;
+  sub2proxy: string;
+  proxies: string[];
+  poolSize: number;
+  activeProxy: string;
+  activeNodeName: string;
+  activePool: string;
+  activeGroup: string;
+  activeExitIp: string;
+  activeCountry: string;
+  dnsServers: string[];
+  lastRefresh: string;
+  lastError: string;
+}
+
+export interface ExitUpstreamRequest {
+  proxies?: string[];
+  sub2proxy?: string;
+  mode?: 'random' | 'per-flow' | string;
+  dnsServers?: string[];
+}
+
 export interface NodeStatus extends Details {
   state: string;
   networkAuthorized: boolean;
   networkMode?: 'center' | 'decentralized';
   decentralized?: DecentralizedStatus;
+  exitUpstream?: ExitUpstreamStatus;
   selfName?: string;
   ipv4?: string;
   ipv6?: string;
@@ -169,6 +194,7 @@ export interface ClientCapabilities {
   dns?: boolean;
   networkChange?: boolean;
   p2p?: boolean;
+  exitUpstream?: boolean;
 }
 
 export type ConfigValue = string | number | boolean;
@@ -265,6 +291,9 @@ export interface AckTierBridge {
     relays?: string[];
     minVersion?: number;
   }): Awaitable<DecentralizedStatus | ErrorResult>;
+  exitUpstreamStatus?(): Awaitable<ExitUpstreamStatus | ErrorResult>;
+  setExitUpstream?(req: ExitUpstreamRequest): Awaitable<ExitUpstreamStatus | ErrorResult>;
+  rotateExitUpstream?(): Awaitable<ExitUpstreamStatus | ErrorResult>;
 }
 
 export type Messages = Readonly<Record<string, string | Readonly<Record<string, string>>>>;

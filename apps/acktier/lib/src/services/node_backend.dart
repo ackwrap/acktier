@@ -77,6 +77,12 @@ abstract class LocalNodeBackend {
     required bool blockDirectBypass,
     required bool exitNoFallback,
   }) async => throw UnsupportedError('Exit protection');
+  Future<Json> exitUpstreamStatus() async =>
+      throw UnsupportedError('Exit upstream');
+  Future<Json> setExitUpstream(Json body) async =>
+      throw UnsupportedError('Exit upstream');
+  Future<Json> rotateExitUpstream() async =>
+      throw UnsupportedError('Exit upstream');
   Future<void> setPeerTransport(String peer, String protocol) async =>
       throw UnsupportedError('Peer transport');
   Future<void> setPeerRelay(

@@ -17,6 +17,7 @@ import '../services/local_node_runtime.dart';
 import '../services/node_backend.dart';
 import 'desktop_pages.dart';
 import 'exit_protection.dart';
+import 'exit_upstream_card.dart';
 import 'local_node_config_dialogs.dart'
     show
         showActiveExitDisruptionDialog,
@@ -780,7 +781,8 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
                     widget.configBuilder != null ||
                         widget.transportListeners != null ||
                         runtime != null ||
-                        _has(NodeCapability.decentralized)
+                        _has(NodeCapability.decentralized) ||
+                        (_has(NodeCapability.exitNode) && _status != null)
                     ? () => setState(() => _tab = 'Config')
                     : null,
                 onOpenPolicy:
@@ -861,82 +863,34 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
           Builder(builder: (context) => builder(context, authorizedStatus)),
         )
       else if (runtime != null)
-        AppDestination(
-          'Config',
-          Icons.tune_rounded,
-          LocalNodeConfigTab(
-            transportListeners: widget.transportListeners,
-            nodeConfig: runtime is DesktopConfigRuntime
-                ? (runtime as DesktopConfigRuntime).nodeConfig
-                : const DesktopNodeConfig(),
-            appliedStartupConfig: _appliedStartupConfig,
-            liveApplyListeners: _status != null,
-            apiUrl: runtime.endpointSetting,
-            activeEndpoint: _endpoint,
-            isKernelIpc: runtime.isKernelIpc,
-            streamingActive: _streamingActive,
-            serviceStatus: _serviceStatus,
-            executable: _executable,
-            trustedDir: _trustedDirInput,
-            trustedIdentity: trusted,
-            status: _status,
-            membershipLabel: membershipLabel,
-            daemonState: daemonState,
-            centerUrl: _savedCenterUrl,
-            nodeKey: _localNodeKey,
-            pendingApproval: pendingApproval,
-            canInstallService:
-                canControl && enrolled && _serviceStatus?.installed == false,
-            busy: _busy,
-            onApplyDaemonSettings: _applyDaemonSettings,
-            onNodeConfigChanged: runtime is DesktopConfigRuntime
-                ? (cfg) => setState(
-                    () => (runtime as DesktopConfigRuntime).saveNodeConfig(cfg),
-                  )
-                : null,
-            onSaveNodeConfig: runtime is DesktopConfigRuntime
-                ? (cfg) =>
-                      _saveNodeConfig(cfg, canRestartDaemon: canRestartDaemon)
-                : null,
-            onTransportListenersSaved: _status != null
-                ? () async {
-                    await _refresh(silent: true);
-                    return false;
-                  }
-                : null,
-            onDeleteEnrollment: runtime is DesktopConfigRuntime
-                ? _deleteEnrollment
-                : null,
-            onDetectTrustedDir: (dir) =>
-                _redetectTrustedNode(explicitDir: dir, notify: true),
-            onStartDaemon: canStartDaemon ? _startDaemon : null,
-            onRestartDaemon: canRestartDaemon
-                ? () => unawaited(_restartDaemonWithExitGuard())
-                : null,
-            onServiceAction: _controlOsService,
-            onFinishTrustedSetup: canFinishTrustedSetup
-                ? _finishTrustedSetup
-                : null,
-            onJoin: (runtime.targetsLocalDaemon || _status != null)
-                ? _joinFromConfig
-                : null,
-            onDisconnect: _status?['wantRunning'] == true || authorized
-                ? () => unawaited(_disconnectWithExitGuard())
-                : null,
-            onOpenTrustedNode: (url) => unawaited(_openTrustedNode(url)),
-            onOpenTrustedPolicy: _openTrustedPolicy,
-            p2pBackend: _has(NodeCapability.decentralized) ? _client : null,
-            onP2pChanged: _refreshLocalState,
-          ),
+        _buildConfigDestination(
+          runtime: runtime,
+          trusted: trusted,
+          membershipLabel: membershipLabel,
+          daemonState: daemonState,
+          pendingApproval: pendingApproval,
+          authorized: authorized,
+          canControl: canControl,
+          enrolled: enrolled,
+          canStartDaemon: canStartDaemon,
+          canRestartDaemon: canRestartDaemon,
+          canFinishTrustedSetup: canFinishTrustedSetup,
         )
       else if (widget.transportListeners != null ||
-          _has(NodeCapability.decentralized))
+          _has(NodeCapability.decentralized) ||
+          (_has(NodeCapability.exitNode) && _status != null))
         _transportConfigDestination(
           widget.transportListeners,
           _status,
           p2pBackend: _has(NodeCapability.decentralized) ? _client : null,
           busy: _busy,
           onP2pChanged: _refreshLocalState,
+          onSetExitUpstream: _has(NodeCapability.exitNode) && _status != null
+              ? _setExitUpstream
+              : null,
+          onRotateExitUpstream: _has(NodeCapability.exitNode) && _status != null
+              ? _rotateExitUpstream
+              : null,
         ),
       if (_has(NodeCapability.logs))
         AppDestination(

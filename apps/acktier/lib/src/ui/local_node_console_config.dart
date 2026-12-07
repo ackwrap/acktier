@@ -16,6 +16,8 @@ AppDestination _transportConfigDestination(
   LocalNodeBackend? p2pBackend,
   bool busy = false,
   VoidCallback? onP2pChanged,
+  Future<Json?> Function(Json body)? onSetExitUpstream,
+  Future<Json?> Function()? onRotateExitUpstream,
 }) => AppDestination(
   'Config',
   Icons.tune_rounded,
@@ -31,11 +33,134 @@ AppDestination _transportConfigDestination(
           busy: busy,
           onStatusChanged: onP2pChanged,
         ),
+      if (onSetExitUpstream != null)
+        ExitUpstreamCard(
+          status: exitUpstreamInfo(status),
+          busy: busy,
+          onApply: onSetExitUpstream,
+          onRotate: onRotateExitUpstream,
+        ),
     ],
   ),
 );
 
 extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
+  AppDestination _buildConfigDestination({
+    required LocalNodeRuntime runtime,
+    required TrustedNodeIdentity? trusted,
+    required String membershipLabel,
+    required String daemonState,
+    required bool pendingApproval,
+    required bool authorized,
+    required bool canControl,
+    required bool enrolled,
+    required bool canStartDaemon,
+    required bool canRestartDaemon,
+    required bool canFinishTrustedSetup,
+  }) {
+    final canConfigureExitUpstream =
+        _has(NodeCapability.exitNode) && _status != null;
+    return AppDestination(
+      'Config',
+      Icons.tune_rounded,
+      LocalNodeConfigTab(
+        transportListeners: widget.transportListeners,
+        nodeConfig: runtime is DesktopConfigRuntime
+            ? (runtime as DesktopConfigRuntime).nodeConfig
+            : const DesktopNodeConfig(),
+        appliedStartupConfig: _appliedStartupConfig,
+        liveApplyListeners: _status != null,
+        apiUrl: runtime.endpointSetting,
+        activeEndpoint: _endpoint,
+        isKernelIpc: runtime.isKernelIpc,
+        streamingActive: _streamingActive,
+        serviceStatus: _serviceStatus,
+        executable: _executable,
+        trustedDir: _trustedDirInput,
+        trustedIdentity: trusted,
+        status: _status,
+        membershipLabel: membershipLabel,
+        daemonState: daemonState,
+        centerUrl: _savedCenterUrl,
+        nodeKey: _localNodeKey,
+        pendingApproval: pendingApproval,
+        canInstallService:
+            canControl && enrolled && _serviceStatus?.installed == false,
+        busy: _busy,
+        onApplyDaemonSettings: _applyDaemonSettings,
+        onNodeConfigChanged: runtime is DesktopConfigRuntime
+            ? (cfg) => _updateState(
+                () => (runtime as DesktopConfigRuntime).saveNodeConfig(cfg),
+              )
+            : null,
+        onSaveNodeConfig: runtime is DesktopConfigRuntime
+            ? (cfg) => _saveNodeConfig(cfg, canRestartDaemon: canRestartDaemon)
+            : null,
+        onTransportListenersSaved: _status != null
+            ? () async {
+                await _refresh(silent: true);
+                return false;
+              }
+            : null,
+        onDeleteEnrollment: runtime is DesktopConfigRuntime
+            ? _deleteEnrollment
+            : null,
+        onDetectTrustedDir: (dir) =>
+            _redetectTrustedNode(explicitDir: dir, notify: true),
+        onStartDaemon: canStartDaemon ? _startDaemon : null,
+        onRestartDaemon: canRestartDaemon
+            ? () => unawaited(_restartDaemonWithExitGuard())
+            : null,
+        onServiceAction: _controlOsService,
+        onFinishTrustedSetup: canFinishTrustedSetup
+            ? _finishTrustedSetup
+            : null,
+        onJoin: (runtime.targetsLocalDaemon || _status != null)
+            ? _joinFromConfig
+            : null,
+        onDisconnect: _status?['wantRunning'] == true || authorized
+            ? () => unawaited(_disconnectWithExitGuard())
+            : null,
+        onOpenTrustedNode: (url) => unawaited(_openTrustedNode(url)),
+        onOpenTrustedPolicy: _openTrustedPolicy,
+        p2pBackend: _has(NodeCapability.decentralized) ? _client : null,
+        onP2pChanged: _refreshLocalState,
+        onSetExitUpstream: canConfigureExitUpstream ? _setExitUpstream : null,
+        onRotateExitUpstream: canConfigureExitUpstream
+            ? _rotateExitUpstream
+            : null,
+      ),
+    );
+  }
+
+  Future<Json> _setExitUpstream(Json body) async {
+    final client = _client;
+    final updated = await client.setExitUpstream(body);
+    if (mounted && _client == client) {
+      _updateState(() {
+        if (_status != null) {
+          _status = {..._status!, 'exitUpstream': updated};
+        }
+      });
+      unawaited(_refresh(silent: true));
+    }
+    return updated;
+  }
+
+  Future<Json> _rotateExitUpstream() async {
+    final client = _client;
+    final updated = await client.rotateExitUpstream();
+    if (mounted && _client == client) {
+      _updateState(() {
+        if (_status != null) {
+          _status = {..._status!, 'exitUpstream': updated};
+        }
+      });
+      unawaited(_refresh(silent: true));
+    }
+    return updated;
+  }
+
   DesktopNodeConfig get _nodeConfig => _runtime is DesktopConfigRuntime
       ? (_runtime as DesktopConfigRuntime).nodeConfig
       : const DesktopNodeConfig();

@@ -38,7 +38,7 @@ func classifyCommand(args []string) (dispatchKind, string, []string) {
 		return dispatchHelp, "", args[1:]
 	case "daemon", "run":
 		return dispatchDaemon, "", args[1:]
-	case "join", "up", "down", "restart", "status", "mesh", "netcheck", "dns", "exit-node", "transport", "peer-relay", "ping", "service", "key", "route", "acl", "node-key", "trusted-node", "p2p":
+	case "join", "up", "down", "restart", "status", "mesh", "netcheck", "dns", "exit-node", "exit-upstream", "transport", "peer-relay", "ping", "service", "key", "route", "acl", "node-key", "trusted-node", "p2p":
 		return dispatchSubcommand, first, args[1:]
 	}
 	if strings.HasPrefix(first, "-") {
@@ -83,6 +83,8 @@ func main() {
 		runDNS(apiBase, args)
 	case "exit-node":
 		runExitNode(apiBase, args)
+	case "exit-upstream":
+		runExitUpstream(apiBase, args)
 	case "transport":
 		runPeerTransport(apiBase, args)
 	case "peer-relay":
@@ -123,6 +125,7 @@ Usage:
     acktierd netcheck [--json]
     acktierd dns <hostname>
     acktierd exit-node [--allow-lan-access[=true|false]] [--exit-bypass <ip-or-cidr,...>] <peer-name-or-none>
+    acktierd exit-upstream [status|set|rotate|clear] [flags]
   acktierd transport [<peer> <udp|tcp|hy2|anytls>]
   acktierd peer-relay <peer> <auto | relay[@proto] [hop[@proto] ...]>
     acktierd ping <peer-name-or-ip> [-c <count>]
@@ -292,6 +295,9 @@ func writeStatusOutput(w io.Writer, st *client.StatusResponse) {
 		if st.ExitNodeWarning != "" {
 			fmt.Fprintf(w, "Exit warning: %s\n", st.ExitNodeWarning)
 		}
+	}
+	if line := formatExitUpstreamSummary(st.ExitUpstream); line != "" {
+		fmt.Fprintln(w, line)
 	}
 	if st.NetworkError != "" {
 		fmt.Fprintf(w, "System network error: %s\n", st.NetworkError)

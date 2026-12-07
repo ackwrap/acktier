@@ -173,6 +173,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /local/v1/watch", s.requireLocalAuth(s.handleWatch))
 	mux.HandleFunc("POST /local/v1/exit-node", s.requireLocalAuth(s.handleSetExitNode))
 	mux.HandleFunc("PATCH /local/v1/exit-node", s.requireLocalAuth(s.handleExitProtection))
+	mux.HandleFunc("GET /local/v1/exit-upstream", s.requireLocalAuth(s.handleGetExitUpstream))
+	mux.HandleFunc("PUT /local/v1/exit-upstream", s.requireLocalAuth(s.handleSetExitUpstream))
+	mux.HandleFunc("POST /local/v1/exit-upstream/rotate", s.requireLocalAuth(s.handleRotateExitUpstream))
 	mux.HandleFunc("POST /local/v1/transport", s.requireLocalAuth(s.handleSetPeerTransport))
 	mux.HandleFunc("POST /local/v1/peer-relay", s.requireLocalAuth(s.handleSetPeerRelay))
 	mux.HandleFunc("POST /local/v1/hostname", s.requireLocalAuth(s.handleSetHostname))
@@ -275,6 +278,13 @@ func snapshotFingerprint(st engine.StatusResponse, mesh engine.MeshStatusReport)
 		fmt.Fprintf(&b, "|%t:%t:%d:%t:%d",
 			st.Decentralized.Enabled, st.Decentralized.IsAdmin, st.Decentralized.PolicyVersion,
 			st.Decentralized.PendingApproval, len(st.Decentralized.PendingJoins))
+	}
+	if st.ExitUpstream != nil {
+		fmt.Fprintf(&b, "|eu:%t:%s:%s:%d:%s:%s:%s:%s:%s:%s:%s",
+			st.ExitUpstream.Enabled, st.ExitUpstream.Mode, st.ExitUpstream.Sub2ProxyURL,
+			st.ExitUpstream.PoolSize, st.ExitUpstream.ActiveProxy, st.ExitUpstream.ActiveNodeName,
+			st.ExitUpstream.ActiveExitIP, st.ExitUpstream.ActiveCountry, st.ExitUpstream.LastError,
+			strings.Join(st.ExitUpstream.Proxies, ","), strings.Join(st.ExitUpstream.DNSServers, ","))
 	}
 	return b.String()
 }

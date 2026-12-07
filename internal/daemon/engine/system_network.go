@@ -110,14 +110,20 @@ func (e *Engine) syncNetworkWithBootstrapLocked(nm types.NetMap, subnets []netip
 	cfg := e.stateMgr.Get()
 	var kernelErr error
 	if e.kernelGateway != nil {
-		wasActive := e.kernelGateway.Active()
-		e.mu.RLock()
-		controlHost, _ := netip.ParseAddr(e.activeControlHost)
-		e.mu.RUnlock()
-		if err := e.kernelGateway.Sync(nm.Self.ApprovedRoutes, nm.PacketFilter, controlHost.Unmap(), nm.Overlay); err != nil {
-			kernelErr = fmt.Errorf("configure kernel exit forwarding: %w", err)
-		} else if !wasActive && e.kernelGateway.Active() {
-			e.gateway.ResetFlows()
+		if e.exitUpstreamActive() {
+			if err := e.kernelGateway.Sync(nil, nil, netip.Addr{}, types.Overlay{}); err != nil {
+				kernelErr = fmt.Errorf("disarm kernel exit forwarding: %w", err)
+			}
+		} else {
+			wasActive := e.kernelGateway.Active()
+			e.mu.RLock()
+			controlHost, _ := netip.ParseAddr(e.activeControlHost)
+			e.mu.RUnlock()
+			if err := e.kernelGateway.Sync(nm.Self.ApprovedRoutes, nm.PacketFilter, controlHost.Unmap(), nm.Overlay); err != nil {
+				kernelErr = fmt.Errorf("configure kernel exit forwarding: %w", err)
+			} else if !wasActive && e.kernelGateway.Active() {
+				e.gateway.ResetFlows()
+			}
 		}
 	}
 	if system, ok := e.tunDev.(tun.SystemDevice); ok {

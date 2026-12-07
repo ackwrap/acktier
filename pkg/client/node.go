@@ -119,8 +119,9 @@ type NodeConfig struct {
 	OwnerTrustFile         string        // Out-of-band public trust configuration; pin is retained in StatePath.
 	RequireOwner           bool          // Refuse to connect without a pinned owner.
 	DeferOwnerCheckUntilUp bool          // Allow standby startup before owner trust is provisioned; enforce on Up.
-	ExitForwarding         string        // Gateway forwarding mode: "auto", "userspace", or "kernel".
-	KernelForwarding       bool          // Force native forwarding for this Linux gateway.
+	ExitForwarding         string              // Gateway forwarding mode: "auto", "userspace", or "kernel".
+	KernelForwarding       bool                // Force native forwarding for this Linux gateway.
+	ExitUpstream           *ExitUpstreamConfig // Optional exit-node upstream SOCKS5 proxy pool configuration.
 
 	// Optional custom dialers/transports for custom host environments or sandboxed testing.
 	CustomUDPConn  net.PacketConn // Takes precedence over ListenPacket for ordinary UDP.
@@ -260,6 +261,7 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 		UnmanagedUnderlay:      cfg.CustomUDPConn != nil || cfg.Listen != nil || cfg.ListenPacket != nil || cfg.DialContext != nil,
 		ExitForwarding:         kernelforward.Mode(cfg.ExitForwarding),
 		KernelForwarding:       cfg.KernelForwarding,
+		ExitUpstream:           cfg.ExitUpstream,
 	})
 	if err != nil {
 		_ = tunDev.Close()

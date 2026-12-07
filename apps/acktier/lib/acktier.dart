@@ -20,6 +20,7 @@ export 'src/services/local_node.dart'
         LocalNodeClient,
         TrustedNodeIdentity,
         decentralizedInfo,
+        exitUpstreamInfo,
         hasCenterAuthorization,
         isDecentralizedStatus;
 export 'src/services/local_node_runtime.dart'
@@ -81,6 +82,8 @@ export 'src/ui/exit_protection.dart'
         ExitProtectionLevel,
         exitProtectionFromFlags,
         exitProtectionFromStatus;
+export 'src/ui/exit_upstream_card.dart'
+    show ExitUpstreamCard, redactProxyUrl;
 export 'src/ui/local_node_console.dart'
     show DesktopNodeControls, LocalNodeConsole, NodeTabBuilder;
 export 'src/ui/local_node_lab_view.dart' show LocalNodeDiagnosticsTab;

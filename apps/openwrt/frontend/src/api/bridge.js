@@ -11,6 +11,12 @@ export const P2P_BRIDGE_METHODS = [
   'p2pRecoveryImport',
 ];
 
+export const EXIT_UPSTREAM_BRIDGE_METHODS = [
+  'exitUpstreamStatus',
+  'setExitUpstream',
+  'rotateExitUpstream',
+];
+
 export function bindP2PBridge(rpc) {
   const api = {};
   if (typeof rpc?.p2pStatus === 'function') api.p2pStatus = () => rpc.p2pStatus();
@@ -30,6 +36,25 @@ export function bindP2PBridge(rpc) {
   }
   if (typeof rpc?.p2pRecoveryImport === 'function') {
     api.p2pRecoveryImport = (req = {}) => rpc.p2pRecoveryImport(req);
+  }
+  return api;
+}
+
+export function bindExitUpstreamBridge(rpc) {
+  const api = {};
+  if (typeof rpc?.exitUpstreamStatus === 'function') {
+    api.exitUpstreamStatus = () => rpc.exitUpstreamStatus();
+  }
+  if (typeof rpc?.setExitUpstream === 'function') {
+    api.setExitUpstream = (req = {}) => rpc.setExitUpstream({
+      proxies: Array.isArray(req.proxies) ? req.proxies : [],
+      sub2proxy: String(req.sub2proxy || ''),
+      mode: String(req.mode || ''),
+      dnsServers: Array.isArray(req.dnsServers) ? req.dnsServers : [],
+    });
+  }
+  if (typeof rpc?.rotateExitUpstream === 'function') {
+    api.rotateExitUpstream = () => rpc.rotateExitUpstream();
   }
   return api;
 }

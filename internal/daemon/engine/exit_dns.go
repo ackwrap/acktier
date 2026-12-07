@@ -198,6 +198,9 @@ func (e *Engine) resolveOnExit(ctx context.Context, query []byte) ([]byte, error
 	if e.exitDNSQuery != nil {
 		return e.exitDNSQuery(ctx, query)
 	}
+	if e.exitUpstream != nil && e.exitUpstream.Active() {
+		return e.exitUpstream.ExchangeDNS(ctx, query)
+	}
 	var servers []netip.Addr
 	var dial func(context.Context, string, string) (net.Conn, error)
 	if e.underlay != nil {
