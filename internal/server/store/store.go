@@ -7,7 +7,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -300,11 +302,16 @@ func GenerateNodeToken() string {
 	return "ntok_" + randomHex(24)
 }
 
+type RegistrationChange struct {
+	Updated     bool
+	ReplacedKey types.PublicKey
+}
+
 // RegisterNode checks key ownership, authorizes the registration and saves the
 // new state in one transaction. An enrollment key never updates an existing node.
 func (s *FileStore) RegisterNode(req types.RegisterRequest, token string,
 	allocate func() (netip.Addr, netip.Addr, error), release func(netip.Addr),
-) (sn StoredNode, oldKey types.PublicKey, err error) {
+) (StoredNode, RegistrationChange, error) {
 	s.mu.Lock()
 	defer s.finishWrite()
 	return s.registerNodeLocked(req, token, allocate, release, false)
@@ -312,29 +319,29 @@ func (s *FileStore) RegisterNode(req types.RegisterRequest, token string,
 
 func (s *FileStore) registerNodeLocked(req types.RegisterRequest, token string,
 	allocate func() (netip.Addr, netip.Addr, error), release func(netip.Addr), keyless bool,
-) (sn StoredNode, oldKey types.PublicKey, err error) {
+) (sn StoredNode, result RegistrationChange, err error) {
 	existing, exists := s.findByMachineKeyLocked(req.MachineKey)
 	if exists && !matchesCredential(existing.TokenHash, token) {
 		if token == "" {
 			token = s.recoverInviteTokenLocked(existing, req)
 		} else {
-			return sn, oldKey, ErrNodeAuth
+			return sn, result, ErrNodeAuth
 		}
 		if token == "" {
-			return sn, oldKey, ErrNodeAuth
+			return sn, result, ErrNodeAuth
 		}
 	}
 	if exists && s.keylessRequestExpiredLocked(existing, time.Now()) {
-		return sn, oldKey, ErrInvalidAuthKey
+		return sn, result, ErrInvalidAuthKey
 	}
 	if exists && (existing.InvitePending || existing.Keyless) && existing.Node.NodeKey != req.NodeKey {
-		return sn, oldKey, ErrNodeAuth
+		return sn, result, ErrNodeAuth
 	}
 	if exists && existing.Node.KeyRevoked && existing.Node.NodeKey == req.NodeKey {
-		return sn, oldKey, ErrKeyRequired
+		return sn, result, ErrKeyRequired
 	}
 	if s.keyUnavailableLocked(req.NodeKey, existing.Node.ID) {
-		return sn, oldKey, ErrKeyConflict
+		return sn, result, ErrKeyConflict
 	}
 	sn = existing
 	var change stateChange
@@ -345,14 +352,14 @@ func (s *FileStore) registerNodeLocked(req types.RegisterRequest, token string,
 		if !keyless {
 			pak, err = s.findPreAuthKeyLocked(req.AuthKey)
 			if err != nil {
-				return StoredNode{}, oldKey, err
+				return StoredNode{}, result, err
 			}
 			if pak.Direct && s.owner.verified != nil && s.owner.verified.Contains(req.NodeKey) {
-				return StoredNode{}, oldKey, ErrInvalidAuthKey
+				return StoredNode{}, result, ErrInvalidAuthKey
 			}
 				v4, v6, err = s.allocateNodeAddressLocked(allocate)
 			if err != nil {
-				return StoredNode{}, oldKey, err
+				return StoredNode{}, result, err
 			}
 		}
 		id := s.data.NextNodeID
@@ -360,7 +367,7 @@ func (s *FileStore) registerNodeLocked(req types.RegisterRequest, token string,
 			if !keyless {
 				release(v4)
 			}
-			return StoredNode{}, oldKey, errors.New("store: node ID space exhausted")
+			return StoredNode{}, result, errors.New("store: node ID space exhausted")
 		}
 		s.data.NextNodeID++
 		if !keyless {
@@ -405,7 +412,7 @@ func (s *FileStore) registerNodeLocked(req types.RegisterRequest, token string,
 		}()
 	}
 	if sn.Node.NodeKey != req.NodeKey {
-		oldKey = sn.Node.NodeKey
+		result.ReplacedKey = sn.Node.NodeKey
 	}
 	sn.Node.NodeKey = req.NodeKey
 	sn.Node.KeyRevoked = false
@@ -433,12 +440,22 @@ func (s *FileStore) registerNodeLocked(req types.RegisterRequest, token string,
 	sn.Node.ControlMapPath = ""
 	sn.Node.ControlViaRelay = ""
 	sn.Node.Online = true
+	change.registrationRefresh = exists && sameRegistration(existing.Node, sn.Node)
 	sn.Node.LastSeen = time.Now().UTC()
-	err = s.saveNodeChangeLocked(sn, oldKey, change, audit...)
+	err = s.saveNodeChangeLocked(sn, result.ReplacedKey, change, audit...)
 	if err == nil {
 		sn.NodeToken = token
+		result.Updated = !change.registrationRefresh
 	}
-	return sn, oldKey, err
+	return sn, result, err
+}
+
+func sameRegistration(a, b types.PeerNode) bool {
+	return a.NodeKey == b.NodeKey && a.KeyRevoked == b.KeyRevoked &&
+		a.Hostname == b.Hostname && a.OS == b.OS && a.IPv6Support == b.IPv6Support &&
+		a.CanRelay == b.CanRelay && a.MeshSourceRoute == b.MeshSourceRoute && a.PreferredRelayID == b.PreferredRelayID &&
+		maps.Equal(a.TransportPorts, b.TransportPorts) && slices.Equal(a.Endpoints, b.Endpoints) &&
+		slices.Equal(a.AdvertisedRoutes, b.AdvertisedRoutes)
 }
 
 func hashCredential(secret string) string {

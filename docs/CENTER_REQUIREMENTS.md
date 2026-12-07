@@ -48,6 +48,8 @@ Use real lists, details, upload checks, empty states, and errors. Forms must wor
 
 During registration and authenticated heartbeats, nodes report enabled `udp`, `tcp`, `hy2`, or `anytls` transports, bind ports, external IP and port candidates, and advertised routes. The console can also import an inventory attached to a specific node public key. Preview it before saving. Display reports and imports side by side with their update times.
 
+An omitted `advertisedRoutes` field leaves the previous report unchanged; `[]` withdraws all advertised routes. Neither changes signed route approvals. An already authenticated node saving metadata can send `Prefer: return=minimal` on registration and accept `204 No Content`; older centers return the usual `200` registration response. First enrollment still needs the response containing its node token and initial map.
+
 | Concept | Example | Use |
 | --- | --- | --- |
 | Transport listener | HY2 `41000/udp` or AnyTLS `443/tcp` | Describes how the node listens for transport connections. |

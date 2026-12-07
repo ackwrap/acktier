@@ -241,11 +241,13 @@ func (rt *tenantRuntime) publishOwner(env types.OwnerAuthorization, audit ...sto
 	// relay updates, so an earlier revocation cannot overtake a later approval.
 	rt.managedMu.Lock()
 	defer rt.managedMu.Unlock()
-	version, removed, err := rt.store.PublishOwner(env, time.Now(), audit...)
+	version, change, err := rt.store.PublishOwner(env, time.Now(), audit...)
 	if err != nil {
 		return 0, err
 	}
-	rt.notifyOwnerPublication(removed)
+	if change.Changed {
+		rt.notifyOwnerPublication(change.Removed)
+	}
 	return version, nil
 }
 

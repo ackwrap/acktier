@@ -1,19 +1,15 @@
 package engine
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
-	"runtime"
 	"strings"
 
 	"github.com/ackwrap/acktier/internal/daemon/state"
-	"github.com/ackwrap/acktier/internal/daemon/tun"
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
@@ -47,7 +43,7 @@ func (e *Engine) SetHostname(ctx context.Context, hostname string) error {
 		return fmt.Errorf("report hostname: %w", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return fmt.Errorf("update hostname failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
@@ -69,36 +65,5 @@ func (e *Engine) hostnameRequestLocked(ctx context.Context, hostname string) (*h
 	if err := e.stateMgr.Update(func(s *state.ConfigState) { s.Hostname = hostname }); err != nil {
 		return nil, nil, fmt.Errorf("persist hostname: %w", err)
 	}
-	cur := e.stateMgr.Get()
-	serverURL := strings.TrimRight(strings.TrimSpace(cur.ServerURL), "/")
-	originToken := e.stateMgr.TokenForServer(serverURL)
-	if e.controlCtx == nil || originToken == "" {
-		return nil, nil, nil
-	}
-
-	regReq := types.RegisterRequest{
-		MachineKey:       cur.MachineKey.Public(),
-		NodeKey:          cur.NodeKey.Public(),
-		Hostname:         hostname,
-		OS:               runtime.GOOS,
-		IPv6Support:      tun.EnrollmentIPv6Support(e.tunDev),
-		TransportPorts:   e.collectLocalTransportPorts(),
-		Endpoints:        e.collectLocalEndpoints(),
-		AdvertisedRoutes: cur.AdvertisedRoutes,
-		CanRelay:         e.effectiveCanRelay(),
-		MeshSourceRoute:  true,
-		OwnerNetworkID:   e.ownerNetworkID,
-	}
-	bodyBytes, err := json.Marshal(regReq)
-	if err != nil {
-		return nil, nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, serverURL+"/api/v1/node/register", bytes.NewReader(bodyBytes))
-	if err != nil {
-		return nil, nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+originToken)
-
-	return req, e.controlCtx, nil
+	return e.metadataRegisterRequestLocked(ctx)
 }

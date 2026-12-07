@@ -301,6 +301,18 @@ func (s *Store) ApplyToPeer(tenantID string, peer *types.PeerNode) {
 		return
 	}
 	p, ok := s.Get(tenantID, peer.NodeKey)
+	applyToPeer(peer, p, ok)
+}
+
+// TenantSnapshot owns its copies of the presence records for one topology wave.
+type TenantSnapshot map[types.PublicKey]NodePresence
+
+func (snapshot TenantSnapshot) ApplyToPeer(peer *types.PeerNode) {
+	p, ok := snapshot[peer.NodeKey]
+	applyToPeer(peer, p, ok)
+}
+
+func applyToPeer(peer *types.PeerNode, p NodePresence, ok bool) {
 	if !ok {
 		peer.Online = false
 		peer.ControlMapPath = ""
@@ -381,7 +393,7 @@ func (s *Store) TotalOnline() int {
 
 // SnapshotTenant returns a map of deep-cloned NodePresence entries for all
 // tracked nodes in tenantID.
-func (s *Store) SnapshotTenant(tenantID string) map[types.PublicKey]NodePresence {
+func (s *Store) SnapshotTenant(tenantID string) TenantSnapshot {
 	tid := NormalizeTenantID(tenantID)
 	out := make(map[types.PublicKey]NodePresence)
 	for i := range s.shards {

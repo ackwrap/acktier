@@ -310,7 +310,7 @@ type RegisterRequest struct {
 	IPv6Support      IPv6Support       `json:"ipv6Support,omitempty"`
 	TransportPorts   TransportPorts    `json:"transportPorts,omitempty"`
 	Endpoints        []Endpoint        `json:"endpoints,omitempty"`
-	AdvertisedRoutes []netip.Prefix    `json:"advertisedRoutes,omitempty"`
+	AdvertisedRoutes []netip.Prefix    `json:"advertisedRoutes,omitzero"` // Omitted preserves existing routes; [] withdraws all.
 	CanRelay         bool              `json:"canRelay,omitempty"`
 	MeshSourceRoute  bool              `json:"meshSourceRoute,omitempty"`
 	PreferredRelayID string            `json:"preferredRelayId,omitempty"`
@@ -356,7 +356,7 @@ type HeartbeatRequest struct {
 	TransportPorts   TransportPorts `json:"transportPorts,omitempty"`
 	Endpoints        []Endpoint     `json:"endpoints,omitempty"`
 	Links            []PeerLink     `json:"links"` // nil leaves links unchanged; an empty array withdraws all links.
-	AdvertisedRoutes []netip.Prefix `json:"advertisedRoutes,omitempty"`
+	AdvertisedRoutes []netip.Prefix `json:"advertisedRoutes,omitzero"` // Same semantics as RegisterRequest.
 	CanRelay         bool           `json:"canRelay,omitempty"`
 	MeshSourceRoute  bool           `json:"meshSourceRoute,omitempty"`
 	PreferredRelayID string         `json:"preferredRelayId,omitempty"`

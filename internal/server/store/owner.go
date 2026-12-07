@@ -327,20 +327,27 @@ func recordMemberGrants(grants map[string]time.Time, v *owner.Verified) {
 	}
 }
 
+type OwnerPublicationChange struct {
+	Changed bool
+	Removed []types.PublicKey
+}
+
 // PublishOwner validates and persists before the control server may distribute
-// a new snapshot. Returns keys that should be disconnected from center relay.
-func (s *FileStore) PublishOwner(env types.OwnerAuthorization, now time.Time, audit ...AuditEntry) (uint64, []types.PublicKey, error) {
+// a new snapshot. An idempotent retry returns the version without changes.
+func (s *FileStore) PublishOwner(env types.OwnerAuthorization, now time.Time, audit ...AuditEntry) (uint64, OwnerPublicationChange, error) {
 	s.mu.Lock()
 	defer s.finishWrite()
 	pinned := s.data.Owner
 	if pinned == nil || pinned.Mode == OwnerManagedPending || pinned.Mode == OwnerTrustedWaiting {
-		return 0, nil, ErrOwnerNotConfigured
+		return 0, OwnerPublicationChange{}, ErrOwnerNotConfigured
 	}
+	previous := s.owner.verified
 	next, removed, err := s.publishOwnerLocked(pinned, env, now, publicationUpdate{}, audit...)
 	if err != nil {
-		return 0, nil, err
+		return 0, OwnerPublicationChange{}, err
 	}
-	return next.Checkpoint.Version, removed, nil
+	changed := previous == nil || previous.Checkpoint != next.Checkpoint
+	return next.Checkpoint.Version, OwnerPublicationChange{Changed: changed, Removed: removed}, nil
 }
 
 type publicationUpdate struct {

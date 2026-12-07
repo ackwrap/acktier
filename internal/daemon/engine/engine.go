@@ -585,7 +585,7 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 		IPv6Support:      tun.EnrollmentIPv6Support(e.tunDev),
 		TransportPorts:   e.collectLocalTransportPorts(),
 		Endpoints:        endpoints,
-		AdvertisedRoutes: routes,
+		AdvertisedRoutes: reportedRoutes(routes),
 		CanRelay:         canRelay,
 		MeshSourceRoute:  true,
 		OwnerNetworkID:   networkID,

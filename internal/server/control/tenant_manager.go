@@ -40,6 +40,7 @@ type tenantRuntime struct {
 	metricBroadcastTimer *time.Timer
 
 	subMu           sync.RWMutex
+	lastBroadcast   presence.TenantSnapshot // protected by subMu; immutable after capture
 	subscribers     map[uint64]*subscriber
 	nodeSubscribers map[types.NodeID]uint64
 	nodeLiveStreams map[types.NodeID]int
@@ -292,6 +293,10 @@ func (rt *tenantRuntime) stopTimers() {
 		rt.broadcastTimer.Stop()
 		rt.broadcastTimer = nil
 	}
+	if rt.metricBroadcastTimer != nil {
+		rt.metricBroadcastTimer.Stop()
+		rt.metricBroadcastTimer = nil
+	}
 	rt.broadcastSchedMu.Unlock()
 
 	rt.subMu.Lock()
@@ -338,11 +343,20 @@ func (s *Server) processTenantChangeNotification(tenantID, kind string) {
 	if rt == nil {
 		return
 	}
+	rt.applyStoredTopologyChange(kind)
+}
+
+func (rt *tenantRuntime) applyStoredTopologyChange(kind string) {
+	switch kind {
+	case "audit", "inventory", "draft", "key", "password", "delegation", "registration-refresh":
+		// Cache reload already happened. These changes are not in a NetMap.
+		return
+	}
 	if kind == "owner" || kind == "resync" {
 		if err := rt.loadManagedSigner(); err != nil {
-			log.Printf("[control] reload signer on notify for tenant %s: %v", tenantID, err)
+			log.Printf("[control] reload signer on notify for tenant %s: %v", rt.tenantID, err)
 		}
-		s.relay.RefreshTenantAuthorizations(tenantID)
+		rt.server.relay.RefreshTenantAuthorizations(rt.tenantID)
 	}
 	rt.scheduleTopologyBroadcast()
 }
@@ -512,17 +526,17 @@ func (rt *tenantRuntime) overlayPresence(records []store.StoredNode) []store.Sto
 	return records
 }
 
-func (rt *tenantRuntime) seedPresenceFromNode(n types.PeerNode, online bool, now time.Time) {
+func (rt *tenantRuntime) recordRegistrationPresence(n types.PeerNode, metadataOnly bool, now time.Time) bool {
 	if rt.server.presence == nil || n.NodeKey.IsZero() {
-		return
+		return false
 	}
+	var changed bool
 	rt.server.presence.Update(rt.tenantID, n.NodeKey, func(p *presence.NodePresence) bool {
-		p.Online = online
-		if !now.IsZero() {
-			p.LastSeen = now
-		} else if !n.LastSeen.IsZero() {
-			p.LastSeen = n.LastSeen
-		}
+		changed = !p.Online || !endpointsEqual(p.Endpoints, n.Endpoints) ||
+			(n.TransportPorts != nil && !transportPortsEqual(p.TransportPorts, n.TransportPorts)) ||
+			p.CanRelay != n.CanRelay || p.MeshSourceRoute != n.MeshSourceRoute || p.PreferredRelayID != n.PreferredRelayID
+		p.Online = true
+		p.LastSeen = now
 		p.Endpoints = n.Endpoints
 		if n.TransportPorts != nil {
 			p.TransportPorts = n.TransportPorts
@@ -530,11 +544,14 @@ func (rt *tenantRuntime) seedPresenceFromNode(n types.PeerNode, online bool, now
 		p.CanRelay = n.CanRelay
 		p.MeshSourceRoute = n.MeshSourceRoute
 		p.PreferredRelayID = n.PreferredRelayID
-		p.ControlMapPath = ""
-		p.ControlViaRelay = ""
+		if !metadataOnly {
+			p.ControlMapPath = ""
+			p.ControlViaRelay = ""
+		}
 		p.UpdatedAt = now
 		return true
 	})
+	return changed
 }
 
 func (rt *tenantRuntime) ensurePresenceSeeded(n types.PeerNode) {

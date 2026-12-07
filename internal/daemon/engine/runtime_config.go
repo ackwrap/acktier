@@ -286,7 +286,7 @@ func (e *Engine) metadataRegisterRequestLocked(ctx context.Context) (*http.Reque
 		IPv6Support:      tun.EnrollmentIPv6Support(e.tunDev),
 		TransportPorts:   e.collectLocalTransportPorts(),
 		Endpoints:        e.collectLocalEndpoints(),
-		AdvertisedRoutes: cur.AdvertisedRoutes,
+		AdvertisedRoutes: reportedRoutes(cur.AdvertisedRoutes),
 		CanRelay:         e.effectiveCanRelay(),
 		MeshSourceRoute:  true,
 		OwnerNetworkID:   e.ownerNetworkID,
@@ -301,6 +301,7 @@ func (e *Engine) metadataRegisterRequestLocked(ctx context.Context) (*http.Reque
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+originToken)
+	req.Header.Set("Prefer", "return=minimal")
 	return req, e.controlCtx, nil
 }
 
@@ -315,7 +316,7 @@ func (e *Engine) submitMetadataRegister(ctx context.Context, cancel context.Canc
 		return fmt.Errorf("sync node metadata: %w", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return fmt.Errorf("sync node metadata failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}

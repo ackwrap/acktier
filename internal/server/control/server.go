@@ -449,12 +449,12 @@ func (s *Server) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var sn store.StoredNode
-	var oldKey types.PublicKey
+	var registration store.RegistrationChange
 	var err error
 	if keyless {
-		sn, oldKey, err = rt.store.RegisterKeylessNode(req)
+		sn, registration, err = rt.store.RegisterKeylessNode(req)
 	} else {
-		sn, oldKey, err = rt.store.RegisterNode(req, rawToken, rt.ipam.Allocate, rt.ipam.Release)
+		sn, registration, err = rt.store.RegisterNode(req, rawToken, rt.ipam.Allocate, rt.ipam.Release)
 	}
 	if err != nil {
 		switch {
@@ -477,21 +477,26 @@ func (s *Server) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if !oldKey.IsZero() {
+	if oldKey := registration.ReplacedKey; !oldKey.IsZero() {
 		rt.disconnectNodeSessions(oldKey)
 		if s.presence != nil {
 			s.presence.Delete(rt.tenantID, oldKey)
 		}
 	}
-	rt.seedPresenceFromNode(sn.Node, true, time.Now().UTC())
+	metadataOnly := rawToken != "" && rawToken == sn.NodeToken && r.Header.Get("Prefer") == "return=minimal"
+	presenceChanged := rt.recordRegistrationPresence(sn.Node, metadataOnly, time.Now().UTC())
 	if req.OwnerNetworkID != "" {
 		log.Printf("[control] tenant=%s registered coordination record #%d (%s)", rt.tenantID, sn.Node.ID, sn.Node.Name)
 	} else {
 		log.Printf("[control] tenant=%s registered node #%d (%s) -> %s", rt.tenantID, sn.Node.ID, sn.Node.Name, sn.Node.IPv4)
 	}
 
-	if !rt.redeemManagedInvitation(sn) && rt.isOwnerApproved(sn.Node.NodeKey) {
+	if !rt.redeemManagedInvitation(sn) && (registration.Updated || presenceChanged) && rt.isOwnerApproved(sn.Node.NodeKey) {
 		rt.broadcastTopologyChange()
+	}
+	if metadataOnly {
+		w.WriteHeader(http.StatusNoContent)
+		return
 	}
 	nm, ok := rt.buildNetMapFor(sn.Node.ID)
 	if !ok || nm.Self.NodeKey != req.NodeKey {
@@ -626,7 +631,11 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 	rt.subMu.Lock()
 	s.presence.Update(rt.tenantID, req.NodeKey, func(p *presence.NodePresence) bool {
 		portsChanged := req.TransportPorts != nil && !transportPortsEqual(p.TransportPorts, cleanPorts)
-		linkChange := classifyLinksChange(p.Links, links)
+		baseline := p.Links
+		if published, ok := rt.lastBroadcast[req.NodeKey]; ok {
+			baseline = published.Links
+		}
+		linkChange := classifyLinksChange(baseline, links)
 		structuralChanged = !p.Online || p.CanRelay != req.CanRelay || p.MeshSourceRoute != req.MeshSourceRoute || portsChanged ||
 			p.PreferredRelayID != req.PreferredRelayID ||
 			!endpointsEqual(p.Endpoints, cleanEps) || linkChange == linkChangeStructural
@@ -683,6 +692,7 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 		if wrote {
 			rt.hbDurableWriteCount.Add(1)
 		}
+		routesChanged = wrote
 	}
 
 	if metaChanged || persistLastSeen || routesChanged {
@@ -692,7 +702,7 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 	// Only approved nodes participate in fleet topology; coalesce rapid structural
 	// bursts quickly and throttle metric-only link quality updates into a slower window.
 	if rt.isOwnerApproved(req.NodeKey) {
-		if structuralChanged {
+		if structuralChanged || (routesChanged && req.OwnerNetworkID == "") {
 			rt.scheduleTopologyBroadcast()
 		} else if metricChanged {
 			rt.scheduleMetricBroadcast()

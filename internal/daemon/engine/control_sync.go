@@ -362,6 +362,14 @@ func (e *Engine) requestImmediateHeartbeat() {
 	}
 }
 
+// Engine reports are authoritative even when no routes are configured.
+func reportedRoutes(routes []netip.Prefix) []netip.Prefix {
+	if routes == nil {
+		return []netip.Prefix{}
+	}
+	return routes
+}
+
 func (e *Engine) sendHeartbeatOnce(ctx context.Context, serverURL, token string) {
 	if !e.isRunning() {
 		return
@@ -377,7 +385,7 @@ func (e *Engine) sendHeartbeatOnce(ctx context.Context, serverURL, token string)
 		TransportPorts:   e.collectLocalTransportPorts(),
 		Endpoints:        e.collectLocalEndpoints(),
 		Links:            links,
-		AdvertisedRoutes: st.AdvertisedRoutes,
+		AdvertisedRoutes: reportedRoutes(st.AdvertisedRoutes),
 		CanRelay:         e.effectiveCanRelay(),
 		MeshSourceRoute:  true,
 		ControlMapPath:   path.kind(),

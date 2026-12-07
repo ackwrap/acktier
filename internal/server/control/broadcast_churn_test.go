@@ -194,9 +194,10 @@ func TestHeartbeatMetricOnlyLinkChangeIsThrottledSeparatelyFromStructural(t *tes
 		t.Fatalf("mild RTT change triggered broadcast: before=%d after=%d", baseBroadcasts, got)
 	}
 
-	// Large metric jump (+140% and +70ms) must coalesce into the slow metric window, not the 20ms structural window.
+	// Neither step from 50 to 62 to 72 exceeds the threshold alone, but peers
+	// still have 50ms. The cumulative drift must start the slow metric window.
 	spike := baseLink
-	spike.RTTMillis = 120
+	spike.RTTMillis = 72
 	postTestHeartbeat(t, ts, tokA, types.HeartbeatRequest{
 		NodeKey:         nkA,
 		Endpoints:       epA,

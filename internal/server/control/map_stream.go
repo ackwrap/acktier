@@ -14,6 +14,7 @@ import (
 
 	"github.com/ackwrap/acktier/internal/owner"
 	"github.com/ackwrap/acktier/internal/server/acl"
+	"github.com/ackwrap/acktier/internal/server/presence"
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
@@ -96,7 +97,7 @@ type topologyWave struct {
 	cache map[types.NodeID]types.NetMap
 }
 
-func (rt *tenantRuntime) captureTopologyWave(revision uint64) *topologyWave {
+func (rt *tenantRuntime) captureTopologyWave(revision uint64, live presence.TenantSnapshot) *topologyWave {
 	w := &topologyWave{
 		revision:  revision,
 		updatedAt: time.Now().UTC(),
@@ -106,7 +107,6 @@ func (rt *tenantRuntime) captureTopologyWave(revision uint64) *topologyWave {
 		w.ownerMode = true
 		w.networkID = trust.NetworkID()
 		env, verified, grants, nodes := rt.store.OwnerMapTopology()
-		nodes = rt.overlayPresence(nodes)
 		w.ownerEnv = env
 		w.verified = verified
 		centerKey := rt.server.centerNodeKeyFor(rt.tenantID)
@@ -118,6 +118,7 @@ func (rt *tenantRuntime) captureTopologyWave(revision uint64) *topologyWave {
 		w.ownerPeers = make([]types.PeerNode, 0, len(nodes))
 		for _, sn := range nodes {
 			n := sn.Node
+			live.ApplyToPeer(&n)
 			if n.KeyRevoked {
 				continue
 			}
@@ -144,12 +145,12 @@ func (rt *tenantRuntime) captureTopologyWave(revision uint64) *topologyWave {
 	}
 
 	all, dnsCfg, staticRules, pol := rt.store.TopologySnapshot()
-	all = rt.overlayPresence(all)
 	w.legacyNodes = make(map[types.NodeID]types.PeerNode, len(all))
 	w.legacyPeers = make([]types.PeerNode, 0, len(all))
 	allPeerNodes := make([]types.PeerNode, 0, len(all))
 	for _, sn := range all {
 		n := sn.Node
+		live.ApplyToPeer(&n)
 		n.NAT = types.NATReport{}
 		if n.KeyRevoked {
 			continue
@@ -271,7 +272,7 @@ func (w *topologyWave) netMapFor(selfID types.NodeID) (types.NetMap, bool) {
 }
 
 func (rt *tenantRuntime) buildNetMapFor(selfID types.NodeID) (types.NetMap, bool) {
-	return rt.captureTopologyWave(rt.revision.Load()).netMapFor(selfID)
+	return rt.captureTopologyWave(rt.revision.Load(), rt.server.presence.SnapshotTenant(rt.tenantID)).netMapFor(selfID)
 }
 
 // removeSubscriberLocked releases the active slot. The handler releases its
@@ -402,17 +403,19 @@ func (rt *tenantRuntime) broadcastTopologyChange() {
 	defer rt.broadcastMu.Unlock()
 	rt.broadcastCount.Add(1)
 	rev := rt.revision.Add(1)
-	rt.subMu.RLock()
+	rt.subMu.Lock()
+	live := rt.server.presence.SnapshotTenant(rt.tenantID)
+	rt.lastBroadcast = live
 	subs := make(map[uint64]*subscriber, len(rt.subscribers))
 	for id, sub := range rt.subscribers {
 		subs[id] = sub
 	}
-	rt.subMu.RUnlock()
+	rt.subMu.Unlock()
 	if len(subs) == 0 {
 		return
 	}
 
-	wave := rt.captureTopologyWave(rev)
+	wave := rt.captureTopologyWave(rev, live)
 	for id, sub := range subs {
 		nm, ok := wave.netMapFor(sub.nodeID)
 		if !ok || nm.Self.NodeKey != sub.nodeKey {
@@ -718,9 +721,14 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 			}
 			sentRevision = nm.Revision
 		case <-keepalive.C:
+			// A broadcast increments the revision before delivering its snapshot.
+			// Never renew an obsolete lease or announce a map still in the queue.
+			if rt.revision.Load() != sentRevision {
+				continue
+			}
 			if !writeEvent(types.MapStreamEvent{
 				Type:     "keepalive",
-				Revision: rt.revision.Load(),
+				Revision: sentRevision,
 				SentAt:   time.Now().UnixMilli(),
 			}) {
 				return

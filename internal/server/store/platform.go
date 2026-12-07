@@ -715,6 +715,8 @@ func changeKind(c stateChange) string {
 	switch {
 	case c.owner || c.publication != nil:
 		return "owner"
+	case c.registrationRefresh:
+		return "registration-refresh"
 	case c.node != 0 || len(c.completedInvites) != 0 || c.retiredKey != "":
 		return "node"
 	case c.key != "":

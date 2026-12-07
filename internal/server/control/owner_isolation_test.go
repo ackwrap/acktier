@@ -120,6 +120,11 @@ func TestPendingNodeDoesNotReceiveLiveTopologyUntilApprovedAndRunningNodeGetsRev
 	if regA.NetMap.OwnerAuthorization == nil {
 		t.Fatal("approved node A must receive OwnerAuthorization")
 	}
+	beforeRetry := srv.revision.Load()
+	version, err := srv.publishOwner(*regA.NetMap.OwnerAuthorization, store.AuditEntry{Action: "authorization.publish"})
+	if err != nil || version != snap.Version || srv.revision.Load() != beforeRetry {
+		t.Fatalf("idempotent publication: version=%d revision=%d (was %d), err=%v", version, srv.revision.Load(), beforeRetry, err)
+	}
 
 	// Pending node P registers before owner approval: MUST NOT receive OwnerAuthorization or node A's peer hints!
 	regP1 := register(mkP.Public(), nkP.Public(), "pending-p", "", nil)
