@@ -207,6 +207,17 @@ async function checkView(source) {
     await waitFor(() => running);
     (await button('概览')).click();
     const trafficChart = await waitFor(() => root.querySelector('.traffic-body .chart-svg'), 200);
+    function chartAxesFit(chart) {
+      const labels = [...chart.querySelectorAll('text')];
+      const curve = chart.querySelector('path[stroke]').getBoundingClientRect();
+      const [start, end] = labels.slice(-2).map(label => label.getBoundingClientRect());
+      return labels.length === 5 && labels.every(label => {
+        const { a, d } = label.getScreenCTM();
+        return Math.abs(a - d) < 0.01;
+      }) && Math.abs(start.left - curve.left) < 1 && Math.abs(end.right - curve.right) < 1
+        && start.right < end.left;
+    }
+    result.wideChartAxes = chartAxesFit(trafficChart);
     const [receive, send] = [...trafficChart.closest('.traffic-body').querySelectorAll('.stat-val')]
       .map((element) => parseFloat(element.textContent));
     result.measuredTraffic = send > 0 && Math.abs(receive * 1000 / send - 2) < 0.05;
@@ -221,6 +232,7 @@ async function checkView(source) {
       && !stage.textContent.includes('5.1 ms');
     result.directLinks = renderedLinks();
     surface.style.width = '390px';
+    result.narrowChartAxes = chartAxesFit(trafficChart);
     const mobile = stage.querySelector('.topo-mobile');
     result.narrowMerged = getComputedStyle(mobile).display !== 'none'
       && mobile.querySelectorAll('.m-peer-item').length === 1
@@ -525,6 +537,8 @@ try {
   assert.equal(result.emptyTraffic, true);
   assert.equal(result.emptyKpi, true);
   assert.equal(result.measuredTraffic, true);
+  assert.equal(result.wideChartAxes, true);
+  assert.equal(result.narrowChartAxes, true);
   assert.deepEqual(result.measuredPeer, ['37 ms', '—', '0.00%']);
   assert.equal(result.mergedCenter, true);
   assert.equal(result.narrowMerged, true);

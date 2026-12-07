@@ -1,6 +1,7 @@
 <script setup>
 import { computed, useId } from 'vue';
 import { logLines, parseLogLine } from '../utils/logs.js';
+import OverviewTimeChart from './OverviewTimeChart.vue';
 import { formatPeerLoss, formatPeerRtt } from '../utils/peers.js';
 
 const props = defineProps({
@@ -22,29 +23,26 @@ const rttChange = computed(() => {
   return samples.length < 2 ? null : Math.abs(samples.at(-1).rttMillis - samples.at(-2).rttMillis);
 });
 
-function makeChartCurve(samples, field, maxVal, w, h, padL, padR, padT, padB) {
+function makeChartCurve(samples, field, maxVal) {
   if (samples.length < 2) return null;
-  const innerW = w - padL - padR;
-  const innerH = h - padT - padB;
   const start = samples[0].at;
   const span = Math.max(1, samples.at(-1).at - start);
   const pts = samples.map((sample) => {
-    const x = padL + Math.max(0, (sample.at - start) / span) * innerW;
-    const y = padT + innerH - (sample[field] / maxVal) * innerH;
-    return [Number(x.toFixed(1)), Number(y.toFixed(1))];
+    const x = Math.max(0, (sample.at - start) / span) * 100;
+    const y = (1 - sample[field] / maxVal) * 100;
+    return [Number(x.toFixed(3)), Number(y.toFixed(3))];
   });
   const line = pts.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x},${y}`).join(' ');
-  const baseY = padT + innerH;
-  const area = `${line} L${pts.at(-1)[0]},${baseY} L${pts[0][0]},${baseY} Z`;
+  const area = `${line} L${pts.at(-1)[0]},100 L${pts[0][0]},100 Z`;
   return { line, area };
 }
 
 const trafficMax = computed(() => Math.ceil(Math.max(1, ...props.trafficSamples.map((s) => Math.max(s.rxMbps, s.txMbps)))));
-const dlCurve = computed(() => makeChartCurve(props.trafficSamples, 'rxMbps', trafficMax.value, 286, 126, 26, 8, 8, 22));
-const ulCurve = computed(() => makeChartCurve(props.trafficSamples, 'txMbps', trafficMax.value, 286, 126, 26, 8, 8, 22));
+const dlCurve = computed(() => makeChartCurve(props.trafficSamples, 'rxMbps', trafficMax.value));
+const ulCurve = computed(() => makeChartCurve(props.trafficSamples, 'txMbps', trafficMax.value));
 
 const qualityMax = computed(() => Math.ceil(Math.max(20, ...measuredProbes.value.map((s) => s.rttMillis)) / 20) * 20);
-const rttCurve = computed(() => makeChartCurve(measuredProbes.value, 'rttMillis', qualityMax.value, 310, 102, 26, 8, 6, 20));
+const rttCurve = computed(() => makeChartCurve(measuredProbes.value, 'rttMillis', qualityMax.value));
 
 const timeLabel = (sample) => new Date(sample.at).toTimeString().slice(0, 8);
 
@@ -101,7 +99,8 @@ const recentEvents = computed(() => {
           </div>
         </div>
 
-        <svg v-if="dlCurve && ulCurve" class="chart-svg" viewBox="0 0 286 126" preserveAspectRatio="none">
+        <OverviewTimeChart v-if="dlCurve && ulCurve" :height="126" :maximum="trafficMax"
+                           :start-label="timeLabel(trafficSamples[0])" :end-label="timeLabel(latestTraffic)">
           <defs>
             <linearGradient :id="`dl-${uid}`" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stop-color="var(--status-ok)" stop-opacity="0.28" />
@@ -112,17 +111,11 @@ const recentEvents = computed(() => {
               <stop offset="100%" stop-color="#3b82f6" stop-opacity="0.01" />
             </linearGradient>
           </defs>
-          <g v-for="step in [0, 0.5, 1]" :key="step">
-            <line x1="26" :y1="8 + (1 - step) * 96" x2="278" :y2="8 + (1 - step) * 96" class="grid-line" />
-            <text x="22" :y="12 + (1 - step) * 96" text-anchor="end" class="axis-txt">{{ trafficMax * step }}</text>
-          </g>
           <path :d="dlCurve.area" :fill="`url(#dl-${uid})`" />
-          <path :d="dlCurve.line" fill="none" stroke="var(--status-ok)" stroke-width="1.9" stroke-linecap="round" />
+          <path :d="dlCurve.line" fill="none" stroke="var(--status-ok)" stroke-width="1.9" vector-effect="non-scaling-stroke" stroke-linecap="round" />
           <path :d="ulCurve.area" :fill="`url(#ul-${uid})`" />
-          <path :d="ulCurve.line" fill="none" stroke="#3b82f6" stroke-width="1.6" stroke-linecap="round" />
-          <text x="26" y="120" class="axis-txt">{{ timeLabel(trafficSamples[0]) }}</text>
-          <text x="278" y="120" text-anchor="end" class="axis-txt">{{ timeLabel(latestTraffic) }}</text>
-        </svg>
+          <path :d="ulCurve.line" fill="none" stroke="#3b82f6" stroke-width="1.6" vector-effect="non-scaling-stroke" stroke-linecap="round" />
+        </OverviewTimeChart>
         <p v-else class="chart-empty">{{ t.chartWaitingForSamples }}</p>
       </div>
     </article>
@@ -158,22 +151,17 @@ const recentEvents = computed(() => {
         </div>
       </div>
 
-      <svg v-if="rttCurve" class="chart-svg qual-svg" viewBox="0 0 310 102" preserveAspectRatio="none">
+      <OverviewTimeChart v-if="rttCurve" :height="100" :maximum="qualityMax"
+                         :start-label="timeLabel(measuredProbes[0])" :end-label="timeLabel(measuredProbes.at(-1))">
         <defs>
           <linearGradient :id="`qr-${uid}`" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stop-color="var(--status-ok)" stop-opacity="0.22" />
             <stop offset="100%" stop-color="var(--status-ok)" stop-opacity="0.01" />
           </linearGradient>
         </defs>
-        <g v-for="step in [0, 0.5, 1]" :key="step">
-          <line x1="26" :y1="6 + (1 - step) * 76" x2="302" :y2="6 + (1 - step) * 76" class="grid-line" />
-          <text x="22" :y="10 + (1 - step) * 76" text-anchor="end" class="axis-txt">{{ Math.round(qualityMax * step) }}</text>
-        </g>
         <path :d="rttCurve.area" :fill="`url(#qr-${uid})`" />
-        <path :d="rttCurve.line" fill="none" stroke="var(--status-ok)" stroke-width="1.9" stroke-linecap="round" />
-        <text x="26" y="97" class="axis-txt">{{ timeLabel(measuredProbes[0]) }}</text>
-        <text x="302" y="97" text-anchor="end" class="axis-txt">{{ timeLabel(measuredProbes.at(-1)) }}</text>
-      </svg>
+        <path :d="rttCurve.line" fill="none" stroke="var(--status-ok)" stroke-width="1.9" vector-effect="non-scaling-stroke" stroke-linecap="round" />
+      </OverviewTimeChart>
       <p v-else class="chart-empty">{{ t.chartWaitingForProbes }}</p>
     </article>
 
@@ -287,14 +275,6 @@ const recentEvents = computed(() => {
   font-weight: 800;
   color: var(--text-main);
 }
-.chart-svg {
-  width: 100%;
-  height: 126px;
-  display: block;
-}
-.qual-svg {
-  height: 100px;
-}
 .chart-empty {
   margin: 0;
   min-height: 88px;
@@ -303,15 +283,6 @@ const recentEvents = computed(() => {
   text-align: center;
   font-size: var(--text-sm);
   color: var(--text-muted);
-}
-.grid-line {
-  stroke: var(--border-hairline);
-  stroke-width: 0.8;
-  stroke-dasharray: 2 3;
-}
-.axis-txt {
-  font-size: 9px;
-  fill: var(--text-dim);
 }
 .qual-pills {
   display: grid;
