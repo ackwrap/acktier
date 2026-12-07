@@ -282,7 +282,9 @@ func (e *Engine) handleIncomingWirePacketWithReturn(pkt []byte, srcEp types.Endp
 			return
 		}
 
-		e.selector.SyncCandidates(sender, peerEps)
+		// A punch hint can be a subset of the control map. Repeated hints
+		// must not alternately withdraw/re-add candidates and clear backoff.
+		e.selector.SetCandidates(sender, peerEps)
 		if !isReply {
 			kind, step, _, _ := e.natDetector.Snapshot()
 			myEps := e.collectLocalEndpoints()

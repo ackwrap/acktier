@@ -46,10 +46,11 @@ type RelayTLSConfig struct {
 // RelayClient maintains a persistent upgraded TLS/TCP stream to an acktier-server `/relay` endpoint
 // and continuously measures server relay RTT for global path cost comparison.
 type RelayClient struct {
-	dial        DialFunc
-	nodeKey     types.PublicKey
-	onRecv      func(src types.PublicKey, inner []byte)
-	onRecvBatch func(srcs []types.PublicKey, inners [][]byte)
+	dial             DialFunc
+	nodeKey          types.PublicKey
+	onRecv           func(src types.PublicKey, inner []byte)
+	onRecvBatch      func(srcs []types.PublicKey, inners [][]byte)
+	onDataDisconnect func()
 
 	mu            sync.RWMutex
 	run           context.Context
@@ -360,12 +361,16 @@ func (rc *RelayClient) connectAndServe(ctx context.Context, addr, token string, 
 	relay := &relayConnection{Conn: conn}
 	defer func() {
 		rc.mu.Lock()
+		lost := rc.conn == relay && relay.mode == centerRelayWithData && ctx.Err() == nil
 		if rc.conn == relay {
 			rc.conn = nil
 			rc.mode.Store(centerRelayDisconnected)
 		}
 		rc.mu.Unlock()
 		_ = conn.Close()
+		if lost && rc.onDataDisconnect != nil {
+			rc.onDataDisconnect()
+		}
 	}()
 
 	if err := protocol.WriteFrame(conn, protocol.EncodeRelayBind(rc.nodeKey, token)); err != nil {

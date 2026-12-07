@@ -15,12 +15,13 @@ type TCPPath struct {
 
 // RecordTCPConnectionFailure cannot invalidate a newly verified replacement
 // which happens to have the same remote address.
-func (s *Selector) RecordTCPConnectionFailure(peer types.PublicKey, path TCPPath) {
+func (s *Selector) RecordTCPConnectionFailure(peer types.PublicKey, path TCPPath) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if pm := s.peers[peer][keyFor(path.Endpoint)]; pm != nil && pm.tcpConnID == path.ConnID {
-		s.invalidatePathLocked(peer, pm)
+		return s.invalidatePathLocked(peer, pm)
 	}
+	return false
 }
 
 // TCPPathPair returns the active primary and one other verified stream to

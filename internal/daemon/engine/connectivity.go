@@ -252,6 +252,9 @@ func (e *Engine) sendControlOrProbeToPeer(pr *peerRuntime, pkt []byte) {
 	}
 	cands := e.selector.AllCandidates(peerKey)
 	for _, ep := range cands {
+		if !e.selector.AllowCandidateFanout(peerKey, ep) {
+			continue
+		}
 		if ep.Proto.UsesUDP() && e.disableUDP {
 			continue
 		}

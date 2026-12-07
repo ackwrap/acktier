@@ -439,6 +439,7 @@ func New(opts Options) (*Engine, error) {
 		opts.RelayDial = dial
 	}
 	e.relayCli = NewRelayClient(opts.RelayDial, st.NodeKey.Public(), e.handleCenterRelayedPacket)
+	e.relayCli.onDataDisconnect = e.recoverRelayPeers
 	e.relayCli.SetBatchHandler(e.handleCenterRelayedBatch)
 
 	if _, system := opts.TUN.(tun.SystemDevice); system && (!st.WantRunning || st.ExitNode == "" || st.ServerURL == "") {

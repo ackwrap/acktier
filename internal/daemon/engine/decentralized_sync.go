@@ -361,7 +361,7 @@ func (e *Engine) handlePeerAnnounceBeacon(rt *decentralizedRuntime, srcKey types
 		return
 	}
 	if len(peerEps) > 0 {
-		e.selector.SyncCandidates(srcKey, peerEps)
+		e.selector.SetCandidates(srcKey, peerEps)
 	}
 	if changed {
 		_ = e.applyDecentralizedNetMapLocked(rt)
@@ -586,6 +586,7 @@ func (e *Engine) broadcastPolicyDigest(rt *decentralizedRuntime, exclude types.P
 
 func (e *Engine) sendDigestToPeer(rt *decentralizedRuntime, peerKey types.PublicKey) {
 	cands := mergeEndpoints(e.selector.AllCandidates(peerKey), rt.peerHintEndpoints(peerKey))
+	cands = slices.DeleteFunc(cands, func(ep types.Endpoint) bool { return !e.selector.AllowCandidateFanout(peerKey, ep) })
 	if len(cands) > 0 {
 		e.sendDigestToEndpoints(rt, peerKey, cands)
 	}

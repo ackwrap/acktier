@@ -45,6 +45,7 @@ func (e *Engine) probeBusyPaths(ctx context.Context) {
 			}
 			e.mu.RUnlock()
 			for _, pr := range waking {
+				e.selector.WakeCandidateProbes(pr.nodeKey, now)
 				e.probePeerCandidates(pr.nodeKey, e.selector.AllCandidates(pr.nodeKey), true)
 			}
 			if selected != nil {

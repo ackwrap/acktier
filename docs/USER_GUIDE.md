@@ -382,3 +382,13 @@ seconds; this fits within the 45-second direct-path lifetime. Private peer
 endpoints require a directly connected LAN and may not target this machine's
 own private addresses. Wildcard listeners omit common container and tunnel
 interfaces when advertising peer endpoints.
+
+After a minute without payload traffic, a peer with no direct path scans its
+candidates about once every five minutes. An idle, jittery direct path still
+gets its roughly 30-second keepalive, but challenges alternative paths only
+about every five minutes. After startup, unverified endpoints back off
+independently per peer, address, port and transport: 15, 30, 60, 120, 240,
+then 300 seconds. New payload traffic permits an early discovery round.
+Changed endpoints, a local network switch, or loss of the active path reopen
+discovery. These intervals do not limit payloads or established QUIC session
+keepalives.

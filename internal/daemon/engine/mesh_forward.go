@@ -286,7 +286,7 @@ func (e *Engine) sendViaPeerMeshPlan(dstPeer types.PublicKey, plan outboundMeshP
 		}
 		totalSent += sent
 		if err != nil {
-			e.selector.RecordSendFailure(nextHop, ep)
+			e.recordPeerSendFailure(nextHop, ep)
 			continue
 		}
 		attempts = -1 // Reset failure attempt budget on successful chunk progress.
@@ -645,7 +645,7 @@ func (e *Engine) flushRelayForwardBatch(items []queuedRelayFrame) {
 			e.peerRelayedBytes.Add(totalBytes)
 		}
 		if err != nil && sent < len(g) {
-			e.selector.RecordSendFailure(nextPeer, ep)
+			e.recordPeerSendFailure(nextPeer, ep)
 			lease := e.controlUntil.Load()
 			for k := sent; k < len(g); k++ {
 				e.retryRelayFrameFallback(&items[idx[k]], lease)
@@ -720,7 +720,7 @@ func (e *Engine) retryRelayFrameFallback(item *queuedRelayFrame, lease *time.Tim
 		retryCancel()
 	}
 	if err != nil || sent == 0 {
-		e.selector.RecordSendFailure(nextPeer, ep)
+		e.recordPeerSendFailure(nextPeer, ep)
 		return
 	}
 	e.peerRelayedFrames.Add(1)

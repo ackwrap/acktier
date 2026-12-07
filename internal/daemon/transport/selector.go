@@ -131,6 +131,7 @@ type PathMetrics struct {
 	delivery           pathDelivery
 	load               pathLoad
 	probeBlockedUntil  time.Time
+	retry              candidateRetry
 }
 
 func newPathMetrics(ep types.Endpoint) *PathMetrics {
@@ -313,7 +314,7 @@ func trimCandidatesLocked(m map[endpointKey]*PathMetrics) {
 	}
 }
 
-// SyncCandidates merges advertised endpoints and reports whether any are new.
+// SyncCandidates merges advertised endpoints and reports set changes (not order).
 // Paths on a removed host or a completely replaced transport need fresh proof.
 func (s *Selector) SyncCandidates(peer types.PublicKey, authoritative []types.Endpoint) bool {
 	s.mu.Lock()
@@ -346,8 +347,12 @@ func (s *Selector) SyncCandidates(peer types.PublicKey, authoritative []types.En
 		s.peers[peer] = m
 	}
 
-	if len(current) > 0 && (added || len(current) != len(previous)) {
+	changed := added || len(current) != len(previous)
+	if changed {
+		resetCandidateRetries(m)
 		s.advertised[peer] = current
+	}
+	if changed && len(current) > 0 {
 		prevHosts := make(map[string]bool, len(previous))
 		replaced := make(map[types.TransportProto]bool)
 		retained := make(map[types.TransportProto]bool)
@@ -376,13 +381,18 @@ func (s *Selector) SyncCandidates(peer types.PublicKey, authoritative []types.En
 	for _, ep := range cleanList {
 		k := keyFor(ep)
 		if existing, ok := m[k]; !ok {
+			// Identical oversized maps must not evict cooldowns or proofs
+			// while re-inserting addresses beyond the local table capacity.
+			if !changed && len(m) >= MaxCandidatesPerPeer {
+				continue
+			}
 			trimCandidatesLocked(m)
 			m[k] = newPathMetrics(ep)
 		} else if ep.IsLAN {
 			existing.isLAN.Store(true)
 		}
 	}
-	return added
+	return changed
 }
 
 // SetCandidates merges additional candidate endpoints within per-peer capacity limits without evicting existing ones.
@@ -521,12 +531,13 @@ func (s *Selector) RecordRx(peer types.PublicKey, rawEp types.Endpoint, rttSampl
 }
 
 // RecordSendFailure makes a failed path ineligible until a new verified reply.
-func (s *Selector) RecordSendFailure(peer types.PublicKey, ep types.Endpoint) {
+func (s *Selector) RecordSendFailure(peer types.PublicKey, ep types.Endpoint) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if pm := s.peers[peer][keyFor(ep)]; pm != nil {
-		s.invalidatePathLocked(peer, pm)
+		return s.invalidatePathLocked(peer, pm)
 	}
+	return false
 }
 
 func (s *Selector) ensurePathLocked(peer types.PublicKey, ep types.Endpoint) *PathMetrics {
@@ -546,6 +557,7 @@ func (s *Selector) ensurePathLocked(peer types.PublicKey, ep types.Endpoint) *Pa
 }
 
 func (s *Selector) applyMetricsLocked(pm *PathMetrics, ep types.Endpoint, now time.Time, rttSample time.Duration) {
+	pm.retry = candidateRetry{}
 	if ep.IsLAN {
 		pm.isLAN.Store(true)
 	}
@@ -578,6 +590,8 @@ func (s *Selector) OnLocalNetworkChange() {
 	clear(s.preferred)
 	for _, m := range s.peers {
 		for _, pm := range m {
+			pm.retry = candidateRetry{}
+			pm.verification = probeHistory{}
 			pm.measurements = probeHistory{}
 			pm.pendingMeasurement = probeSlot{}
 			pm.lastMeasuredTx = time.Time{}

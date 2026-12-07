@@ -34,7 +34,7 @@ type peerProbeWindow struct {
 
 // Allow bursts for discovery, but leave slack below the receiver's limit and
 // leave some capacity for measured probes during a diagnostic or punch burst.
-func (w *peerProbeWindow) allow(now time.Time, measure bool) bool {
+func (w *peerProbeWindow) available(now time.Time, measure bool) bool {
 	if now.Sub(w.attempts[w.next].at) < peerProbePeriod {
 		return false
 	}
@@ -49,8 +49,19 @@ func (w *peerProbeWindow) allow(now time.Time, measure bool) bool {
 			return false
 		}
 	}
+	return true
+}
+
+func (w *peerProbeWindow) record(now time.Time, measure bool) {
 	w.attempts[w.next] = peerProbeAttempt{at: now, measure: measure}
 	w.next = (w.next + 1) % len(w.attempts)
+}
+
+func (w *peerProbeWindow) allow(now time.Time, measure bool) bool {
+	if !w.available(now, measure) {
+		return false
+	}
+	w.record(now, measure)
 	return true
 }
 
@@ -127,13 +138,15 @@ func (e *Engine) sendPeerProbe(ctx context.Context, pr *peerRuntime, rawEp types
 	if !ok || (ep.Proto.UsesUDP() && e.disableUDP) || !e.hub.HasProto(ep.Proto) {
 		return
 	}
-	if !e.selector.BeginProbe(pr.nodeKey, ep, probeID, measure) {
+	now := time.Now()
+	pr.mu.Lock()
+	if !pr.outboundProbeWindow.available(now, measure) ||
+		!e.selector.BeginCandidateProbe(pr.nodeKey, ep, probeID, measure, punch != nil) {
+		pr.mu.Unlock()
 		return
 	}
-	if !pr.allowOutboundPeerProbe(measure) {
-		e.selector.FinishProbe(pr.nodeKey, ep, probeID, false)
-		return
-	}
+	pr.outboundProbeWindow.record(now, measure)
+	pr.mu.Unlock()
 	trackPunch := punch != nil && punch.matches(ep)
 	if trackPunch {
 		pr.trackUDPPunchProbe(punch, probeID, true)

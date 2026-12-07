@@ -222,14 +222,18 @@ func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) error {
 		}
 
 		pr.mu.Lock()
+		cameOnline := !pr.meta.Online && p.Online
 		pr.meta = p
 		pr.hasExitV4 = hasDefaultV4
 		pr.hasExitV6 = hasDefaultV6
 		pr.nonDefaultSubnets = cleanSubnets
 		pr.mu.Unlock()
 
-		newCandidates := e.selector.SyncCandidates(p.NodeKey, p.Endpoints)
-		if (!exists || newCandidates) && p.Online {
+		changedCandidates := e.selector.SyncCandidates(p.NodeKey, p.Endpoints)
+		if cameOnline && !changedCandidates {
+			e.selector.WakeCandidateProbes(p.NodeKey, time.Now())
+		}
+		if (cameOnline || changedCandidates) && p.Online {
 			peersToProbe = append(peersToProbe, p)
 		}
 
@@ -566,12 +570,15 @@ func (e *Engine) maintenanceLoop(ctx context.Context, serverURL, token string) {
 				}
 			}
 			e.mu.RUnlock()
+			active := peers[:0]
 			for _, pk := range peers {
-				e.probeMaintenancePeer(pk, time.Now())
+				if e.probeMaintenancePeer(pk, time.Now()) {
+					active = append(active, pk)
+				}
 			}
-			if len(peers) != 0 {
-				go e.recheckDegradedPaths(ctx, peers)
-				e.schedulePathLoadProbe(ctx, peers)
+			if len(active) != 0 {
+				go e.recheckDegradedPaths(ctx, active)
+				e.schedulePathLoadProbe(ctx, active)
 			}
 			e.sendHeartbeat(ctx, serverURL, token, &report)
 		}

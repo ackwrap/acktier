@@ -160,7 +160,9 @@ func (e *Engine) sendTCPFlowBatch(pr *peerRuntime, primary types.Endpoint, pkts 
 		sent, err := e.sendBoundPeerBatch(ctx, path.Endpoint, path.ConnID, pr.nodeKey, group)
 		e.recordDirectSent(pr.nodeKey, path.Endpoint, group[:sent])
 		if err != nil {
-			e.selector.RecordTCPConnectionFailure(pr.nodeKey, path)
+			if e.selector.RecordTCPConnectionFailure(pr.nodeKey, path) {
+				e.probeAfterPathLoss(pr.nodeKey)
+			}
 			retry = append(retry, group[sent:]...)
 		} else if e.selector.RecordTx(pr.nodeKey, path.Endpoint) {
 			e.probePeerCandidates(pr.nodeKey, []types.Endpoint{path.Endpoint}, false)

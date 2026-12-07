@@ -454,7 +454,7 @@ func (e *Engine) flushQueuedRelayFrames(items []queuedRelayFrame, scratchBufs *[
 			e.peerRelayedBytes.Add(totalBytes)
 		}
 		if err != nil && sent < len(g) {
-			e.selector.RecordSendFailure(nextPeer, ep)
+			e.recordPeerSendFailure(nextPeer, ep)
 			for k := sent; k < len(g); k++ {
 				if !e.isLeaseActive(lease) {
 					clear(g)

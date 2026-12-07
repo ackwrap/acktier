@@ -53,6 +53,8 @@ type peerRuntime struct {
 	probeTrafficBytes    uint64 // protected by mu; excludes control packets
 	lastTrafficAt        time.Time
 	lastIdleDirectProbe  time.Time
+	lastCandidateScan    time.Time
+	lastMaintenancePath  types.Endpoint
 	pendingMeshProbe     meshRTTProbe
 	lastMeshRTT          meshRTTSample
 	lastExitProbe        time.Time
@@ -471,7 +473,7 @@ func (e *Engine) sendWireBatchOnPath(ctx context.Context, pr *peerRuntime, wireP
 			wirePkts = remaining
 		}
 		if err != nil {
-			e.selector.RecordSendFailure(peerKey, bestEp)
+			e.recordPeerSendFailure(peerKey, bestEp)
 			if len(wirePkts) == 0 {
 				return
 			}
@@ -575,7 +577,7 @@ func (e *Engine) sendMeshHopWithRetry(ctx context.Context, next types.PublicKey,
 	}
 	// The bound connection changed or closed. Try another verified endpoint,
 	// keeping the requested protocol; a retried Ping cannot identify a sample.
-	e.selector.RecordSendFailure(next, ep)
+	e.recordPeerSendFailure(next, ep)
 	nextEP, ok := e.meshHopEndpointWithProto(next, proto)
 	if !ok {
 		return err

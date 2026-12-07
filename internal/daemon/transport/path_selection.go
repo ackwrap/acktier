@@ -28,7 +28,10 @@ func (p *directPathSelection) clearChallenge() {
 	p.lastWin = time.Time{}
 }
 
-func (s *Selector) invalidatePathLocked(peer types.PublicKey, pm *PathMetrics) {
+func (s *Selector) invalidatePathLocked(peer types.PublicKey, pm *PathMetrics) bool {
+	// Data-plane write failure on a previously proven path. A repeated
+	// failure on an already invalidated address is not another outage.
+	recover := pm.lastRxNano.Load() != 0
 	pm.lastRxNano.Store(0)
 	pm.unansweredTxNano.Store(0)
 	pm.tcpConnID = 0
@@ -38,6 +41,10 @@ func (s *Selector) invalidatePathLocked(peer types.PublicKey, pm *PathMetrics) {
 		selection.clearChallenge()
 		s.preferred[peer] = selection
 	}
+	if recover {
+		resetCandidateRetries(s.peers[peer])
+	}
+	return recover
 }
 
 // BestQuality keeps a healthy preferred path unless a challenger has
