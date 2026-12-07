@@ -359,6 +359,24 @@ func (s *Selector) SyncCandidates(peer types.PublicKey, authoritative []types.En
 	}
 
 	changed := added || len(current) != len(previous)
+	if len(current) == 0 {
+		// A control disconnect can temporarily clear every hint while the
+		// peer is still exchanging packets. Retain the advertised identity
+		// of live paths so a later nonempty replacement can withdraw them.
+		removed := false
+		now := time.Now()
+		for k := range previous {
+			if pm := m[k]; pm != nil {
+				if _, live := pm.Quality(now, s.blackholeTimeout); live {
+					continue
+				}
+			}
+			delete(m, k)
+			delete(previous, k)
+			removed = true
+		}
+		return removed
+	}
 	if changed {
 		resetCandidateRetries(m)
 		s.advertised[peer] = current
@@ -367,8 +385,6 @@ func (s *Selector) SyncCandidates(peer types.PublicKey, authoritative []types.En
 				delete(m, k)
 			}
 		}
-	}
-	if changed && len(current) > 0 {
 		prevHosts := make(map[string]bool, len(previous))
 		replaced := make(map[types.TransportProto]bool)
 		retained := make(map[types.TransportProto]bool)

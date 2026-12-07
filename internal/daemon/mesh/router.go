@@ -82,6 +82,7 @@ type routeSnapshot struct {
 	routes      map[types.PublicKey]Route
 	rawRoutes   map[types.PublicKey]Route
 	relayRoutes map[types.PublicKey]Route // Best stepping-stone route with len(Hops) >= 2
+	wakeRoutes  map[types.PublicKey]Route // Hints only: the first hop must be woken and revalidated.
 	adj         map[types.PublicKey][]edge
 	canTransit  map[types.PublicKey]bool
 	sourceRoute map[types.PublicKey]bool
@@ -137,6 +138,12 @@ func (r *Router) RecomputeWithPins(selfDirect []types.PeerLink, peers []types.Pe
 // RecomputeWithRoutes calculates both automatic mesh routes and source-controlled routes
 // (supporting either a pinned transit prefix with auto tail discovery, or an explicit full hop chain).
 func (r *Router) RecomputeWithRoutes(selfDirect []types.PeerLink, peers []types.PeerNode, configured map[types.PublicKey][]types.PeerRouteHop) {
+	r.RecomputeWithSleepingRelays(selfDirect, nil, peers, configured)
+}
+
+// RecomputeWithSleepingRelays keeps possible wakeups out of all forwarding,
+// status and probe lookups until their first hop is actually usable.
+func (r *Router) RecomputeWithSleepingRelays(selfDirect, sleeping []types.PeerLink, peers []types.PeerNode, configured map[types.PublicKey][]types.PeerRouteHop) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -366,9 +373,24 @@ func (r *Router) RecomputeWithRoutes(selfDirect []types.PeerLink, peers []types.
 		}
 	}
 
+	var wakeRoutes map[types.PublicKey]Route
+	if len(sleeping) > 0 {
+		// Use the same downstream topology and hop limits, substituting only
+		// the local first edges. Restore live adjacency before publication.
+		live := adj[r.selfKey]
+		adj[r.selfKey] = nil
+		for _, lk := range sleeping {
+			if knownPeer[lk.Target] && canTransit[lk.Target] {
+				addDirectedEdge(r.selfKey, lk.Target, lk.EffectiveCostMs())
+			}
+		}
+		_, wakeRoutes = shortestRoutes(r.selfKey, dijkstraItem{node: r.selfKey}, adj, canTransit)
+		adj[r.selfKey] = live
+	}
 	r.current.Store(&routeSnapshot{
 		routes: computed, rawRoutes: rawRoutes, relayRoutes: computedRelay,
-		adj: adj, canTransit: canTransit, sourceRoute: sourceRoute, names: names,
+		wakeRoutes: wakeRoutes,
+		adj:        adj, canTransit: canTransit, sourceRoute: sourceRoute, names: names,
 		pinned: pinned, protocols: protocols, linkProtos: linkProtos,
 		linkRTTs: linkRTTs, protoRTTs: protoRTTs,
 	})
@@ -788,6 +810,16 @@ func (r *Router) LookupRelay(dst types.PublicKey) (Route, bool) {
 	}
 	rt, ok := snapshot.relayRoutes[dst]
 	return rt, ok
+}
+
+// SleepingRelay returns only the first neighbor to wake for real traffic.
+func (r *Router) SleepingRelay(dst types.PublicKey) (types.PublicKey, bool) {
+	if snap := r.current.Load(); snap != nil {
+		if route, ok := snap.wakeRoutes[dst]; ok {
+			return route.NextHop, true
+		}
+	}
+	return types.PublicKey{}, false
 }
 
 // LookupVia reports a computed route whose first hop is the selected transit peer.

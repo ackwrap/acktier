@@ -274,11 +274,51 @@ func (e *Engine) meshHopEndpointWithProto(key types.PublicKey, requested types.T
 	return q.Endpoint, ok
 }
 
+func (e *Engine) usableMeshHopEndpoint(peer types.PublicKey, proto types.TransportProto) (types.Endpoint, bool) {
+	if ep, live := e.meshHopEndpointWithProto(peer, proto); live {
+		return ep, true
+	}
+	if pr := e.getPeerRuntime(peer); pr != nil {
+		return e.pendingWakeEndpoint(pr, proto)
+	}
+	return types.Endpoint{}, false
+}
+
 func (e *Engine) relayEndpointUsable(next types.PublicKey, ep types.Endpoint, forcedProto types.TransportProto) bool {
-	if !e.allowPeerTransport(next, ep, sourceDirect) {
+	if (forcedProto != "" && ep.Proto != forcedProto) || !e.allowPeerTransport(next, ep, sourceDirect) {
 		return false
 	}
-	return (forcedProto == "" || ep.Proto == forcedProto) && e.selector.HasVerifiedEndpoint(next, ep)
+	if e.selector.HasVerifiedEndpoint(next, ep) {
+		return true
+	}
+	if pr := e.getPeerRuntime(next); pr != nil {
+		wake, ok := e.pendingWakeEndpoint(pr, forcedProto)
+		return ok && wake == ep
+	}
+	return false
+}
+
+// The frame's routing constraints must be checked before calling this. A
+// sleeping next hop has no live endpoint by design; waiting for one before
+// waking it would strand the payload that should trigger its discovery.
+func (e *Engine) transitHopEndpoint(peer types.PublicKey, proto types.TransportProto, inner []byte) (types.Endpoint, bool) {
+	kind, _, _, _ := protocol.ParseHeader(inner)
+	var pr *peerRuntime
+	switch kind {
+	case protocol.PacketData, protocol.PacketHandshakeInit, protocol.PacketHandshakeAck:
+		pr = e.getPeerRuntime(peer)
+		if pr != nil {
+			e.wakeSleepingPeer(pr)
+		}
+	}
+	ep, ok := e.meshHopEndpointWithProto(peer, proto)
+	if !ok && pr != nil {
+		ep, ok = e.pendingWakeEndpoint(pr, proto)
+	}
+	if ok && pr != nil && kind == protocol.PacketData {
+		pr.lastTransitNano.Store(time.Now().UnixNano())
+	}
+	return ep, ok
 }
 
 type outboundMeshPlan struct {
@@ -298,7 +338,7 @@ func (e *Engine) resolveOutboundMeshPlan(dstPeer types.PublicKey) (outboundMeshP
 		if !ok {
 			return outboundMeshPlan{}, "", false
 		}
-		ep, ok := e.meshHopEndpoint(rt.NextHop)
+		ep, ok := e.usableMeshHopEndpoint(rt.NextHop, "")
 		return outboundMeshPlan{nextHop: rt.NextHop, endpoint: ep, route: rt}, "", ok
 	}
 
@@ -388,9 +428,13 @@ func (e *Engine) advanceMeshHop(frame protocol.MeshForward) (
 		return types.PublicKey{}, types.Endpoint{}, nil, "", false
 	}
 
-	ep, ok = e.meshHopEndpointWithProto(nextPeer, hop.Proto)
+	ep, ok = e.transitHopEndpoint(nextPeer, hop.Proto, frame.Inner)
 	if !ok {
-		e.probePeerProtoCandidates(nextPeer, hop.Proto)
+		// Periodic mesh RTT or circuit setup must not restart probes for
+		// a sleeping hop. Payload and session establishment wake it above.
+		if pr := e.getPeerRuntime(nextPeer); pr != nil && !pr.sleeping.Load() {
+			e.probePeerProtoCandidates(nextPeer, hop.Proto)
+		}
 		return types.PublicKey{}, types.Endpoint{}, nil, "", false
 	}
 	return nextPeer, ep, remRoute, hop.Proto, true

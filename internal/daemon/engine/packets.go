@@ -62,7 +62,7 @@ func (e *Engine) sealOutboundPacket(dst []byte, pr *peerRuntime, pkt []byte) []b
 	}
 
 	if errors.Is(err, crypto.ErrNoActiveSession) {
-		e.wakeSleepingPeer(pr)
+		e.wakePayloadPaths(pr)
 		if initPkt := e.startMissingPeerHandshake(pr, handshakeRetryInterval); initPkt != nil {
 			e.triggerCoordinatedHolePunch(pr)
 			e.sendControlOrProbeToPeer(pr, initPkt)

@@ -50,8 +50,8 @@ func (e *Engine) probeMaintenancePeer(peer types.PublicKey, now time.Time) bool 
 		pr.mu.Unlock()
 		return false
 	}
-	if pr.sleeping.Swap(false) {
-		woke = true
+	if e.beginPeerWakeLocked(pr, now) {
+		active, woke = true, true
 	}
 	previous := pr.lastMaintenancePath
 	if !direct && !active && pr.lastTrafficAt.Before(pr.lastIdleDirectProbe) &&
@@ -132,16 +132,98 @@ func (e *Engine) wakeSleepingPeer(pr *peerRuntime) bool {
 	}
 	now := time.Now()
 	pr.mu.Lock()
-	if !pr.sleeping.Swap(false) {
-		pr.mu.Unlock()
+	woke := e.beginPeerWakeLocked(pr, now)
+	pr.mu.Unlock()
+	if woke {
+		e.selector.WakeCandidateProbes(pr.nodeKey, now)
+		if wake := pr.wakePath.Load(); wake != nil {
+			e.probePeerCandidates(pr.nodeKey, []types.Endpoint{wake.endpoint}, false)
+		}
+		e.wakeMeshRTT()
+		e.triggerCoordinatedHolePunch(pr)
+	}
+	return woke
+}
+
+// A payload (including one queued for a handshake) can wake one automatic
+// relay. Looking at routes or running a mesh RTT probe must never do this.
+func (e *Engine) wakePayloadPaths(pr *peerRuntime) bool {
+	woke := e.wakeSleepingPeer(pr)
+	dst := pr.nodeKey
+	if e.meshRouter == nil || !e.pinnedPeerRelay(dst).IsZero() || e.peerDirectOnly(dst) || e.fixedPeerTransport(pr) != "" {
+		return woke
+	}
+	next, hint := e.meshRouter.SleepingRelay(dst)
+	if rt, ok := e.meshRouter.LookupRelay(dst); ok {
+		// A snapshot made just before sleep may still contain the old hop.
+		if !hint {
+			relay := e.getPeerRuntime(rt.NextHop)
+			if relay == nil || !relay.sleeping.Load() {
+				return woke
+			}
+			next = rt.NextHop
+		} else if _, usable := e.usableMeshHopEndpoint(rt.NextHop, ""); usable {
+			return woke
+		}
+	}
+	if next.IsZero() {
+		return woke
+	}
+	if _, live := e.directPathQuality(pr, dst); live {
+		return woke
+	}
+	if _, pending := e.pendingWakeEndpoint(pr, ""); pending {
+		return woke
+	}
+	if relay := e.getPeerRuntime(next); relay != nil {
+		e.wakeSleepingPeer(relay)
+		// Publish the pending first hop before path selection or handshake
+		// dispatch, including when a concurrent sender started the wake.
+		e.recomputeMeshRoutes()
+	}
+	return woke
+}
+
+// Called with pr.mu held by both maintenance and payload wakeups. Publish
+// the candidate before clearing sleeping so concurrent senders see it.
+func (e *Engine) beginPeerWakeLocked(pr *peerRuntime, now time.Time) bool {
+	if !pr.sleeping.Load() {
 		return false
 	}
 	pr.lastTrafficAt = now
-	pr.mu.Unlock()
-	e.selector.WakeCandidateProbes(pr.nodeKey, now)
-	e.wakeMeshRTT()
-	e.triggerCoordinatedHolePunch(pr)
+	ep := pr.reportedPrimary.Endpoint
+	if pr.meta.Online && ep.Addr != "" && e.selector.BeginIdleWake(pr.nodeKey, ep, now) {
+		wake := &idleWakePath{endpoint: ep, started: now}
+		pr.wakePath.Store(wake)
+		time.AfterFunc(time.Until(now.Add(peerProbeReplyTTL)), func() {
+			if pr.wakePath.CompareAndSwap(wake, nil) && !e.selector.HasVerifiedEndpoint(pr.nodeKey, ep) {
+				if e.isRunning() {
+					e.recomputeMeshRoutes()
+				}
+				e.requestImmediateHeartbeat()
+			}
+		})
+	}
+	pr.sleeping.Store(false)
 	return true
+}
+
+type idleWakePath struct {
+	endpoint types.Endpoint
+	started  time.Time
+}
+
+func (e *Engine) pendingWakeEndpoint(pr *peerRuntime, proto types.TransportProto) (types.Endpoint, bool) {
+	wake := pr.wakePath.Load()
+	if wake == nil {
+		return types.Endpoint{}, false
+	}
+	ep := wake.endpoint
+	if (proto != "" && proto != ep.Proto) || !e.hub.HasProto(ep.Proto) || (e.disableUDP && ep.Proto.UsesUDP()) ||
+		!e.allowPeerTransport(pr.nodeKey, ep, sourceDirect) || !e.selector.PendingIdleWake(pr.nodeKey, ep, wake.started) {
+		return types.Endpoint{}, false
+	}
+	return ep, true
 }
 
 func (e *Engine) recordMeshPayloadHop(peer types.PublicKey, inner []byte) {
@@ -155,6 +237,7 @@ func (e *Engine) recordMeshPayloadHop(peer types.PublicKey, inner []byte) {
 
 func (e *Engine) recordPeerSendFailure(peer types.PublicKey, ep types.Endpoint) {
 	if e.selector.RecordSendFailure(peer, ep) {
+		e.requestImmediateHeartbeat()
 		e.probeAfterPathLoss(peer)
 	}
 }

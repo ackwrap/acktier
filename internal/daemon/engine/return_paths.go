@@ -226,11 +226,20 @@ func (e *Engine) resolveReturnMeshPlan(dstPeer types.PublicKey, reply returnRout
 }
 
 func (e *Engine) sendDataBatch(pr *peerRuntime, wire [][]byte, flows []uint64, reply returnRoute) {
-	if e.wakeSleepingPeer(pr) && !e.peerDirectOnly(pr.nodeKey) && e.fixedPeerTransport(pr) == "" &&
-		e.pinnedPeerRelay(pr.nodeKey).IsZero() && e.relayCli.canRelayData() {
+	woke := e.wakePayloadPaths(pr)
+	if (woke || pr.wakePath.Load() != nil) && e.pinnedPeerRelay(pr.nodeKey).IsZero() {
 		if _, live := e.directPathQuality(pr, pr.nodeKey); !live {
-			e.sendWireBatchOnPath(context.Background(), pr, wire, pathDecisionCenterRelay, types.Endpoint{}, false)
-			return
+			locked := e.fixedPeerTransport(pr)
+			ep, pending := e.pendingWakeEndpoint(pr, locked)
+			_, meshAvailable := e.meshRouter.LookupRelay(pr.nodeKey)
+			if (pending || !meshAvailable) && !e.peerDirectOnly(pr.nodeKey) && locked == "" && e.relayCli.canRelayData() {
+				e.sendWireBatchOnPath(context.Background(), pr, wire, pathDecisionCenterRelay, types.Endpoint{}, false)
+				return
+			}
+			if pending {
+				e.sendWireBatchOnPath(context.Background(), pr, wire, pathDecisionDirect, ep, false)
+				return
+			}
 		}
 	}
 	if !reply.active() || !e.pinnedPeerRelay(pr.nodeKey).IsZero() {

@@ -118,7 +118,7 @@ func (e *Engine) nextHopForMeshFrame(frame protocol.MeshForward) (types.PublicKe
 	if frame.TTL == 0 || frame.Target == frame.Previous || frame.Target == frame.Source {
 		return types.PublicKey{}, types.Endpoint{}, false
 	}
-	if ep, ok := e.meshHopEndpoint(frame.Target); ok {
+	if ep, ok := e.transitHopEndpoint(frame.Target, "", frame.Inner); ok {
 		return frame.Target, ep, true
 	}
 	lookup := func() (types.PublicKey, types.Endpoint, bool) {
@@ -126,7 +126,7 @@ func (e *Engine) nextHopForMeshFrame(frame protocol.MeshForward) (types.PublicKe
 		if !ok {
 			return types.PublicKey{}, types.Endpoint{}, false
 		}
-		ep, ok := e.meshHopEndpoint(rt.NextHop)
+		ep, ok := e.transitHopEndpoint(rt.NextHop, "", frame.Inner)
 		return rt.NextHop, ep, ok
 	}
 	next, ep, ok := lookup()
@@ -240,7 +240,7 @@ func (e *Engine) sendViaPeerMeshPlan(dstPeer types.PublicKey, plan outboundMeshP
 		if !e.isRunning() {
 			return totalSent, errors.New("data plane is not authorized")
 		}
-		ep, ok := e.meshHopEndpointWithProto(nextHop, plan.proto)
+		ep, ok := e.usableMeshHopEndpoint(nextHop, plan.proto)
 		if !ok {
 			e.probePeerProtoCandidates(nextHop, plan.proto)
 			return totalSent, errors.New("next-hop direct endpoint unavailable")
@@ -664,7 +664,7 @@ func (e *Engine) retryRelayFrameFallback(item *queuedRelayFrame, lease *time.Tim
 	if !e.isLeaseActive(lease) || len(frame.Inner) == 0 {
 		return
 	}
-	nextPeer, ep, remRoute, _, ok := e.advanceMeshHop(frame)
+	nextPeer, ep, remRoute, forcedProto, ok := e.advanceMeshHop(frame)
 	if !ok {
 		return
 	}
@@ -706,6 +706,12 @@ func (e *Engine) retryRelayFrameFallback(item *queuedRelayFrame, lease *time.Tim
 		}
 		return 1, nil
 	}
+	if !e.isLeaseActive(lease) || !e.relayEndpointUsable(nextPeer, ep, forcedProto) {
+		if cancel != nil {
+			cancel()
+		}
+		return
+	}
 	sent, err := sendOnce(ctx, connID, wire)
 	if cancel != nil {
 		cancel()
@@ -715,7 +721,7 @@ func (e *Engine) retryRelayFrameFallback(item *queuedRelayFrame, lease *time.Tim
 			return
 		}
 		wire, connID, _, err = e.encodeMeshHopCached(nil, nextPeer, ep, frame, lease, false, nil)
-		if err != nil || !e.isLeaseActive(lease) {
+		if err != nil || !e.isLeaseActive(lease) || !e.relayEndpointUsable(nextPeer, ep, forcedProto) {
 			return
 		}
 		retryCtx, retryCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -802,6 +808,7 @@ func (e *Engine) processInboundMeshFrame(pkt []byte, pType protocol.PacketType, 
 			return queuedRelayFrame{}, false
 		}
 		frame.Route = circuit.remainingRoute()
+		e.recordMeshPayloadHop(nextPeer, frame.Inner)
 	} else {
 		var remRoute []protocol.MeshRouteHop
 		var ok bool
@@ -812,7 +819,6 @@ func (e *Engine) processInboundMeshFrame(pkt []byte, pType protocol.PacketType, 
 		frame.Route = remRoute
 	}
 	frame.Return = e.appendMeshReturnTrail(frame.Source, frame.Previous, srcEp.Proto, frame.Return, nextPeer, nil)
-	e.recordMeshPayloadHop(nextPeer, frame.Inner)
 	wire, connID, err := e.reencodeMeshRelayFrame(pkt, pType, dst, nextPeer, ep, frame)
 	if err != nil {
 		return queuedRelayFrame{}, false

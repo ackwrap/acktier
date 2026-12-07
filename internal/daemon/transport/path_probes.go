@@ -149,6 +149,31 @@ func (s *Selector) HasIdleProof(peer types.PublicKey, ep types.Endpoint) bool {
 	return pm != nil && pm.reportable(time.Now(), true)
 }
 
+// BeginIdleWake bounds the use of an expired, previously proven address
+// while a payload-triggered probe is in flight. A new round trip clears
+// both timestamps; a write error, replacement or roam invalidates the proof.
+func (s *Selector) BeginIdleWake(peer types.PublicKey, ep types.Endpoint, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pm := s.peers[peer][keyFor(ep)]
+	if pm == nil || !pm.reportable(now, true) || !pm.proofConfirmation.IsZero() {
+		return false
+	}
+	if _, live := pm.Quality(now, s.blackholeTimeout); live {
+		return false
+	}
+	pm.proofProbe, pm.proofConfirmation = now, now
+	return true
+}
+
+func (s *Selector) PendingIdleWake(peer types.PublicKey, ep types.Endpoint, started time.Time) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	pm := s.peers[peer][keyFor(ep)]
+	return pm != nil && !pm.proofAt.IsZero() && pm.proofConfirmation == started &&
+		time.Since(started) < proofReplyTimeout
+}
+
 // AwaitingIdleConfirmation prevents deep sleep from abandoning a real probe
 // after only one miss. Once two probes time out there is no proof to preserve.
 func (s *Selector) AwaitingIdleConfirmation(peer types.PublicKey, ep types.Endpoint) bool {

@@ -37,6 +37,30 @@ func TestPinnedRelayCanReachDestinationOverMultipleHops(t *testing.T) {
 	}
 }
 
+func TestSleepingRelayHintIsNotAForwardingRoute(t *testing.T) {
+	self, relay, leaf, target := types.PublicKey{1}, types.PublicKey{2}, types.PublicKey{3}, types.PublicKey{4}
+	r := mesh.NewRouter(self)
+	downstream := []types.PeerLink{{Target: target, RTTMillis: 5}}
+	peers := []types.PeerNode{
+		{NodeKey: relay, Online: true, CanRelay: true, Links: downstream},
+		{NodeKey: leaf, Online: true, Links: downstream},
+		{NodeKey: target, Online: true},
+	}
+	sleeping := []types.PeerLink{{Target: leaf, RTTMillis: 1}, {Target: relay, RTTMillis: 8}}
+	r.RecomputeWithSleepingRelays(nil, sleeping, peers, nil)
+	if got, ok := r.SleepingRelay(target); !ok || got != relay {
+		t.Fatalf("expected the eligible relay, got %v", got)
+	}
+	if _, ok := r.LookupRelay(target); ok {
+		t.Fatal("sleeping hop was eligible for forwarding")
+	}
+	peers[0].Links = []types.PeerLink{}
+	r.RecomputeWithSleepingRelays(nil, sleeping, peers, nil)
+	if _, ok := r.SleepingRelay(target); ok {
+		t.Fatal("withdrawn downstream edge still prompts wakeups")
+	}
+}
+
 func TestDijkstraMultiHopAndCanRelayEnforcement(t *testing.T) {
 	kSelf := types.PublicKey{1}
 	kR1 := types.PublicKey{2}      // CanRelay = true

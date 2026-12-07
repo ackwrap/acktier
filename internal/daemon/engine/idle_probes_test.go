@@ -164,3 +164,30 @@ func TestDeepIdleSkipsOnlyUnusedPeers(t *testing.T) {
 		}
 	})
 }
+
+func TestSleepingTransitHonorsRequestedProtocol(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		nodes := newMeshRTTTestNodes(t, &scriptedRelayDriver{})
+		e, peer := nodes.local, nodes.relay.NodeKey
+		lease := time.Now().Add(time.Hour)
+		e.controlUntil.Store(&lease)
+		if len(e.collectLinks(true)) == 0 {
+			t.Fatal("missing initial link")
+		}
+		pr := e.getPeerRuntime(peer)
+		pr.sleeping.Store(true)
+		time.Sleep(time.Minute)
+		data := buildDummyInnerData(nodes.target.NodeKey, 1)
+		if ep, ok := e.transitHopEndpoint(peer, types.ProtoTCP, data); ok || pr.sleeping.Load() {
+			t.Fatalf("TCP directive: endpoint=%v, asleep=%t", ep, pr.sleeping.Load())
+		}
+		ep, ok := e.transitHopEndpoint(peer, types.ProtoUDP, data)
+		if !ok || ep != nodes.endpoint || !e.relayEndpointUsable(peer, ep, types.ProtoUDP) || e.relayEndpointUsable(peer, ep, types.ProtoTCP) {
+			t.Fatal("queued wake frame ignored the selected endpoint or forced protocol")
+		}
+		time.Sleep(15*time.Second + time.Millisecond)
+		if e.relayEndpointUsable(peer, ep, types.ProtoUDP) || len(e.collectLinks(true)) != 0 {
+			t.Fatal("unconfirmed wake edge still usable or advertised")
+		}
+	})
+}

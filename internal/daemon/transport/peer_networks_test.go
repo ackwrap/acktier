@@ -55,6 +55,10 @@ func TestRoamingMapRetainsNewlyVerifiedEndpoint(t *testing.T) {
 	next := types.Endpoint{Proto: types.ProtoUDP, Addr: "192.0.2.20:60123"}
 	s.SyncCandidates(key, []types.Endpoint{old})
 	s.RecordRx(key, old, time.Millisecond)
+	s.SyncCandidates(key, nil)
+	if ep, _, ok := s.BestEndpoint(key); !ok || ep != old {
+		t.Fatalf("empty control snapshot removed live path: %+v %v", ep, ok)
+	}
 	s.RecordRx(key, next, time.Millisecond)
 	s.SyncCandidates(key, []types.Endpoint{next})
 	if ep, _, ok := s.BestEndpoint(key); !ok || ep != next {

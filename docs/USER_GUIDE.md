@@ -396,8 +396,12 @@ keepalives.
 
 After 15 minutes without payload, ordinary peers stop direct and mesh RTT
 probes. Selected exits, pinned relay paths and active forwarding hops stay
-awake. An expired direct path cannot carry payload; a new packet wakes
-discovery and can use an available relay immediately when policy allows.
+awake. A new packet wakes discovery and can use an available relay immediately
+when policy allows. A transit hop, or a sender without a permitted center
+relay, may try the last proven direct endpoint during revalidation. A failed
+write or 15 seconds without confirmation withdraws that endpoint.
+If the destination has no usable direct endpoint, automatic mesh routing can
+wake a sleeping first-hop relay on a route to it, even without a center relay.
 An idle node retains proven protocol capabilities for source routing until
 there is evidence of failure or an endpoint or network change.
 

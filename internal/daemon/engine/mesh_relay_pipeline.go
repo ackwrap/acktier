@@ -872,6 +872,7 @@ func (e *Engine) processInboundMeshFrameCached(
 			return
 		}
 		frame.Route = circuit.remainingRoute()
+		e.recordMeshPayloadHop(nextPeer, frame.Inner)
 	} else {
 		var remRoute []protocol.MeshRouteHop
 		var ok bool
@@ -882,7 +883,6 @@ func (e *Engine) processInboundMeshFrameCached(
 		frame.Route = remRoute
 	}
 	ownedInner, pb := cloneRelayInnerOwned(frame.Inner)
-	e.recordMeshPayloadHop(nextPeer, frame.Inner)
 	frame.Return = e.appendMeshReturnTrail(frame.Source, frame.Previous, srcEp.Proto, frame.Return, nextPeer, cache)
 	frame.Inner = ownedInner
 	retryFrame.Inner = ownedInner

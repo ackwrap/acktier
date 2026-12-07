@@ -65,3 +65,35 @@ func TestIdleCapabilityLifetime(t *testing.T) {
 		}
 	})
 }
+
+func TestWakeConfirmationDoesNotRenewItself(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := NewSelector()
+		peer := types.PublicKey{1}
+		ep := types.Endpoint{Proto: types.ProtoUDP, Addr: "203.0.113.8:443"}
+		s.RecordRx(peer, ep, time.Millisecond)
+		time.Sleep(time.Minute)
+		start := time.Now()
+		if !s.BeginIdleWake(peer, ep, start) || !s.PendingIdleWake(peer, ep, start) {
+			t.Fatal("expected one wake window")
+		}
+		time.Sleep(10 * time.Second)
+		if s.BeginIdleWake(peer, ep, time.Now()) {
+			t.Fatal("wake deadline extended by traffic")
+		}
+		time.Sleep(5*time.Second + time.Nanosecond)
+		if s.HasIdleProof(peer, ep) || s.PendingIdleWake(peer, ep, start) {
+			t.Fatal("expired proof still usable")
+		}
+		s.RecordRx(peer, ep, time.Millisecond)
+		time.Sleep(time.Minute)
+		start = time.Now()
+		if !s.BeginIdleWake(peer, ep, start) {
+			t.Fatal("new verification did not permit a later wake")
+		}
+		s.RecordSendFailure(peer, ep)
+		if s.HasIdleProof(peer, ep) || s.PendingIdleWake(peer, ep, start) {
+			t.Fatal("write failure did not close wake window")
+		}
+	})
+}

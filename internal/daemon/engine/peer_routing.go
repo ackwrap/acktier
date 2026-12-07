@@ -54,6 +54,7 @@ type peerRuntime struct {
 	lastTrafficAt        time.Time
 	idleSince            time.Time
 	sleeping             atomic.Bool
+	wakePath             atomic.Pointer[idleWakePath]
 	lastTransitNano      atomic.Int64
 	reportedPrimary      transport.PathQuality
 	lastIdleDirectProbe  time.Time
@@ -133,16 +134,16 @@ func (e *Engine) recomputeMeshRoutes() []types.PeerLink {
 }
 
 func (e *Engine) recomputeMeshRoutesLocked() []types.PeerLink {
-	links := e.collectDirectLinks()
+	links, sleeping := e.collectPeerLinks(false)
 	e.mu.RLock()
 	peers := make([]types.PeerNode, len(e.netMap.Peers))
 	copy(peers, e.netMap.Peers)
 	e.mu.RUnlock()
-	if routes := e.peerRoutes.Load(); routes != nil && len(*routes) != 0 {
-		e.meshRouter.RecomputeWithRoutes(links, peers, *routes)
-	} else {
-		e.meshRouter.Recompute(links, peers)
+	var configured map[types.PublicKey][]types.PeerRouteHop
+	if routes := e.peerRoutes.Load(); routes != nil {
+		configured = *routes
 	}
+	e.meshRouter.RecomputeWithSleepingRelays(links, sleeping, peers, configured)
 	return links
 }
 
@@ -151,6 +152,11 @@ func (e *Engine) collectDirectLinks() []types.PeerLink {
 }
 
 func (e *Engine) collectLinks(report bool) []types.PeerLink {
+	links, _ := e.collectPeerLinks(report)
+	return links
+}
+
+func (e *Engine) collectPeerLinks(report bool) (links, sleeping []types.PeerLink) {
 	e.mu.RLock()
 	peers := make([]*peerRuntime, 0, len(e.peersByKey))
 	for _, peer := range e.peersByKey {
@@ -158,14 +164,17 @@ func (e *Engine) collectLinks(report bool) []types.PeerLink {
 	}
 	e.mu.RUnlock()
 
-	var out []types.PeerLink
 	for _, peer := range peers {
 		k := peer.nodeKey
 		q, ok := e.meshHopQuality(k)
 		var idle bool
+		var wakeOnly bool
 		if report {
 			peer.mu.Lock()
-			idle = peer.idleForProbesLocked(time.Now())
+			idle = peer.sleeping.Load() || peer.idleForProbesLocked(time.Now())
+			if !idle && !ok {
+				_, idle = e.pendingWakeEndpoint(peer, "")
+			}
 			if ok {
 				peer.reportedPrimary = q
 			} else if idle && peer.meta.Online {
@@ -176,6 +185,15 @@ func (e *Engine) collectLinks(report bool) []types.PeerLink {
 				peer.reportedPrimary = transport.PathQuality{}
 			}
 			peer.mu.Unlock()
+		} else if !ok {
+			peer.mu.RLock()
+			q = peer.reportedPrimary
+			wakeOnly = peer.meta.CanRelay && peer.sleeping.Load()
+			ep, pending := e.pendingWakeEndpoint(peer, "")
+			ok = peer.meta.Online && q.Endpoint.Addr != "" && ((pending && ep == q.Endpoint) ||
+				(wakeOnly && e.selector.HasIdleProof(k, q.Endpoint)))
+			peer.mu.RUnlock()
+			idle = ok
 		}
 		if ok {
 			rttMs := q.RTTMillis
@@ -192,7 +210,10 @@ func (e *Engine) collectLinks(report bool) []types.PeerLink {
 			}
 			manual := e.manualPeerTransport(k)
 			var protos []types.TransportProto
-			if idle {
+			if idle && !report {
+				// Only the specific primary is eligible for a bounded wake.
+				protos = []types.TransportProto{q.Endpoint.Proto}
+			} else if idle {
 				protos = e.selector.ReportedProtos(k, q.Endpoint)
 			} else {
 				protos = e.selector.VerifiedProtos(k)
@@ -203,7 +224,7 @@ func (e *Engine) collectLinks(report bool) []types.PeerLink {
 			if !slices.Contains(protos, q.Endpoint.Proto) {
 				continue
 			}
-			out = append(out, types.PeerLink{
+			link := types.PeerLink{
 				Target:          k,
 				RTTMillis:       rttMs,
 				JitterMillis:    q.JitterMillis,
@@ -214,13 +235,20 @@ func (e *Engine) collectLinks(report bool) []types.PeerLink {
 				ReverseDelivery: q.ReverseDelivery,
 				Load:            q.Load,
 				ReverseLoad:     q.ReverseLoad,
-			})
+			}
+			if wakeOnly {
+				sleeping = append(sleeping, link)
+			} else {
+				links = append(links, link)
+			}
 		}
 	}
-	slices.SortFunc(out, func(a, b types.PeerLink) int {
+	order := func(a, b types.PeerLink) int {
 		return bytes.Compare(a.Target[:], b.Target[:])
-	})
-	return out
+	}
+	slices.SortFunc(links, order)
+	slices.SortFunc(sleeping, order)
+	return links, sleeping
 }
 
 type pathDecisionKind uint8
