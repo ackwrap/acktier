@@ -14,6 +14,7 @@ class _SelfExitConflictBackend extends LocalNodeBackend {
   String exitNode;
   bool selfIsExitNode;
   String exitConflictCleared;
+  String exitConflictPending = '';
   final setExitCalls = <String>[];
   final _watchController = StreamController<Json>.broadcast();
 
@@ -27,6 +28,7 @@ class _SelfExitConflictBackend extends LocalNodeBackend {
     'ipv4': '10.77.77.8',
     'exitNode': exitNode,
     'selfIsExitNode': selfIsExitNode,
+    if (exitConflictPending.isNotEmpty) 'exitConflictPending': exitConflictPending,
     if (exitConflictCleared.isNotEmpty)
       'exitConflictCleared': exitConflictCleared,
     'allowLanAccess': true,
@@ -142,6 +144,13 @@ void main() {
       backend
         ..selfIsExitNode = true
         ..exitNode = ''
+        ..exitConflictPending = 'exit-b';
+      backend.pushSnapshot();
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.textContaining('Removal of the previous system routes'), findsOneWidget);
+      backend
+        ..exitConflictPending = ''
         ..exitConflictCleared = 'exit-b';
       backend.pushSnapshot();
       await tester.pumpAndSettle();

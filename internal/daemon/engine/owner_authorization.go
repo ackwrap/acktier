@@ -142,7 +142,7 @@ func (e *Engine) verifyOwnerMapLocked(hints types.NetMap, relay types.RelayNode,
 	return nm, v, nil
 }
 
-func (e *Engine) installOwnerMapLocked(nm types.NetMap, v *owner.Verified) {
+func (e *Engine) installOwnerMapLocked(nm types.NetMap, v *owner.Verified) error {
 	previous := e.ownerInstalled
 	live := e.isRunning()
 	sameVersion := previous != nil && previous.Checkpoint == v.Checkpoint
@@ -157,7 +157,7 @@ func (e *Engine) installOwnerMapLocked(nm types.NetMap, v *owner.Verified) {
 	e.mu.Lock()
 	e.ownerExpiresAt = v.Snapshot.ExpiresAt
 	e.mu.Unlock()
-	e.applyNetMap(nm, true)
+	return e.applyNetMap(nm, true)
 }
 
 func (e *Engine) acceptOwnerMapLocked(hints *types.NetMap) bool {
@@ -174,8 +174,7 @@ func (e *Engine) acceptOwnerMapLocked(hints *types.NetMap) bool {
 		}
 		return false // Invalid hints never replace current authorization.
 	}
-	e.installOwnerMapLocked(nm, v)
-	return true
+	return e.installOwnerMapLocked(nm, v) == nil
 }
 
 // controlDeadlineLocked is called with e.mu held.

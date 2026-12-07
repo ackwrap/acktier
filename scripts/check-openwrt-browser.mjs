@@ -45,6 +45,7 @@ async function checkView(source) {
     let exitNoFallback = false;
     let selfIsExitNode = false;
     let exitConflictCleared = '';
+    let exitConflictPending = '';
     let rejectExitSave = false;
     const savedConfig = { block_direct_bypass: false, exit_no_fallback: true };
     const configWrites = [];
@@ -102,7 +103,7 @@ async function checkView(source) {
           state: 'Running',
           networkAuthorized: true,
           exitUpstream: upstream,
-          exitNode, selfIsExitNode, exitConflictCleared, allowLanAccess, exitBypass, exitSystemRoutes: exitSystemRoutesEnabled && Boolean(exitNode), blockDirectBypass, exitNoFallback,
+          exitNode, selfIsExitNode, exitConflictPending, exitConflictCleared, allowLanAccess, exitBypass, exitSystemRoutes: Boolean(exitConflictPending) || (exitSystemRoutesEnabled && Boolean(exitNode)), blockDirectBypass, exitNoFallback,
           exitNodeWarning: exitAvailability === 'online' ? '' : 'Selected exit is unavailable. Captured traffic is blocked until it returns or the exit is changed.',
           centerNodeKey: 'nodekey:center',
           serverUrl: 'https://center.example.test:15662',
@@ -392,9 +393,13 @@ async function checkView(source) {
     // Self-exit-node mutual exclusion: auto-cleared dialog, locked select, inline banner, and 0 extra RPCs on attempt.
     exitAvailability = 'online';
     selfIsExitNode = true;
-    exitConflictCleared = 'measured-peer';
+    exitConflictPending = 'measured-peer';
     exitNode = '';
     exitNoFallback = false;
+    await waitFor(() => root.querySelector('.self-exit-banner')?.textContent.includes('not yet confirmed'), 200);
+    result.noPrematureSuccess = !root.querySelector('dialog.self-exit-conflict-dialog[open]');
+    exitConflictPending = '';
+    exitConflictCleared = 'measured-peer';
     const conflictDialog = await waitFor(() => root.querySelector('dialog.self-exit-conflict-dialog[open]'), 200);
     result.selfExitLocked = select.disabled === true
       && select.value === ''
@@ -447,12 +452,21 @@ async function checkView(source) {
     };
     try {
       (await button('Export config JSON')).click();
+      const backup = JSON.parse(await exported.text());
+      result.backupFlags = [backup.block_direct_bypass, backup.exit_no_fallback];
+      running = false;
+      await waitFor(() => root.querySelector('.cfg-studio .run-pill.off'), 200);
+      Object.assign(savedConfig, { block_direct_bypass: true, exit_no_fallback: false });
+      exported = null;
+      (await button('Export config JSON')).click();
+      const offlineBackup = JSON.parse(await (await waitFor(() => exported)).text());
+      result.offlineBackupFlags = [offlineBackup.block_direct_bypass, offlineBackup.exit_no_fallback];
+      running = true;
+      await waitFor(() => root.querySelector('.cfg-studio .run-pill:not(.off)'), 200);
     } finally {
       URL.createObjectURL = makeURL;
       HTMLAnchorElement.prototype.click = clickLink;
     }
-    const backup = JSON.parse(await exported.text());
-    result.backupFlags = [backup.block_direct_bypass, backup.exit_no_fallback];
     const files = new DataTransfer();
     files.items.add(new File([JSON.stringify({
       hostname: 'test-router', block_direct_bypass: true, exit_no_fallback: true,
@@ -523,7 +537,7 @@ try {
   await once(server, 'listening');
   const { stdout } = await promisify(execFile)(resolve(chrome), [
     '--headless', '--disable-background-networking', '--no-first-run', '--no-default-browser-check',
-    `--user-data-dir=${profile}`, '--dump-dom', '--virtual-time-budget=60000', '--window-size=1440,1000',
+    `--user-data-dir=${profile}`, '--dump-dom', '--virtual-time-budget=90000', '--window-size=1440,1000',
     `http://127.0.0.1:${server.address().port}/`,
   ], { timeout: 60000 });
   const result = JSON.parse(stdout.match(/<pre>([^<]+)<\/pre>/)?.[1] || 'null');
@@ -580,6 +594,8 @@ try {
     { hostname: 'test-router' },
   ]);
   assert.deepEqual(result.backupFlags, [true, false]);
+  assert.deepEqual(result.offlineBackupFlags, [true, false]);
+  assert.equal(result.noPrematureSuccess, true);
   assert.equal(result.importPreservedExit, true);
   assert.equal(result.pairStatus, true);
   assert.equal(result.deleteWarnsAboutSigner, true);

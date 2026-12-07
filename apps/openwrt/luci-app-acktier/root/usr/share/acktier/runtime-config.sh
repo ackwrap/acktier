@@ -11,6 +11,20 @@ commit_config_options() (
 	uci -q -t "$staging" commit "$UCI_PKG"
 )
 
+# Automatic exit changes update the daemon state without going through UCI.
+# Both JSON fields use omitempty, so a missing field in a saved state is false.
+add_saved_exit_guards() {
+	local file="$1"
+	[ -f "$file" ] && [ -r "$file" ] || return 0
+	# Unlike the guards, allowLanAccess is always serialized, including false.
+	case "$(jsonfilter -i "$file" -e '@.allowLanAccess' 2>/dev/null)" in
+		true|false) ;;
+		*) return 0 ;;
+	esac
+	json_add_boolean block_direct_bypass "$([ "$(jsonfilter -i "$file" -e '@.blockDirectBypass' 2>/dev/null)" = true ] && echo 1 || echo 0)"
+	json_add_boolean exit_no_fallback "$([ "$(jsonfilter -i "$file" -e '@.exitNoFallback' 2>/dev/null)" = true ] && echo 1 || echo 0)"
+}
+
 commit_exit_guards() {
 	local strict="$1" nofb="$2"
 	set --

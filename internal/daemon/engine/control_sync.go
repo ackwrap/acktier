@@ -16,10 +16,11 @@ import (
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
-// applyNetMap is called under sessionMu.
-func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) error {
-	nm.Peers = activeMapPeers(nm.Peers)
+func (e *Engine) prepareMapConfigLocked(nm types.NetMap) (state.ConfigState, error) {
 	cfg := e.stateMgr.Get()
+	if err := e.migratePeerTransport(cfg.PeerTransport, cfg.PeerTransports, nm.Peers); err != nil {
+		return cfg, err
+	}
 	if hasDefaultRoute(nm.Self.ApprovedRoutes) {
 		if cfg.ExitNode != "" {
 			var prevName string
@@ -48,17 +49,18 @@ func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) error {
 				s.ExitNodeKey = types.PublicKey{}
 				s.ExitNoFallback = false
 			}); err != nil {
-				return fmt.Errorf("clear conflicting global exit node: %w", err)
+				return cfg, fmt.Errorf("clear conflicting global exit node: %w", err)
 			}
 			cfg = e.stateMgr.Get()
 			e.mu.Lock()
-			e.exitConflictCleared = previousExit
+			e.exitConflictPending = previousExit
+			e.exitConflictCleared = ""
 			e.mu.Unlock()
-			log.Printf("[engine] this device is approved as an exit node; cleared conflicting global exit node %q and disarmed exit no-fallback", previousExit)
 		}
 	} else {
 		e.mu.Lock()
 		e.exitConflictCleared = ""
+		e.exitConflictPending = ""
 		e.mu.Unlock()
 	}
 	exitKey := cfg.ExitNodeKey
@@ -66,14 +68,27 @@ func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) error {
 		exitKey = exitTargetKey(nm, cfg.ExitNode)
 		if !exitKey.IsZero() {
 			if err := e.stateMgr.Update(func(s *state.ConfigState) { s.ExitNodeKey = exitKey }); err != nil {
-				return fmt.Errorf("persist exit node identity: %w", err)
+				return cfg, fmt.Errorf("persist exit node identity: %w", err)
 			}
+			cfg.ExitNodeKey = exitKey
 		}
 	}
-	if err := e.migratePeerTransport(cfg.PeerTransport, cfg.PeerTransports, nm.Peers); err != nil {
-		log.Printf("[engine] %v", err)
+	return cfg, nil
+}
+
+// applyNetMap is called under sessionMu.
+func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) error {
+	nm.Peers = activeMapPeers(nm.Peers)
+	cfg, err := e.prepareMapConfigLocked(nm)
+	if err != nil {
+		log.Printf("[engine] apply NetMap revision %d: %v", nm.Revision, err)
+		if refreshLease {
+			// A local persistence error must not keep the previous policy live.
+			e.suspendAuthorizationLocked()
+		}
 		return err
 	}
+	exitKey := cfg.ExitNodeKey
 	if e.ownerTrust == nil {
 		nm.Overlay = types.Overlay{}
 	}

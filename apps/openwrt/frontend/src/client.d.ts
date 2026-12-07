@@ -114,6 +114,7 @@ export interface NodeStatus extends Details {
   exitNode?: string;
   selfIsExitNode?: boolean;
   exitConflictCleared?: string;
+  exitConflictPending?: string;
   allowLanAccess?: boolean;
   blockDirectBypass?: boolean;
   exitNoFallback?: boolean;

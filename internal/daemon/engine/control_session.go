@@ -55,8 +55,7 @@ func (e *Engine) acceptControlEvent(ctx context.Context, ev types.MapStreamEvent
 		if !e.isRunning() {
 			e.clearAuthorizationLocked()
 		}
-		e.applyNetMap(*ev.NetMap, true)
-		return true
+		return e.applyNetMap(*ev.NetMap, true) == nil
 	case "keepalive":
 		e.mu.Lock()
 		defer e.mu.Unlock()
@@ -116,6 +115,10 @@ func (e *Engine) renewControlLeaseLocked(now time.Time) {
 
 func (e *Engine) suspendAuthorizationLocked() {
 	e.updateControlMapPathLocked(controlMapPath{})
+	e.mu.Lock()
+	e.exitConflictPending = ""
+	e.exitConflictCleared = ""
+	e.mu.Unlock()
 	e.clearAuthorizationLocked()
 	if err := e.syncNetworkLocked(types.NetMap{}, nil); err != nil {
 		log.Printf("[engine] synchronize routes after authorization loss: %v", err)
@@ -134,7 +137,6 @@ func (e *Engine) clearAuthorizationLocked() {
 	e.routeTable = nil
 	e.exitNodePeer = nil
 	e.selfApprovedRoutes = nil
-	e.exitConflictCleared = ""
 	e.netMap = types.NetMap{}
 	e.meshCircuits.reset()
 	e.relayQueues.reset()

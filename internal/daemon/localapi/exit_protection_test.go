@@ -105,18 +105,35 @@ func TestSelfExitNodeConflictReturnsHTTP409(t *testing.T) {
 	}
 	defer eng.Close()
 
+	srv := NewServer(eng, "test-token-self-exit")
+	h := srv.Handler()
+	upResp := doP2PReq(h, "test-token-self-exit", http.MethodPost, "/local/v1/up", map[string]any{
+		"serverUrl": ctrl.URL, "exitNode": "exit-gw", "exitNoFallback": true,
+	})
+	if upResp.Code != http.StatusConflict || !strings.Contains(upResp.Body.String(), engine.ErrSelfExitNodeConflict.Error()) {
+		t.Fatalf("explicit Up exit: got %d: %s", upResp.Code, upResp.Body.String())
+	}
+	if got := eng.Status(); got.NetworkAuthorized || got.WantRunning || got.ExitNode != "" || got.ExitNoFallback {
+		t.Fatalf("rejected Up started a session or applied exit settings: %+v", got)
+	}
+	if stMgr.TokenForServer(ctrl.URL) != "test-node-token" {
+		t.Fatal("lost registration token after rejected exit")
+	}
+	// A legacy saved exit, unlike an explicit selection, is cleared on resume.
+	if err := stMgr.Update(func(s *state.ConfigState) {
+		s.ExitNode, s.ExitNoFallback = "exit-gw", true
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := eng.Up(context.Background(), engine.UpRequest{
 		ServerURL:         ctrl.URL,
 		AllowInsecureHTTP: true,
 	}); err != nil {
 		t.Fatalf("eng.Up failed: %v", err)
 	}
-	if !eng.Status().SelfIsExitNode {
-		t.Fatal("expected SelfIsExitNode=true after Up")
+	if got := eng.Status(); !got.SelfIsExitNode || got.ExitConflictCleared != "exit-gw" || got.ExitNode != "" || got.ExitNoFallback {
+		t.Fatalf("implicit Up did not clear historical exit: %+v", got)
 	}
-
-	srv := NewServer(eng, "test-token-self-exit")
-	h := srv.Handler()
 
 	resp := doP2PReq(h, "test-token-self-exit", http.MethodPost, "/local/v1/exit-node", map[string]any{
 		"exitNode":       "exit-gw",

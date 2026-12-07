@@ -3,6 +3,7 @@ package engine
 import (
 	"errors"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -14,6 +15,70 @@ func applyTestNetMap(eng *Engine, nm types.NetMap) error {
 	eng.sessionMu.Lock()
 	defer eng.sessionMu.Unlock()
 	return eng.applyNetMap(nm, false)
+}
+
+func TestSelfExitMapWriteFailureSuspendsAndRetries(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	eng, st, _ := newExitNoFallbackTestEngineAt(t, path, "exit-gw", true, true)
+	defer eng.Close()
+	ctx := t.Context()
+	eng.controlCtx = ctx
+	nm := testExitNetMap(st.Get().NodeKey.Public(), types.Overlay{})
+	ev := types.MapStreamEvent{Type: "netmap", NetMap: &nm}
+	if !eng.acceptControlEvent(ctx, ev) {
+		t.Fatal("initial map rejected")
+	}
+	if err := os.Rename(path, path+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	nm.Revision++
+	nm.Self.ApprovedRoutes = []netip.Prefix{netip.MustParsePrefix("::/0")}
+	if eng.acceptControlEvent(ctx, ev) {
+		t.Fatal("accepted a map whose conflicting exit could not be cleared")
+	}
+	got := eng.Status()
+	if got.NetworkAuthorized || got.Revision != 0 || got.ExitConflictCleared != "" || got.ExitNode != "exit-gw" || !got.ExitNoFallback {
+		t.Fatalf("failure did not suspend the old map and retain the saved exit: %+v", got)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path+".saved", path); err != nil {
+		t.Fatal(err)
+	}
+	if !eng.acceptControlEvent(ctx, ev) {
+		t.Fatal("retry rejected")
+	}
+	got = eng.Status()
+	if !got.NetworkAuthorized || got.Revision != nm.Revision || !got.SelfIsExitNode || got.ExitConflictCleared != "exit-gw" || got.ExitNoFallback {
+		t.Fatalf("retry did not install the new map: %+v", got)
+	}
+}
+
+func TestSelfExitWaitsForRouteRemoval(t *testing.T) {
+	eng, st, dev := newExitNoFallbackTestEngineAt(t, filepath.Join(t.TempDir(), "state.json"), "exit-gw", true, true)
+	defer eng.Close()
+	ctx := t.Context()
+	eng.controlCtx = ctx
+	nm := testExitNetMap(st.Get().NodeKey.Public(), types.Overlay{})
+	nm.Self.ApprovedRoutes = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}
+	dev.syncErr = errors.New("route removal failed")
+	if eng.acceptControlEvent(ctx, types.MapStreamEvent{Type: "netmap", NetMap: &nm}) {
+		t.Fatal("accepted failed route removal")
+	}
+	got := eng.Status()
+	if !got.SelfIsExitNode || got.ExitNode != "" || !got.ExitSystemRoutes || got.ExitConflictPending != "exit-gw" || got.ExitConflictCleared != "" || got.NetworkError == "" {
+		t.Fatalf("expected pending route removal: %+v", got)
+	}
+	dev.syncErr = nil
+	eng.verifyExitNetwork(ctx)
+	got = eng.Status()
+	if got.ExitSystemRoutes || got.ExitConflictPending != "" || got.ExitConflictCleared != "exit-gw" || got.NetworkError != "" {
+		t.Fatalf("expected completed route removal: %+v", got)
+	}
 }
 
 func TestSelfExitNodeAutoClearsConflictingExit(t *testing.T) {

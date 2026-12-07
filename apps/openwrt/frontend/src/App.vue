@@ -758,7 +758,7 @@ onBeforeUnmount(() => {
                   {{ t.exitBypass }} ({{ exitBypassList.length }}) · {{ t.exitBypassEdit }}
                 </button>
                 <div v-if="selfIsExitNode" class="self-exit-banner" role="status">
-                  <span>{{ t.selfExitConflictBanner }}</span>
+                  <span>{{ status?.exitConflictPending ? t.selfExitConflictPending : t.selfExitConflictBanner }}</span>
                   <button type="button" class="self-exit-banner-btn" @click="openSelfExitConflictDialog()">{{ t.selfExitConflictDetailsBtn }}</button>
                 </div>
               </div>

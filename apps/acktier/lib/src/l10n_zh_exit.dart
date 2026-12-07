@@ -86,6 +86,8 @@ const _zhExit = {
   'Disable this device\'s exit-node route (0.0.0.0/0 / ::/0) approval in the Control Center first, then choose another global exit node.':
       '请先在控制中心关闭本机的出口节点路由（0.0.0.0/0 / ::/0）批准，然后再选择其他全局出口节点。',
   'Got it': '知道了',
+  'The exit selection was cleared. Removal of the previous system routes is not yet confirmed.':
+      '已清除出口选择，尚未确认系统已撤销原出口路由。',
   'This device is approved as an exit node and cannot use another global exit node.':
       '本机当前已获批作为出口节点，不能同时选择其他全局出口节点。',
   'Details': '查看说明',

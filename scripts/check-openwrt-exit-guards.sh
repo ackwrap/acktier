@@ -71,6 +71,22 @@ json_is_a exitNode string
 [ "$(uci_get block_direct_bypass)" = 1 ]
 [ "$(uci_get exit_no_fallback)" = 1 ]
 
+# A NetMap can clear the exit while UCI still says strict. Offline backups
+# must reflect that persisted change (false fields are omitted by the daemon).
+printf '{"allowLanAccess":true,"blockDirectBypass":true}' >"$work/state.json"
+json_init
+add_saved_exit_guards "$work/state.json"
+json_get_var value exit_no_fallback
+[ "$value" = 0 ]
+json_get_var value block_direct_bypass
+[ "$value" = 1 ]
+json_init
+add_saved_exit_guards "$work/missing.json"
+if json_is_a exit_no_fallback boolean; then exit 1; fi
+printf '{broken' >"$work/state.json"
+add_saved_exit_guards "$work/state.json"
+if json_is_a exit_no_fallback boolean; then exit 1; fi
+
 printf '{"error":"strict-rejected"}' >"$work/result"
 reply="$(handle_set_exit_node '{"exitNode":"router","blockDirectBypass":false,"exitNoFallback":false}' PATCH)"
 json_load "$reply"

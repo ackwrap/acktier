@@ -265,7 +265,7 @@ func snapshotFingerprint(st engine.StatusResponse, mesh engine.MeshStatusReport)
 		st.ServerURL, st.RelayConnected, st.CenterRelaySignalingOnly, st.CenterRelayRTTMs)
 	fmt.Fprintf(&b, "%s|%s|%s|%s|%s|%s|",
 		st.NAT.Type, st.NAT.Mapping, st.NAT.Filtering, st.NAT.PublicUDPAddr, st.NAT.UPnPMappedUDP, st.NAT.UPnPMappedTCP)
-	fmt.Fprintf(&b, "%s|%s|%t|%s|%t|%s|%d|%d|", st.ExitNode, st.ExitNodeState, st.ExitSystemRoutes, st.ExitNodeWarning, st.SelfIsExitNode, st.ExitConflictCleared, len(st.Peers), len(mesh.Routes))
+	fmt.Fprintf(&b, "%s|%s|%t|%s|%t|%s|%s|%d|%d|", st.ExitNode, st.ExitNodeState, st.ExitSystemRoutes, st.ExitNodeWarning, st.SelfIsExitNode, st.ExitConflictCleared, st.ExitConflictPending, len(st.Peers), len(mesh.Routes))
 	for _, protocol := range types.PeerTransports() {
 		fmt.Fprintf(&b, "%q:%q|", st.ActiveProtocols[protocol], st.TransportListenErrors[protocol])
 	}
@@ -496,7 +496,11 @@ func (s *Server) handleUp(w http.ResponseWriter, r *http.Request) {
 			s.logs.Add("ERROR", "control", fmt.Sprintf("up failed: %v", err))
 		}
 		s.NotifyWatchers()
-		writeError(w, http.StatusBadGateway, err.Error())
+		code := http.StatusBadGateway
+		if errors.Is(err, engine.ErrSelfExitNodeConflict) {
+			code = http.StatusConflict
+		}
+		writeError(w, code, err.Error())
 		return
 	}
 	s.logs.Add("INFO", "control", fmt.Sprintf("connected to mesh as %s (%s)", nm.Self.Name, nm.Self.IPv4))

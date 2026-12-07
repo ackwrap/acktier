@@ -116,13 +116,25 @@ async function confirmDeleteEnrollment() {
   if (!props.saving && await props.deleteEnrollment()) await closeDeleteDialog();
 }
 
-function exportConfig() {
+async function exportConfig() {
   const date = new Date().toISOString().slice(0, 10);
   const name = props.schema.backupName || 'acktier';
   const backup = readFields(form.value);
   if (props.schema.backupExitProtection) {
-    backup.block_direct_bypass = props.status ? props.status.blockDirectBypass === true : props.config.block_direct_bypass === true;
-    backup.exit_no_fallback = props.status ? props.status.exitNoFallback === true : props.config.exit_no_fallback === true;
+    if (props.status) {
+      backup.block_direct_bypass = props.status.blockDirectBypass === true;
+      backup.exit_no_fallback = props.status.exitNoFallback === true;
+    } else {
+      try {
+        const saved = await props.schema.load();
+        if (saved?.error) throw new Error(saved.error);
+        if (typeof saved?.block_direct_bypass === 'boolean') backup.block_direct_bypass = saved.block_direct_bypass;
+        if (typeof saved?.exit_no_fallback === 'boolean') backup.exit_no_fallback = saved.exit_no_fallback;
+      } catch (err) {
+        emit('notify', { text: String(err?.message || err), err: true });
+        return;
+      }
+    }
   }
   downloadText(JSON.stringify(backup, null, 2), `${name}-${date}.json`, 'application/json');
 }

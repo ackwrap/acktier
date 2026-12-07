@@ -103,7 +103,16 @@ func (e *Engine) prepareSystemNetworkForUp(epoch uint64, capture, needsUnderlayD
 // syncNetworkLocked runs after a NetMap or a local exit configuration change.
 // The desired default routes follow the local selection, not peer liveness.
 func (e *Engine) syncNetworkLocked(nm types.NetMap, subnets []netip.Prefix) error {
-	return e.syncNetworkWithBootstrapLocked(nm, subnets, e.activeNeedsUnderlayDNS())
+	err := e.syncNetworkWithBootstrapLocked(nm, subnets, e.activeNeedsUnderlayDNS())
+	if err == nil && !e.exitCaptured && hasDefaultRoute(nm.Self.ApprovedRoutes) {
+		e.mu.Lock()
+		if e.exitConflictPending != "" {
+			e.exitConflictCleared = e.exitConflictPending
+			e.exitConflictPending = ""
+		}
+		e.mu.Unlock()
+	}
+	return err
 }
 
 func (e *Engine) syncNetworkWithBootstrapLocked(nm types.NetMap, subnets []netip.Prefix, needsUnderlayDNS bool) error {
@@ -372,7 +381,7 @@ func (e *Engine) verifyExitNetwork(runCtx context.Context) {
 	if e.controlCtx == nil || (runCtx != nil && e.controlCtx != runCtx) {
 		return
 	}
-	if (!e.exitCaptured || e.stateMgr.Get().ExitNode == "") && (e.kernelGateway == nil || !e.kernelGateway.Active()) {
+	if e.exitConflictPending == "" && (!e.exitCaptured || e.stateMgr.Get().ExitNode == "") && (e.kernelGateway == nil || !e.kernelGateway.Active()) {
 		return
 	}
 	e.mu.RLock()

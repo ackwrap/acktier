@@ -366,7 +366,9 @@ class _ExitOrStartCard {
                   tone: PillTone.warn,
                   message: tr(
                     context,
-                    'This device is approved as an exit node and cannot use another global exit node.',
+                    '${transportStatus?['exitConflictPending'] ?? ''}'.isNotEmpty
+                        ? 'The exit selection was cleared. Removal of the previous system routes is not yet confirmed.'
+                        : 'This device is approved as an exit node and cannot use another global exit node.',
                   ),
                 ),
                 Align(
@@ -560,6 +562,9 @@ extension _SelfExitConflictWatcher on _LocalNodeOverviewState {
         conflictCleared != _acknowledgedConflictKey) {
       clearedToNotify = conflictCleared;
     } else if (!initial &&
+        '${status['exitConflictPending'] ?? ''}'.isEmpty &&
+        status['exitSystemRoutes'] != true &&
+        '${status['networkError'] ?? ''}'.isEmpty &&
         !_prevSelfIsExitNode &&
         _prevLiveExitNode.isNotEmpty &&
         _prevLiveExitNode != _acknowledgedConflictKey) {

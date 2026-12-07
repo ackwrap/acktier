@@ -217,7 +217,9 @@ EOF
 }
 
 handle_get_config() {
-	local trust_path trust_present="0"
+	local trust_path trust_present="0" state_path
+	state_path="$(uci_get state_path)"
+	state_path="${state_path:-$DEFAULT_STATE}"
 	trust_path="$(uci_get owner_trust)"
 	trust_path="${trust_path:-$DEFAULT_TRUST}"
 	[ -f "$trust_path" ] && trust_present="1"
@@ -228,7 +230,7 @@ handle_get_config() {
 	json_add_boolean "trustPresent" "$trust_present"
 	json_add_boolean "enabled" "$([ "$(uci_get enabled)" = "1" ] && echo 1 || echo 0)"
 	json_add_string "binary" "$(uci_get binary || echo /usr/bin/acktierd)"
-	json_add_string "state_path" "$(uci_get state_path || echo "$DEFAULT_STATE")"
+	json_add_string "state_path" "$state_path"
 	json_add_string "api_addr" "$(get_api_addr)"
 	json_add_string "server_url" "$(uci_get server_url)"
 	json_add_string "auth_key" "$(uci_get auth_key)"
@@ -249,8 +251,7 @@ handle_get_config() {
 	json_add_boolean "lan_discovery" "$([ "$(uci_get lan_discovery)" = "0" ] && echo 0 || echo 1)"
 	json_add_string "exit_node" "$(uci_get exit_node)"
 	json_add_boolean "allow_lan_access" "$([ "$(uci_get allow_lan_access)" = "0" ] && echo 0 || echo 1)"
-	json_add_boolean "block_direct_bypass" "$([ "$(uci_get block_direct_bypass)" = "1" ] && echo 1 || echo 0)"
-	json_add_boolean "exit_no_fallback" "$([ "$(uci_get exit_no_fallback)" = "1" ] && echo 1 || echo 0)"
+	add_saved_exit_guards "$state_path"
 	json_add_string "advertised_routes" "$(uci_get advertised_routes)"
 	json_add_string "control_lease_ttl" "$(uci_get control_lease_ttl || echo 4h)"
 	json_add_boolean "insecure_http" "$([ "$(uci_get insecure_http)" = "1" ] && echo 1 || echo 0)"

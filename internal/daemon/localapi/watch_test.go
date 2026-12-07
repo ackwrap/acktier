@@ -30,6 +30,7 @@ func TestWatchFingerprintTracksMembershipAndCenter(t *testing.T) {
 		{"relay RTT", func(status *engine.StatusResponse) { status.CenterRelayRTTMs = 21 }},
 		{"self exit node", func(status *engine.StatusResponse) { status.SelfIsExitNode = true }},
 		{"exit conflict cleared", func(status *engine.StatusResponse) { status.ExitConflictCleared = "exit-gw" }},
+		{"exit conflict pending", func(status *engine.StatusResponse) { status.ExitConflictPending = "exit-gw" }},
 		{"peer offline", func(status *engine.StatusResponse) {
 			status.Peers = []engine.PeerStatus{{ID: 2, Online: false}}
 		}},

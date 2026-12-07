@@ -199,6 +199,7 @@ type Engine struct {
 	exitNodePeer        *peerRuntime
 	selfApprovedRoutes  []netip.Prefix
 	exitConflictCleared string
+	exitConflictPending string
 
 	hbTriggerCh       chan struct{}
 	meshProbeTrigger  chan struct{}
@@ -645,6 +646,16 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 	} else if regResp.NetMap.OwnerNetworkID != "" || regResp.NetMap.OwnerAuthorization != nil || !e.isOwnNetMap(regResp.NetMap) {
 		return nil, errors.New("control server did not authorize this node in the configured trust mode")
 	}
+	if requestedExit != "" && hasDefaultRoute(regResp.NetMap.Self.ApprovedRoutes) {
+		// Registration may have consumed a one-use invite. Keep its token for
+		// the retry without applying the rejected exit or starting a session.
+		if originToken == "" && regResp.NodeToken != "" {
+			if err := e.persistPendingOwnerToken(normOrigin, serverURL, hostname, regResp.NodeToken); err != nil {
+				return nil, err
+			}
+		}
+		return nil, ErrSelfExitNodeConflict
+	}
 	exit := e.stateMgr.Get()
 	sameExit := strings.EqualFold(requestedExit, exit.ExitNode) && normOrigin == state.NormalizeServerOrigin(exit.ServerURL)
 	exitKey := exitTargetKey(regResp.NetMap, requestedExit)
@@ -704,9 +715,9 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 
 	if verified != nil {
 		e.ownerRelay = trustedRelay
-		e.installOwnerMapLocked(regResp.NetMap, verified)
+		err = e.installOwnerMapLocked(regResp.NetMap, verified)
 	} else {
-		e.applyNetMap(regResp.NetMap, true)
+		err = e.applyNetMap(regResp.NetMap, true)
 	}
 
 	if len(regResp.NetMap.Relays) > 0 {
@@ -745,7 +756,7 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 	e.requestImmediateHeartbeat()
 	go e.warmPeerSessions(runCtx)
 
-	if err := e.networkStatusError(); err != nil {
+	if err != nil {
 		return nil, err
 	}
 	return &regResp.NetMap, nil
@@ -780,6 +791,7 @@ func (e *Engine) stopSessionLocked() {
 	e.activeControlHost = ""
 	e.activeControlAddr = ""
 	e.exitConflictCleared = ""
+	e.exitConflictPending = ""
 	e.mu.Unlock()
 
 	if cancel != nil {

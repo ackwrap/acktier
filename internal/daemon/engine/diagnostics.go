@@ -69,6 +69,7 @@ type StatusResponse struct {
 	ExitNodeWarning       string                          `json:"exitNodeWarning,omitempty"`
 	SelfIsExitNode        bool                            `json:"selfIsExitNode,omitempty"`
 	ExitConflictCleared   string                          `json:"exitConflictCleared,omitempty"`
+	ExitConflictPending   string                          `json:"exitConflictPending,omitempty"`
 	ExitSystemRoutes      bool                            `json:"exitSystemRoutes"`
 	AllowLANAccess        bool                            `json:"allowLanAccess"`
 	BlockDirectBypass     bool                            `json:"blockDirectBypass"`
@@ -179,7 +180,10 @@ func (e *Engine) Status() StatusResponse {
 	nm := e.netMap
 	exitPeer := e.exitNodePeer
 	selfIsExitNode := hasDefaultRoute(e.selfApprovedRoutes)
-	exitConflictCleared := e.exitConflictCleared
+	var exitConflictCleared, exitConflictPending string
+	if selfIsExitNode {
+		exitConflictCleared, exitConflictPending = e.exitConflictCleared, e.exitConflictPending
+	}
 	systemExit, networkErr, networkWarn := e.systemExitActive, e.networkError, e.networkWarning
 	var exitStatus PeerStatus
 	var confirmedExit, missedExit bool
@@ -340,6 +344,7 @@ func (e *Engine) Status() StatusResponse {
 		ExitNode:              exitTargetLabel(st.ExitNode, exitStatus.Name),
 		SelfIsExitNode:        selfIsExitNode,
 		ExitConflictCleared:   exitConflictCleared,
+		ExitConflictPending:   exitConflictPending,
 		ExitSystemRoutes:      systemExit,
 		AllowLANAccess:        st.AllowLANAccess,
 		BlockDirectBypass:     st.BlockDirectBypass,

@@ -295,6 +295,9 @@ func writeStatusOutput(w io.Writer, st *client.StatusResponse) {
 	if st.ExitConflictCleared != "" {
 		fmt.Fprintf(w, "Exit conflict: cleared previous global exit node %s because this device is approved as an exit node\n", st.ExitConflictCleared)
 	}
+	if st.ExitConflictPending != "" {
+		fmt.Fprintf(w, "Exit conflict: selection %s cleared; system route removal is not yet confirmed\n", st.ExitConflictPending)
+	}
 	if st.ExitNode != "" {
 		fmt.Fprintf(w, "Exit node: %s | %s | System routes: %t | LAN access: %t | Block direct bypass: %t | No fallback: %t\n",
 			st.ExitNode, st.ExitNodeState, st.ExitSystemRoutes, st.AllowLANAccess, st.BlockDirectBypass, st.ExitNoFallback)
