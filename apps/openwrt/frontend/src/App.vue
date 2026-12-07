@@ -10,6 +10,7 @@ import OverviewKpiRow from './components/OverviewKpiRow.vue';
 import OverviewAnalyticsRow from './components/OverviewAnalyticsRow.vue';
 import MeshTopologyCanvas from './components/MeshTopologyCanvas.vue';
 import ExitProtectionDialog from './components/ExitProtectionDialog.vue';
+import SelfExitConflictDialog from './components/SelfExitConflictDialog.vue';
 import NodeSetupDialogs from './components/NodeSetupDialogs.vue';
 
 // Lazy-loaded tabs: only fetched on demand when clicked (ordinary nodes never download TrustedPolicyStudio)
@@ -65,6 +66,10 @@ const exitBypassList = ref([]);
 const bypassDialogRef = ref(null);
 const protectionDialogRef = ref(null);
 const pendingStrictExit = ref('');
+const selfIsExitNode = computed(() => status.value?.selfIsExitNode === true);
+const selfExitDialogRef = ref(null);
+const selfExitConflict = reactive({ cleared: '', attempted: '' });
+let lastAcknowledgedConflict = '';
 const exitBypassPreview = computed(() => {
   const list = exitBypassList.value;
   if (!list.length) return t.value.exitBypassEmpty;
@@ -169,7 +174,7 @@ async function loadOverview() {
     daemonRunning.value = Boolean(res?.daemonRunning);
     if (daemonRunning.value && res?.status && !res.status.error) {
       // Keep unsaved exit changes while the server snapshot is being refreshed.
-      if (!status.value || selectedExit.value === (status.value.exitNode || '')) {
+      if (!status.value || res.status.selfIsExitNode || selectedExit.value === (status.value.exitNode || '')) {
         selectedExit.value = res.status.exitNode || '';
       }
       if (!status.value || allowLan.value === (status.value.allowLanAccess !== false)) {
@@ -183,6 +188,7 @@ async function loadOverview() {
       }
       exitBypassList.value = [...(res.status.exitBypass || [])];
       status.value = res.status;
+      checkSelfExitConflict(res.status);
     } else {
       status.value = null;
     }
@@ -287,6 +293,24 @@ function handleRestart() {
   return runDaemonAction(() => bridge.restart(), t.value.toastRestarted);
 }
 
+function checkSelfExitConflict(st) {
+  if (!st) return;
+  if (!st.selfIsExitNode) { lastAcknowledgedConflict = ''; return; }
+  const cleared = String(st.exitConflictCleared || '').trim();
+  if (cleared && cleared !== lastAcknowledgedConflict) {
+    lastAcknowledgedConflict = cleared;
+    selfExitConflict.cleared = cleared;
+    selfExitConflict.attempted = '';
+    selfExitDialogRef.value?.open();
+  }
+}
+
+function openSelfExitConflictDialog(attempted = '') {
+  selfExitConflict.cleared = attempted ? '' : String(status.value?.exitConflictCleared || '').trim();
+  selfExitConflict.attempted = attempted;
+  selfExitDialogRef.value?.open();
+}
+
 function syncExitStateFromStatus(st) {
   if (!st) return;
   selectedExit.value = st.exitNode || '';
@@ -294,10 +318,16 @@ function syncExitStateFromStatus(st) {
   blockDirectBypass.value = st.blockDirectBypass === true;
   exitNoFallback.value = st.exitNoFallback === true;
   exitBypassList.value = [...(st.exitBypass || [])];
+  checkSelfExitConflict(st);
 }
 
 async function handleSetExit(target = selectedExit.value, explicitBypass) {
   if (!supports('setExitNode') || busyAction.value || savingConfig.value) return;
+  if (target && selfIsExitNode.value) {
+    selectedExit.value = status.value?.exitNode || '';
+    openSelfExitConflictDialog(target);
+    return;
+  }
   const nextNoFallback = target ? undefined : false;
   selectedExit.value = target;
   await runDaemonAction(
@@ -479,6 +509,7 @@ async function handleDeleteEnrollment() {
     const res = await bridge.deleteEnrollment();
     if (res?.ok !== true) throw new Error(res?.error || t.value.deleteEnrollmentFailed);
     selectedExit.value = '';
+    lastAcknowledgedConflict = '';
     exitBypassList.value = [];
     blockDirectBypass.value = false;
     exitNoFallback.value = false;
@@ -698,7 +729,7 @@ onBeforeUnmount(() => {
             <div class="command-bar">
               <div v-if="supports('setExitNode')" class="cmd-exit">
                 <span class="cmd-label">{{ t.exitBarLabel }}</span>
-                <select v-model="selectedExit" class="field-select cmd-select num" :aria-label="t.exitBarLabel" :disabled="busyAction || savingConfig" @change="handleSetExit()">
+                <select v-model="selectedExit" class="field-select cmd-select num" :aria-label="t.exitBarLabel" :disabled="busyAction || savingConfig || selfIsExitNode" @change="handleSetExit()">
                   <option value="">{{ t.exitNone }}</option>
                   <option v-if="selectedExit && !exitCandidates.some(p => p.name === selectedExit)" :value="selectedExit">{{ selectedExit }}</option>
                   <option v-for="p in exitCandidates" :key="p.name" :value="p.name">
@@ -726,6 +757,10 @@ onBeforeUnmount(() => {
                 <button type="button" class="btn btn-sm" :disabled="busyAction || savingConfig" :title="exitBypassPreview" @click="bypassDialogRef?.open()">
                   {{ t.exitBypass }} ({{ exitBypassList.length }}) · {{ t.exitBypassEdit }}
                 </button>
+                <div v-if="selfIsExitNode" class="self-exit-banner" role="status">
+                  <span>{{ t.selfExitConflictBanner }}</span>
+                  <button type="button" class="self-exit-banner-btn" @click="openSelfExitConflictDialog()">{{ t.selfExitConflictDetailsBtn }}</button>
+                </div>
               </div>
 
               <div class="cmd-listeners" :aria-label="t.transportsTitle">
@@ -934,6 +969,8 @@ onBeforeUnmount(() => {
       @confirm="confirmStrictProtection"
       @cancel="cancelStrictProtection"
     />
+
+    <SelfExitConflictDialog ref="selfExitDialogRef" :t="t" :cleared-exit-node="selfExitConflict.cleared" :attempted-exit-node="selfExitConflict.attempted" />
 
     <NodeSetupDialogs
       ref="setupDialogsRef"

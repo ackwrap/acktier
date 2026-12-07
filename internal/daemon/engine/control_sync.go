@@ -20,6 +20,47 @@ import (
 func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) error {
 	nm.Peers = activeMapPeers(nm.Peers)
 	cfg := e.stateMgr.Get()
+	if hasDefaultRoute(nm.Self.ApprovedRoutes) {
+		if cfg.ExitNode != "" {
+			var prevName string
+			e.mu.RLock()
+			prevExitPeer := e.exitNodePeer
+			e.mu.RUnlock()
+			if prevExitPeer != nil {
+				prevExitPeer.mu.RLock()
+				prevName = prevExitPeer.meta.Name
+				prevExitPeer.mu.RUnlock()
+			}
+			if prevName == "" {
+				for _, p := range nm.Peers {
+					if (!cfg.ExitNodeKey.IsZero() && p.NodeKey == cfg.ExitNodeKey) || matchesExitTarget(p, cfg.ExitNode) {
+						prevName = p.Name
+						break
+					}
+				}
+			}
+			previousExit := exitTargetLabel(cfg.ExitNode, prevName)
+			if previousExit == "" {
+				previousExit = cfg.ExitNode
+			}
+			if err := e.stateMgr.Update(func(s *state.ConfigState) {
+				s.ExitNode = ""
+				s.ExitNodeKey = types.PublicKey{}
+				s.ExitNoFallback = false
+			}); err != nil {
+				return fmt.Errorf("clear conflicting global exit node: %w", err)
+			}
+			cfg = e.stateMgr.Get()
+			e.mu.Lock()
+			e.exitConflictCleared = previousExit
+			e.mu.Unlock()
+			log.Printf("[engine] this device is approved as an exit node; cleared conflicting global exit node %q and disarmed exit no-fallback", previousExit)
+		}
+	} else {
+		e.mu.Lock()
+		e.exitConflictCleared = ""
+		e.mu.Unlock()
+	}
 	exitKey := cfg.ExitNodeKey
 	if exitKey.IsZero() && cfg.ExitNode != "" {
 		exitKey = exitTargetKey(nm, cfg.ExitNode)

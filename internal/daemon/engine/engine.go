@@ -196,8 +196,9 @@ type Engine struct {
 	peersByKey         map[types.PublicKey]*peerRuntime
 	peersByIP          map[netip.Addr]*peerRuntime
 	routeTable         []routeEntry
-	exitNodePeer       *peerRuntime
-	selfApprovedRoutes []netip.Prefix
+	exitNodePeer        *peerRuntime
+	selfApprovedRoutes  []netip.Prefix
+	exitConflictCleared string
 
 	hbTriggerCh       chan struct{}
 	meshProbeTrigger  chan struct{}
@@ -778,6 +779,7 @@ func (e *Engine) stopSessionLocked() {
 	e.running = false
 	e.activeControlHost = ""
 	e.activeControlAddr = ""
+	e.exitConflictCleared = ""
 	e.mu.Unlock()
 
 	if cancel != nil {

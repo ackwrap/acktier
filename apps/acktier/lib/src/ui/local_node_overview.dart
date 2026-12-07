@@ -18,6 +18,7 @@ import 'netmap_path.dart';
 import 'overview_analytics_row.dart';
 import 'p2p_mesh_badges.dart';
 import 'policy_acl_helpers.dart' show splitCsvTokens;
+import 'self_exit_conflict_dialog.dart';
 import 'shared.dart';
 import 'theme.dart';
 import 'transport_listeners_panel.dart';
@@ -105,11 +106,16 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
   bool _confirmingExitProtection = false;
   String? _pingingKey;
   final _pingResults = <String, String>{};
+  String? _acknowledgedConflictKey;
+  bool _conflictDialogOpen = false;
+  bool _prevSelfIsExitNode = false;
+  String _prevLiveExitNode = '';
 
   @override
   void initState() {
     super.initState();
     _loadExitSettings();
+    _checkSelfExitConflict(initial: true);
   }
 
   @override
@@ -120,6 +126,7 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
     } else if (widget.status != null) {
       final actionFinished = oldWidget.busy && !widget.busy;
       if (actionFinished ||
+          _selfIsExitNode ||
           _selectedExit == '${oldWidget.status?['exitNode'] ?? ''}') {
         _selectedExit = '${widget.status?['exitNode'] ?? ''}';
       }
@@ -132,6 +139,7 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
         if (_exitBypass.text != saved) _exitBypass.text = saved;
       }
     }
+    _checkSelfExitConflict(initial: false);
   }
 
   void _loadExitSettings() {
@@ -144,8 +152,12 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
 
   String get _liveExitNode => '${widget.status?['exitNode'] ?? ''}'.trim();
 
+  bool get _selfIsExitNode =>
+      !widget.recoveringExit && isSelfExitNodeStatus(widget.status);
+
   bool get _canArmStrictProtection =>
       !widget.recoveringExit &&
+      !_selfIsExitNode &&
       widget.status?['exitSystemRoutes'] == true &&
       _liveExitNode.isNotEmpty &&
       _selectedExit.trim().isNotEmpty &&
@@ -168,6 +180,7 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
 
     String? confirmedExit;
     if (next == ExitProtectionLevel.strictNoFallback) {
+      if (_selfIsExitNode) return;
       final liveExit = _liveExitNode;
       final selectedExit = _selectedExit.trim();
       if (liveExit.isEmpty ||
@@ -238,6 +251,12 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
   void _applyExitChange({String? exitNode, bool? allowLan, bool submitBypass = false}) {
     final nextExit = exitNode ?? _selectedExit;
     final nextAllowLan = allowLan ?? _allowLan;
+    if (_selfIsExitNode && nextExit.trim().isNotEmpty) {
+      unawaited(
+        showSelfExitConflictDialog(context, attemptedExitNode: nextExit.trim()),
+      );
+      return;
+    }
     if (!submitBypass && nextExit == _selectedExit && nextAllowLan == _allowLan) {
       return;
     }
@@ -411,6 +430,7 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
       exitProtection: _exitProtection,
       exitProtectionRevision: _exitProtectionRevision,
       canArmStrictProtection: _canArmStrictProtection,
+      selfIsExitNode: _selfIsExitNode,
       exitBypass: _exitBypass,
       transportStatus: widget.status,
       recoveryOnly: widget.recoveringExit,
@@ -713,7 +733,20 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
                 style: compactCockpitButtonStyle(context),
                 onPressed: widget.busy || (!online && !currentExit)
                     ? null
-                    : () => setExit(currentExit ? '' : name, _allowLan, null),
+                    : () {
+                        if (!currentExit && _selfIsExitNode) {
+                          unawaited(
+                            showSelfExitConflictDialog(
+                              context,
+                              attemptedExitNode: name.isNotEmpty ? name : target,
+                            ),
+                          );
+                          return;
+                        }
+                        unawaited(
+                          setExit(currentExit ? '' : name, _allowLan, null),
+                        );
+                      },
                 child: Text(
                   tr(
                     context,

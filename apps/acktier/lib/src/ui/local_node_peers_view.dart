@@ -12,6 +12,7 @@ import 'local_node_overview.dart';
 import 'p2p_mesh_badges.dart';
 import 'peer_relay_control.dart';
 import 'peer_transport_control.dart';
+import 'self_exit_conflict_dialog.dart';
 import 'shared.dart';
 import 'theme.dart';
 import 'topology_preview.dart';
@@ -345,7 +346,20 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
                                 )
                                 ? () => _pingPeer(peer)
                                 : null,
-                            onSetExit: widget.onSetExitNode,
+                            onSetExit: widget.onSetExitNode == null
+                                ? null
+                                : (target) async {
+                                    final trimmed = target.trim();
+                                    if (trimmed.isNotEmpty &&
+                                        isSelfExitNodeStatus(widget.status)) {
+                                      await showSelfExitConflictDialog(
+                                        context,
+                                        attemptedExitNode: trimmed,
+                                      );
+                                      return;
+                                    }
+                                    await widget.onSetExitNode!(target);
+                                  },
                           ),
                         ],
                       ],

@@ -321,3 +321,22 @@ func TestAdminCommonFlagsTenantAndEnv(t *testing.T) {
 		}
 	})
 }
+
+func TestWriteStatusOutputSelfExitConflict(t *testing.T) {
+	var buf bytes.Buffer
+	writeStatusOutput(&buf, &client.StatusResponse{
+		State:               "Running",
+		TUNName:             "acktier0",
+		SelfIsExitNode:      true,
+		ExitConflictCleared: "exit-gw",
+	})
+	out := buf.String()
+	for _, want := range []string{
+		"Self exit node: active (cannot use another global exit node)",
+		"Exit conflict: cleared previous global exit node exit-gw because this device is approved as an exit node",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("writeStatusOutput missing %q:\n%s", want, out)
+		}
+	}
+}

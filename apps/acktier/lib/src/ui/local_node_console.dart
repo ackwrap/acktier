@@ -31,6 +31,7 @@ import 'local_node_peers_view.dart';
 import 'local_node_telemetry.dart';
 import 'navigation.dart';
 import 'p2p_mesh_card.dart';
+import 'self_exit_conflict_dialog.dart';
 import 'shared.dart';
 import 'theme.dart';
 import 'trusted_acl_studio.dart';
@@ -604,11 +605,19 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
     final client = _client;
     final runtime = _runtime;
     final clearingExit = exitNode.trim().isEmpty;
+    if (!clearingExit && isSelfExitNodeStatus(_status)) {
+      await showSelfExitConflictDialog(
+        context,
+        attemptedExitNode: exitNode.trim(),
+      );
+      return;
+    }
     final wantsSystemExit = !clearingExit && runtime != null;
     final routing = runtime is DesktopSystemRoutingRuntime
         ? runtime as DesktopSystemRoutingRuntime
         : null;
     Json? appliedStatus;
+    var conflictDetected = false;
     final ok = await _runAction(() async {
       if (wantsSystemExit && !hasSystemTun(await client.status())) {
         if (routing == null || !runtime.targetsLocalDaemon) {
@@ -623,12 +632,20 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
         }
       }
       if (!mounted || _client != client || _runtime != runtime) return;
-      await client.setExitNode(
-        exitNode,
-        allowLanAccess: allowLan,
-        exitNoFallback: clearingExit ? false : null,
-        exitBypass: bypass,
-      );
+      try {
+        await client.setExitNode(
+          exitNode,
+          allowLanAccess: allowLan,
+          exitNoFallback: clearingExit ? false : null,
+          exitBypass: bypass,
+        );
+      } on AppFailure catch (error) {
+        if (!clearingExit && error.code == 'local_conflict') {
+          conflictDetected = true;
+          return;
+        }
+        rethrow;
+      }
       if (runtime != null) {
         appliedStatus = await client.status();
         if ((appliedStatus?['exitNode'] ?? '') != exitNode ||
@@ -639,6 +656,13 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
       }
     }, notifyFailure: true);
     if (!ok || !mounted || _client != client || _runtime != runtime) return;
+    if (conflictDetected) {
+      await showSelfExitConflictDialog(
+        context,
+        attemptedExitNode: exitNode.trim(),
+      );
+      return;
+    }
     final warning = '${(appliedStatus ?? _status)?['exitNodeWarning'] ?? ''}'
         .trim();
     showNotice(context, warning.isNotEmpty ? warning : 'Exit node updated');

@@ -265,7 +265,7 @@ func snapshotFingerprint(st engine.StatusResponse, mesh engine.MeshStatusReport)
 		st.ServerURL, st.RelayConnected, st.CenterRelaySignalingOnly, st.CenterRelayRTTMs)
 	fmt.Fprintf(&b, "%s|%s|%s|%s|%s|%s|",
 		st.NAT.Type, st.NAT.Mapping, st.NAT.Filtering, st.NAT.PublicUDPAddr, st.NAT.UPnPMappedUDP, st.NAT.UPnPMappedTCP)
-	fmt.Fprintf(&b, "%s|%s|%t|%s|%d|%d|", st.ExitNode, st.ExitNodeState, st.ExitSystemRoutes, st.ExitNodeWarning, len(st.Peers), len(mesh.Routes))
+	fmt.Fprintf(&b, "%s|%s|%t|%s|%t|%s|%d|%d|", st.ExitNode, st.ExitNodeState, st.ExitSystemRoutes, st.ExitNodeWarning, st.SelfIsExitNode, st.ExitConflictCleared, len(st.Peers), len(mesh.Routes))
 	for _, protocol := range types.PeerTransports() {
 		fmt.Fprintf(&b, "%q:%q|", st.ActiveProtocols[protocol], st.TransportListenErrors[protocol])
 	}
@@ -415,7 +415,11 @@ func (s *Server) handleSetExitNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.eng.SetExitNodeConfig(req.ExitNode, req.AllowLAN, req.BlockDirectBypass, req.ExitNoFallback, req.Bypass); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		code := http.StatusBadRequest
+		if errors.Is(err, engine.ErrSelfExitNodeConflict) {
+			code = http.StatusConflict
+		}
+		writeError(w, code, err.Error())
 		return
 	}
 	s.logs.Add("INFO", "exit-node", fmt.Sprintf("exit node updated to %q", req.ExitNode))

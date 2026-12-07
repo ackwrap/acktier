@@ -42,7 +42,7 @@
     ]
   },
   "src/api/simulator.js": {
-    "file": "chunks/simulator-CdTyiGRt.js",
+    "file": "chunks/simulator-DxjfISZV.js",
     "name": "simulator",
     "src": "src/api/simulator.js",
     "isDynamicEntry": true
@@ -129,7 +129,7 @@
     ]
   },
   "src/main.js": {
-    "file": "app-BpDTVi4N.js",
+    "file": "app-zyHaCLxb.js",
     "name": "main",
     "src": "src/main.js",
     "isEntry": true,
@@ -155,7 +155,7 @@
     ]
   },
   "style.css": {
-    "file": "app-Dvu5KV6Z.css",
+    "file": "app-Dt7Egwq7.css",
     "src": "style.css"
   }
 }

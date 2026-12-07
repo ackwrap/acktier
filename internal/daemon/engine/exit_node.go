@@ -37,6 +37,23 @@ func (e *Engine) SetExitNodeWithOptions(target string, allowLAN, blockDirectBypa
 
 var ErrExitChanged = errors.New("global exit node changed or was cleared")
 
+var ErrSelfExitNodeConflict = errors.New("this device is approved as an exit node and cannot use another global exit node")
+
+func hasDefaultRoute(routes []netip.Prefix) bool {
+	for _, rt := range routes {
+		if rt.IsValid() && rt.Bits() == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) isSelfExitNode() bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return hasDefaultRoute(e.selfApprovedRoutes)
+}
+
 // SetExitProtection compares the exit shown in status and changes only the two
 // guards. Keep the comparison under the same lock as CLI and control updates.
 func (e *Engine) SetExitProtection(expected string, block, noFallback bool) error {
@@ -76,6 +93,9 @@ func (e *Engine) SetExitNodeConfig(target string, allowLAN, blockDirectBypass, e
 	e.sessionMu.Lock()
 	defer e.sessionMu.Unlock()
 	target = normalizeExitTarget(target)
+	if target != "" && e.isSelfExitNode() {
+		return ErrSelfExitNodeConflict
+	}
 	if target == "" && exitNoFallback != nil && *exitNoFallback {
 		return errors.New("exit no-fallback requires a global exit node")
 	}
@@ -137,6 +157,11 @@ func (e *Engine) SetExitNodeConfig(target string, allowLAN, blockDirectBypass, e
 			restore = apply()
 		}
 		return errors.Join(err, restore)
+	}
+	if target == "" {
+		e.mu.Lock()
+		e.exitConflictCleared = ""
+		e.mu.Unlock()
 	}
 	return nil
 }

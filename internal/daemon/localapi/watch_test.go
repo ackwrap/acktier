@@ -28,6 +28,8 @@ func TestWatchFingerprintTracksMembershipAndCenter(t *testing.T) {
 		{"center", func(status *engine.StatusResponse) { status.ServerURL = "https://other.example" }},
 		{"relay mode", func(status *engine.StatusResponse) { status.CenterRelaySignalingOnly = true }},
 		{"relay RTT", func(status *engine.StatusResponse) { status.CenterRelayRTTMs = 21 }},
+		{"self exit node", func(status *engine.StatusResponse) { status.SelfIsExitNode = true }},
+		{"exit conflict cleared", func(status *engine.StatusResponse) { status.ExitConflictCleared = "exit-gw" }},
 		{"peer offline", func(status *engine.StatusResponse) {
 			status.Peers = []engine.PeerStatus{{ID: 2, Online: false}}
 		}},

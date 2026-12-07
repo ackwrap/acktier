@@ -9,6 +9,8 @@ export function createSimulatorBridge() {
   let daemonRunning = true;
   let state = 'Running';
   let exitNode = 'tokyo-cn2-exit';
+  let selfIsExitNode = false;
+  let exitConflictCleared = '';
   const peerTransports = new Map();
   const peerRelays = new Map();
   const peerRelayChains = new Map();
@@ -432,6 +434,8 @@ export function createSimulatorBridge() {
       ipv6: 'fd7a:115c:a1e0::1',
       serverUrl: config.server_url,
       exitNode,
+      selfIsExitNode,
+      ...(exitConflictCleared ? { exitConflictCleared } : {}),
       exitNodeState: exitNode ? (state === 'Running' ? 'reachable' : 'stopped') : 'off',
       exitSystemRoutes: Boolean(exitNode),
       allowLanAccess,
@@ -614,6 +618,8 @@ export function createSimulatorBridge() {
       simExitUpstream.reset();
       activeListeners = {};
       exitNode = '';
+      selfIsExitNode = false;
+      exitConflictCleared = '';
       exitBypass = [];
       allowLanAccess = true;
       blockDirectBypass = false;
@@ -639,6 +645,9 @@ export function createSimulatorBridge() {
     },
     async setExitNode(node, allowLan, bypass, strictBypass, noFallback) {
       const target = node || '';
+      if (target && selfIsExitNode) {
+        return { ok: false, error: 'this device is approved as an exit node and cannot use another global exit node' };
+      }
       if (!target && noFallback === true) {
         return { ok: false, error: 'exit no-fallback requires a global exit node' };
       }
@@ -782,6 +791,18 @@ export function createSimulatorBridge() {
       trustedPolicy = parsed;
       trustedVersion += 1;
       revision = trustedVersion;
+      const selfMember = (parsed.members || []).find((m) => m.name === config.hostname);
+      const nextSelfExit = Boolean((selfMember?.routes || []).some((r) => r === '0.0.0.0/0' || r === '::/0'));
+      if (nextSelfExit && !selfIsExitNode && exitNode) {
+        exitConflictCleared = exitNode;
+        exitNode = '';
+        exitNoFallback = false;
+        config.exit_node = '';
+        config.exit_no_fallback = false;
+      } else if (!nextSelfExit) {
+        exitConflictCleared = '';
+      }
+      selfIsExitNode = nextSelfExit;
       const hours = parseInt(String(validFor || '168h'), 10) || 168;
       trustedExpiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();
       // Remove any pending request whose nodeKey is now in approved members
@@ -894,6 +915,20 @@ export function createSimulatorBridge() {
       simLargeScale = Boolean(large);
       peers = simLargeScale ? buildLargePeers() : basePeers.map((p) => ({ ...p }));
       return simLargeScale;
+    },
+    setSimSelfExit(enabled) {
+      const next = Boolean(enabled);
+      if (next && !selfIsExitNode && exitNode) {
+        exitConflictCleared = exitNode;
+        exitNode = '';
+        exitNoFallback = false;
+        config.exit_node = '';
+        config.exit_no_fallback = false;
+      } else if (!next) {
+        exitConflictCleared = '';
+      }
+      selfIsExitNode = next;
+      return selfIsExitNode;
     },
   };
 }

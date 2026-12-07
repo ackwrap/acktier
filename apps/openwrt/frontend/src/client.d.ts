@@ -112,6 +112,8 @@ export interface NodeStatus extends Details {
   serverUrl?: string;
   magicDNSSuffix?: string;
   exitNode?: string;
+  selfIsExitNode?: boolean;
+  exitConflictCleared?: string;
   allowLanAccess?: boolean;
   blockDirectBypass?: boolean;
   exitNoFallback?: boolean;

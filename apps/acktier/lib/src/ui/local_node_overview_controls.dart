@@ -9,6 +9,7 @@ class _ExitOrStartCard {
     this.exitProtection = ExitProtectionLevel.off,
     this.exitProtectionRevision = 0,
     this.canArmStrictProtection = false,
+    this.selfIsExitNode = false,
     this.recoveryOnly = false,
     required this.exitBypass,
     required this.transportStatus,
@@ -33,6 +34,7 @@ class _ExitOrStartCard {
   final ExitProtectionLevel exitProtection;
   final int exitProtectionRevision;
   final bool canArmStrictProtection;
+  final bool selfIsExitNode;
   final bool recoveryOnly;
   final TextEditingController exitBypass;
   final Json? transportStatus;
@@ -120,7 +122,7 @@ class _ExitOrStartCard {
 
   Widget _selector(BuildContext context, {String? label}) =>
       CockpitSelectField<String>(
-        fieldKey: ValueKey(selectedExit),
+        fieldKey: ValueKey((selectedExit, selfIsExitNode)),
         label: label,
         value: candidates.any((item) => item.value == selectedExit)
             ? selectedExit
@@ -135,13 +137,16 @@ class _ExitOrStartCard {
               ),
             ),
         ],
-        onChanged: busy ? null : (value) => onExitChanged(value ?? ''),
+        onChanged: (busy || selfIsExitNode)
+            ? null
+            : (value) => onExitChanged(value ?? ''),
       );
 
   Widget _protectionSelector(BuildContext context) {
     final p = CockpitPalette.of(context);
     final theme = Theme.of(context);
     final enabled = !busy && onExitProtectionChanged != null;
+    final allowStrict = canArmStrictProtection && !selfIsExitNode;
     final levels = ExitProtectionLevel.values;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -150,7 +155,7 @@ class _ExitOrStartCard {
       children: [
         CockpitSelectField<ExitProtectionLevel>(
           key: const ValueKey('exit-protection-select'),
-          fieldKey: ValueKey((exitProtection, exitProtectionRevision)),
+          fieldKey: ValueKey((exitProtection, exitProtectionRevision, selfIsExitNode)),
           label: tr(context, 'Exit protection'),
           value: exitProtection,
           selectedItemBuilder: (context) => [
@@ -170,7 +175,7 @@ class _ExitOrStartCard {
                 value: level,
                 enabled:
                     (!recoveryOnly || level.index <= exitProtection.index) &&
-                    (level != ExitProtectionLevel.strictNoFallback || canArmStrictProtection),
+                    (level != ExitProtectionLevel.strictNoFallback || allowStrict),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(vertical: 4),
                   child: Column(
@@ -184,17 +189,22 @@ class _ExitOrStartCard {
                           fontSize: 13,
                           color:
                               (level == ExitProtectionLevel.strictNoFallback &&
-                                  !canArmStrictProtection)
+                                  !allowStrict)
                               ? p.disabledText
                               : p.ink,
                         ),
                       ),
                       if (level == ExitProtectionLevel.strictNoFallback &&
-                          !canArmStrictProtection)
+                          !allowStrict)
                         Text(
-                          tr(context, selectedExit.isEmpty
-                              ? 'Select a global exit node first'
-                              : 'Strict protection requires active system exit routes.'),
+                          tr(
+                            context,
+                            selfIsExitNode
+                                ? 'Unavailable while this device is an exit node'
+                                : selectedExit.isEmpty
+                                ? 'Select a global exit node first'
+                                : 'Strict protection requires active system exit routes.',
+                          ),
                           style: theme.textTheme.bodySmall?.copyWith(
                             fontSize: 11,
                             color: p.muted,
@@ -351,6 +361,25 @@ class _ExitOrStartCard {
                 ),
             ],
             if (onApplyExit != null || onExitProtectionChanged != null) ...[
+              if (selfIsExitNode) ...[
+                CockpitNoticeBanner(
+                  tone: PillTone.warn,
+                  message: tr(
+                    context,
+                    'This device is approved as an exit node and cannot use another global exit node.',
+                  ),
+                ),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: OutlinedButton.icon(
+                    onPressed: () =>
+                        unawaited(showSelfExitConflictDialog(context)),
+                    style: compactCockpitButtonStyle(context),
+                    icon: const Icon(Icons.info_outline_rounded, size: 15),
+                    label: Text(tr(context, 'Details')),
+                  ),
+                ),
+              ],
               if (onApplyExit != null &&
                   sideBySide &&
                   MediaQuery.textScalerOf(context).scale(12) <= 14.4)
@@ -502,5 +531,59 @@ class _ExitOrStartCard {
         ),
       ),
     );
+  }
+}
+
+extension _SelfExitConflictWatcher on _LocalNodeOverviewState {
+  void _checkSelfExitConflict({required bool initial}) {
+    final status = widget.recoveringExit ? null : widget.status;
+    if (status == null) {
+      if (!initial) {
+        _prevSelfIsExitNode = false;
+        _prevLiveExitNode = '';
+      }
+      return;
+    }
+    final selfIsExit = isSelfExitNodeStatus(status);
+    final liveExit = '${status['exitNode'] ?? ''}'.trim();
+    final conflictCleared = '${status['exitConflictCleared'] ?? ''}'.trim();
+
+    if (!selfIsExit) {
+      _acknowledgedConflictKey = null;
+      _prevSelfIsExitNode = false;
+      _prevLiveExitNode = liveExit;
+      return;
+    }
+
+    String? clearedToNotify;
+    if (conflictCleared.isNotEmpty &&
+        conflictCleared != _acknowledgedConflictKey) {
+      clearedToNotify = conflictCleared;
+    } else if (!initial &&
+        !_prevSelfIsExitNode &&
+        _prevLiveExitNode.isNotEmpty &&
+        _prevLiveExitNode != _acknowledgedConflictKey) {
+      clearedToNotify = _prevLiveExitNode;
+    }
+
+    _prevSelfIsExitNode = selfIsExit;
+    _prevLiveExitNode = liveExit;
+
+    if (clearedToNotify != null && !_conflictDialogOpen) {
+      final cleared = clearedToNotify;
+      _acknowledgedConflictKey = cleared;
+      _conflictDialogOpen = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) {
+          _conflictDialogOpen = false;
+          return;
+        }
+        try {
+          await showSelfExitConflictDialog(context, clearedExitNode: cleared);
+        } finally {
+          _conflictDialogOpen = false;
+        }
+      });
+    }
   }
 }

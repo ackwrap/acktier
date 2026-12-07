@@ -13,6 +13,30 @@
   width: 248px;
   max-width: 100%;
 }
+.command-slot .self-exit-banner {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--warn, #d97706) 40%, transparent);
+  background: color-mix(in srgb, var(--warn, #d97706) 12%, transparent);
+  color: var(--warn, #d97706);
+  font-size: var(--text-xs, 0.76rem);
+  line-height: 1.35;
+  max-width: 100%;
+}
+.command-slot .self-exit-banner-btn {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+  padding: 0;
+}
 
 @container (min-width: 680px) and (max-width: 1119px) {
   .command-slot {
@@ -94,5 +118,10 @@
   }
   .command-slot .cmd-exit button {
     max-width: 100%;
+  }
+  .command-slot .self-exit-banner {
+    border-radius: 8px;
+    width: 100%;
+    justify-content: space-between;
   }
 }

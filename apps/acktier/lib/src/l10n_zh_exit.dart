@@ -69,4 +69,25 @@ const _zhExit = {
   'Exit upstream proxy updated': '出口上游代理已更新',
   'Exit upstream proxy cleared': '已清除出口上游代理',
   'Switched to a new upstream proxy': '已随机切换上游代理节点',
+  'This device is now an exit node': '本机已被设为出口节点',
+  'Previous global exit node': '原全局出口节点',
+  'External exit node automatically cleared': '已自动取消外部全局出口',
+  'The Control Center approved this device as an exit node (0.0.0.0/0 / ::/0). To avoid routing conflicts, loops, or blocking local sub2proxy and exit traffic, AckTier automatically switched this device back to direct broadband and disarmed disconnect blocking.':
+      '控制中心已批准本机作为出口节点（0.0.0.0/0 / ::/0）。为避免路由冲突、回环或阻断本地 sub2proxy 与出口转发流量，AckTier 已自动将本机切回本地宽带直连，并解除断线阻断保护。',
+  'How to use another exit node later': '如需改用其他出口节点',
+  'Revoke this device\'s default-route (0.0.0.0/0 / ::/0) approval in the Control Center first, then select another global exit node here.':
+      '请先在控制中心撤销本机的默认路由（0.0.0.0/0 / ::/0）批准，然后再在此处选择其他全局出口节点。',
+  'Cannot use another global exit node': '无法同时使用其他出口节点',
+  'Blocked target exit node': '已拦截的目标出口',
+  'Exit node mutual exclusion': '出口节点互斥保护',
+  'This device is currently approved as an exit node (0.0.0.0/0 / ::/0) and cannot simultaneously route its own traffic through another global exit node.':
+      '本机当前已获批作为出口节点（0.0.0.0/0 / ::/0），不能同时将自身流量转发到其他全局出口节点。',
+  'How to switch to another exit node': '如何切换为使用其他出口',
+  'Disable this device\'s exit-node route (0.0.0.0/0 / ::/0) approval in the Control Center first, then choose another global exit node.':
+      '请先在控制中心关闭本机的出口节点路由（0.0.0.0/0 / ::/0）批准，然后再选择其他全局出口节点。',
+  'Got it': '知道了',
+  'This device is approved as an exit node and cannot use another global exit node.':
+      '本机当前已获批作为出口节点，不能同时选择其他全局出口节点。',
+  'Details': '查看说明',
+  'Unavailable while this device is an exit node': '本机作为出口节点时不可启用',
 };

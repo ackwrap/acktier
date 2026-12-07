@@ -19,6 +19,8 @@ bool hasCenterAuthorization(Json? status) =>
 
 bool hasSystemTun(Json? status) => status?['systemTUN'] == true;
 
+bool isSelfExitNodeStatus(Json? status) => status?['selfIsExitNode'] == true;
+
 Json? decentralizedInfo(Json? status) {
   final direct = status?['decentralized'];
   if (direct is Json) return direct;
@@ -639,7 +641,10 @@ class LocalNodeClient extends LocalNodeBackend {
         // Some LocalAPI errors, including method and lifecycle errors, are plain text.
       }
       final detail = decoded is Json ? decoded['error'] as String? : null;
-      throw AppFailure('local_api_error', detail ?? 'HTTP $status');
+      throw AppFailure(
+        status == HttpStatus.conflict ? 'local_conflict' : 'local_api_error',
+        detail ?? 'HTTP $status',
+      );
     }
     return text.isEmpty ? null : jsonDecode(text);
   }

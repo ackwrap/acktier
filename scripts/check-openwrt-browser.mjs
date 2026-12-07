@@ -43,6 +43,8 @@ async function checkView(source) {
     let exitAvailability = 'online';
     let blockDirectBypass = false;
     let exitNoFallback = false;
+    let selfIsExitNode = false;
+    let exitConflictCleared = '';
     let rejectExitSave = false;
     const savedConfig = { block_direct_bypass: false, exit_no_fallback: true };
     const configWrites = [];
@@ -100,7 +102,7 @@ async function checkView(source) {
           state: 'Running',
           networkAuthorized: true,
           exitUpstream: upstream,
-          exitNode, allowLanAccess, exitBypass, exitSystemRoutes: exitSystemRoutesEnabled && Boolean(exitNode), blockDirectBypass, exitNoFallback,
+          exitNode, selfIsExitNode, exitConflictCleared, allowLanAccess, exitBypass, exitSystemRoutes: exitSystemRoutesEnabled && Boolean(exitNode), blockDirectBypass, exitNoFallback,
           exitNodeWarning: exitAvailability === 'online' ? '' : 'Selected exit is unavailable. Captured traffic is blocked until it returns or the exit is changed.',
           centerNodeKey: 'nodekey:center',
           serverUrl: 'https://center.example.test:15662',
@@ -387,6 +389,38 @@ async function checkView(source) {
     await waitFor(() => ![...select.options].some(option => option.textContent.includes('100.64.0.2')));
     result.missingExitValue = select.value;
 
+    // Self-exit-node mutual exclusion: auto-cleared dialog, locked select, inline banner, and 0 extra RPCs on attempt.
+    exitAvailability = 'online';
+    selfIsExitNode = true;
+    exitConflictCleared = 'measured-peer';
+    exitNode = '';
+    exitNoFallback = false;
+    const conflictDialog = await waitFor(() => root.querySelector('dialog.self-exit-conflict-dialog[open]'), 200);
+    result.selfExitLocked = select.disabled === true
+      && select.value === ''
+      && Boolean(root.querySelector('.self-exit-banner'))
+      && conflictDialog.textContent.includes('measured-peer');
+    conflictDialog.querySelector('form').requestSubmit();
+    await waitFor(() => !root.querySelector('dialog.self-exit-conflict-dialog[open]'));
+    root.querySelector('.self-exit-banner-btn').click();
+    const bannerDialog = await waitFor(() => root.querySelector('dialog.self-exit-conflict-dialog[open]'));
+    result.selfExitBannerDialog = bannerDialog.textContent.includes('measured-peer');
+    bannerDialog.querySelector('form').requestSubmit();
+    await waitFor(() => !root.querySelector('dialog.self-exit-conflict-dialog[open]'));
+    const beforeBlockedExit = exitWrites.length;
+    (await button('Peers')).click();
+    const peerExitBtn = await waitFor(() => [...root.querySelectorAll('table button.act-pill')]
+      .find((candidate) => candidate.textContent.trim() === 'Use as exit node' && !candidate.disabled));
+    peerExitBtn.click();
+    const blockedDialog = await waitFor(() => root.querySelector('dialog.self-exit-conflict-dialog[open]'));
+    result.selfExitBlockedAttempt = exitWrites.length === beforeBlockedExit
+      && blockedDialog.textContent.includes('measured-peer');
+    blockedDialog.querySelector('form').requestSubmit();
+    await waitFor(() => !root.querySelector('dialog.self-exit-conflict-dialog[open]'));
+    selfIsExitNode = false;
+    exitConflictCleared = '';
+    exitNode = 'measured-peer';
+
     (await button('Settings')).click();
     const configForm = await waitFor(() => root.querySelector('form.cfg-studio'));
     const upstreamPanel = await waitFor(() => root.querySelector('.eu-meta-grid')?.closest('section, article'));
@@ -526,6 +560,9 @@ try {
   assert.equal(result.configNoDuplicateExitProtection, true);
   assert.match(result.offlineExitLabel, /^measured-peer \(100\.64\.0\.2\)/);
   assert.equal(result.missingExitValue, 'measured-peer');
+  assert.equal(result.selfExitLocked, true);
+  assert.equal(result.selfExitBannerDialog, true);
+  assert.equal(result.selfExitBlockedAttempt, true);
   assert.deepEqual(result.exitWrites, [
     ['measured-peer', true, null, null, null],
     ['measured-peer', false, null, null, null],

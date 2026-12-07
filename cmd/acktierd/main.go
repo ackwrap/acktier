@@ -289,6 +289,12 @@ func writeStatusOutput(w io.Writer, st *client.StatusResponse) {
 	case "direct", "disconnected":
 		fmt.Fprintf(w, "NetMap: %s\n", st.ControlMapPath)
 	}
+	if st.SelfIsExitNode {
+		fmt.Fprintln(w, "Self exit node: active (cannot use another global exit node)")
+	}
+	if st.ExitConflictCleared != "" {
+		fmt.Fprintf(w, "Exit conflict: cleared previous global exit node %s because this device is approved as an exit node\n", st.ExitConflictCleared)
+	}
 	if st.ExitNode != "" {
 		fmt.Fprintf(w, "Exit node: %s | %s | System routes: %t | LAN access: %t | Block direct bypass: %t | No fallback: %t\n",
 			st.ExitNode, st.ExitNodeState, st.ExitSystemRoutes, st.AllowLANAccess, st.BlockDirectBypass, st.ExitNoFallback)
