@@ -330,11 +330,20 @@ acktierd down                           # Disconnect and restore system routes/D
 
 ### 7.3 Subnet Routers & Exit Nodes
 
-- **Advertise a LAN subnet**:
-  ```sh
-  acktierd up --advertise-routes 192.168.10.0/24
-  ```
-  Approve the route in `/admin/` → **Devices → `⋯` → Edit route settings**, then sign and publish via Owner.
+- **Access a remote LAN subnet (subnet route + ACL grant)**:
+  To let an overlay node (for example `ccs`) reach non-AckTier devices on a LAN behind a gateway router (for example `192.168.110.0/24`), no CLI commands are needed on the client. Include both the **approved subnet route** on the gateway member and an **explicit subnet ACL rule** in the signed policy (note: full-mesh `autogroup:overlay` grants and default member ICMP cover only virtual overlay addresses and **do not** automatically allow LAN subnets):
+  - **Trusted-node mode (OpenWrt / iStoreOS LuCI or desktop app) in 3 steps**:
+    1. **Approve the gateway's subnet route**: Open **Policy & ACL → Members & approvals**, find the gateway router under **Authorized network members**, click **Edit**, enter `192.168.110.0/24` in **Approved subnet / exit routes (comma-separated CIDRs)**, and click **Save member**.
+    2. **Add the subnet ACL rule**: Switch to **ACL rules** and click **New rule** (or **Add rules** in the desktop app):
+       - **Action**: **Allow** (`accept`)
+       - **Protocol**: **All protocols** (`*`, covering TCP, UDP, and ICMP ping; or choose `TCP` and specific ports such as `22,80,443`)
+       - **Source**: Select the caller node (for example `ccs`)
+       - **Destination**: Under **Custom IP, CIDR, or IP:port**, enter `192.168.110.0/24:*` (or define a host alias such as `"home-lan": "192.168.110.0/24"` first and enter `home-lan:*`), then click **Add → Save rule**.
+    3. **Sign and publish**: Click **Sign & publish → Confirm & publish** in the top-right corner. The gateway enables forwarding/NAT and `ccs` installs the route to `192.168.110.0/24` automatically.
+  - **Center-managed mode (`/admin/` web console)**:
+    1. Optionally advertise the subnet from the gateway with `acktierd up --advertise-routes 192.168.110.0/24`, then approve or enter `192.168.110.0/24` in `/admin/` under **Nodes → Edit route settings** (or in the policy draft's member settings);
+    2. Under **Policy & ACL**, click **Add rule** to allow `Source: ccs`, `Protocol: *`, `Destination: 192.168.110.0/24:*`;
+    3. Click **Sign & publish now** (or **Save & apply**).
 - **Exit node**:
   1. Gateway advertises exit: `acktierd up --advertise-exit-node`. Approve `0.0.0.0/0` (and `::/0`) plus ACL access (including UDP port 53 to the exit node for DNS).
   2. Client selects exit:
