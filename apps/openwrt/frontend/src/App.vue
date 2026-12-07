@@ -272,7 +272,8 @@ async function runDaemonAction(action, successMessage, verify) {
     await refreshOverviewAfterAction();
     const error = res?.error || (res?.ok === false ? t.value.toastExitUnconfirmed : '') || verify?.(status.value);
     if (error) notify(error, true);
-    else notify(res?.pendingApproval ? t.value.toastJoinPending : successMessage);
+    else if (res?.pendingApproval) notify(t.value.toastJoinPending);
+    else notify(typeof successMessage === 'function' ? successMessage(status.value) : successMessage);
   } catch (err) {
     notify(String(err?.message || err), true);
   } finally {
@@ -319,11 +320,13 @@ async function saveExitProtection(expectedExit, level) {
   const { blockDirectBypass: block, exitNoFallback: noFallback } = exitProtectionFlags(level);
   await runDaemonAction(
     () => bridge.setExitProtection(expectedExit, block, noFallback),
-    t.value.toastExitUpdated,
+    (st) => level === 'runtime' && !st.exitSystemRoutes
+      ? t.value.exitProtectionSavedInactive
+      : t.value.exitProtectionUpdated,
     (st) => {
       if (!st || (st.exitNode || '') !== expectedExit ||
           (st.blockDirectBypass === true) !== block || (st.exitNoFallback === true) !== noFallback ||
-          (expectedExit && block && !st.exitSystemRoutes)) return t.value.toastExitUnconfirmed;
+          (noFallback && !st.exitSystemRoutes)) return t.value.toastExitUnconfirmed;
     },
   );
   syncExitStateFromStatus(status.value);

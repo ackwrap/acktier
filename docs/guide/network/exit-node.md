@@ -18,6 +18,8 @@
 > **版本匹配提示**
 >
 > 客户端与出口网关请尽量保持相近的 AckTier 版本，以获得完整的加密出口 DNS 支持。
+>
+> 使用三档「出口保护」时，桌面客户端与本机 `acktierd` 需配套升级。OpenWrt 请安装同一发行版本的 `acktierd` 和 `luci-app-acktier`，后者包含 LuCI 页面、AckTier 的 rpcd 桥接脚本和 `set_exit_protection` 的 ubus 访问权限。旧版客户端仍可用 `POST /local/v1/exit-node` 切换出口；新版界面切换保护档位需要 `PATCH /local/v1/exit-node`，不会回退到旧接口。
 
 ## 2. 客户端开启与切换出口节点
 

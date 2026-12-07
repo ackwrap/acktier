@@ -271,9 +271,14 @@ async function checkView(source) {
 
     // Switch off -> runtime without selecting an exit or rewriting LAN exceptions.
     const beforeRuntime = exitWrites.length;
+    exitSystemRoutesEnabled = false;
     protectionSelect.value = 'runtime';
     protectionSelect.dispatchEvent(new Event('change', { bubbles: true }));
     await waitFor(() => exitWrites.length === beforeRuntime + 1 && !protectionSelect.disabled && protectionSelect.value === 'runtime');
+    result.runtimeSavedInactive = [...root.querySelectorAll('.toast-item:not(.err)')]
+      .some(el => el.textContent.includes('Exit protection saved; system exit routes are inactive.'));
+    exitSystemRoutesEnabled = true;
+    await waitFor(() => !protectionSelect.querySelector('option[value="strict"]').disabled, 200);
 
     // Open strict confirm dialog: inspect details and cancel (0 requests).
     const beforeCancel = exitWrites.length;
@@ -478,6 +483,7 @@ try {
   assert.equal(result.followedSystem, true);
   assert.equal(result.strictDisabledWithoutExit, true);
   assert.equal(result.prematureExitSuccess, false);
+  assert.equal(result.runtimeSavedInactive, true);
   assert.deepEqual(result.legacyCombinations, [
     [true, false, 'runtime'],
     [false, true, 'strict'],
