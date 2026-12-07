@@ -101,7 +101,7 @@ func (rt *tenantRuntime) checkKeylessJoin(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusUnauthorized, "keyless registration is not available for this request")
 		return false
 	}
-	if !rt.keyless.attempts.reserve(r.RemoteAddr, time.Now()) {
+	if !rt.keyless.attempts.reserve(rt.server.clientIP(r), time.Now()) {
 		writeError(w, http.StatusTooManyRequests, "too many join attempts")
 		return false
 	}

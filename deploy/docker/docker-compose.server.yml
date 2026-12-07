@@ -1,0 +1,44 @@
+# AckTier Center Server — Host Reverse Proxy Mode (Nginx / Caddy / 1Panel / 宝塔 / Lucky)
+#
+# Quick start:
+#   1. Copy and edit the configuration file:
+#        cp ../config/server.example.json ./server.json
+#      Update `publicUrl` (e.g. "https://vpn.example.com") and `stunPublicHost` (your VPS public IP).
+#      Then change the config volume mount below from `../config/server.example.json` to `./server.json`.
+#   2. Start the server:
+#        docker compose -f docker-compose.server.yml up -d
+#   3. Read the auto-generated initial `/admin/` password:
+#        cat ./data/center/server-credentials.json
+#   4. Point your host reverse proxy (HTTPS 443) to `http://127.0.0.1:15662`
+#      (see templates in `../reverse-proxy/`), and open `3478/udp` + `3479/udp` in your firewall.
+
+services:
+  acktier-server:
+    image: ghcr.io/ackwrap/acktier-server:latest
+    # Uncomment to build locally from repository source instead of pulling from GHCR:
+    # build:
+    #   context: ../..
+    #   target: server
+    container_name: acktier-server
+    restart: unless-stopped
+    # `-listen 0.0.0.0:15662` binds all interfaces inside the container namespace while
+    # Docker publishes TCP 15662 ONLY on host loopback (127.0.0.1:15662) below.
+    command:
+      - "-config"
+      - "/etc/acktier/server.json"
+      - "-listen"
+      - "0.0.0.0:15662"
+    ports:
+      - "127.0.0.1:15662:15662/tcp" # Backend HTTP/WebSocket for host reverse proxy only
+      - "3478:3478/udp"             # Primary UDP STUN
+      - "3479:3479/udp"             # Secondary UDP STUN (NAT Cone/Symmetric detection)
+    volumes:
+      - ./data:/data
+      # Copy `../config/server.example.json` to `./server.json`, customize it, and switch to `./server.json:/etc/acktier/server.json:ro`:
+      - ../config/server.example.json:/etc/acktier/server.json:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:15662/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

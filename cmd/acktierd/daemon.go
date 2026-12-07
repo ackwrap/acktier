@@ -30,6 +30,7 @@ import (
 var errDaemonRestart = errors.New("daemon restart requested")
 
 type daemonFlags struct {
+	configPath        string
 	statePath         string
 	requireJoined     bool
 	ipcAddr           string
@@ -57,17 +58,29 @@ type daemonFlags struct {
 	serverURL         string
 	authKey           string
 	hostname          string
+	advertiseRoutes   string
+	advertiseExitNode bool
+	exitNode          string
+	allowLANAccess    bool
 	tlsCAFile         string
 	allowInsecureHTTP bool
 	controlLeaseTTL   time.Duration
 	trustedDir        string
 	savedListeners    bool
 	liveListeners     bool
+
+	parsedAdvertisedRoutes []netip.Prefix
+	allowLANAccessSet      bool
 }
 
 func newDaemonFlagSet() (*flag.FlagSet, *daemonFlags) {
-	fs := flag.NewFlagSet("acktierd", flag.ExitOnError)
+	return newDaemonFlagSetWithHandling(flag.ExitOnError)
+}
+
+func newDaemonFlagSetWithHandling(errorHandling flag.ErrorHandling) (*flag.FlagSet, *daemonFlags) {
+	fs := flag.NewFlagSet("acktierd", errorHandling)
 	opts := &daemonFlags{}
+	fs.StringVar(&opts.configPath, "config", "", "Optional JSON/JSONC configuration file path (falls back to ACKTIER_CONFIG)")
 	// Keep the existing default path so upgrades reuse the node identity.
 	fs.StringVar(&opts.statePath, "state", "./data/acktierd-state.json", "Path to node persistent state")
 	fs.BoolVar(&opts.requireJoined, "require-joined", false, "Require previously verified center enrollment before starting")
@@ -96,6 +109,10 @@ func newDaemonFlagSet() (*flag.FlagSet, *daemonFlags) {
 	fs.StringVar(&opts.serverURL, "server", "", "Optional Control Server URL for immediate auto-up")
 	fs.StringVar(&opts.authKey, "auth-key", "", "Optional enrollment code for with-code registration (leave empty for code-less join)")
 	fs.StringVar(&opts.hostname, "hostname", "", "Optional desired node hostname")
+	fs.StringVar(&opts.advertiseRoutes, "advertise-routes", "", "Optional comma-separated subnet CIDRs to advertise on auto-up")
+	fs.BoolVar(&opts.advertiseExitNode, "advertise-exit-node", false, "Offer this node as an Exit Node (0.0.0.0/0, ::/0) on auto-up")
+	fs.StringVar(&opts.exitNode, "exit-node", "", "Optional peer name/IP to select as global Exit Node on auto-up (or 'none')")
+	fs.BoolVar(&opts.allowLANAccess, "allow-lan-access", true, "Keep directly connected physical LAN routes outside the exit tunnel when -exit-node is set")
 	fs.StringVar(&opts.tlsCAFile, "tls-ca", os.Getenv("ACKTIER_TLS_CA"), "Optional Root CA PEM file for verifying Control & Relay TLS")
 	fs.BoolVar(&opts.allowInsecureHTTP, "insecure-http", false, "Allow plaintext HTTP/Relay to non-loopback server (lab testing only)")
 	fs.DurationVar(&opts.controlLeaseTTL, "control-lease-ttl", client.DefaultControlLeaseTTL, "How long to keep the last authorized NetMap without control updates (minimum 1m)")
@@ -123,28 +140,125 @@ func isLoopbackAddr(addr string) bool {
 
 func parseDaemonOptions(args []string) *daemonFlags {
 	fs, opts := newDaemonFlagSet()
-	_ = fs.Parse(args)
+	if err := parseDaemonOptionsFromFlagSet(fs, opts, args); err != nil {
+		log.Fatalf("%v", err)
+	}
+	return opts
+}
+
+func parseDaemonOptionsErr(args []string) (*daemonFlags, error) {
+	fs, opts := newDaemonFlagSetWithHandling(flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	if err := parseDaemonOptionsFromFlagSet(fs, opts, args); err != nil {
+		return nil, err
+	}
+	return opts, nil
+}
+
+func parseDaemonOptionsFromFlagSet(fs *flag.FlagSet, opts *daemonFlags, args []string) error {
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 	if fs.NArg() != 0 {
-		log.Fatalf("unexpected positional arguments for acktierd daemon: %v", fs.Args())
+		return fmt.Errorf("unexpected positional arguments for acktierd daemon: %v", fs.Args())
 	}
+	cliSet := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) {
+		cliSet[f.Name] = true
+	})
+
+	cfgPath := strings.TrimSpace(opts.configPath)
+	if cfgPath == "" && !cliSet["config"] {
+		cfgPath = strings.TrimSpace(os.Getenv("ACKTIER_CONFIG"))
+	}
+	opts.configPath = cfgPath
+
+	var cfgSet map[string]bool
+	if cfgPath != "" {
+		var err error
+		cfgSet, err = loadDaemonConfigFile(cfgPath, fs, cliSet)
+		if err != nil {
+			return err
+		}
+	}
+
 	if err := loadDesktopOptions(opts.statePath, fs); err != nil {
-		log.Fatalf("load desktop daemon options: %v", err)
+		return fmt.Errorf("load desktop daemon options: %w", err)
 	}
+
+	routesConfigured := cliSet["advertise-routes"] || cfgSet["advertise-routes"] ||
+		cliSet["advertise-exit-node"] || cfgSet["advertise-exit-node"]
+	if routesConfigured {
+		routes, err := parseDaemonAdvertisedRoutes(opts.advertiseRoutes, opts.advertiseExitNode)
+		if err != nil {
+			return err
+		}
+		opts.parsedAdvertisedRoutes = routes
+	}
+	opts.allowLANAccessSet = cliSet["allow-lan-access"] || cfgSet["allow-lan-access"]
+
 	if opts.exitForwarding != "auto" && opts.exitForwarding != "userspace" && opts.exitForwarding != "kernel" {
-		log.Fatalf("invalid -exit-forwarding=%s: expected auto, userspace, or kernel", opts.exitForwarding)
+		return fmt.Errorf("invalid -exit-forwarding=%s: expected auto, userspace, or kernel", opts.exitForwarding)
 	}
 	switch strings.ToLower(strings.TrimSpace(opts.exitUpstreamMode)) {
 	case "", "random", "per-flow":
 	default:
-		log.Fatalf("invalid -exit-upstream-mode=%s: expected random or per-flow", opts.exitUpstreamMode)
+		return fmt.Errorf("invalid -exit-upstream-mode=%s: expected random or per-flow", opts.exitUpstreamMode)
 	}
 	if opts.mtu < 1280 || opts.mtu > 65535 {
-		log.Fatalf("invalid -mtu=%d: expected 1280–65535", opts.mtu)
+		return fmt.Errorf("invalid -mtu=%d: expected 1280–65535", opts.mtu)
 	}
 	if strings.TrimSpace(opts.apiAddr) != "" && !isLoopbackAddr(opts.apiAddr) && !opts.allowRemoteAPI {
-		log.Fatalf("refusing to bind LocalAPI on non-loopback address %s; bind 127.0.0.1 / ::1", opts.apiAddr)
+		return fmt.Errorf("refusing to bind LocalAPI on non-loopback address %s; bind 127.0.0.1 / ::1", opts.apiAddr)
 	}
-	return opts
+	return nil
+}
+
+func parseDaemonAdvertisedRoutes(routesCSV string, advertiseExit bool) ([]netip.Prefix, error) {
+	routes := []netip.Prefix{}
+	if strings.TrimSpace(routesCSV) != "" {
+		for _, raw := range strings.Split(routesCSV, ",") {
+			part := strings.TrimSpace(raw)
+			if part == "" {
+				continue
+			}
+			pfx, err := netip.ParsePrefix(part)
+			if err != nil {
+				return nil, fmt.Errorf("invalid -advertise-routes CIDR %q: %w", part, err)
+			}
+			routes = append(routes, pfx)
+		}
+	}
+	if advertiseExit {
+		routes = append(routes, netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0"))
+	}
+	return routes, nil
+}
+
+func (opts *daemonFlags) buildAutoUpOptions(serverURL, authKey string) client.UpOptions {
+	var routes []netip.Prefix
+	if opts.parsedAdvertisedRoutes != nil {
+		routes = make([]netip.Prefix, len(opts.parsedAdvertisedRoutes))
+		copy(routes, opts.parsedAdvertisedRoutes)
+	}
+	var allowLAN *bool
+	if opts.allowLANAccessSet {
+		v := opts.allowLANAccess
+		allowLAN = &v
+	}
+	return client.UpOptions{
+		ServerURL:         serverURL,
+		AuthKey:           authKey,
+		Hostname:          opts.hostname,
+		AdvertisedRoutes:  routes,
+		ExitNode:          opts.exitNode,
+		AllowLANAccess:    allowLAN,
+		RelayMode:         types.RelayMode(opts.relayMode),
+		MaxRelayMbps:      opts.maxRelayMbps,
+		CanRelay:          opts.canRelay,
+		AllowInsecureHTTP: opts.allowInsecureHTTP,
+		TrustOnFirstUse:   true,
+	}
 }
 
 func runDaemon(args []string) {
@@ -408,16 +522,7 @@ func serveDaemonWithRestartStatus(runCtx context.Context, opts *daemonFlags, asS
 					return cur.State == "Running" || cur.State == "WaitingForControl"
 				},
 				func(ctx context.Context) (*types.NetMap, error) {
-					nm, err := node.Up(ctx, client.UpOptions{
-						ServerURL:         autoServer,
-						AuthKey:           authKey,
-						Hostname:          opts.hostname,
-						RelayMode:         types.RelayMode(opts.relayMode),
-						MaxRelayMbps:      opts.maxRelayMbps,
-						CanRelay:          opts.canRelay,
-						AllowInsecureHTTP: opts.allowInsecureHTTP,
-						TrustOnFirstUse:   true,
-					})
+					nm, err := node.Up(ctx, opts.buildAutoUpOptions(autoServer, authKey))
 					if errors.Is(err, engine.ErrAwaitingOwner) {
 						authKey = ""
 					}

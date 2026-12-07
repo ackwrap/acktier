@@ -56,7 +56,7 @@ func (a *webAdmin) cancelTrustedNodePairing(w http.ResponseWriter, r *http.Reque
 
 func (rt *tenantRuntime) requireTrustedPairCode(w http.ResponseWriter, r *http.Request) (string, bool) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !adminTransportOK(r) {
+	if !rt.server.adminTransportOK(r, rt.server.requestInfo(r)) {
 		writeError(w, http.StatusForbidden, "trusted node pairing requires HTTPS or local loopback HTTP")
 		return "", false
 	}

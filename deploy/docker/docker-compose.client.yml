@@ -1,0 +1,69 @@
+# AckTier Node Daemon (`acktierd`) — Client / Subnet Router / Exit Node
+#
+# Quick start:
+#   1. Copy the template config and set your `"server"` URL (and optional `"authKey"` / `"advertiseRoutes"`):
+#        cp ../config/client.example.json ./client.json
+#   2. Start the node daemon:
+#        docker compose -f docker-compose.client.yml up -d
+#   3. Approve the node (and any advertised subnet routes / exit node) in the center `/admin/` Web console,
+#      or check node status via:
+#        docker exec acktierd acktierd status
+
+services:
+  acktierd:
+    image: ghcr.io/ackwrap/acktierd:latest
+    # Uncomment to build locally from repository source:
+    # build:
+    #   context: ../..
+    #   target: client
+    container_name: acktierd
+    restart: unless-stopped
+    command:
+      - "-config"
+      - "/etc/acktier/client.json"
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    # Enable IPv4/IPv6 forwarding inside the container namespace for subnet routing / exit-node gatewaying.
+    # NOTE for Linux LAN Subnet Routers / Exit Nodes / L2 LAN Discovery:
+    #   If you want this container to route directly onto the host's physical LAN interface (and send L2 LAN beacons),
+    #   uncomment `network_mode: host`, comment out `ports:` and `sysctls:`, and enable forwarding on the host OS
+    #   (`sysctl -w net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1`).
+    # network_mode: host
+    sysctls:
+      - net.ipv4.ip_forward=1
+      - net.ipv6.conf.all.forwarding=1
+    ports:
+      - "15664:15664/tcp" # Direct TCP data plane
+      - "15664:15664/udp" # Direct UDP data plane
+      - "15665:15665/tcp" # Direct AnyTLS data plane
+      - "15665:15665/udp" # Direct Hysteria 2 (QUIC) data plane
+    volumes:
+      - ./node-data:/var/lib/acktier
+      - ./client.json:/etc/acktier/client.json:ro
+
+  # ---------------------------------------------------------------------------
+  # Alternative: Unprivileged Userspace Mode (`-tun memory`)
+  # Runs without `CAP_NET_ADMIN` or `/dev/net/tun` (restricted VPS / CI / rootless Docker).
+  # Verify overlay connectivity with: `docker exec acktierd-memory acktierd ping <peer-ip>`
+  # ---------------------------------------------------------------------------
+  # acktierd-memory:
+  #   image: ghcr.io/ackwrap/acktierd:latest
+  #   container_name: acktierd-memory
+  #   restart: unless-stopped
+  #   command:
+  #     - "-config"
+  #     - "/etc/acktier/client.json"
+  #     - "-tun"
+  #     - "memory"
+  #     - "-upnp=false"
+  #     - "-lan-discovery=false"
+  #   ports:
+  #     - "15664:15664/tcp"
+  #     - "15664:15664/udp"
+  #     - "15665:15665/tcp"
+  #     - "15665:15665/udp"
+  #   volumes:
+  #     - ./node-data-memory:/var/lib/acktier
+  #     - ./client.json:/etc/acktier/client.json:ro

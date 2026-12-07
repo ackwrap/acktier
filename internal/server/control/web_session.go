@@ -5,9 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -225,21 +223,6 @@ func adminSessionID(r *http.Request) string {
 		return ""
 	}
 	return c.Value
-}
-
-// Do not send login credentials or cookies over remote plain HTTP, even if
-// the operator has enabled insecure HTTP for the node API. Check the Host
-// as well as the connection to restrict the loopback exception.
-func adminTransportOK(r *http.Request) bool {
-	if r.TLS != nil {
-		return true
-	}
-	remoteHost, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil || !isLoopbackIP(remoteHost) {
-		return false
-	}
-	host := (&url.URL{Host: r.Host}).Hostname()
-	return strings.EqualFold(host, "localhost") || isLoopbackIP(host)
 }
 
 func isLoopbackIP(host string) bool {

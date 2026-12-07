@@ -78,15 +78,7 @@ func (s *Server) AdminHandler() http.Handler {
 		apiError(w, http.StatusNotFound, "not_found", "接口不存在。")
 	})
 
-	protected := http.NewCrossOriginProtection().Handler(mux)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		setAdminHeaders(w)
-		if !adminTransportOK(r) {
-			http.Error(w, "Web management requires HTTPS or local loopback HTTP", http.StatusForbidden)
-			return
-		}
-		protected.ServeHTTP(w, r)
-	})
+	return s.wrapAdminProxy(http.NewCrossOriginProtection().Handler(mux))
 }
 
 func setAdminHeaders(w http.ResponseWriter) {
@@ -231,7 +223,7 @@ func (a *webAdmin) session(w http.ResponseWriter, r *http.Request) {
 
 func (a *webAdmin) startSession(w http.ResponseWriter, r *http.Request, passwordAt time.Time) webSession {
 	a.sessions.revoke(adminSessionID(r))
-	id, session := a.sessions.create(time.Now(), passwordAt, r.RemoteAddr)
+	id, session := a.sessions.create(time.Now(), passwordAt, a.server.clientIP(r))
 	c := adminCookie(r)
 	c.Value = id
 	c.Expires = session.expires
@@ -240,7 +232,7 @@ func (a *webAdmin) startSession(w http.ResponseWriter, r *http.Request, password
 }
 
 func (a *webAdmin) reservePasswordWork(w http.ResponseWriter, r *http.Request) bool {
-	if !a.logins.reserve(r.RemoteAddr, time.Now()) {
+	if !a.logins.reserve(a.server.clientIP(r), time.Now()) {
 		w.Header().Set("Retry-After", "60")
 		apiError(w, http.StatusTooManyRequests, "rate_limited", "密码验证繁忙，请稍后重试。")
 		return false
@@ -276,7 +268,7 @@ func (a *webAdmin) login(w http.ResponseWriter, r *http.Request) {
 			user, err := a.server.platform.AuthenticateUser(ctx, username, req.Password)
 			a.logins.release()
 			if errors.Is(err, store.ErrUserDisabled) {
-				a.server.audit(username+"@"+clientKey(r.RemoteAddr), "login", "", "failure", "disabled")
+				a.server.audit(username+"@"+clientKey(a.server.clientIP(r)), "login", "", "failure", "disabled")
 				apiError(w, http.StatusForbidden, "user_disabled", "该管理员账号已被禁用。")
 				return
 			}
@@ -285,7 +277,7 @@ func (a *webAdmin) login(w http.ResponseWriter, r *http.Request) {
 					apiError(w, http.StatusServiceUnavailable, "storage", "读取平台账号失败。")
 					return
 				}
-				a.server.audit(username+"@"+clientKey(r.RemoteAddr), "login", "", "failure", "")
+				a.server.audit(username+"@"+clientKey(a.server.clientIP(r)), "login", "", "failure", "")
 				apiError(w, http.StatusUnauthorized, "bad_password", "用户名或密码不正确。")
 				return
 			}
@@ -314,7 +306,7 @@ func (a *webAdmin) login(w http.ResponseWriter, r *http.Request) {
 	passwordAt, matched := a.server.store.CheckAdminPassword(req.Password)
 	a.logins.release()
 	if !matched {
-		a.server.audit("web@"+clientKey(r.RemoteAddr), "login", "", "failure", "")
+		a.server.audit("web@"+clientKey(a.server.clientIP(r)), "login", "", "failure", "")
 		apiError(w, http.StatusUnauthorized, "bad_password", "管理员密码不正确。")
 		return
 	}

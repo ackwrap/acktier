@@ -1,0 +1,90 @@
+# AckTier Center Server + Caddy v2 — Turnkey Automatic HTTPS & HTTP/3 Stack
+#
+# Quick start:
+#   1. Point your domain's DNS A/AAAA record (e.g. vpn.example.com) to your VPS public IP.
+#   2. Open firewall ports: 80/tcp, 443/tcp, 443/udp (HTTP/3), 3478/udp, 3479/udp.
+#   3. Create a `.env` file next to this compose file (or export inline):
+#        ACKTIER_DOMAIN=vpn.example.com
+#        ACKTIER_PUBLIC_IP=203.0.113.10
+#   4. Launch the stack:
+#        docker compose -f docker-compose.caddy.yml up -d
+#   5. Retrieve the initial Web console password for `https://<ACKTIER_DOMAIN>/admin/`:
+#        cat ./data/center/server-credentials.json
+
+services:
+  acktier-server:
+    image: ghcr.io/ackwrap/acktier-server:latest
+    # Uncomment to build locally from repository source:
+    # build:
+    #   context: ../..
+    #   target: server
+    container_name: acktier-server
+    restart: unless-stopped
+    command:
+      - "-listen"
+      - "0.0.0.0:15662"
+      - "-admin-listen"
+      - "same"
+      - "-trusted-proxies"
+      - "private"
+      - "-public-url"
+      - "https://${ACKTIER_DOMAIN}"
+      - "-stun-public-host"
+      - "${ACKTIER_PUBLIC_IP}"
+      - "-data"
+      - "/data/center/server.sqlite"
+      - "-credentials-file"
+      - "/data/center/server-credentials.json"
+      - "-center-node=false"
+      - "-managed-owner=true"
+    # TCP 15662 stays strictly internal to `acktier-net`; only UDP STUN ports are published directly.
+    expose:
+      - "15662"
+    ports:
+      - "3478:3478/udp"
+      - "3479:3479/udp"
+    volumes:
+      - ./data:/data
+    networks:
+      - acktier-net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:15662/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: acktier-caddy
+    restart: unless-stopped
+    depends_on:
+      acktier-server:
+        condition: service_healthy
+    # Automatically obtains & renews TLS certs for ${ACKTIER_DOMAIN}, forwards X-Forwarded-*,
+    # upgrades WebSockets (`/relay`), and flushes NDJSON NetMap streams.
+    # For custom rules (e.g. IP-allowlisting `/admin/`), mount `../reverse-proxy/Caddyfile:/etc/caddy/Caddyfile:ro` instead of `command`.
+    command:
+      - "caddy"
+      - "reverse-proxy"
+      - "--from"
+      - "${ACKTIER_DOMAIN}"
+      - "--to"
+      - "acktier-server:15662"
+    ports:
+      - "80:80/tcp"
+      - "443:443/tcp"
+      - "443:443/udp" # HTTP/3 (QUIC)
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - acktier-net
+
+networks:
+  acktier-net:
+    driver: bridge
+
+volumes:
+  caddy_data:
+  caddy_config:

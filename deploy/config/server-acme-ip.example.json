@@ -1,0 +1,40 @@
+{
+  // AckTier Center Server Configuration — Pure Public IP + Built-in ACME TLS Mode (No Domain / No Reverse Proxy)
+  // Note: Both `acktier-server -config` and `acktierd -config` support standard JSON and `//` JSONC comments.
+  // Let's Encrypt automatically issues and renews `shortlived` public IP TLS certificates for literal IPv4/IPv6 addresses.
+  // Usage: acktier-server -config /etc/acktier/server.json
+
+  // Public HTTPS listener for node control API and TLS `/relay` (open 15662/tcp in firewall).
+  "listen": "0.0.0.0:15662",
+
+  // Separate HTTPS listener for the `/admin/` Web console (shares the same built-in ACME TLS certificate).
+  // Bind to "127.0.0.1:15663" (SSH tunnel) or restrict 15663/tcp in your firewall if you want private-only console access.
+  "adminListen": "0.0.0.0:15663",
+
+  // Your VPS static public IPv4 (or IPv6) address advertised to nodes for Relay and UDP STUN.
+  "publicHost": "203.0.113.10",
+
+  // Public IP(s) (or domain names) for built-in automatic ACME certificate issuance & renewal.
+  "acmeHosts": ["203.0.113.10"],
+
+  // Dedicated TLS-ALPN-01 challenge listener on TCP 443 (required by ACME when `listen` is not on port 443).
+  // Alternative if TCP 443 is unavailable but TCP 80 is free: replace with `"acmeHttp": "0.0.0.0:80",` for HTTP-01 validation.
+  "acmeTlsAlpn": "0.0.0.0:443",
+
+  // Persistent directory for ACME account keys and issued certificates (prevents rate-limiting across container restarts).
+  "acmeCacheDir": "/data/center/acme",
+
+  // Primary & secondary UDP STUN listeners (open 3478/udp and 3479/udp in your VPS firewall).
+  "stun": "0.0.0.0:3478",
+  "stunAlt": "0.0.0.0:3479",
+
+  // Persistent SQLite database and generated initial admin credentials file (0600 permissions).
+  "data": "/data/center/server.sqlite",
+  "credentialsFile": "/data/center/server-credentials.json",
+
+  // Set `false` for pure coordinator / container deployments without `/dev/net/tun`.
+  "centerNode": false,
+
+  // Automatically initialize center-managed policy signing on first startup.
+  "managedOwner": true
+}

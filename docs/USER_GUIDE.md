@@ -1,6 +1,6 @@
 # AckTier Complete Usage & Deployment Guide (English)
 
-> 简体中文版：[AckTier 完整使用与部署指南（中文）](USER_GUIDE_ZH.md)
+> 简体中文版：[AckTier 完整使用与部署指南（中文）](USER_GUIDE_ZH.md) | Companion guides: [Docker & JSON Config Guide](DOCKER_AND_CONFIG.md) | [Reverse Proxy Guide](REVERSE_PROXY.md)
 
 **AckTier** is a cross-platform overlay mesh network written in Go. The center handles coordination, STUN, and relaying. By default the center signs policy; in trusted-node mode only one online node signs policy and the center Web console is read-only. Every device verifies signatures locally.
 
@@ -15,14 +15,18 @@ AckTier ships as just two standalone static binaries with no external runtime de
 | `acktier-server` | Center server | Public or private VPS | Node HTTPS control plane, center relay, dual-port STUN, embedded Web console `/admin/` |
 | `acktierd` | Node daemon and CLI | Participating devices | Runs the overlay node and provides diagnostics, local control, and trusted-node administration. |
 
-### Obtain the Binaries
+### Obtain the Binaries or Docker Images
 
 - **Option A (Recommended): Prebuilt packages**
   - Download matching archives from [GitHub Releases](https://github.com/ackwrap/acktier/releases):
     - Center bundle: `acktier-center-<version>-<os>-<arch>` (`acktier-server`, `acktierd`)
     - Client bundle: `acktier-client-<version>-<os>-<arch>` (`acktierd`; Windows bundles include the matching `wintun.dll`)
   - Verify checksums against `SHA256SUMS.txt` before extracting.
-- **Option B: Build from source** (requires Go 1.27.4+):
+- **Option B: Official GHCR multi-arch Docker images** (`linux/amd64`, `linux/arm64`):
+  - Pure center server: `ghcr.io/ackwrap/acktier-server:latest` (or local `docker build --target server -t acktier-server:local .`)
+  - Client / router & CLI: `ghcr.io/ackwrap/acktierd:latest` (includes `iproute2`/`iptables`/`nftables`, or local `docker build --target client -t acktierd:local .`)
+  - Full Compose stacks and config schema: [Docker Deployment & JSON/JSONC Configuration Guide](DOCKER_AND_CONFIG.md).
+- **Option C: Build from source** (requires Go 1.27.4+):
   ```sh
   go build -trimpath -ldflags='-s -w' -o bin/ ./cmd/...
   ```
@@ -64,9 +68,10 @@ Non-loopback center listeners require TLS (remote Web console access always requ
 
 | Option | Best for | Requires ports `80`/`443`? | Nodes need `-tls-ca`? | Recommendation |
 | --- | --- | --- | --- | --- |
-| **Option 1: Domain cert / External PEM files** (`-tls-cert` + `-tls-key`) | Domain deployments (`acme.sh`, `certbot`, cloud CA) or existing enterprise PKI | No (center only needs e.g. `15662`) | No for public CA; Yes for private CA | **Primary production choice** |
-| **Option 2: Private CA IP certificate** (`-tls-cert` + `-tls-key`) | IP-only deployments without a domain or where `80`/`443` cannot be opened | **No** | Yes (distribute `ca.crt`) | **Reliable IP-only choice** |
-| **Option 3 (Optional convenience / preview): Built-in ACME** (`-acme-hosts`) | Automatic Let's Encrypt issuance for a domain or public IP with zero external tools | **Yes** (public `80/TCP` or `443/TCP`) | No (OS-trusted) | **Optional enhancement** |
+| **Option 1: Reverse proxy on `:443`** (`-trusted-proxies` + `-public-url`) | Domain deployments behind Caddy, Nginx, NPM, Traefik, Lucky, 1Panel, or Baota | Shares `:443` via proxy | **No** (no port suffix either) | **Recommended for domains** (see [Reverse Proxy Guide](REVERSE_PROXY.md)) |
+| **Option 2: Domain cert / External PEM files** (`-tls-cert` + `-tls-key`) | Domain deployments (`acme.sh`, `certbot`, cloud CA) or existing enterprise PKI | No (center only needs e.g. `15662`) | No for public CA; Yes for private CA | **Primary standalone-port choice** |
+| **Option 3: Private CA IP certificate** (`-tls-cert` + `-tls-key`) | IP-only deployments without a domain or where `80`/`443` cannot be opened | **No** | Yes (distribute `ca.crt`) | **Reliable IP-only choice without `80`/`443`** |
+| **Option 4: Built-in ACME** (`-acme-hosts`) | Public IP-only (auto-selects Let's Encrypt `shortlived`) or standalone domain | **Yes** (public `80/TCP` or `443/TCP`) | **No** (OS-trusted) | **Zero-tool public-IP choice** |
 
 > **Notes**:
 > - External `-tls-cert`/`-tls-key` files automatically **hot-reload with zero connection drops** (polled every 15s, plus immediate reload on `SIGHUP` on Linux/macOS).
@@ -206,6 +211,13 @@ $CenterData = Join-Path $env:LOCALAPPDATA 'AckTier\center\private'
   -data (Join-Path $CenterData 'server.sqlite') `
   -credentials-file (Join-Path $CenterData 'server-credentials.json')
 ```
+
+### 4.5 JSON/JSONC Config Files (`-config`) & Docker Quick Start
+
+Both `acktier-server` (`-config` / `ACKTIER_SERVER_CONFIG`) and `acktierd` (`-config` / `ACKTIER_CONFIG`) accept JSONC configuration files with `//` and `/* */` comments, strict unknown-key rejection, and CLI flag override precedence:
+
+- **Config file launch**: Copy [`deploy/config/server.example.json`](../deploy/config/server.example.json) (reverse-proxy center), [`deploy/config/server-acme-ip.example.json`](../deploy/config/server-acme-ip.example.json) (IP-only built-in ACME), or [`deploy/config/client.example.json`](../deploy/config/client.example.json) (node/router), and run `acktier-server -config /etc/acktier/server.json` or `acktierd -config /etc/acktier/client.json`.
+- **Docker & Compose**: Mount `/etc/acktier/server.json` or `/etc/acktier/client.json` into the official GHCR containers (`ghcr.io/ackwrap/acktier-server:latest` and `ghcr.io/ackwrap/acktierd:latest`) or start from [`deploy/docker/docker-compose.server.yml`](../deploy/docker/docker-compose.server.yml), [`deploy/docker/docker-compose.caddy.yml`](../deploy/docker/docker-compose.caddy.yml), and [`deploy/docker/docker-compose.client.yml`](../deploy/docker/docker-compose.client.yml). Full schema and container examples: **[Docker Deployment & JSON/JSONC Configuration Guide](DOCKER_AND_CONFIG.md)**.
 
 ---
 
@@ -358,6 +370,26 @@ acktierd down                           # Disconnect and restore system routes/D
 
 - Manage MagicDNS enablement, suffix (default `ack.internal`), upstream nameservers, and signed STUN endpoints in `/admin/` → **DNS** (takes effect once signed and published).
 - Use **Access controls → Access preview** to test new-connection Allow/Deny verdicts and rule origins side by side between published and draft policies without sending packets.
+
+### 7.5 Running Behind a Reverse Proxy (Caddy / Nginx / Traefik / Panels)
+
+If your server already runs **Caddy**, **Nginx**, **Nginx Proxy Manager (NPM)**, **Traefik**, **Lucky**, **1Panel / Baota**, or **Cloudflare Tunnel**, let the reverse proxy manage the domain's TLS certificate on `:443` and forward HTTP to a single loopback backend port (for IP-only servers without a domain, use built-in `-acme-hosts <PUBLIC_IP> -acme-tls-alpn 0.0.0.0:443` instead):
+
+```sh
+acktier-server \
+  -listen 127.0.0.1:15662 \
+  -admin-listen same \
+  -trusted-proxies loopback \
+  -public-url https://vpn.example.com \
+  -stun-public-host 203.0.113.10 \
+  -stun 0.0.0.0:3478 \
+  -stun-alt 0.0.0.0:3479 \
+  -data /opt/acktier/data/server.sqlite
+```
+
+- Point `https://vpn.example.com` at `http://127.0.0.1:15662`, **enable WebSocket support**, and preserve `Host` and `X-Forwarded-Proto: https`.
+- Node control (`/api/v1/*`), WebSocket `/relay`, and the Web console (`https://vpn.example.com/admin/`) all work over that single target, and nodes connect with `acktierd up --server https://vpn.example.com` (no custom port or `-tls-ca` needed).
+- For isolated `/admin/` listeners, Docker bridge setups, `-config server.json` usage, and checked-in Caddy, Nginx, Traefik, Apache, and GUI panel templates ([`deploy/reverse-proxy/`](../deploy/reverse-proxy/README.md)), see the **[Reverse Proxy Deployment Guide](REVERSE_PROXY.md)**.
 
 ---
 

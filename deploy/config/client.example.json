@@ -1,0 +1,58 @@
+{
+  // AckTier Node Daemon Configuration — Client / Subnet Router / Exit Node
+  // Note: Both `acktier-server -config` and `acktierd -config` support standard JSON and `//` JSONC comments.
+  // Usage: acktierd -config /etc/acktier/client.json
+
+  // Center server URL (e.g. "https://vpn.example.com" behind reverse proxy, or "https://203.0.113.10:15662" in IP-ACME mode).
+  "server": "https://vpn.example.com",
+
+  // Optional enrollment key for unattended first join.
+  // Leave empty ("") to use code-less join and approve the device in the center `/admin/` Web console.
+  "authKey": "",
+
+  // Node hostname displayed in the mesh topology and `/admin/` console.
+  "hostname": "linux-gateway-01",
+
+  // Persistent node identity, pinned owner trust, and cached authorization state.
+  "state": "/var/lib/acktier/acktierd-state.json",
+
+  // TUN device mode:
+  // - "os": system kernel TUN (requires `/dev/net/tun` and `CAP_NET_ADMIN` in Docker/Linux)
+  // - "memory": unprivileged userspace/in-memory TUN (no `/dev/net/tun` or root privileges needed; test with `acktierd ping`)
+  // - "auto": tries system TUN first (default)
+  "tun": "os",
+
+  // System TUN interface name on Linux/Windows (macOS assigns utunN automatically) and tunnel MTU (1280..65535).
+  "ifname": "acktier0",
+  "mtu": 1420,
+
+  // Loopback HTTP LocalAPI address used by `acktierd status`, `acktierd ping`, etc. (set "" to disable TCP LocalAPI).
+  "api": "127.0.0.1:41920",
+
+  // Fixed direct P2P data-plane ports (use `:0` for ephemeral OS ports, or fixed ports like 15664/15665 for Docker/firewall forwarding).
+  // Set any listener to "" to disable that transport protocol.
+  "udp": "0.0.0.0:15664",
+  "tcp": "0.0.0.0:15664",
+  "hy2": "0.0.0.0:15665",
+  "anytls": "0.0.0.0:15665",
+
+  // NAT traversal & local LAN peer discovery.
+  "upnp": true,
+  "lanDiscovery": true,
+  "publicStun": true,
+
+  // Peer relay mode ("auto" enables transit relay when a public IP is detected, "on" forces enable, "off" disables).
+  // `relayMaxMbps`: 0 = unlimited transit bandwidth, or set a cap (e.g. 50) in Mbps.
+  "relayMode": "auto",
+  "relayMaxMbps": 0,
+
+  // Optional LAN CIDRs to advertise as a subnet router, e.g. ["192.168.10.0/24", "10.20.0.0/16"].
+  // Advertised routes only become active after owner approval in `/admin/`.
+  "advertiseRoutes": [],
+
+  // Set `true` to offer this node as a full-tunnel Exit Node (requires owner approval in `/admin/`).
+  "advertiseExitNode": false,
+
+  // Subnet/exit-node gateway forwarding engine: "auto" (prefers Linux kernel forwarding when available), "userspace", or "kernel".
+  "exitForwarding": "auto"
+}

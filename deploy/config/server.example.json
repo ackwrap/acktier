@@ -1,0 +1,46 @@
+{
+  // AckTier Center Server Configuration — Domain + Reverse Proxy Mode
+  // Note: Both `acktier-server -config` and `acktierd -config` support standard JSON and `//` JSONC comments.
+  // Usage: acktier-server -config /etc/acktier/server.json
+
+  // Backend HTTP listen address for node control API, WebSocket/HTTP `/relay`, and (when adminListen="same") `/admin/`.
+  // - Host bare-metal / systemd behind local Nginx or Caddy: keep "127.0.0.1:15662".
+  // - Docker container (bridge network): change to "0.0.0.0:15662" and publish only to loopback (`127.0.0.1:15662:15662`).
+  "listen": "127.0.0.1:15662",
+
+  // "same" serves the `/admin/` Web console on the same backend port as node API & `/relay` (ideal for single-domain reverse proxies).
+  // Set to "127.0.0.1:15663" (or "" to disable) if you prefer isolating `/admin/` onto a separate listener or SSH tunnel.
+  "adminListen": "same",
+
+  // Trusted reverse proxy source ranges allowed to supply X-Forwarded-For / X-Forwarded-Proto / X-Forwarded-Host.
+  // Presets: "loopback" (127.0.0.1, ::1), "private" (RFC1918 + Docker bridge + ULA), or explicit proxy IPs/CIDRs.
+  "trustedProxies": ["loopback", "private"],
+
+  // External HTTPS URL advertised to nodes for control API and `/relay` fallback.
+  "publicUrl": "https://vpn.example.com",
+
+  // Primary & secondary UDP STUN listeners for NAT endpoint discovery and Cone vs. Symmetric classification.
+  // Open 3478/udp and 3479/udp in your VPS firewall, OR set both to "" to disable center STUN and use public STUN pool.
+  "stun": "0.0.0.0:3478",
+  "stunAlt": "0.0.0.0:3479",
+
+  // Direct VPS public IP (or unproxied DNS record) advertised specifically for UDP STUN.
+  // Required when `publicUrl` points behind a CDN (e.g. Cloudflare) or HTTP-only reverse proxy that does not forward UDP 3478/3479.
+  "stunPublicHost": "203.0.113.10",
+
+  // Persistent SQLite database and generated initial admin credentials file (created with 0600 permissions on first boot).
+  "data": "/data/center/server.sqlite",
+  "credentialsFile": "/data/center/server-credentials.json",
+
+  // Set `false` for pure coordinator / container deployments without `/dev/net/tun` or `NET_ADMIN`.
+  "centerNode": false,
+
+  // Automatically initialize center-managed policy signing on first startup (no manual key setup required).
+  "managedOwner": true,
+
+  // Allow nodes without an authKey to submit join requests for one-click approval in `/admin/`.
+  "allowKeylessJoin": true,
+
+  // Keep `false` so the center can relay encrypted traffic when direct P2P hole-punching is blocked.
+  "disableRelayData": false
+}

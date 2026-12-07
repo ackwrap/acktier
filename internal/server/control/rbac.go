@@ -64,7 +64,7 @@ func (a *webAdmin) currentSession(r *http.Request) (webSession, bool) {
 
 func (a *webAdmin) startUserSession(w http.ResponseWriter, r *http.Request, user store.UserRecord) webSession {
 	a.sessions.revoke(adminSessionID(r))
-	id, session := a.sessions.createForUser(time.Now(), user, r.RemoteAddr)
+	id, session := a.sessions.createForUser(time.Now(), user, a.server.clientIP(r))
 	c := adminCookie(r)
 	c.Value = id
 	c.Expires = session.expires

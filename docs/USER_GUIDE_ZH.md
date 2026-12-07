@@ -1,6 +1,6 @@
 # AckTier 完整使用与部署指南（中文）
 
-> English version: [User & Deployment Guide (English)](USER_GUIDE.md)
+> English version: [User & Deployment Guide (English)](USER_GUIDE.md) | 专题导航：[中文文档目录](README.md) | [Docker 与 JSON 配置指南](DOCKER_AND_CONFIG_ZH.md) | [反向代理部署指南](REVERSE_PROXY_ZH.md)
 
 **AckTier** 是跨平台 Mesh 虚拟组网系统。中心负责信令、STUN 和中继；默认由中心签发策略，也可指定一台在线可信节点签发。可信节点模式下，中心控制台只读，每台设备都会独立验签。
 
@@ -15,14 +15,18 @@ AckTier 一共只需要两个独立可执行程序（单文件无运行时依赖
 | `acktier-server` | 中心服务器 | 公网/内网 VPS | 节点控制流（HTTPS）、中心中继、双端口 STUN、Web 管理台 `/admin/` |
 | `acktierd` | 节点守护进程和 CLI | 接入设备 | 启动组网节点，执行诊断、本机控制和可信节点管理。 |
 
-### 获取二进制程序
+### 获取二进制程序与 Docker 镜像
 
 - **方式 A（推荐）：下载预编译发布包**
   - 前往 [GitHub Releases](https://github.com/ackwrap/acktier/releases) 下载对应平台包：
     - 中心包：`acktier-center-<版本>-<系统>-<架构>`（含 `acktier-server`、`acktierd`）
     - 客户端包：`acktier-client-<版本>-<系统>-<架构>`（含 `acktierd`；Windows 包已附带匹配架构的 `wintun.dll`）
   - 下载同版本 `SHA256SUMS.txt` 校验完整性后再解压。
-- **方式 B：源码编译**（需要 Go 1.27.4+）：
+- **方式 B：官方 GHCR 多架构 Docker 镜像**（`linux/amd64`、`linux/arm64`）：
+  - 纯净服务端：`ghcr.io/ackwrap/acktier-server:latest`（或本地构建 `docker build --target server -t acktier-server:local .`）
+  - 客户端 / 路由网关：`ghcr.io/ackwrap/acktierd:latest`（内置 `iproute2`/`iptables`/`nftables`，或本地构建 `docker build --target client -t acktierd:local .`）
+  - 完整编排与配置字段见 [Docker 容器部署与 JSON/JSONC 配置指南](DOCKER_AND_CONFIG_ZH.md)。
+- **方式 C：源码编译**（需要 Go 1.27.4+）：
   ```sh
   go build -trimpath -ldflags='-s -w' -o bin/ ./cmd/...
   ```
@@ -64,9 +68,10 @@ AckTier 一共只需要两个独立可执行程序（单文件无运行时依赖
 
 | 方案 | 适用场景 | 是否依赖 `80/443` 端口 | 节点是否需要 `-tls-ca` | 推荐度 |
 | --- | --- | --- | --- | --- |
-| **方案 1：域名证书 / 外部 PEM 文件**（`-tls-cert` + `-tls-key`） | 有域名（`acme.sh` / `certbot` / 云厂商免费证书）或企业已有 PKI | 否（证书由外部签好，中心只开 `15662` 等端口） | 正规 CA 不需要；私有 CA 需要 | **生产首选** |
-| **方案 2：私有自签 CA 证书**（`-tls-cert` + `-tls-key`） | 纯 IP 部署、无域名、且不想或无法开放 `80`/`443` | **否**（完全不占 `80`/`443`） | 需要分发 `ca.crt` 给节点 | **纯 IP 稳妥方案** |
-| **方案 3（可选临时/便捷功能）：内置 ACME 自动签发**（`-acme-hosts`） | 公网 IP 或域名希望零外部工具自动签发 Let's Encrypt 证书 | **是**（需公网可达 `80/TCP` 或 `443/TCP`） | 不需要（系统原生信任） | **可选增强** |
+| **方案 1：反向代理托管域名证书**（`-trusted-proxies` + `-public-url`） | 服务器已有域名与 Caddy / Nginx / Lucky / 1Panel / 宝塔 / NPM / Traefik | 由反代复用 `:443` | **不需要**（也无需填端口） | **域名部署首选**（详见 [反向代理指南](REVERSE_PROXY_ZH.md)） |
+| **方案 2：域名证书 / 外部 PEM 文件**（`-tls-cert` + `-tls-key`） | 有域名（`acme.sh` / `certbot` / 云厂商免费证书）或企业已有 PKI | 否（证书由外部签好，中心只开 `15662` 等端口） | 正规 CA 不需要；私有 CA 需要 | **独立端口直连首选** |
+| **方案 3：私有自签 CA 证书**（`-tls-cert` + `-tls-key`） | 纯 IP 部署、无域名、且不想或无法开放 `80`/`443` | **否**（完全不占 `80`/`443`） | 需要分发 `ca.crt` 给节点 | **纯 IP 免 80/443 稳妥方案** |
+| **方案 4：内置 ACME 自动签发**（`-acme-hosts`） | 纯公网 IP（自动使用 Let's Encrypt `shortlived`）或独立无反代域名 | **是**（需公网可达 `80/TCP` 或 `443/TCP`） | **不需要**（系统原生信任） | **纯公网 IP 免自签便捷方案** |
 
 > **说明**：
 > - `acktier-server` 对外部 `-tls-cert`/`-tls-key` 文件原生支持**零断流热重载**（每 15 秒自动检测变化，Linux/macOS 支持 `SIGHUP` 立即生效），已有连接不断开。
@@ -207,6 +212,13 @@ $CenterData = Join-Path $env:LOCALAPPDATA 'AckTier\center\private'
   -data (Join-Path $CenterData 'server.sqlite') `
   -credentials-file (Join-Path $CenterData 'server-credentials.json')
 ```
+
+### 4.5 使用 JSON/JSONC 配置文件（`-config`）与 Docker 快速部署
+
+`acktier-server`（`-config` / `ACKTIER_SERVER_CONFIG`）与 `acktierd`（`-config` / `ACKTIER_CONFIG`）均支持带 `//` 与 `/* */` 注释的 JSONC 配置文件，未知字段启动即报错，显式命令行参数自动覆盖配置文件同名项：
+
+- **配置文件启动**：复制 [`deploy/config/server.example.json`](../deploy/config/server.example.json)（反代模式）、[`deploy/config/server-acme-ip.example.json`](../deploy/config/server-acme-ip.example.json)（纯公网 IP ACME）或 [`deploy/config/client.example.json`](../deploy/config/client.example.json)（客户端），运行 `acktier-server -config /etc/acktier/server.json` 或 `acktierd -config /etc/acktier/client.json`。
+- **Docker / Compose 一键运行**：容器挂载 `/etc/acktier/server.json` 或 `/etc/acktier/client.json` 自动生效，现成编排位于 [`deploy/docker/docker-compose.server.yml`](../deploy/docker/docker-compose.server.yml)、[`deploy/docker/docker-compose.caddy.yml`](../deploy/docker/docker-compose.caddy.yml) 与 [`deploy/docker/docker-compose.client.yml`](../deploy/docker/docker-compose.client.yml)。详见 **[Docker 容器部署与 JSON/JSONC 配置指南](DOCKER_AND_CONFIG_ZH.md)**。
 
 ---
 
@@ -362,6 +374,26 @@ acktierd down                           # 断开组网并恢复系统路由/DNS
 
 - 在后台 **DNS** 页面可编辑草稿中的 MagicDNS 开关、后缀（默认 `ack.internal`）、上游 DNS 和签名 STUN 地址，经 Owner 签名发布后生效。
 - 在 **访问控制 → 访问预览** 中可在不发真实流量的前提下，直接模拟任意来源 IP 到目标成员/IP/端口在「已发布策略 vs 草稿策略」下的放行/拒绝结论与命中的原始规则号。
+
+### 7.5 使用反向代理托管域名证书（Lucky / 1Panel / 宝塔 / Caddy / Nginx）
+
+如果服务器上已运行 **Lucky**、**1Panel**、**宝塔面板**、**Caddy**、**Nginx Proxy Manager (NPM)**、**原生 Nginx**、**Traefik** 或 **Cloudflare Tunnel**，无需单独给 `acktier-server` 配置证书文件，直接由反代在 `:443` 终止 TLS 并转发到本机单端口后端即可（纯公网 IP 无域名场景则推荐直接用内置 `-acme-hosts <PUBLIC_IP> -acme-tls-alpn 0.0.0.0:443`）：
+
+```sh
+acktier-server \
+  -listen 127.0.0.1:15662 \
+  -admin-listen same \
+  -trusted-proxies loopback \
+  -public-url https://vpn.example.com \
+  -stun-public-host 203.0.113.10 \
+  -stun 0.0.0.0:3478 \
+  -stun-alt 0.0.0.0:3479 \
+  -data /opt/acktier/data/server.sqlite
+```
+
+- 将反代前端 `https://vpn.example.com` 指向 `http://127.0.0.1:15662`，**开启 WebSocket 支持**并传递 `Host` 与 `X-Forwarded-Proto: https`。
+- 节点控制流、WebSocket `/relay` 与管理后台 `https://vpn.example.com/admin/` 共用同一入口；客户端直接执行 `acktierd up --server https://vpn.example.com` 即可（无需端口号与 `-tls-ca`）。
+- 管理台独立端口隔离、Docker 跨容器反代、`-config server.json` 启动方式及各面板/Caddy/Nginx/Traefik/Apache 现成模板（[`deploy/reverse-proxy/`](../deploy/reverse-proxy/README.md)）详见 **[反向代理部署指南](REVERSE_PROXY_ZH.md)**。
 
 ---
 

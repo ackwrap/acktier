@@ -17,6 +17,7 @@ import (
 
 	"github.com/ackwrap/acktier/internal/server/ipam"
 	"github.com/ackwrap/acktier/internal/server/presence"
+	"github.com/ackwrap/acktier/internal/server/proxyhdr"
 	"github.com/ackwrap/acktier/internal/server/relay"
 	"github.com/ackwrap/acktier/internal/server/store"
 	"github.com/ackwrap/acktier/internal/server/vault"
@@ -52,10 +53,11 @@ type Config struct {
 	ManagedRenewTick   time.Duration // Background renewal check interval (default 10m).
 
 	// Optional multi-tenant platform settings (nil/zero keeps single-tenant mode).
-	Platform    *store.PlatformStore
-	Vault       *vault.Vault
-	BaseDomain  string
-	MultiTenant bool
+	Platform       *store.PlatformStore
+	Vault          *vault.Vault
+	BaseDomain     string
+	MultiTenant    bool
+	TrustedProxies *proxyhdr.TrustedProxies
 }
 
 type subscriber struct {
@@ -227,7 +229,7 @@ func (s *Server) Handler() http.Handler {
 		s.mountBearerAdmin(mux)
 	}
 
-	return mux
+	return s.wrapNodeProxy(mux)
 }
 
 func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {

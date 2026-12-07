@@ -648,6 +648,7 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 	useGzip := acceptsGzipEncoding(r.Header.Values("Accept-Encoding"))
 	cw.Header().Set("Content-Type", "application/x-ndjson")
 	cw.Header().Set("Cache-Control", "no-cache")
+	cw.Header().Set("X-Accel-Buffering", "no")
 	cw.Header().Set("Connection", "keep-alive")
 	cw.Header().Add("Vary", "Accept-Encoding")
 	var gz *gzip.Writer

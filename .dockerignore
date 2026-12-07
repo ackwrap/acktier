@@ -1,0 +1,58 @@
+# Version control & CI metadata
+.git
+.gitignore
+.github
+.codegraph
+
+# Editor & OS metadata
+.idea
+.vscode
+.DS_Store
+Thumbs.db
+
+# Build outputs, local runtime data, and archives
+bin
+dist
+data
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.html
+*.db
+*.db-shm
+*.db-wal
+*.sqlite*
+*.state.json
+*.sock
+*.zip
+*.tar.gz
+*.ipk
+
+# Non-Go client trees, frontend build workspaces, and documentation
+apps/acktier
+apps/openwrt
+apps
+web/admin
+web/admin/node_modules
+web/shared
+web/build-all.mjs
+**/node_modules
+docs
+examples
+scripts
+
+# Deployment files except container entrypoint scripts
+deploy/reverse-proxy
+deploy/*
+!deploy/docker
+deploy/docker/*
+!deploy/docker/entrypoint-*.sh
+
+# Explicitly preserve embedded center admin console assets & SQL migrations
+!internal/server/control/web
+!internal/server/control/web/**
+!internal/server/store/migrations
+!internal/server/store/migrations/**

@@ -2,6 +2,8 @@
 
 **AckTier** 是一款由 Go 语言编写的跨平台安全 Mesh 异地组网方案，融合了**所有权 Ed25519 签名信任**、**多协议自适应直连（UDP / HY2 / TCP / AnyTLS）**与**多跳 Peer Mesh 中继**。
 
+> **一站式部署手册**：[完整使用与部署指南（中文）](USER_GUIDE_ZH.md) | [Complete Guide (English)](USER_GUIDE.md) | [Docker 与 JSON/JSONC 配置指南](DOCKER_AND_CONFIG_ZH.md) | [反向代理部署指南](REVERSE_PROXY_ZH.md)
+
 ## 核心特点一览
 
 - **双模式所有权签名**：支持默认中心托管签名与只读中心可信节点模式，节点独立验签并防回滚。
@@ -24,12 +26,18 @@
 - [安装客户端与路由端](guide/installation-clients.md)
 - [常见问题](guide/faq.md)
 
-### 2. 中心服务器部署（`acktier-server`）
+### 2. 中心服务器部署、反向代理与容器编排
 
 - [部署总览与端口规划](guide/center/overview.md)
 - [安装与运行中心](guide/center/deploy.md)
-- [签名模式与信任模型](guide/center/signing-modes.md)
-- [TLS 证书与内置 ACME](guide/center/tls-acme.md)
+- [签名模式与信任模型](guide/center/signing-modes.md)（进阶参考：[所有权控制与存储说明（英文）](OWNER_CONTROL.md)）
+- [TLS 证书与内置 ACME](guide/center/tls-acme.md)（进阶参考：[TLS & ACME 详细指南（英文）](TLS_AND_ACME.md)）
+- [反向代理部署指南（Lucky / 1Panel / 宝塔 / Caddy / Nginx / Traefik）](REVERSE_PROXY_ZH.md)（[English](REVERSE_PROXY.md)）
+- [Docker 容器部署与 JSON/JSONC 配置文件完整参考](DOCKER_AND_CONFIG_ZH.md)（[English](DOCKER_AND_CONFIG.md)）
+- **`deploy/` 官方即用配置与编排模板**：
+  - **JSONC 配置文件**：[`server.example.json`](../deploy/config/server.example.json)（域名反代中心）、[`server-acme-ip.example.json`](../deploy/config/server-acme-ip.example.json)（纯公网 IP 内置 ACME）、[`client.example.json`](../deploy/config/client.example.json)（客户端 / 子网路由 / 出口节点）
+  - **Docker Compose 编排**：[`docker-compose.server.yml`](../deploy/docker/docker-compose.server.yml)（独立中心）、[`docker-compose.caddy.yml`](../deploy/docker/docker-compose.caddy.yml)（中心 + Caddy 自动 HTTPS）、[`docker-compose.client.yml`](../deploy/docker/docker-compose.client.yml)（容器客户端 / 网关）
+  - **反向代理配置**：[`deploy/reverse-proxy/README.md`](../deploy/reverse-proxy/README.md)、[`Caddyfile`](../deploy/reverse-proxy/Caddyfile)、[`nginx.conf`](../deploy/reverse-proxy/nginx.conf)、[`traefik-dynamic.yml`](../deploy/reverse-proxy/traefik-dynamic.yml)、[`apache-vhost.conf`](../deploy/reverse-proxy/apache-vhost.conf)
 
 ### 3. 命令行工具组网（`acktierd`）
 
@@ -48,7 +56,7 @@
   - [一键安装系统服务](guide/network/service-install.md)
   - [安装为 Linux systemd 服务](guide/network/service-systemd.md)
   - [安装为 Windows 任务计划与服务](guide/network/service-windows.md)
-- [命令行参数与配置参考](guide/network/cli-reference.md)
+- [命令行参数与配置参考](guide/network/cli-reference.md)（JSON/JSONC `-config` 字段总表见 [Docker 与配置文件指南](DOCKER_AND_CONFIG_ZH.md)）
 
 ### 4. 图形界面与路由器组网
 

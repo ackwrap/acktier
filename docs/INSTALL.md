@@ -1,6 +1,6 @@
 # Install and operate AckTier
 
-> **Complete Bilingual Guides:** For a full end-to-end deployment and operations walkthrough (including recommended high-port layouts such as `15662`/`15663` with TCP/UDP port reuse, TLS choices, owner offline signing, routing, exit nodes, and ACL management), see the [Complete Usage & Deployment Guide (English)](USER_GUIDE.md) or [完整使用与部署指南（中文）](USER_GUIDE_ZH.md).
+> **Complete Bilingual Guides:** For a full end-to-end deployment and operations walkthrough (including recommended high-port layouts such as `15662`/`15663` with TCP/UDP port reuse, TLS choices, owner offline signing, routing, exit nodes, and ACL management), see the [Complete Usage & Deployment Guide (English)](USER_GUIDE.md) or [完整使用与部署指南（中文）](USER_GUIDE_ZH.md). For container deployments, JSON/JSONC config files, and port-`443` reverse proxies, see [Docker & JSON/JSONC Configuration](DOCKER_AND_CONFIG.md) and [Reverse Proxy Deployment](REVERSE_PROXY.md).
 
 Download the bundle that matches your platform and role from [AckTier Releases](https://github.com/ackwrap/acktier/releases). A new deployment starts with the center and owner binding, followed by node enrollment and authorization. If a center is already running, start with [installing a client](#install-a-client).
 
@@ -22,6 +22,30 @@ On Windows, check **Settings > System > About** for the system type. On Linux, r
 The examples use `v1.2.3`, `amd64`, and `mesh.example.com`. Substitute your downloaded version, architecture, and center address as you run each command on its intended host.
 
 Building from source requires **Go 1.27.4 or newer**. Run `go build -o bin/ ./cmd/...` from the module root to build both binaries (`acktier-server` and `acktierd`).
+
+### Run with Docker / GHCR images & JSONC config files
+
+Multi-arch (`linux/amd64`, `linux/arm64`) images are published to GitHub Container Registry, and both binaries accept JSON/JSONC config files via `-config` (explicit CLI flags override config keys; unknown keys are rejected immediately):
+
+- **Pure center server**: `ghcr.io/ackwrap/acktier-server:latest` (or `docker build --target server -t acktier-server:local .`). Mount [`deploy/config/server.example.json`](../deploy/config/server.example.json) to `/etc/acktier/server.json` (`ACKTIER_SERVER_CONFIG`) to load automatically:
+  ```sh
+  docker run -d --name acktier-server --restart unless-stopped \
+    -p 127.0.0.1:15662:15662/tcp -p 3478:3478/udp -p 3479:3479/udp \
+    -v /opt/acktier/server.json:/etc/acktier/server.json:ro \
+    -v acktier-server-data:/var/lib/acktier-server \
+    ghcr.io/ackwrap/acktier-server:latest
+  ```
+- **Client / router & CLI**: `ghcr.io/ackwrap/acktierd:latest` (or `docker build --target client -t acktierd:local .`), bundled with `iproute2`, `iptables`, and `nftables`. Mount [`deploy/config/client.example.json`](../deploy/config/client.example.json) to `/etc/acktier/client.json` (`ACKTIER_CONFIG`):
+  ```sh
+  docker run -d --name acktierd --restart unless-stopped \
+    --cap-add NET_ADMIN --device /dev/net/tun:/dev/net/tun \
+    -v /opt/acktier/client.json:/etc/acktier/client.json:ro \
+    -v acktier-client-data:/var/lib/acktier \
+    ghcr.io/ackwrap/acktierd:latest
+  ```
+  Run `docker exec acktierd acktierd status` or `acktierd ping <peer>` for diagnostics, or pass `-tun memory` for unprivileged containers.
+
+For Docker Compose stacks ([`deploy/docker/`](../deploy/docker/)), full `server.json` / `client.json` field tables, and reverse-proxy templates ([`deploy/reverse-proxy/`](../deploy/reverse-proxy/README.md)), see the [Docker & JSON/JSONC Configuration Guide](DOCKER_AND_CONFIG.md) and [Reverse Proxy Deployment Guide](REVERSE_PROXY.md).
 
 ### Verify and extract
 
@@ -209,7 +233,7 @@ sudo systemctl status acktierd
 sudo journalctl -u acktierd -n 50
 ```
 
-For the center, use the same structure in `acktier-server.service`. Set `ExecStart` to the verified start command with absolute paths and add `User=` under `[Service]` for the existing deployment account. The account needs write access to the database directory and read access to the TLS private key. For zero-downtime certificate hot-reloading and optional built-in ACME (including preview support for Let's Encrypt `shortlived` public IPv4/IPv6 certificates), see the [Center TLS & ACME guide](TLS_AND_ACME.md). Run `systemctl enable --now acktier-server` to start it.
+For the center, use the same structure in `acktier-server.service` (you can also replace long flag lists with `-config /etc/acktier/server.json` on either `acktier-server` or `acktierd`). Set `ExecStart` to the verified start command with absolute paths and add `User=` under `[Service]` for the existing deployment account. The account needs write access to the database directory and read access to the TLS private key. For zero-downtime certificate hot-reloading, reverse-proxy TLS termination, and optional built-in ACME (including Let's Encrypt `shortlived` public IPv4/IPv6 certificates), see [Center TLS & ACME](TLS_AND_ACME.md) and [Reverse Proxy Deployment](REVERSE_PROXY.md). Run `systemctl enable --now acktier-server` to start it.
 
 ## Upgrade, remove, and troubleshoot
 

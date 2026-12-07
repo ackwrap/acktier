@@ -1,0 +1,54 @@
+# AckTier Center Server — Caddy v2 Configuration (`Caddyfile`)
+#
+# Caddy v2 automatically provisions & renews Let's Encrypt / ZeroSSL TLS certificates (including HTTP/3),
+# sets `X-Forwarded-For`, `X-Forwarded-Proto`, and `X-Forwarded-Host`, upgrades WebSockets (`/relay`),
+# and flushes streaming NDJSON responses (`/api/v1/node/map/stream`) out of the box.
+
+# ==============================================================================
+# Option A (Recommended): Single-Port Combined Mode (`-admin-listen same`)
+# ==============================================================================
+# Pair with `acktier-server`:
+#   -listen 127.0.0.1:15662 -admin-listen same -trusted-proxies loopback,private \
+#   -public-url https://vpn.example.com -stun-public-host <YOUR_VPS_PUBLIC_IP>
+
+vpn.example.com {
+	reverse_proxy 127.0.0.1:15662
+}
+
+# ==============================================================================
+# Option B1: Split Node (`127.0.0.1:15662`) + Isolated Admin (`127.0.0.1:15663`)
+#            with Optional Admin IP Allowlist on the Same Domain
+# ==============================================================================
+# Pair with `acktier-server`:
+#   -listen 127.0.0.1:15662 -admin-listen 127.0.0.1:15663 -trusted-proxies loopback,private \
+#   -public-url https://vpn.example.com -stun-public-host <YOUR_VPS_PUBLIC_IP>
+#
+# vpn.example.com {
+# 	@admin_paths path / /admin /admin/* /api/v1/admin/*
+# 	handle @admin_paths {
+# 		# Optional: restrict Web console access to trusted office/admin CIDRs
+# 		@untrusted not remote_ip 198.51.100.0/24 127.0.0.1 ::1
+# 		respond @untrusted "Forbidden" 403
+#
+# 		reverse_proxy 127.0.0.1:15663
+# 	}
+#
+# 	handle {
+# 		reverse_proxy 127.0.0.1:15662
+# 	}
+# }
+
+# ==============================================================================
+# Option B2: Dedicated Admin Subdomain (`admin.vpn.example.com`)
+# ==============================================================================
+# vpn.example.com {
+# 	reverse_proxy 127.0.0.1:15662
+# }
+#
+# admin.vpn.example.com {
+# 	@trusted remote_ip 198.51.100.0/24 127.0.0.1 ::1
+# 	handle @trusted {
+# 		reverse_proxy 127.0.0.1:15663
+# 	}
+# 	respond "Forbidden" 403
+# }

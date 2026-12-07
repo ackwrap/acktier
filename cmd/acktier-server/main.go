@@ -23,24 +23,13 @@ import (
 	"github.com/ackwrap/acktier/internal/secfile"
 	"github.com/ackwrap/acktier/internal/server/cftunnel"
 	"github.com/ackwrap/acktier/internal/server/control"
+	"github.com/ackwrap/acktier/internal/server/proxyhdr"
 	"github.com/ackwrap/acktier/internal/server/store"
 	"github.com/ackwrap/acktier/pkg/client"
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
 const defaultAdminListenAddr = "127.0.0.1:8081"
-
-func isLoopbackListenAddr(addr string) bool {
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		return false
-	}
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip, err := netip.ParseAddr(host)
-	return err == nil && ip.IsLoopback()
-}
 
 func redactSecret(s string) string {
 	if len(s) <= 10 {
@@ -167,6 +156,7 @@ func provisionPlatformAdminPassword(ctx context.Context, ps *store.PlatformStore
 
 func runResetPasswordCLI(args []string) {
 	fs := flag.NewFlagSet("reset-password", flag.ExitOnError)
+	configPath := fs.String("config", "", "Optional JSON/JSONC server configuration file path (falls back to ACKTIER_SERVER_CONFIG)")
 	dataPath := fs.String("data", defaultCenterDB, "Path to the stopped center's SQLite database")
 	dbDriver := fs.String("db-driver", "auto", "Database driver: auto, sqlite, or postgres")
 	dbDSN := fs.String("db-dsn", "", "PostgreSQL DSN (defaults to ACKTIER_DATABASE_URL)")
@@ -174,6 +164,9 @@ func runResetPasswordCLI(args []string) {
 	passwordFile := fs.String("admin-password-file", "", "Owner-only file containing the new Web admin password")
 	credsFile := fs.String("credentials-file", "", "Owner-only file to write a generated password if no password file/env is supplied")
 	_ = fs.Parse(args)
+	if _, err := applyServerConfigFlagSet(fs, *configPath); err != nil {
+		log.Fatalf("server configuration error: %v", err)
+	}
 
 	storageCfg, err := resolveStorageConfig(*dbDriver, *dbDSN, *dataPath)
 	if err != nil {
@@ -283,12 +276,16 @@ func main() {
 
 func runServer() error {
 	var (
+		configPath         = flag.String("config", "", "Optional JSON/JSONC server configuration file path (falls back to ACKTIER_SERVER_CONFIG)")
 		listenAddr         = flag.String("listen", "127.0.0.1:8080", "Node control & relay listen address (non-loopback requires -tls-cert/-tls-key)")
-		adminListenAddr    = flag.String("admin-listen", defaultAdminListenAddr, "Separate Web console & management API listen address (empty disables; non-loopback always requires TLS)")
+		adminListenAddr    = flag.String("admin-listen", defaultAdminListenAddr, "Separate Web console & management API listen address (empty disables; 'same' shares -listen behind a reverse proxy)")
+		publicURL          = flag.String("public-url", "", "External URL advertised to clients when behind a reverse proxy (e.g. https://vpn.example.com or https://vpn.example.com:8443)")
 		stunAddr           = flag.String("stun", "0.0.0.0:3478", "Primary UDP STUN listen address (empty to disable)")
 		stunAltAddr        = flag.String("stun-alt", "0.0.0.0:3479", "Secondary UDP STUN listen address for NAT type detection")
+		stunPublicHost     = flag.String("stun-public-host", "", "Public host/IP advertised for primary (and default secondary) UDP STUN when -public-url/-public-host points to an HTTP reverse proxy or CDN")
 		stunAltPublicHost  = flag.String("stun-alt-public-host", "", "Public IPv4 of the secondary STUN listener when it differs from -public-host")
 		publicHost         = flag.String("public-host", "127.0.0.1", "Public host/IP advertised to clients for Relay & STUN")
+		trustedProxies     = flag.String("trusted-proxies", "", "Comma-separated trusted reverse proxy IPs/CIDRs (or 'loopback' / 'private') allowed to supply X-Forwarded-* headers")
 		disableRelayData   = flag.Bool("disable-relay-data", false, "Disable center data relay while preserving peer signaling")
 		allowKeylessJoin   = flag.Bool("allow-keyless-join", true, "Allow devices to request approval without an enrollment code")
 		dataPath           = flag.String("data", defaultCenterDB, "Path to persistent SQLite center state (empty for in-memory testing)")
@@ -322,25 +319,37 @@ func runServer() error {
 		cfAutoDownload     = flag.Bool("cf-auto-download", true, "Automatically download official cloudflared into <data-dir>/bin when CF Tunnel is enabled and cloudflared is not installed")
 	)
 	flag.Parse()
+	effectiveSet, err := applyServerConfigFlagSet(flag.CommandLine, *configPath)
+	if err != nil {
+		return err
+	}
 	cliCFToken := strings.TrimSpace(os.Getenv("ACKTIER_CF_TUNNEL_TOKEN"))
-	explicitCenterNode := false
-	explicitMasterKeyFile := false
-	flag.Visit(func(f *flag.Flag) {
-		switch f.Name {
-		case "cf-tunnel-token":
-			cliCFToken = strings.TrimSpace(*cfTunnelToken)
-		case "center-node":
-			explicitCenterNode = true
-		case "master-key-file":
-			explicitMasterKeyFile = true
+	if effectiveSet["cf-tunnel-token"] {
+		cliCFToken = strings.TrimSpace(*cfTunnelToken)
+	}
+	explicitCenterNode := effectiveSet["center-node"]
+	explicitMasterKeyFile := effectiveSet["master-key-file"]
+	explicitPublicHost := effectiveSet["public-host"]
+
+	tp, err := proxyhdr.ParseTrustedProxies(*trustedProxies)
+	if err != nil {
+		log.Fatalf("invalid -trusted-proxies: %v", err)
+	}
+	if strings.TrimSpace(*publicURL) != "" {
+		if _, _, _, _, err := parsePublicURL(*publicURL); err != nil {
+			log.Fatalf("invalid -public-url: %v", err)
 		}
-	})
+	}
 
 	storageCfg, err := resolveStorageConfig(*dbDriver, *dbDSN, *dataPath)
 	if err != nil {
 		log.Fatalf("storage configuration error: %v", err)
 	}
 
+	tlsAdminAddr := strings.TrimSpace(*adminListenAddr)
+	if strings.EqualFold(tlsAdminAddr, "same") {
+		tlsAdminAddr = ""
+	}
 	tlsSetup, err := setupServerTLS(tlsOptions{
 		certFile:      *tlsCert,
 		keyFile:       *tlsKey,
@@ -353,7 +362,7 @@ func runServer() error {
 		acmeDirectory: *acmeDirectory,
 		acmeCacheDir:  *acmeCacheDir,
 		listenAddr:    *listenAddr,
-		adminAddr:     *adminListenAddr,
+		adminAddr:     tlsAdminAddr,
 		dataPath:      *dataPath,
 	})
 	if err != nil {
@@ -361,17 +370,9 @@ func runServer() error {
 	}
 	defer tlsSetup.close()
 	useTLS := tlsSetup.enabled
-	if !useTLS && !isLoopbackListenAddr(*listenAddr) && !*insecureHTTP {
-		log.Fatalf("refusing to serve plaintext HTTP/Relay on non-loopback %s; provide -tls-cert/-tls-key or -acme-hosts (or bind 127.0.0.1, or pass -insecure-http for isolated lab testing)", *listenAddr)
-	}
-	if *adminListenAddr != "" {
-		if strings.EqualFold(strings.TrimSpace(*adminListenAddr), strings.TrimSpace(*listenAddr)) {
-			log.Fatalf("-admin-listen (%s) must use a separate address/port from node -listen (%s)", *adminListenAddr, *listenAddr)
-		}
-		// Never allow -insecure-http on the node port to expose remote plaintext Web management!
-		if !useTLS && !isLoopbackListenAddr(*adminListenAddr) {
-			log.Fatalf("refusing to serve Web management on non-loopback %s without TLS; bind 127.0.0.1 (e.g. via SSH tunnel) or configure -tls-cert/-tls-key or -acme-hosts", *adminListenAddr)
-		}
+	lnPolicy, err := validateReverseProxyListeners(*listenAddr, *adminListenAddr, useTLS, *insecureHTTP, tp)
+	if err != nil {
+		log.Fatal(err)
 	}
 
 	sqliteStatePath := ""
@@ -452,17 +453,29 @@ func runServer() error {
 	}
 	defer nodeListener.Close()
 	var adminListener net.Listener
-	if *adminListenAddr != "" {
-		adminListener, err = net.Listen("tcp", *adminListenAddr)
+	if lnPolicy.hasSeparateAdmin {
+		adminListener, err = net.Listen("tcp", lnPolicy.adminListenAddr)
 		if err != nil {
 			log.Fatalf("admin server listen error: %v", err)
 		}
 		defer adminListener.Close()
 	}
 	originHost, httpPort, _ := net.SplitHostPort(nodeListener.Addr().String())
-	advPublicHost := *publicHost
-	advRelayAddr := net.JoinHostPort(advPublicHost, httpPort)
-	relayUseTLS := useTLS
+	ext, err := resolveExternalEndpoints(externalEndpointOptions{
+		publicURL:          *publicURL,
+		publicHost:         *publicHost,
+		explicitPublicHost: explicitPublicHost,
+		stunPublicHost:     *stunPublicHost,
+		stunAltPublicHost:  *stunAltPublicHost,
+		listenPort:         httpPort,
+		listenTLS:          useTLS,
+	})
+	if err != nil {
+		log.Fatalf("invalid external endpoint configuration: %v", err)
+	}
+	advPublicHost := ext.publicHost
+	advRelayAddr := ext.relayAddr
+	relayUseTLS := ext.relayUseTLS
 	cliCFControlled := cliCFToken != "" || *cfQuickTunnel
 	if cliCFToken != "" && *cfQuickTunnel {
 		log.Fatalf("Cloudflare Tunnel configuration error: -cf-tunnel-token and -cf-quick-tunnel are mutually exclusive")
@@ -492,21 +505,17 @@ func runServer() error {
 		}
 		stunConn = uConn
 		_, sPort, _ := net.SplitHostPort(uConn.LocalAddr().String())
-		advSTUNAddr = net.JoinHostPort(advPublicHost, sPort)
+		advSTUNAddr = net.JoinHostPort(ext.stunHost, sPort)
 	}
 	if !cliCFControlled && *stunAltAddr != "" {
 		uAlt, err := net.ListenPacket("udp", *stunAltAddr)
 		if err == nil {
 			stunAltConn = uAlt
 			_, sAltPort, _ := net.SplitHostPort(uAlt.LocalAddr().String())
-			altHost := *stunAltPublicHost
-			if altHost == "" {
-				altHost = advPublicHost
-			}
-			advSTUNAltAddr = net.JoinHostPort(altHost, sAltPort)
+			advSTUNAltAddr = net.JoinHostPort(ext.stunAltHost, sAltPort)
 		}
 	}
-	startSTUNLoops(stunConn, stunAltConn, *stunAltPublicHost != "" && *stunAltPublicHost != advPublicHost)
+	startSTUNLoops(stunConn, stunAltConn, ext.stunAltHost != "" && ext.stunAltHost != ext.stunHost)
 
 	ctrl := control.NewServer(control.Config{
 		PublicHost:         advPublicHost,
@@ -514,6 +523,7 @@ func runServer() error {
 		STUNAddr:           advSTUNAddr,
 		STUNAltAddr:        advSTUNAltAddr,
 		UseTLS:             relayUseTLS,
+		TrustedProxies:     tp,
 		RequireOwner:       true,
 		CenterNodeKey:      centerNodeKey,
 		DisableKeylessJoin: !*allowKeylessJoin,
@@ -545,7 +555,7 @@ func runServer() error {
 	if ctrl.OwnerMode() == "external" {
 		log.Fatal("this database uses the removed offline Owner mode; select a new -data path")
 	}
-	if *managedOwner || (*adminListenAddr == "" && ctrl.OwnerMode() == "unbound") {
+	if *managedOwner || (!lnPolicy.shareAdminListener && !lnPolicy.hasSeparateAdmin && ctrl.OwnerMode() == "unbound") {
 		switch ctrl.OwnerMode() {
 		case "unbound":
 			if _, _, err := ctrl.InitializeManagedOwner(netip.Prefix{}, netip.Addr{}, "local-host"); err != nil {
@@ -592,10 +602,11 @@ func runServer() error {
 		}
 	}
 
-	nodeSrv := newHTTPServer(*listenAddr, ctrl.Handler())
+	nodeHandler, adminHandler := buildServerHandlers(ctrl, lnPolicy, tp)
+	nodeSrv := newHTTPServer(*listenAddr, nodeHandler)
 	var adminSrv *http.Server
-	if *adminListenAddr != "" {
-		adminSrv = newHTTPServer(*adminListenAddr, ctrl.AdminHandler())
+	if adminHandler != nil {
+		adminSrv = newHTTPServer(lnPolicy.adminListenAddr, adminHandler)
 	}
 
 	scheme := "http"
@@ -646,6 +657,9 @@ func runServer() error {
 	if tlsSetup.summary != "" {
 		fmt.Printf(" TLS Mode          : %s\n", tlsSetup.summary)
 	}
+	if tp != nil && tp.Enabled() {
+		fmt.Printf(" Trusted Proxies   : %s\n", tp.String())
+	}
 	if *disableRelayData {
 		fmt.Println(" Center Relay      : signaling only")
 	}
@@ -663,11 +677,7 @@ func runServer() error {
 	if localNode != nil {
 		fmt.Printf(" Embedded node key : %s (joins when included in the signed policy)\n", centerNodeKey.String())
 	}
-	if adminSrv != nil {
-		fmt.Printf(" Admin Console     : %s://%s/admin/\n", scheme, *adminListenAddr)
-	} else {
-		fmt.Println(" Admin Console     : disabled (-admin-listen=)")
-	}
+	fmt.Printf(" Admin Console     : %s\n", formatAdminConsoleBanner(lnPolicy, scheme, *listenAddr, ext.publicBaseURL))
 	if trust, pinned := st.OwnerTrust(); pinned {
 		fmt.Printf(" Owner Network     : %s (mode=%s)\n", trust.NetworkID(), ctrl.OwnerMode())
 		if ctrl.ManagedOwnerEnabled() && targetManagedSigner != "" && !multiTenant {

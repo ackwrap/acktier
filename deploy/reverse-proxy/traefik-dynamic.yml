@@ -1,0 +1,86 @@
+# AckTier Center Server — Traefik v3 Dynamic File Provider Configuration
+#
+# Required `acktier-server` settings:
+#   -listen 127.0.0.1:15662 (or 0.0.0.0:15662 in Docker bridge network)
+#   -admin-listen same
+#   -trusted-proxies loopback,private
+#   -public-url https://vpn.example.com
+#   -stun-public-host <YOUR_VPS_PUBLIC_IP>
+#
+# Static Traefik v3 entrypoint note (`traefik.yml`):
+#   Ensure `entryPoints.websecure.transport.respondingTimeouts.readTimeout` is set to `0s`
+#   (default in Traefik v3 is `60s`), otherwise idle `/relay` WebSockets or `/api/v1/node/map/stream`
+#   NDJSON streams will be reset every 60 seconds.
+
+http:
+  routers:
+    acktier:
+      rule: "Host(`vpn.example.com`)"
+      entryPoints:
+        - websecure
+      service: acktier-svc
+      tls:
+        certResolver: letsencrypt
+
+    # Optional: Separate higher-priority router to restrict `/admin/` by client IP
+    # acktier-admin:
+    #   rule: "Host(`vpn.example.com`) && (Path(`/admin`) || PathPrefix(`/admin/`))"
+    #   priority: 100
+    #   entryPoints:
+    #     - websecure
+    #   middlewares:
+    #     - acktier-admin-allowlist
+    #   service: acktier-svc
+    #   tls:
+    #     certResolver: letsencrypt
+
+  # middlewares:
+  #   acktier-admin-allowlist:
+  #     ipAllowList:
+  #       sourceRange:
+  #         - "198.51.100.0/24"
+  #         - "127.0.0.1/32"
+
+  services:
+    acktier-svc:
+      loadBalancer:
+        passHostHeader: true
+        serversTransport: acktier-transport
+        # Flush NDJSON `/api/v1/node/map/stream` chunks immediately without buffering
+        responseForwarding:
+          flushInterval: "10ms"
+        servers:
+          # Use `http://acktier-server:15662` when Traefik shares a Docker network with acktier-server
+          - url: "http://127.0.0.1:15662"
+
+  serversTransports:
+    acktier-transport:
+      forwardingTimeouts:
+        dialTimeout: "10s"
+        responseHeaderTimeout: "0s"
+        idleConnTimeout: "3600s"
+
+# ------------------------------------------------------------------------------
+# Alternative: Traefik v3 Docker Compose Labels Example
+# ------------------------------------------------------------------------------
+# services:
+#   acktier-server:
+#     image: ghcr.io/ackwrap/acktier-server:latest
+#     command:
+#       - "-listen=0.0.0.0:15662"
+#       - "-admin-listen=same"
+#       - "-trusted-proxies=private"
+#       - "-public-url=https://vpn.example.com"
+#       - "-stun-public-host=203.0.113.10"
+#       - "-center-node=false"
+#       - "-managed-owner=true"
+#     ports:
+#       - "3478:3478/udp"
+#       - "3479:3479/udp"
+#     labels:
+#       - "traefik.enable=true"
+#       - "traefik.http.routers.acktier.rule=Host(`vpn.example.com`)"
+#       - "traefik.http.routers.acktier.entrypoints=websecure"
+#       - "traefik.http.routers.acktier.tls.certresolver=letsencrypt"
+#       - "traefik.http.services.acktier.loadbalancer.server.port=15662"
+#       - "traefik.http.services.acktier.loadbalancer.responseforwarding.flushinterval=10ms"

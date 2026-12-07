@@ -60,6 +60,7 @@ func (rt *tenantRuntime) writeWithdrawal(w *countingResponseWriter, rc *http.Res
 	now := time.Now().UTC()
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
 	_ = rc.SetWriteDeadline(now.Add(10 * time.Second))
 	err := json.NewEncoder(w).Encode(types.MapStreamEvent{
 		Type: "netmap", SentAt: now.UnixMilli(),

@@ -115,7 +115,7 @@ func (s *Server) handleControllerChallenge(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) serveControllerChallenge(w http.ResponseWriter, r *http.Request, trustedNode bool) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !adminTransportOK(r) {
+	if !s.adminTransportOK(r, s.requestInfo(r)) {
 		writeError(w, http.StatusForbidden, "management API requires HTTPS or local loopback HTTP")
 		return
 	}
@@ -160,7 +160,7 @@ func (rt *tenantRuntime) controllerKey(trust owner.Trust, trustedNode bool) stri
 
 func (s *Server) requireSignedController(next http.HandlerFunc, trustedNode bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !adminTransportOK(r) {
+		if !s.adminTransportOK(r, s.requestInfo(r)) {
 			writeError(w, http.StatusForbidden, "management API requires HTTPS or local loopback HTTP")
 			return
 		}
