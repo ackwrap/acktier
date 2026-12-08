@@ -71,7 +71,9 @@ handle_set_exit_node() (
 	if json_is_a blockDirectBypass boolean; then json_get_var strict blockDirectBypass; fi
 	if json_is_a exitNoFallback boolean; then json_get_var nofb exitNoFallback; fi
 	if [ "$method" = POST ]; then
-		case "$target" in ''|none|off) nofb=0 ;; esac
+		if json_is_a exitNode string; then
+			case "$target" in ''|none|off) nofb=0 ;; esac
+		fi
 	elif ! json_is_a exitNode string || [ -z "$strict" ] || [ -z "$nofb" ]; then
 		rpc_error "expected current exit and both protection flags"; return
 	fi

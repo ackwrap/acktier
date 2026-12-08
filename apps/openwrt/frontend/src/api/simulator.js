@@ -651,7 +651,7 @@ export function createSimulatorBridge() {
       return { ok: true, daemonRunning };
     },
     async setExitNode(node, allowLan, bypass, strictBypass, noFallback, bypassDomains, bypassDns) {
-      const target = node || '';
+      const target = node ?? exitNode;
       if (target && selfIsExitNode) {
         return { ok: false, error: 'this device is approved as an exit node and cannot use another global exit node' };
       }

@@ -37,7 +37,7 @@ class LocalNodePeersTab extends StatefulWidget {
   final LocalNodeBackend client;
   final Set<NodeCapability> capabilities;
   final VoidCallback onRefresh;
-  final Future<void> Function(String exitNode)? onSetExitNode;
+  final Future<void> Function(String? exitNode)? onSetExitNode;
   final VoidCallback? onManageNetwork;
   final String? updateLabel;
 
@@ -349,7 +349,7 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
                             onSetExit: widget.onSetExitNode == null
                                 ? null
                                 : (target) async {
-                                    final trimmed = target.trim();
+                                    final trimmed = target?.trim() ?? '';
                                     if (trimmed.isNotEmpty &&
                                         isSelfExitNodeStatus(widget.status)) {
                                       await showSelfExitConflictDialog(

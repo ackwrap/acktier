@@ -125,6 +125,86 @@ func TestExitProtectionRejectsStaleConfirmation(t *testing.T) {
 	}
 }
 
+func TestExitOptionsKeepPinnedPeerAfterNameReuse(t *testing.T) {
+	eng, st, _ := newExitNoFallbackTestEngine(t, "exit-gw")
+	defer eng.Close()
+	nm := testExitNetMap(st.Get().NodeKey.Public(), types.Overlay{})
+	original := nm.Peers[0]
+	replacement := original
+	replacement.ID++
+	replacement.NodeKey[0]++
+	replacement.IPv4 = original.IPv4.Next()
+	nm.Peers[0].Name = "renamed-gw"
+	nm.Peers = append(nm.Peers, replacement)
+	if err := eng.applyNetMap(nm, false); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := eng.SetExitProtection("renamed-gw", true, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Get().ExitNodeKey; got != original.NodeKey {
+		t.Fatalf("protection update selected %s, want original %s", got, original.NodeKey)
+	}
+
+	nm.Peers = nm.Peers[1:]
+	if err := eng.applyNetMap(nm, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := eng.Status().ExitNode; got != original.NodeKey.String() {
+		t.Fatalf("unavailable exit labeled %q, want original key", got)
+	}
+	if err := eng.SetExitProtection(original.NodeKey.String(), false, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.ApplyExitNodeOptions(ExitNodeOptions{KeepTarget: true, BypassDomains: []string{"example.org"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Get().ExitNodeKey; got != original.NodeKey || eng.exitNodePeer != nil {
+		t.Fatalf("missing pinned peer was replaced: saved key %s, want %s with no active peer", got, original.NodeKey)
+	}
+
+	if err := eng.SetExitNode(replacement.Name); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Get().ExitNodeKey; got != replacement.NodeKey {
+		t.Fatalf("explicit selection kept %s, want replacement %s", got, replacement.NodeKey)
+	}
+	if err := eng.SetExitNode(""); err != nil {
+		t.Fatal(err)
+	}
+	if !st.Get().ExitNodeKey.IsZero() {
+		t.Fatal("clearing exit left a pinned key")
+	}
+}
+
+func TestRestartKeepsPinnedExitAfterKeyChange(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	first, st, _ := newExitNoFallbackTestEngineAt(t, path, "exit-gw", false, false)
+	nm := testExitNetMap(st.Get().NodeKey.Public(), types.Overlay{})
+	want := nm.Peers[0].NodeKey
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reloaded, err := state.LoadOrCreate(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng, err := New(Options{State: reloaded, TUN: tun.NewMemoryDevice("restart", tun.DefaultMTU)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	nm.Peers[0].NodeKey[0]++
+	if err := eng.applyNetMap(nm, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Get().ExitNodeKey; got != want || eng.exitNodePeer != nil {
+		t.Fatalf("restart with a replacement key: saved %s, want %s with no active peer", got, want)
+	}
+}
+
 func TestExitNoFallbackRequiresExitAndAutoClearsOnDirect(t *testing.T) {
 	eng, st, sysDev := newExitNoFallbackTestEngine(t, "")
 	defer eng.Close()

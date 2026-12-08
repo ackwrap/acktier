@@ -68,10 +68,10 @@ async function checkView(source) {
         exitWrites.push(args);
         const [nextExit, nextLan, nextBypass, nextStrict, nextNoFallback, nextDomains, nextDns] = args;
         if (rejectExitSave) return { ok: false, error: 'test exit protection failure' };
-        if (!nextExit && nextNoFallback === true) {
+        if (!(nextExit ?? exitNode) && nextNoFallback === true) {
           return { ok: false, error: 'exit no-fallback requires a global exit node' };
         }
-        exitNode = nextExit || '';
+        exitNode = nextExit ?? exitNode;
         allowLanAccess = nextLan !== false;
         if (nextBypass != null) exitBypass = [...nextBypass];
         if (nextDomains != null) exitBypassDomains = [...nextDomains];
@@ -615,9 +615,9 @@ try {
   assert.equal(result.selfExitBlockedAttempt, true);
   assert.deepEqual(result.exitWrites, [
     ['measured-peer', true, null, null, null],
-    ['measured-peer', false, null, null, null],
-    ['measured-peer', false, ['192.168.50.0/24'], null, null, ['baidu.com', '.cn'], ['223.5.5.5']],
-    ['measured-peer', false, ['192.168.50.0/24'], null, null, [], []],
+    [null, false, null, null, null],
+    [null, false, ['192.168.50.0/24'], null, null, ['baidu.com', '.cn'], ['223.5.5.5']],
+    [null, false, ['192.168.50.0/24'], null, null, [], []],
     ['measured-peer', true, false],
     ['measured-peer', true, true],
     ['measured-peer', true, true],

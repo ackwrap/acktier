@@ -345,7 +345,7 @@ class _RoutingBackend extends LocalNodeBackend {
 
   @override
   Future<void> setExitNode(
-    String exitNode, {
+    String? exitNode, {
     bool? allowLanAccess,
     bool? blockDirectBypass,
     bool? exitNoFallback,
@@ -353,7 +353,7 @@ class _RoutingBackend extends LocalNodeBackend {
     List<String>? exitBypassDomains,
     List<String>? exitBypassDns,
   }) async {
-    expect(exitNode, 'ccs');
+    expect(exitNode, isNull);
     expect(systemTun, isTrue);
     events.add('exit');
     exitSystemRoutes = canInstallRoutes;

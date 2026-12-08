@@ -538,7 +538,7 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
   }
 
   Future<void> _applyExitNode(
-    String exitNode, {
+    String? target, {
     bool? allowLan,
     List<String>? bypass,
     List<String>? bypassDomains,
@@ -546,6 +546,7 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
   }) async {
     final client = _client;
     final runtime = _runtime;
+    final exitNode = target ?? '${_status?['exitNode'] ?? ''}';
     final clearingExit = exitNode.trim().isEmpty;
     if (!clearingExit && isSelfExitNodeStatus(_status)) {
       await showSelfExitConflictDialog(
@@ -576,9 +577,9 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
       if (!mounted || _client != client || _runtime != runtime) return;
       try {
         await client.setExitNode(
-          exitNode,
+          target,
           allowLanAccess: allowLan,
-          exitNoFallback: clearingExit ? false : null,
+          exitNoFallback: target != null && clearingExit ? false : null,
           exitBypass: bypass,
           exitBypassDomains: bypassDomains,
           exitBypassDns: bypassDns,

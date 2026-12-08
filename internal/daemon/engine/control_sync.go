@@ -116,13 +116,13 @@ func (e *Engine) prepareMapConfigLocked(nm types.NetMap) (state.ConfigState, err
 			}
 			if prevName == "" {
 				for _, p := range nm.Peers {
-					if (!cfg.ExitNodeKey.IsZero() && p.NodeKey == cfg.ExitNodeKey) || matchesExitTarget(p, cfg.ExitNode) {
+					if p.NodeKey == cfg.ExitNodeKey || (cfg.ExitNodeKey.IsZero() && matchesExitTarget(p, cfg.ExitNode)) {
 						prevName = p.Name
 						break
 					}
 				}
 			}
-			previousExit := exitTargetLabel(cfg.ExitNode, prevName)
+			previousExit := exitTargetLabel(cfg.ExitNode, prevName, cfg.ExitNodeKey, nm.Peers)
 			if previousExit == "" {
 				previousExit = cfg.ExitNode
 			}

@@ -66,7 +66,7 @@ abstract class LocalNodeBackend {
   Future<Json> up(Json body) async => throw UnsupportedError('Enrollment');
   Future<void> down() async => throw UnsupportedError('Disconnect');
   Future<void> setExitNode(
-    String exitNode, {
+    String? exitNode, {
     bool? allowLanAccess,
     bool? blockDirectBypass,
     bool? exitNoFallback,

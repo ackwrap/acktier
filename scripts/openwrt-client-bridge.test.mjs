@@ -380,10 +380,10 @@ test('OpenWrt rpcd bridge scripts use pure LF, stay under 1000 lines, and forwar
       'set -e',
       'sed \'/^case "\\$1" in$/,$d\' "$1" > "$2/functions.sh"',
       '. "$2/functions.sh"',
-      'commit_config_options() { return 0; }',
-      'uci_get() { return 1; }',
+      'commit_config_options() { [ "$#" -eq 0 ]; }',
+      'uci_get() { [ "$1" = exit_no_fallback ] && printf 1; }',
       'is_daemon_running() { return 0; }',
-      'payload=\'{"exitNode":"tokyo-cn2-exit","allowLanAccess":true,"exitBypass":["192.168.100.0/24"],"exitBypassDomains":["baidu.com",".cn"],"exitBypassDns":["223.5.5.5"]}\'',
+      'payload=\'{"allowLanAccess":true,"exitBypass":["192.168.100.0/24"],"exitBypassDomains":["baidu.com",".cn"],"exitBypassDns":["223.5.5.5"]}\'',
       'res="$(cap_file="$4"; localapi_call() { if [ "$1" = POST ]; then printf "%s" "$3" > "$cap_file"; printf \'{"exitNode":"tokyo-cn2-exit"}\'; elif [ "$2" = /local/v1/status ]; then cat "$cap_file"; else printf \'{"routes":[]}\'; fi; }; handle_set_exit_node "$payload")"',
       'printf "%s\\n" "$res"',
       'ov="$(cap_file="$4"; localapi_call() { if [ "$2" = /local/v1/status ]; then cat "$cap_file"; else printf \'{"routes":[]}\'; fi; }; handle_overview)"',
@@ -398,6 +398,7 @@ test('OpenWrt rpcd bridge scripts use pure LF, stay under 1000 lines, and forwar
 
     assert.deepEqual(JSON.parse(out[0]), { exitNode: 'tokyo-cn2-exit' });
     const forwarded = JSON.parse(readFileSync(captured, 'utf8'));
+    assert.equal(Object.hasOwn(forwarded, 'exitNode'), false);
     assert.deepEqual(forwarded.exitBypass, ['192.168.100.0/24']);
     assert.deepEqual(forwarded.exitBypassDomains, ['baidu.com', '.cn']);
     assert.deepEqual(forwarded.exitBypassDns, ['223.5.5.5']);

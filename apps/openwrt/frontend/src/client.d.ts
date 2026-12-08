@@ -260,7 +260,7 @@ export interface AckTierBridge {
   dns?(name: string): Awaitable<DnsResult | ErrorResult>;
   networkChange?(): Awaitable<ActionResult>;
   setExitNode?(
-    nodeName: string,
+    nodeName: string | undefined,
     allowLanAccess: boolean,
     exitBypass?: string[],
     blockDirectBypass?: boolean,

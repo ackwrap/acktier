@@ -431,7 +431,7 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(1100, 810));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final client = _LinkClient();
-    final exits = <String>[];
+    final exits = <String?>[];
     addTearDown(client.close);
     await tester.pumpWidget(
       MaterialApp(
@@ -525,7 +525,7 @@ void main() {
     await tester.tap(find.text('Retry exit'));
     await tester.tap(clearExit);
     await tester.pumpAndSettle();
-    expect(exits, ['edge-a', '']);
+    expect(exits, [null, '']);
     expect(find.textContaining('local → edge-a → edge-d'), findsOneWidget);
     await tester.ensureVisible(second);
     await tester.pumpAndSettle();
@@ -550,7 +550,7 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(1100, 810));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final client = _LinkClient();
-    final exits = <String>[];
+    final exits = <String?>[];
     addTearDown(client.close);
     await tester.pumpWidget(
       MaterialApp(

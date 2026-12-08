@@ -65,7 +65,7 @@ class _PeerMatrixRow extends StatelessWidget {
   final bool pinging;
   final String? pingNote;
   final VoidCallback? onPing;
-  final Future<void> Function(String)? onSetExit;
+  final Future<void> Function(String?)? onSetExit;
   final Widget? transportControl;
   final Widget? relayControl;
   final bool showTransport;
@@ -322,7 +322,7 @@ class _PeerMatrixRow extends StatelessWidget {
         ?relayControl,
         if (onSetExit != null && isCurrentExit && exitRoutesMissing)
           OutlinedButton(
-            onPressed: online ? () => onSetExit!(currentExit) : null,
+            onPressed: online ? () => onSetExit!(null) : null,
             style: compactCockpitButtonStyle(context),
             child: Text(tr(context, 'Retry exit')),
           ),

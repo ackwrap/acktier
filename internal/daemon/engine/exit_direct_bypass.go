@@ -277,7 +277,7 @@ func (e *Engine) ApplyExitNodeOptions(opts ExitNodeOptions) error {
 	}
 	e.mu.RUnlock()
 
-	if opts.ExpectedExitNode != nil && *opts.ExpectedExitNode != exitTargetLabel(previous.ExitNode, exitPeerName) {
+	if opts.ExpectedExitNode != nil && *opts.ExpectedExitNode != exitTargetLabel(previous.ExitNode, exitPeerName, previous.ExitNodeKey, nm.Peers) {
 		return ErrExitChanged
 	}
 
@@ -295,12 +295,15 @@ func (e *Engine) ApplyExitNodeOptions(opts ExitNodeOptions) error {
 		return errors.New("strict exit protection requires active system exit routes")
 	}
 
-	key := exitTargetKey(nm, target)
-	if key.IsZero() && strings.EqualFold(target, previous.ExitNode) {
-		key = previous.ExitNodeKey
-	}
-	if target != "" && key.IsZero() && !strings.EqualFold(target, previous.ExitNode) {
-		return fmt.Errorf("peer %q not found or has no approved default route", target)
+	key := previous.ExitNodeKey
+	if !opts.KeepTarget || key.IsZero() {
+		key = exitTargetKey(nm, target)
+		if target != "" && key.IsZero() {
+			if !strings.EqualFold(target, previous.ExitNode) {
+				return fmt.Errorf("peer %q not found or has no approved default route", target)
+			}
+			key = previous.ExitNodeKey
+		}
 	}
 
 	nextBlock := previous.BlockDirectBypass

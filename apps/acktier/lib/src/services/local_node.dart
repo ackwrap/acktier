@@ -253,7 +253,7 @@ class LocalNodeClient extends LocalNodeBackend {
 
   @override
   Future<void> setExitNode(
-    String exitNode, {
+    String? exitNode, {
     bool? allowLanAccess,
     bool? blockDirectBypass,
     bool? exitNoFallback,
@@ -265,7 +265,7 @@ class LocalNodeClient extends LocalNodeBackend {
       'POST',
       '/local/v1/exit-node',
       body: {
-        'exitNode': exitNode,
+        'exitNode': ?exitNode,
         'allowLanAccess': ?allowLanAccess,
         'blockDirectBypass': ?blockDirectBypass,
         'exitNoFallback': ?exitNoFallback,

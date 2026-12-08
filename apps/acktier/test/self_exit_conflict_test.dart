@@ -15,7 +15,7 @@ class _SelfExitConflictBackend extends LocalNodeBackend {
   bool selfIsExitNode;
   String exitConflictCleared;
   String exitConflictPending = '';
-  final setExitCalls = <String>[];
+  final setExitCalls = <String?>[];
   final _watchController = StreamController<Json>.broadcast();
 
   Json buildStatus() => {
@@ -70,7 +70,7 @@ class _SelfExitConflictBackend extends LocalNodeBackend {
 
   @override
   Future<void> setExitNode(
-    String exitNode, {
+    String? exitNode, {
     bool? allowLanAccess,
     bool? blockDirectBypass,
     bool? exitNoFallback,
@@ -79,7 +79,7 @@ class _SelfExitConflictBackend extends LocalNodeBackend {
     List<String>? exitBypassDns,
   }) async {
     setExitCalls.add(exitNode);
-    this.exitNode = exitNode;
+    if (exitNode != null) this.exitNode = exitNode;
   }
 
   @override

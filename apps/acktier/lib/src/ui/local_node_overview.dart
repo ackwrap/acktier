@@ -67,7 +67,7 @@ class LocalNodeOverview extends StatefulWidget {
   final String apiUrl;
   final VoidCallback onRefresh;
   final Future<void> Function(
-    String exitNode,
+    String? exitNode,
     bool allowLan,
     List<String>? bypass, {
     List<String>? bypassDomains,
@@ -618,7 +618,7 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
                 style: compactCockpitButtonStyle(context),
                 onPressed: widget.busy || !online
                     ? null
-                    : () => setExit(exit, _allowLan, null),
+                    : () => setExit(null, _allowLan, null),
                 child: Text(tr(context, 'Retry exit')),
               ),
             if (widget.onApplyExitNode case final setExit?

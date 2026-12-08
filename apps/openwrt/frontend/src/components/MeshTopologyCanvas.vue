@@ -362,7 +362,7 @@ function firePing(peer) {
               type="button"
               class="btn"
               :disabled="!selectedPeer.online"
-              @click="emit('set-exit', selectedPeer.name)"
+              @click="emit('set-exit', status?.exitNode === selectedPeer.name ? undefined : selectedPeer.name)"
             >
               {{ status?.exitNode === selectedPeer.name ? t.retryExit : t.radarSetExit }}
             </button>

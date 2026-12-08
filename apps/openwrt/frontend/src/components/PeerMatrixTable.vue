@@ -448,7 +448,7 @@ function rttToneClass(rtt) {
                     type="button"
                     class="act-pill"
                     :disabled="!p.online"
-                    @click="emit('set-exit', isCurrentExit(p) ? status.exitNode : p.name)"
+                    @click="emit('set-exit', isCurrentExit(p) ? undefined : p.name)"
                   >
                     {{ isCurrentExit(p) ? t.retryExit : t.radarSetExit }}
                   </button>

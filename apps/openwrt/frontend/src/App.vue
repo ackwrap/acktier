@@ -316,16 +316,17 @@ function syncExitStateFromStatus(st) {
   checkSelfExitConflict(st);
 }
 
-async function handleSetExit(target = selectedExit.value, explicitBypass) {
+async function handleSetExit(target, explicitBypass) {
   if (!supports('setExitNode') || busyAction.value || savingConfig.value) return;
   if (target && selfIsExitNode.value) {
     selectedExit.value = status.value?.exitNode || '';
     openSelfExitConflictDialog(target);
     return;
   }
-  const nextNoFallback = target ? undefined : false;
+  const nextNoFallback = target === '' ? false : undefined;
+  const expectedExit = target ?? selectedExit.value;
   const isObj = Boolean(explicitBypass && !Array.isArray(explicitBypass) && typeof explicitBypass === 'object');
-  selectedExit.value = target;
+  if (target !== undefined) selectedExit.value = target;
   await runDaemonAction(
     () => (isObj
       ? bridge.setExitNode(
@@ -340,7 +341,7 @@ async function handleSetExit(target = selectedExit.value, explicitBypass) {
       : bridge.setExitNode(target, allowLan.value, explicitBypass, undefined, nextNoFallback)),
     t.value.toastExitUpdated,
     (st) => {
-      if (!st || (st.exitNode || '') !== target || st.exitSystemRoutes !== Boolean(target)) {
+      if (!st || (st.exitNode || '') !== expectedExit || st.exitSystemRoutes !== Boolean(expectedExit)) {
         return t.value.toastExitUnconfirmed;
       }
       if (typeof nextNoFallback === 'boolean' && (st.exitNoFallback === true) !== nextNoFallback) {
@@ -657,7 +658,7 @@ onBeforeUnmount(() => {
             <div class="command-bar">
               <div v-if="supports('setExitNode')" class="cmd-exit">
                 <span class="cmd-label">{{ t.exitBarLabel }}</span>
-                <select v-model="selectedExit" class="field-select cmd-select num" :aria-label="t.exitBarLabel" :disabled="busyAction || savingConfig || selfIsExitNode" @change="handleSetExit()">
+                <select v-model="selectedExit" class="field-select cmd-select num" :aria-label="t.exitBarLabel" :disabled="busyAction || savingConfig || selfIsExitNode" @change="handleSetExit(selectedExit)">
                   <option value="">{{ t.exitNone }}</option>
                   <option v-if="selectedExit && !exitCandidates.some(p => p.name === selectedExit)" :value="selectedExit">{{ selectedExit }}</option>
                   <option v-for="p in exitCandidates" :key="p.name" :value="p.name">
@@ -885,7 +886,7 @@ onBeforeUnmount(() => {
       :domains="exitBypassDomains"
       :direct-dns="exitBypassDns"
       :busy="busyAction || savingConfig"
-      @save="(payload) => handleSetExit(selectedExit, payload)"
+      @save="(payload) => handleSetExit(undefined, payload)"
     />
 
     <ExitProtectionDialog

@@ -3,7 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 typedef _ExitCall = ({
-  String exitNode,
+  String? exitNode,
   bool? allowLanAccess,
   bool? blockDirectBypass,
   bool? exitNoFallback,
@@ -64,7 +64,7 @@ class _ExitProtectionBackend extends LocalNodeBackend {
 
   @override
   Future<void> setExitNode(
-    String exitNode, {
+    String? exitNode, {
     bool? allowLanAccess,
     bool? blockDirectBypass,
     bool? exitNoFallback,
@@ -83,7 +83,7 @@ class _ExitProtectionBackend extends LocalNodeBackend {
       failNextSetExit = false;
       throw const AppFailure('local_api_error', 'exit protection write failed');
     }
-    this.exitNode = exitNode;
+    if (exitNode != null) this.exitNode = exitNode;
     if (allowLanAccess != null) this.allowLanAccess = allowLanAccess;
     if (blockDirectBypass != null) this.blockDirectBypass = blockDirectBypass;
     if (exitNoFallback != null) this.exitNoFallback = exitNoFallback;

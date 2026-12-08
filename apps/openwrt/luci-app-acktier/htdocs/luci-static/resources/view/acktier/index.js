@@ -177,7 +177,7 @@ return view.extend({
 			deleteEnrollment: () => rpcCall.deleteEnrollment(true),
 			setExitNode: (exitNode, allowLanAccess, exitBypass, blockDirectBypass, exitNoFallback, exitBypassDomains, exitBypassDns) => {
 				const args = [
-					exitNode || '',
+					exitNode,
 					allowLanAccess !== false,
 					exitBypass ?? null,
 					typeof blockDirectBypass === 'boolean' ? blockDirectBypass : null,

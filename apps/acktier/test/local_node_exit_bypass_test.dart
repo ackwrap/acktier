@@ -4,7 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 typedef _RecordedBypassCall = ({
-  String exitNode,
+  String? exitNode,
   bool? allowLan,
   List<String>? ips,
   List<String>? domains,
@@ -44,7 +44,7 @@ class _DirectBypassBackend extends LocalNodeBackend {
 
   @override
   Future<void> setExitNode(
-    String exitNode, {
+    String? exitNode, {
     bool? allowLanAccess,
     bool? blockDirectBypass,
     bool? exitNoFallback,
@@ -59,7 +59,7 @@ class _DirectBypassBackend extends LocalNodeBackend {
       domains: exitBypassDomains,
       directDns: exitBypassDns,
     ));
-    this.exitNode = exitNode;
+    if (exitNode != null) this.exitNode = exitNode;
     if (allowLanAccess != null) this.allowLanAccess = allowLanAccess;
     if (exitBypass != null) this.exitBypass = List<String>.from(exitBypass);
     if (exitBypassDomains != null) {
@@ -322,6 +322,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(recorded, hasLength(1));
+      expect(recorded.last.exitNode, isNull);
       expect(recorded.last.ips, ['192.168.100.0/24']);
       expect(recorded.last.domains, ['example.com', '.cn']);
       expect(recorded.last.directDns, ['223.5.5.5']);
@@ -393,6 +394,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(backend.calls, hasLength(1));
+      expect(backend.calls.single.exitNode, isNull);
       expect(backend.exitBypass, isEmpty);
       expect(
         backend.exitBypassDomains,

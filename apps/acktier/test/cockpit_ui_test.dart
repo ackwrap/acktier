@@ -922,7 +922,7 @@ class _FakeLocalNodeClient extends LocalNodeClient {
 
   @override
   Future<void> setExitNode(
-    String exitNode, {
+    String? exitNode, {
     bool? allowLanAccess,
     bool? blockDirectBypass,
     bool? exitNoFallback,
@@ -931,7 +931,7 @@ class _FakeLocalNodeClient extends LocalNodeClient {
     List<String>? exitBypassDns,
   }) async {
     exitCalls++;
-    this.exitNode = exitNode;
+    if (exitNode != null) this.exitNode = exitNode;
     if (allowLanAccess != null) this.allowLanAccess = allowLanAccess;
     if (exitBypass != null) this.exitBypass = exitBypass;
     if (exitBypassDomains != null) this.exitBypassDomains = exitBypassDomains;

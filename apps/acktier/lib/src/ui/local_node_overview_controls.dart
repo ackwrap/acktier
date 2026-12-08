@@ -616,7 +616,7 @@ extension _LocalNodeOverviewExitActions on _LocalNodeOverviewState {
     if (apply != null) {
       unawaited(
         apply(
-          _selectedExit,
+          null,
           _allowLan,
           updated.ips,
           bypassDomains: updated.domains,
@@ -653,7 +653,7 @@ extension _LocalNodeOverviewExitActions on _LocalNodeOverviewState {
     final bypassChanged = submitBypass && _hasPendingBypassChanges;
     unawaited(
       apply(
-        nextExit,
+        exitNode,
         nextAllowLan,
         bypassChanged ? _bypassSettings.ips : null,
         bypassDomains: bypassChanged ? _bypassSettings.domains : null,

@@ -343,7 +343,7 @@ func (e *Engine) Status() StatusResponse {
 		SelfNodeKey:           publicKey.ShortString(),
 		SelfNodePublicKey:     publicKey.String(),
 		ServerURL:             st.ServerURL,
-		ExitNode:              exitTargetLabel(st.ExitNode, exitStatus.Name),
+		ExitNode:              exitTargetLabel(st.ExitNode, exitStatus.Name, st.ExitNodeKey, nm.Peers),
 		SelfIsExitNode:        selfIsExitNode,
 		ExitConflictCleared:   exitConflictCleared,
 		ExitConflictPending:   exitConflictPending,
