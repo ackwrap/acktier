@@ -179,13 +179,13 @@ func (b *mockMQTTBroker) handleClient(c *mockMQTTClient) {
 	if err != nil || pktType != mqttTypeConnect {
 		return
 	}
-	if err := c.send([]byte{mqttTypeConnAck << 4, 0x02, 0x00, 0x00}); err != nil {
-		return
-	}
-
 	b.mu.Lock()
 	b.clients[c] = struct{}{}
 	b.mu.Unlock()
+
+	if err := c.send([]byte{mqttTypeConnAck << 4, 0x02, 0x00, 0x00}); err != nil {
+		return
+	}
 
 	for {
 		pktType, flags, body, err := readMQTTPacket(c.conn, 64*1024)

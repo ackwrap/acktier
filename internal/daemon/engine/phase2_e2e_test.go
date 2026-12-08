@@ -282,39 +282,52 @@ func testPhase2StatefulNATHolePunchAndAnyTLS(t *testing.T, disableRelayData bool
 
 	controlHandler := ctrlSrv.Handler()
 	handler := controlHandler
+	var withholdUDPEndpoints atomic.Bool
+	withholdUDPEndpoints.Store(disableRelayData)
 	if disableRelayData {
-		// Withhold WAN candidates from the NetMap so that ordinary discovery
-		// cannot complete before the authenticated PunchCoord exchange.
-		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if underlay == "firewall6" && r.URL.Path == "/api/v1/node/register" {
-				var body types.RegisterRequest
-				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-					http.Error(w, err.Error(), http.StatusBadRequest)
-					return
+		// Withhold WAN UDP candidates from the NetMap during Scenario 1 so that
+		// ordinary discovery cannot complete before the authenticated PunchCoord exchange.
+		stripUDPEndpoints := func(eps []types.Endpoint) []types.Endpoint {
+			var kept []types.Endpoint
+			for _, ep := range eps {
+				if !ep.Proto.UsesUDP() {
+					kept = append(kept, ep)
 				}
-				body.Endpoints = nil
-				payload, err := json.Marshal(body)
-				if err != nil {
-					http.Error(w, err.Error(), http.StatusInternalServerError)
-					return
-				}
-				r.Body = io.NopCloser(bytes.NewReader(payload))
-				r.ContentLength = int64(len(payload))
 			}
-			if r.URL.Path == "/api/v1/node/heartbeat" {
-				var body types.HeartbeatRequest
-				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-					http.Error(w, err.Error(), http.StatusBadRequest)
-					return
+			return kept
+		}
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if withholdUDPEndpoints.Load() {
+				if underlay == "firewall6" && r.URL.Path == "/api/v1/node/register" {
+					var body types.RegisterRequest
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						http.Error(w, err.Error(), http.StatusBadRequest)
+						return
+					}
+					body.Endpoints = stripUDPEndpoints(body.Endpoints)
+					payload, err := json.Marshal(body)
+					if err != nil {
+						http.Error(w, err.Error(), http.StatusInternalServerError)
+						return
+					}
+					r.Body = io.NopCloser(bytes.NewReader(payload))
+					r.ContentLength = int64(len(payload))
 				}
-				body.Endpoints = nil
-				payload, err := json.Marshal(body)
-				if err != nil {
-					http.Error(w, err.Error(), http.StatusInternalServerError)
-					return
+				if r.URL.Path == "/api/v1/node/heartbeat" {
+					var body types.HeartbeatRequest
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						http.Error(w, err.Error(), http.StatusBadRequest)
+						return
+					}
+					body.Endpoints = stripUDPEndpoints(body.Endpoints)
+					payload, err := json.Marshal(body)
+					if err != nil {
+						http.Error(w, err.Error(), http.StatusInternalServerError)
+						return
+					}
+					r.Body = io.NopCloser(bytes.NewReader(payload))
+					r.ContentLength = int64(len(payload))
 				}
-				r.Body = io.NopCloser(bytes.NewReader(payload))
-				r.ContentLength = int64(len(payload))
 			}
 			controlHandler.ServeHTTP(w, r)
 		})
@@ -452,6 +465,7 @@ waitForData:
 	if underlay != "ipv4" {
 		return // This case exercises IPv6 UDP traversal only.
 	}
+	withholdUDPEndpoints.Store(false)
 	streamSw := newE2EStreamSwitch()
 
 	newAnyTLSNode := func(hostname, ip string) (*engine.Engine, *tun.MemoryDevice, *types.NetMap) {
@@ -482,12 +496,15 @@ waitForData:
 	engTLS, tunTLS1, nmTLS1 := newAnyTLSNode("corp-tls-1", "192.0.2.110")
 	_, tunTLS2, nmTLS2 := newAnyTLSNode("corp-tls-2", "192.0.2.120")
 
-	// A probe may get a relay reply before the direct path is verified.
+	// A probe may get a relay reply before the direct path is verified, or run
+	// before corp-tls-1's map stream delivers corp-tls-2's initial snapshot.
 	tlsCtx, cancelTLS := context.WithTimeout(ctx, 3*time.Second)
 	defer cancelTLS()
 	var lastPath string
 	for {
-		ping, err := engTLS.PingPeer(tlsCtx, "corp-tls-2")
+		attemptCtx, cancelAttempt := context.WithTimeout(tlsCtx, 250*time.Millisecond)
+		ping, err := engTLS.PingPeer(attemptCtx, "corp-tls-2")
+		cancelAttempt()
 		if err == nil {
 			lastPath = ping.Via
 			if lastPath == "direct-anytls" {
