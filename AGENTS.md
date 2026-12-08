@@ -1,5 +1,10 @@
 # AckTier
 
+## Branching
+
+- Make all repository edits and commits on the `devel` branch. Before modifying files, verify the active branch and switch to `devel` (creating it from `main` only if it does not exist).
+- Never commit or push direct modifications to `main`. `main` is reserved strictly for merging validated changes from `devel` for final releases, and must only be updated when the user explicitly requests a merge or release.
+
 ## File length
 
 - Keep new files at 1,000 lines or fewer. If a change would push an existing file over 1,000 lines, split it into focused files that each meet the limit.
@@ -18,7 +23,7 @@
 
 ## Delivery
 
-- After completing and verifying repository changes, commit the task's changes and push the branch to its configured upstream unless the user explicitly requests otherwise. Keep unrelated local changes out of the commit.
+- After completing and verifying repository changes on `devel`, commit the task's changes and push `devel` to its configured upstream (`origin/devel`) unless the user explicitly requests otherwise. Keep unrelated local changes out of the commit.
 
 ## Where to make changes
 
