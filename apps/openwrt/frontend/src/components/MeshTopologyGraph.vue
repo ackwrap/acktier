@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue';
 import TopologyBackdrop from '../../../../../web/shared/TopologyBackdrop.vue';
 import { cableMidpoint, controlSpinePaths, topologyCable, verticalCable } from '../../../../../web/shared/topology_edges.js';
-import { pathKind, peerPathChain, unavailableTransport } from '../utils/peers.js';
+import { matchesPeerTarget, pathKind, peerPathChain, unavailableTransport } from '../utils/peers.js';
 
 const props = defineProps({
   selfNode: { type: Object, required: true },
@@ -120,7 +120,7 @@ const displayState = computed(() => {
 
   pushPeer(all.find(isCenterNode));
   pushPeer(all.find((p) => p.name === props.selectedName));
-  pushPeer(all.find((p) => p.name === props.exitNode));
+  pushPeer(all.find((p) => matchesPeerTarget(p, props.exitNode)));
 
   const directList = all.filter((p) => pathKind(p) === 'direct');
   const meshList = all.filter((p) => pathKind(p) === 'mesh');
@@ -522,7 +522,7 @@ const edges = computed(() => {
           {{ row.peer.name.length > 19 ? row.peer.name.slice(0, 18) + '…' : row.peer.name }}
         </text>
         <text x="46" :y="row === centerRow ? 29 : 35" class="peer-ip num">
-          {{ row.peer.ipv4 }}<tspan v-if="exitNode === row.peer.name" class="exit-tag"> · EXIT</tspan>
+          {{ row.peer.ipv4 }}<tspan v-if="matchesPeerTarget(row.peer, exitNode)" class="exit-tag"> · EXIT</tspan>
         </text>
         <text v-if="row !== centerRow" :x="row.w - 12" y="35" text-anchor="end" class="peer-rtt num">
           {{ peerTransportTag(row.peer) }}
@@ -593,7 +593,7 @@ const edges = computed(() => {
               <span class="m-peer-name">
                 <span class="m-dot" :style="{ background: pathToneColor(row.kind) }"></span>
                 <strong>{{ row.peer.name }}</strong>
-                <span v-if="exitNode === row.peer.name" class="m-exit">EXIT</span>
+                <span v-if="matchesPeerTarget(row.peer, exitNode)" class="m-exit">EXIT</span>
               </span>
               <span class="m-peer-rtt">{{ row === centerRow ? mergedState : peerTransportTag(row.peer) }}</span>
             </span>

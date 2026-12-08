@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref, useId, watch } from 'vue';
 import { formatBytes } from '../utils/formatBytes.js';
-import { directBlockBadge, formatPeerLoss, formatPeerRtt, matchesPeerQuery, pathKind, pathTone, peerPathChain, peerPathFilters, unavailableTransport } from '../utils/peers.js';
+import { directBlockBadge, formatPeerLoss, formatPeerRtt, matchesPeerQuery, matchesPeerTarget, pathKind, pathTone, peerPathChain, peerPathFilters, unavailableTransport } from '../utils/peers.js';
 import PeerPathDialog from './PeerPathDialog.vue';
 
 const props = defineProps({
@@ -54,8 +54,7 @@ const tableLabels = computed(() => (showTransportLockCol.value
     }));
 
 function isCurrentExit(peer) {
-  const exit = props.status?.exitNode;
-  return Boolean(exit) && [peer.name, peer.ipv4, peer.ipv6, peer.nodePublicKey].includes(exit);
+  return matchesPeerTarget(peer, props.status?.exitNode);
 }
 
 const exitReachable = computed(() => props.status?.exitNodeState === 'reachable');

@@ -1,5 +1,6 @@
 <script setup>
 import { computed } from 'vue';
+import { matchesPeerTarget } from '../utils/peers.js';
 
 const props = defineProps({
   status: { type: Object, required: true },
@@ -13,9 +14,7 @@ const props = defineProps({
 const emit = defineEmits(['set-peer-transport']);
 
 function findPeer(target) {
-  return props.status.peers?.find(peer =>
-    [peer.name, peer.nodePublicKey, peer.ipv4, peer.ipv6].includes(target),
-  );
+  return props.status.peers?.find(peer => matchesPeerTarget(peer, target));
 }
 
 const exitPeer = computed(() => findPeer(props.exit));

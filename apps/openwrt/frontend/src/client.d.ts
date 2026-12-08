@@ -112,6 +112,7 @@ export interface NodeStatus extends Details {
   serverUrl?: string;
   magicDNSSuffix?: string;
   exitNode?: string;
+  exitNodePublicKey?: string;
   selfIsExitNode?: boolean;
   exitConflictCleared?: string;
   exitConflictPending?: string;

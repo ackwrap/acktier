@@ -107,6 +107,7 @@ async function checkView(source) {
           state: 'Running',
           networkAuthorized: true,
           exitUpstream: upstream,
+          exitNodePublicKey: exitNode ? 'nodekey:center' : undefined,
           exitNode, selfIsExitNode, exitConflictPending, exitConflictCleared, allowLanAccess, exitBypass, exitBypassDomains, exitBypassDns, exitSystemRoutes: Boolean(exitConflictPending) || (exitSystemRoutesEnabled && Boolean(exitNode)), blockDirectBypass, exitNoFallback,
           exitNodeWarning: exitAvailability === 'online' ? '' : 'Selected exit is unavailable. Captured traffic is blocked until it returns or the exit is changed.',
           centerNodeKey: 'nodekey:center',
@@ -265,9 +266,25 @@ async function checkView(source) {
     select.dispatchEvent(new Event('change', { bubbles: true }));
     await waitFor(() => root.querySelector('.toast-item.err')?.textContent.includes('system routes'));
     result.prematureExitSuccess = [...root.querySelectorAll('.toast-item')].some(el => el.textContent.includes('Exit node updated'));
+    exitNode = '100.64.0.2'; // Label changes between the click and the refreshed status.
     root.querySelector('.cmd-check input').click();
-    await waitFor(() => root.querySelectorAll('.toast-item.err').length >= 2 && !select.disabled);
+    await waitFor(() => !select.disabled && select.value === exitNode && !allowLanAccess
+      && [...root.querySelectorAll('.toast-item:not(.err)')].some(el => el.textContent.includes('Exit node updated')));
+    const topologyShowsExit = () => select.options.length === 2 && root.querySelector('.detail-actions .btn-danger')
+      && root.querySelector('.exit-tag') && root.querySelector('.m-exit');
+    result.ipExitInTopology = Boolean(topologyShowsExit());
+    exitNode = 'nodekey:center';
+    await waitFor(() => select.value === exitNode, 200);
+    result.keyExitInTopology = Boolean(topologyShowsExit());
+    const retry = await button('Retry exit');
+    const beforeRetry = exitWrites.length;
+    const previousToasts = new Set(root.querySelectorAll('.toast-item'));
+    exitNode = 'measured-peer';
     exitSystemRoutesEnabled = true;
+    retry.click();
+    await waitFor(() => exitWrites.length === beforeRetry + 1 && select.value === exitNode && !select.disabled);
+    await waitFor(() => [...root.querySelectorAll('.toast-item:not(.err)')].some(el =>
+      !previousToasts.has(el) && el.textContent.includes('Exit node updated')));
     root.querySelector('.cmd-exit button').click();
     const bypassDialog = await waitFor(() => root.querySelector('.bypass-dialog[open]'));
     result.bypassDomainCollapsedByDefault = !bypassDialog.querySelector('.bypass-adv-body')
@@ -613,8 +630,11 @@ try {
   assert.equal(result.selfExitLocked, true);
   assert.equal(result.selfExitBannerDialog, true);
   assert.equal(result.selfExitBlockedAttempt, true);
+  assert.equal(result.ipExitInTopology, true);
+  assert.equal(result.keyExitInTopology, true);
   assert.deepEqual(result.exitWrites, [
     ['measured-peer', true, null, null, null],
+    [null, false, null, null, null],
     [null, false, null, null, null],
     [null, false, ['192.168.50.0/24'], null, null, ['baidu.com', '.cn'], ['223.5.5.5']],
     [null, false, ['192.168.50.0/24'], null, null, [], []],

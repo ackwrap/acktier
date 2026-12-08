@@ -70,6 +70,7 @@ class LocalNodeOverview extends StatefulWidget {
     String? exitNode,
     bool allowLan,
     List<String>? bypass, {
+    bool settingsOnly,
     List<String>? bypassDomains,
     List<String>? bypassDns,
   })?

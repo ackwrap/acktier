@@ -539,6 +539,7 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
 
   Future<void> _applyExitNode(
     String? target, {
+    bool settingsOnly = false,
     bool? allowLan,
     List<String>? bypass,
     List<String>? bypassDomains,
@@ -547,15 +548,16 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
     final client = _client;
     final runtime = _runtime;
     final exitNode = target ?? '${_status?['exitNode'] ?? ''}';
+    final retryKey = target != null ? null : _status?['exitNodePublicKey'];
     final clearingExit = exitNode.trim().isEmpty;
-    if (!clearingExit && isSelfExitNodeStatus(_status)) {
+    if (!settingsOnly && !clearingExit && isSelfExitNodeStatus(_status)) {
       await showSelfExitConflictDialog(
         context,
         attemptedExitNode: exitNode.trim(),
       );
       return;
     }
-    final wantsSystemExit = !clearingExit && runtime != null;
+    final wantsSystemExit = !settingsOnly && !clearingExit && runtime != null;
     final routing = runtime is DesktopSystemRoutingRuntime
         ? runtime as DesktopSystemRoutingRuntime
         : null;
@@ -591,9 +593,12 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
         }
         rethrow;
       }
-      if (runtime != null) {
+      if (runtime != null && !settingsOnly) {
         appliedStatus = await client.status();
-        if ((appliedStatus?['exitNode'] ?? '') != exitNode ||
+        final sameExit = retryKey != null
+            ? (appliedStatus?['exitNodePublicKey'] == retryKey)
+            : (appliedStatus?['exitNode'] ?? '') == exitNode;
+        if (!sameExit ||
             (appliedStatus?['exitSystemRoutes'] == true) != wantsSystemExit) {
           if (mounted) _updateState(() => _status = appliedStatus);
           throw const AppFailure('daemon_exit_routes_inactive');
@@ -608,8 +613,9 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
       );
       return;
     }
-    final warning = '${(appliedStatus ?? _status)?['exitNodeWarning'] ?? ''}'
-        .trim();
+    final warning = settingsOnly
+        ? ''
+        : '${(appliedStatus ?? _status)?['exitNodeWarning'] ?? ''}'.trim();
     showNotice(context, warning.isNotEmpty ? warning : 'Exit node updated');
   }
 }

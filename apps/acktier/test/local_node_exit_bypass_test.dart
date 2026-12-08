@@ -143,6 +143,7 @@ void main() {
                     _,
                     allowLan,
                     bypass, {
+                    settingsOnly = false,
                     bypassDomains,
                     bypassDns,
                   }) async {
@@ -231,6 +232,7 @@ void main() {
                 exitNode,
                 allowLan,
                 bypass, {
+                settingsOnly = false,
                 bypassDomains,
                 bypassDns,
               }) async {
@@ -501,7 +503,7 @@ void main() {
               apiUrl: 'unix:///run/acktier/acktierd.sock',
               onRefresh: () {},
               onApplyExitNode:
-                  (_, _, _, {bypassDomains, bypassDns}) async {},
+                  (_, _, _, {settingsOnly = false, bypassDomains, bypassDns}) async {},
               onPeerTransport: (peer, protocol) async =>
                   updates.add((peer, protocol)),
               onStartDaemon: () {},

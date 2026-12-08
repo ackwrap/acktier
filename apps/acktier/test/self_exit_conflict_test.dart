@@ -354,7 +354,7 @@ void main() {
               onRefresh: () {},
               onPing: backend.ping,
               onApplyExitNode:
-                  (_, _, _, {bypassDomains, bypassDns}) async {
+                  (_, _, _, {settingsOnly = false, bypassDomains, bypassDns}) async {
                 overviewExitCalls++;
               },
             ),

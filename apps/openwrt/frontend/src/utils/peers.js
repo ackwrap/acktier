@@ -8,6 +8,10 @@ export const peerPathFilters = [
 
 const pathTones = { direct: 'ok', mesh: 'mesh', relay: 'warn', idle: 'warn' };
 
+export function matchesPeerTarget(peer, target) {
+  return Boolean(target) && [peer.name, peer.ipv4, peer.ipv6, peer.nodePublicKey].includes(target);
+}
+
 export function pathKind(peer) {
   if (!peer?.online) return 'offline';
   if (peer.activePath?.startsWith('direct')) return 'direct';

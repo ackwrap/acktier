@@ -105,27 +105,7 @@ func (e *Engine) prepareMapConfigLocked(nm types.NetMap) (state.ConfigState, err
 	}
 	if hasDefaultRoute(nm.Self.ApprovedRoutes) {
 		if cfg.ExitNode != "" {
-			var prevName string
-			e.mu.RLock()
-			prevExitPeer := e.exitNodePeer
-			e.mu.RUnlock()
-			if prevExitPeer != nil {
-				prevExitPeer.mu.RLock()
-				prevName = prevExitPeer.meta.Name
-				prevExitPeer.mu.RUnlock()
-			}
-			if prevName == "" {
-				for _, p := range nm.Peers {
-					if p.NodeKey == cfg.ExitNodeKey || (cfg.ExitNodeKey.IsZero() && matchesExitTarget(p, cfg.ExitNode)) {
-						prevName = p.Name
-						break
-					}
-				}
-			}
-			previousExit := exitTargetLabel(cfg.ExitNode, prevName, cfg.ExitNodeKey, nm.Peers)
-			if previousExit == "" {
-				previousExit = cfg.ExitNode
-			}
+			previousExit := exitTargetLabel(cfg.ExitNode, cfg.ExitNodeKey, nm.Peers)
 			if err := e.stateMgr.Update(func(s *state.ConfigState) {
 				s.ExitNode = ""
 				s.ExitNodeKey = types.PublicKey{}

@@ -4,7 +4,7 @@ import MeshTopologyGraph from './MeshTopologyGraph.vue';
 import TopologyPanel from '../../../../../web/shared/TopologyPanel.vue';
 import { formatPathDelivery, formatPathLoad } from '../../../../../web/shared/topology_edges.js';
 import { formatBytes } from '../utils/formatBytes.js';
-import { formatPeerLoss, formatPeerRtt, matchesPeerQuery, pathTone, peerLossRate, peerPathChain, peerPathFilters, pathKind, unavailableTransport } from '../utils/peers.js';
+import { formatPeerLoss, formatPeerRtt, matchesPeerQuery, matchesPeerTarget, pathTone, peerLossRate, peerPathChain, peerPathFilters, pathKind, unavailableTransport } from '../utils/peers.js';
 import { useDialogClose } from '../utils/useDialog.js';
 
 const props = defineProps({
@@ -33,6 +33,7 @@ const pickerFilter = ref('all');
 const pickerLimit = ref(40);
 
 const peers = computed(() => props.status?.peers || []);
+const selectedIsExit = computed(() => selectedPeer.value && matchesPeerTarget(selectedPeer.value, props.status?.exitNode));
 
 function protocolLabel(p) {
   if (!p?.online) return '-';
@@ -358,16 +359,16 @@ function firePing(peer) {
               <span>{{ pingBusy === selectedPeer.name ? '...' : t.radarPingNow }}</span>
             </button>
             <button
-              v-if="canSetExit && (status?.exitNode !== selectedPeer.name || status?.exitSystemRoutes === false)"
+              v-if="canSetExit && (!selectedIsExit || status?.exitSystemRoutes === false)"
               type="button"
               class="btn"
               :disabled="!selectedPeer.online"
-              @click="emit('set-exit', status?.exitNode === selectedPeer.name ? undefined : selectedPeer.name)"
+              @click="emit('set-exit', selectedIsExit ? undefined : selectedPeer.name)"
             >
-              {{ status?.exitNode === selectedPeer.name ? t.retryExit : t.radarSetExit }}
+              {{ selectedIsExit ? t.retryExit : t.radarSetExit }}
             </button>
             <button
-              v-if="canSetExit && status?.exitNode === selectedPeer.name"
+              v-if="canSetExit && selectedIsExit"
               type="button"
               class="btn btn-danger"
               @click="emit('set-exit', '')"
@@ -426,7 +427,7 @@ function firePing(peer) {
           <span class="picker-main">
             <span class="dot" :class="pathTone(pathKind(p))"></span>
             <strong class="picker-name">{{ p.name }}</strong>
-            <span v-if="status?.exitNode === p.name" class="picker-badge">EXIT</span>
+            <span v-if="matchesPeerTarget(p, status?.exitNode)" class="picker-badge">EXIT</span>
             <span class="picker-ip">{{ p.ipv4 }}</span>
           </span>
           <span class="picker-meta">

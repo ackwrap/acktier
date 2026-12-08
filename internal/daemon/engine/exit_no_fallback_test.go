@@ -205,6 +205,71 @@ func TestRestartKeepsPinnedExitAfterKeyChange(t *testing.T) {
 	}
 }
 
+func TestPinnedExitLabelFollowsPeerIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name, target, peerName, otherName, wantLabel string
+	}{
+		{"renamed without default route", "exit-gw", "branch-node", "", "branch-node"},
+		{"saved name reused", "exit-gw", "branch-node", "exit-gw", "branch-node"},
+		{"overlay address changed", "10.77.0.5", "branch-node", "", "branch-node"},
+		{"current name ambiguous", "exit-gw", "branch-node", "branch-node", ""},
+		{"current name missing", "exit-gw", "", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eng, st, _ := newExitNoFallbackTestEngine(t, tc.target)
+			defer eng.Close()
+			nm := testExitNetMap(st.Get().NodeKey.Public(), types.Overlay{})
+			pinned := &nm.Peers[0]
+			key := pinned.NodeKey
+			pinned.Name = tc.peerName
+			pinned.IPv4 = pinned.IPv4.Next()
+			if tc.target == "exit-gw" {
+				pinned.ApprovedRoutes = nil
+			}
+			if tc.otherName != "" {
+				other := *pinned
+				other.ID++
+				other.NodeKey[0]++
+				other.IPv4 = other.IPv4.Next()
+				other.Name = tc.otherName
+				nm.Peers = append(nm.Peers, other)
+			}
+			if err := eng.applyNetMap(nm, false); err != nil {
+				t.Fatal(err)
+			}
+			want := tc.wantLabel
+			if want == "" {
+				want = key.String()
+			}
+			if got := eng.Status(); got.ExitNode != want || got.ExitNodePublicKey != key.String() {
+				t.Fatalf("status exit = %q (%s), want %q (%s)", got.ExitNode, got.ExitNodePublicKey, want, key)
+			}
+			if err := eng.SetExitProtection(want, true, false); err != nil {
+				t.Fatalf("confirming status label %q: %v", want, err)
+			}
+		})
+	}
+}
+
+func TestExplicitExitRejectsUnapprovedReplacement(t *testing.T) {
+	eng, st, _ := newExitNoFallbackTestEngine(t, "exit-gw")
+	defer eng.Close()
+	nm := testExitNetMap(st.Get().NodeKey.Public(), types.Overlay{})
+	key := nm.Peers[0].NodeKey
+	nm.Peers[0].NodeKey[0]++
+	nm.Peers[0].ApprovedRoutes = nil
+	if err := eng.applyNetMap(nm, false); err != nil {
+		t.Fatal(err)
+	}
+	err := eng.ApplyExitNodeOptions(ExitNodeOptions{Target: "exit-gw", BypassDomains: []string{"example.org"}})
+	if err == nil || !strings.Contains(err.Error(), "no approved default route") {
+		t.Fatalf("explicit selection of unapproved replacement: %v", err)
+	}
+	if cfg := st.Get(); cfg.ExitNodeKey != key || len(cfg.ExitBypassDomains) != 0 {
+		t.Fatal("rejected selection changed pinned key or bypass settings")
+	}
+}
+
 func TestExitNoFallbackRequiresExitAndAutoClearsOnDirect(t *testing.T) {
 	eng, st, sysDev := newExitNoFallbackTestEngine(t, "")
 	defer eng.Close()

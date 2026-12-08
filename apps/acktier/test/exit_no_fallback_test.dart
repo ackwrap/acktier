@@ -441,7 +441,7 @@ void main() {
               apiUrl: 'http://127.0.0.1:41920',
               onRefresh: () {},
               onApplyExitNode:
-                  (_, _, _, {bypassDomains, bypassDns}) async {},
+                  (_, _, _, {settingsOnly = false, bypassDomains, bypassDns}) async {},
               onChangeExitProtection: (level, {expectedExitNode}) async {
                 calls++;
               },

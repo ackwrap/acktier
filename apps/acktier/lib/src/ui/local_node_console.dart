@@ -700,10 +700,12 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
                         exitNode,
                         allowLan,
                         bypass, {
+                        settingsOnly = false,
                         bypassDomains,
                         bypassDns,
                       }) => _applyExitNode(
                         exitNode,
+                        settingsOnly: settingsOnly,
                         allowLan: allowLan,
                         bypass: bypass,
                         bypassDomains: bypassDomains,

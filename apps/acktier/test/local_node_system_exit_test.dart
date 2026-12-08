@@ -42,11 +42,29 @@ void main() {
 
   testWidgets('does not confirm system routes belonging to another exit', (tester) async {
     final runtime = _RoutingRuntime(cancelled: false);
-    runtime.client.appliedExit = 'another-exit';
+    runtime.client.appliedKey = 'nodekey:replacement';
     await _applyExit(tester, runtime);
     expect(runtime.client.exitSystemRoutes, isTrue);
     expect(find.text('System traffic is not using the selected exit.'), findsWidgets);
     expect(find.text('Exit node updated'), findsNothing);
+  });
+
+  testWidgets('retry confirms the same key after a rename', (tester) async {
+    final runtime = _RoutingRuntime(cancelled: false);
+    runtime.client.appliedExit = 'branch-node';
+    await _applyExit(tester, runtime);
+    expect(find.text('Exit node updated'), findsWidgets);
+  });
+
+  testWidgets('saving LAN settings succeeds across a rename with inactive routes', (tester) async {
+    final runtime = _RoutingRuntime(cancelled: false);
+    runtime.client
+      ..canInstallRoutes = false
+      ..appliedExit = 'branch-node';
+    await _applyExit(tester, runtime, action: 'Allow local LAN');
+    expect(runtime.events, ['exit']);
+    expect(runtime.client.exitSystemRoutes, isFalse);
+    expect(find.text('Exit node updated'), findsWidgets);
   });
 
   testWidgets('first local start installs the OS service for system TUN', (
@@ -287,7 +305,7 @@ void main() {
   );
 }
 
-Future<void> _applyExit(WidgetTester tester, _RoutingRuntime runtime) async {
+Future<void> _applyExit(WidgetTester tester, _RoutingRuntime runtime, {String action = 'Apply'}) async {
   await tester.binding.setSurfaceSize(const Size(1360, 980));
   addTearDown(() => tester.binding.setSurfaceSize(null));
   await tester.pumpWidget(
@@ -301,7 +319,7 @@ Future<void> _applyExit(WidgetTester tester, _RoutingRuntime runtime) async {
     ),
   );
   await tester.pumpAndSettle();
-  final apply = find.text('Apply');
+  final apply = find.text(action);
   await tester.ensureVisible(apply);
   await tester.tap(apply);
   await tester.pumpAndSettle();
@@ -316,6 +334,7 @@ class _RoutingBackend extends LocalNodeBackend {
   bool exitSystemRoutes = false;
   bool canInstallRoutes = true;
   String appliedExit = 'ccs';
+  String appliedKey = 'nodekey:original';
 
   @override
   Future<Json> status() async {
@@ -325,7 +344,8 @@ class _RoutingBackend extends LocalNodeBackend {
       'networkAuthorized': true,
       'systemTUN': systemTun,
       'exitSystemRoutes': exitSystemRoutes,
-      'exitNode': exitSystemRoutes ? appliedExit : 'ccs',
+      'exitNode': events.contains('exit') ? appliedExit : 'ccs',
+      'exitNodePublicKey': events.contains('exit') ? appliedKey : 'nodekey:original',
       'ipv4': '10.77.77.8',
       'peers': [
         {
@@ -354,9 +374,8 @@ class _RoutingBackend extends LocalNodeBackend {
     List<String>? exitBypassDns,
   }) async {
     expect(exitNode, isNull);
-    expect(systemTun, isTrue);
     events.add('exit');
-    exitSystemRoutes = canInstallRoutes;
+    exitSystemRoutes = systemTun && canInstallRoutes;
   }
 }
 

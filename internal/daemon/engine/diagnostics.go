@@ -65,6 +65,7 @@ type StatusResponse struct {
 	IPv6                  string                          `json:"ipv6,omitempty"`
 	ServerURL             string                          `json:"serverUrl,omitempty"`
 	ExitNode              string                          `json:"exitNode,omitempty"`
+	ExitNodePublicKey     string                          `json:"exitNodePublicKey,omitempty"`
 	ExitNodeState         string                          `json:"exitNodeState,omitempty"`
 	ExitNodeWarning       string                          `json:"exitNodeWarning,omitempty"`
 	SelfIsExitNode        bool                            `json:"selfIsExitNode,omitempty"`
@@ -343,7 +344,7 @@ func (e *Engine) Status() StatusResponse {
 		SelfNodeKey:           publicKey.ShortString(),
 		SelfNodePublicKey:     publicKey.String(),
 		ServerURL:             st.ServerURL,
-		ExitNode:              exitTargetLabel(st.ExitNode, exitStatus.Name, st.ExitNodeKey, nm.Peers),
+		ExitNode:              exitTargetLabel(st.ExitNode, st.ExitNodeKey, nm.Peers),
 		SelfIsExitNode:        selfIsExitNode,
 		ExitConflictCleared:   exitConflictCleared,
 		ExitConflictPending:   exitConflictPending,
@@ -396,6 +397,9 @@ func (e *Engine) Status() StatusResponse {
 		res.CenterNodeKey = nm.CenterNodeKey.String()
 	}
 	if st.ExitNode != "" {
+		if !st.ExitNodeKey.IsZero() {
+			res.ExitNodePublicKey = st.ExitNodeKey.String()
+		}
 		exitHasPath := strings.HasPrefix(exitStatus.ActivePath, "direct-") ||
 			exitStatus.ActivePath == "peer-relay" || exitStatus.ActivePath == "relay"
 		switch {

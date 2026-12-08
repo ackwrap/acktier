@@ -269,15 +269,9 @@ func (e *Engine) ApplyExitNodeOptions(opts ExitNodeOptions) error {
 	e.mu.RLock()
 	nm, running := e.netMap, e.running
 	systemExit := e.systemExitActive
-	exitPeerName := ""
-	if p := e.exitNodePeer; p != nil {
-		p.mu.RLock()
-		exitPeerName = p.meta.Name
-		p.mu.RUnlock()
-	}
 	e.mu.RUnlock()
 
-	if opts.ExpectedExitNode != nil && *opts.ExpectedExitNode != exitTargetLabel(previous.ExitNode, exitPeerName, previous.ExitNodeKey, nm.Peers) {
+	if opts.ExpectedExitNode != nil && *opts.ExpectedExitNode != exitTargetLabel(previous.ExitNode, previous.ExitNodeKey, nm.Peers) {
 		return ErrExitChanged
 	}
 
@@ -299,7 +293,8 @@ func (e *Engine) ApplyExitNodeOptions(opts ExitNodeOptions) error {
 	if !opts.KeepTarget || key.IsZero() {
 		key = exitTargetKey(nm, target)
 		if target != "" && key.IsZero() {
-			if !strings.EqualFold(target, previous.ExitNode) {
+			if !strings.EqualFold(target, previous.ExitNode) ||
+				(!opts.KeepTarget && otherPeerMatchesExitTarget(nm.Peers, previous.ExitNodeKey, target)) {
 				return fmt.Errorf("peer %q not found or has no approved default route", target)
 			}
 			key = previous.ExitNodeKey

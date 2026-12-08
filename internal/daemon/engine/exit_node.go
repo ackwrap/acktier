@@ -131,25 +131,32 @@ func exitTargetKey(nm types.NetMap, target string) types.PublicKey {
 	return types.PublicKey{}
 }
 
-func exitTargetLabel(target, name string, key types.PublicKey, peers []types.PeerNode) string {
-	if target == "" {
+func exitTargetLabel(target string, key types.PublicKey, peers []types.PeerNode) string {
+	if target == "" || key.IsZero() {
 		return target
 	}
-	if _, err := types.ParsePublicKey(target); err == nil {
-		return target
-	}
-	if _, err := netip.ParseAddr(target); err != nil && name != "" {
-		return name
-	}
-	// The saved name or IP may now identify a different node in the picker.
-	if !key.IsZero() {
-		for _, peer := range peers {
-			if peer.NodeKey != key && matchesExitTarget(peer, target) {
-				return key.String()
+	label := target
+	for _, peer := range peers {
+		if peer.NodeKey == key {
+			if strings.EqualFold(peer.Name, target) || !matchesExitTarget(peer, target) {
+				label = peer.Name
 			}
+			break
 		}
 	}
-	return target
+	if label == "" || otherPeerMatchesExitTarget(peers, key, label) {
+		return key.String()
+	}
+	return label
+}
+
+func otherPeerMatchesExitTarget(peers []types.PeerNode, key types.PublicKey, target string) bool {
+	for _, peer := range peers {
+		if peer.NodeKey != key && matchesExitTarget(peer, target) {
+			return true
+		}
+	}
+	return false
 }
 
 func matchesExitTarget(p types.PeerNode, target string) bool {

@@ -5,7 +5,7 @@ import { canShowPolicy, configGroups, hasMethod } from './api/capabilities.js';
 import { buildTransportStatusList, shortPort } from './transport_listeners.js';
 import { countExitBypassRules, formatExitBypassPreview } from './utils/exitBypass.js';
 import { exitProtectionFlags, exitProtectionFromFlags } from './utils/exitProtection.js';
-import { formatPeerRtt, summarizePeers } from './utils/peers.js';
+import { formatPeerRtt, matchesPeerTarget, summarizePeers } from './utils/peers.js';
 import { useOverviewTelemetry } from './utils/overviewTelemetry.js';
 import { isNonLoopbackHttp, useNodeSetup } from './utils/useNodeSetup.js';
 import AckTierLogo from '../../../../web/shared/AckTierLogo.vue';
@@ -127,7 +127,7 @@ const stateLabel = computed(() =>
 
 const peerMetrics = computed(() => summarizePeers(status.value?.peers || []));
 
-const exitCandidates = computed(() => (status.value?.peers || []).filter((p) => p.online || p.name === selectedExit.value));
+const exitCandidates = computed(() => (status.value?.peers || []).filter((p) => p.online || matchesPeerTarget(p, selectedExit.value)));
 const transportList = computed(() => buildTransportStatusList(status.value));
 
 const navTabs = computed(() => {
@@ -316,7 +316,7 @@ function syncExitStateFromStatus(st) {
   checkSelfExitConflict(st);
 }
 
-async function handleSetExit(target, explicitBypass) {
+async function handleSetExit(target, { bypass: explicitBypass, settingsOnly = false } = {}) {
   if (!supports('setExitNode') || busyAction.value || savingConfig.value) return;
   if (target && selfIsExitNode.value) {
     selectedExit.value = status.value?.exitNode || '';
@@ -324,7 +324,8 @@ async function handleSetExit(target, explicitBypass) {
     return;
   }
   const nextNoFallback = target === '' ? false : undefined;
-  const expectedExit = target ?? selectedExit.value;
+  const expectedExit = target ?? status.value?.exitNode ?? '';
+  const retryKey = target === undefined && status.value?.exitNodePublicKey;
   const isObj = Boolean(explicitBypass && !Array.isArray(explicitBypass) && typeof explicitBypass === 'object');
   if (target !== undefined) selectedExit.value = target;
   await runDaemonAction(
@@ -341,7 +342,10 @@ async function handleSetExit(target, explicitBypass) {
       : bridge.setExitNode(target, allowLan.value, explicitBypass, undefined, nextNoFallback)),
     t.value.toastExitUpdated,
     (st) => {
-      if (!st || (st.exitNode || '') !== expectedExit || st.exitSystemRoutes !== Boolean(expectedExit)) {
+      if (!st) return t.value.toastExitUnconfirmed;
+      if (settingsOnly) return;
+      const sameExit = retryKey ? st.exitNodePublicKey === retryKey : (st.exitNode || '') === expectedExit;
+      if (!sameExit || st.exitSystemRoutes !== Boolean(expectedExit)) {
         return t.value.toastExitUnconfirmed;
       }
       if (typeof nextNoFallback === 'boolean' && (st.exitNoFallback === true) !== nextNoFallback) {
@@ -660,8 +664,8 @@ onBeforeUnmount(() => {
                 <span class="cmd-label">{{ t.exitBarLabel }}</span>
                 <select v-model="selectedExit" class="field-select cmd-select num" :aria-label="t.exitBarLabel" :disabled="busyAction || savingConfig || selfIsExitNode" @change="handleSetExit(selectedExit)">
                   <option value="">{{ t.exitNone }}</option>
-                  <option v-if="selectedExit && !exitCandidates.some(p => p.name === selectedExit)" :value="selectedExit">{{ selectedExit }}</option>
-                  <option v-for="p in exitCandidates" :key="p.name" :value="p.name">
+                  <option v-if="selectedExit && !exitCandidates.some(p => matchesPeerTarget(p, selectedExit))" :value="selectedExit">{{ selectedExit }}</option>
+                  <option v-for="p in exitCandidates" :key="p.nodePublicKey || p.name" :value="matchesPeerTarget(p, selectedExit) ? selectedExit : p.name">
                     {{ p.name }} ({{ p.ipv4 }}) · {{ formatPeerRtt(p) }}
                   </option>
                 </select>
@@ -680,7 +684,7 @@ onBeforeUnmount(() => {
                   </select>
                 </label>
                 <label class="cmd-check">
-                  <input v-model="allowLan" type="checkbox" :disabled="busyAction || savingConfig" @change="handleSetExit()" />
+                  <input v-model="allowLan" type="checkbox" :disabled="busyAction || savingConfig" @change="handleSetExit(undefined, { settingsOnly: true })" />
                   <span>{{ t.allowLan }}</span>
                 </label>
                 <button type="button" class="btn btn-sm" :disabled="busyAction || savingConfig" :title="exitBypassPreview" @click="bypassDialogRef?.open()">
@@ -886,7 +890,7 @@ onBeforeUnmount(() => {
       :domains="exitBypassDomains"
       :direct-dns="exitBypassDns"
       :busy="busyAction || savingConfig"
-      @save="(payload) => handleSetExit(undefined, payload)"
+      @save="(bypass) => handleSetExit(undefined, { bypass, settingsOnly: true })"
     />
 
     <ExitProtectionDialog

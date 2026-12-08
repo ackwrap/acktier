@@ -23,8 +23,8 @@
     "file": "chunks/nat-Cg3F5awj.js",
     "name": "nat"
   },
-  "_peers-Cfj3YzUk.js": {
-    "file": "chunks/peers-Cfj3YzUk.js",
+  "_peers-D7-2uXXq.js": {
+    "file": "chunks/peers-D7-2uXXq.js",
     "name": "peers"
   },
   "_runtime-dom.esm-bundler-CsH6MYjb.js": {
@@ -80,12 +80,13 @@
     ]
   },
   "src/components/ExitLinkSettings.vue": {
-    "file": "chunks/ExitLinkSettings-DKxAYHF8.js",
+    "file": "chunks/ExitLinkSettings-DIcjQnHk.js",
     "name": "ExitLinkSettings",
     "src": "src/components/ExitLinkSettings.vue",
     "isDynamicEntry": true,
     "imports": [
-      "__plugin-vue_export-helper-BjV4ftQ0.js"
+      "__plugin-vue_export-helper-BjV4ftQ0.js",
+      "_peers-D7-2uXXq.js"
     ]
   },
   "src/components/LogConsole.vue": {
@@ -101,7 +102,7 @@
     ]
   },
   "src/components/NetCheckLab.vue": {
-    "file": "chunks/NetCheckLab-CSl0F42s.js",
+    "file": "chunks/NetCheckLab-j-wB_gXv.js",
     "name": "NetCheckLab",
     "src": "src/components/NetCheckLab.vue",
     "isDynamicEntry": true,
@@ -109,11 +110,11 @@
       "__plugin-vue_export-helper-BjV4ftQ0.js",
       "_runtime-dom.esm-bundler-CsH6MYjb.js",
       "_nat-Cg3F5awj.js",
-      "_peers-Cfj3YzUk.js"
+      "_peers-D7-2uXXq.js"
     ]
   },
   "src/components/PeerMatrixTable.vue": {
-    "file": "chunks/PeerMatrixTable-IIuUkNfB.js",
+    "file": "chunks/PeerMatrixTable-BnttoApa.js",
     "name": "PeerMatrixTable",
     "src": "src/components/PeerMatrixTable.vue",
     "isDynamicEntry": true,
@@ -121,7 +122,7 @@
       "__plugin-vue_export-helper-BjV4ftQ0.js",
       "_runtime-dom.esm-bundler-CsH6MYjb.js",
       "_formatBytes-C4lbVlnZ.js",
-      "_peers-Cfj3YzUk.js"
+      "_peers-D7-2uXXq.js"
     ]
   },
   "src/components/TrustedPolicyStudio.vue": {
@@ -137,7 +138,7 @@
     ]
   },
   "src/main.js": {
-    "file": "app-JeI427T_.js",
+    "file": "app-L1LSlA8_.js",
     "name": "main",
     "src": "src/main.js",
     "isEntry": true,
@@ -146,7 +147,7 @@
       "__plugin-vue_export-helper-BjV4ftQ0.js",
       "_transport_listeners-Bmi_nxB9.js",
       "_exitBypass-BYarOevs.js",
-      "_peers-Cfj3YzUk.js",
+      "_peers-D7-2uXXq.js",
       "_nat-Cg3F5awj.js",
       "_formatBytes-C4lbVlnZ.js",
       "_logs-IGsjSVbI.js",
@@ -164,7 +165,7 @@
     ]
   },
   "style.css": {
-    "file": "app-DE8ONdwN.css",
+    "file": "app-BNHtqo6U.css",
     "src": "style.css"
   }
 }
