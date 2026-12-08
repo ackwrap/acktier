@@ -50,3 +50,34 @@ func TestExitLANAccessPreference(t *testing.T) {
 		})
 	}
 }
+
+func TestExitDirectBypassStatePersistenceAndClone(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	m, err := LoadOrCreate(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Update(func(s *ConfigState) {
+		s.ExitBypassDomains = []string{"bilibili.com", ".cn"}
+		s.ExitBypassCN = true
+		s.ExitBypassDNS = []string{"223.5.5.5", "119.29.29.29"}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	got := m.Get()
+	got.ExitBypassDomains[0] = "mutated.com"
+	got.ExitBypassDNS[0] = "1.1.1.1"
+	if m.Get().ExitBypassDomains[0] != "bilibili.com" || m.Get().ExitBypassDNS[0] != "223.5.5.5" {
+		t.Fatal("ConfigState slice fields were not deep-cloned on Get()")
+	}
+
+	reloaded, err := LoadOrCreate(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rg := reloaded.Get()
+	if !rg.ExitBypassCN || len(rg.ExitBypassDomains) != 2 || len(rg.ExitBypassDNS) != 2 {
+		t.Fatalf("reloaded state mismatch: %+v", rg)
+	}
+}

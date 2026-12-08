@@ -100,7 +100,7 @@ func (e *Engine) handleMagicDNS(raw []byte) bool {
 func (e *Engine) resolveMagicDNS(ctx context.Context, query []byte) ([]byte, error) {
 	var forward dns.ForwardQuery
 	if e.stateMgr.Get().ExitNode != "" {
-		forward = e.queryExitDNS
+		forward = e.forwardMagicDNS
 	}
 	return e.dnsResolver.Resolve(ctx, query, forward)
 }

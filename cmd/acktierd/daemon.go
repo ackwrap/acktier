@@ -13,10 +13,14 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/ackwrap/acktier/internal/daemon/cnrules"
+	"github.com/ackwrap/acktier/internal/daemon/dns"
 	"github.com/ackwrap/acktier/internal/daemon/engine"
 	"github.com/ackwrap/acktier/internal/daemon/enrollment"
 	"github.com/ackwrap/acktier/internal/daemon/localapi"
@@ -62,6 +66,10 @@ type daemonFlags struct {
 	advertiseExitNode bool
 	exitNode          string
 	allowLANAccess    bool
+	exitBypass        string
+	exitBypassDomains string
+	exitBypassCN      bool
+	exitBypassDNS     string
 	tlsCAFile         string
 	allowInsecureHTTP bool
 	controlLeaseTTL   time.Duration
@@ -70,7 +78,14 @@ type daemonFlags struct {
 	liveListeners     bool
 
 	parsedAdvertisedRoutes []netip.Prefix
+	parsedExitBypass       []string
+	parsedExitBypassDom    []string
+	parsedExitBypassDNS    []string
 	allowLANAccessSet      bool
+	exitBypassSet          bool
+	exitBypassDomainsSet   bool
+	exitBypassCNSet        bool
+	exitBypassDNSSet       bool
 }
 
 func newDaemonFlagSet() (*flag.FlagSet, *daemonFlags) {
@@ -113,6 +128,10 @@ func newDaemonFlagSetWithHandling(errorHandling flag.ErrorHandling) (*flag.FlagS
 	fs.BoolVar(&opts.advertiseExitNode, "advertise-exit-node", false, "Offer this node as an Exit Node (0.0.0.0/0, ::/0) on auto-up")
 	fs.StringVar(&opts.exitNode, "exit-node", "", "Optional peer name/IP to select as global Exit Node on auto-up (or 'none')")
 	fs.BoolVar(&opts.allowLANAccess, "allow-lan-access", true, "Keep directly connected physical LAN routes outside the exit tunnel when -exit-node is set")
+	fs.StringVar(&opts.exitBypass, "exit-bypass", "", "Optional comma-separated IPs or CIDRs to route directly outside -exit-node")
+	fs.StringVar(&opts.exitBypassDomains, "exit-bypass-domains", "", "Optional comma-separated domain rules to resolve and route directly outside -exit-node")
+	fs.BoolVar(&opts.exitBypassCN, "exit-bypass-cn", false, "Bypass -exit-node for China Mainland domains and IPs")
+	fs.StringVar(&opts.exitBypassDNS, "exit-bypass-dns", "", "Optional comma-separated direct DNS servers (IP or IP:port) for bypassed domains")
 	fs.StringVar(&opts.tlsCAFile, "tls-ca", os.Getenv("ACKTIER_TLS_CA"), "Optional Root CA PEM file for verifying Control & Relay TLS")
 	fs.BoolVar(&opts.allowInsecureHTTP, "insecure-http", false, "Allow plaintext HTTP/Relay to non-loopback server (lab testing only)")
 	fs.DurationVar(&opts.controlLeaseTTL, "control-lease-ttl", client.DefaultControlLeaseTTL, "How long to keep the last authorized NetMap without control updates (minimum 1m)")
@@ -196,6 +215,32 @@ func parseDaemonOptionsFromFlagSet(fs *flag.FlagSet, opts *daemonFlags, args []s
 		opts.parsedAdvertisedRoutes = routes
 	}
 	opts.allowLANAccessSet = cliSet["allow-lan-access"] || cfgSet["allow-lan-access"]
+	opts.exitBypassSet = cliSet["exit-bypass"] || cfgSet["exit-bypass"]
+	opts.exitBypassDomainsSet = cliSet["exit-bypass-domains"] || cfgSet["exit-bypass-domains"]
+	opts.exitBypassCNSet = cliSet["exit-bypass-cn"] || cfgSet["exit-bypass-cn"]
+	opts.exitBypassDNSSet = cliSet["exit-bypass-dns"] || cfgSet["exit-bypass-dns"]
+
+	if opts.exitBypassSet {
+		list, err := validateDaemonExitBypass(opts.exitBypass)
+		if err != nil {
+			return err
+		}
+		opts.parsedExitBypass = list
+	}
+	if opts.exitBypassDomainsSet {
+		norm, err := cnrules.NormalizeDomainRules(splitCSVList(opts.exitBypassDomains))
+		if err != nil {
+			return fmt.Errorf("invalid -exit-bypass-domains: %w", err)
+		}
+		opts.parsedExitBypassDom = norm
+	}
+	if opts.exitBypassDNSSet {
+		list, err := validateDaemonExitBypassDNS(opts.exitBypassDNS)
+		if err != nil {
+			return err
+		}
+		opts.parsedExitBypassDNS = list
+	}
 
 	if opts.exitForwarding != "auto" && opts.exitForwarding != "userspace" && opts.exitForwarding != "kernel" {
 		return fmt.Errorf("invalid -exit-forwarding=%s: expected auto, userspace, or kernel", opts.exitForwarding)
@@ -246,6 +291,21 @@ func (opts *daemonFlags) buildAutoUpOptions(serverURL, authKey string) client.Up
 		v := opts.allowLANAccess
 		allowLAN = &v
 	}
+	var bypass, bypassDomains, bypassDNS []string
+	if opts.exitBypassSet {
+		bypass = slices.Clone(opts.parsedExitBypass)
+	}
+	if opts.exitBypassDomainsSet {
+		bypassDomains = slices.Clone(opts.parsedExitBypassDom)
+	}
+	if opts.exitBypassDNSSet {
+		bypassDNS = slices.Clone(opts.parsedExitBypassDNS)
+	}
+	var bypassCN *bool
+	if opts.exitBypassCNSet {
+		v := opts.exitBypassCN
+		bypassCN = &v
+	}
 	return client.UpOptions{
 		ServerURL:         serverURL,
 		AuthKey:           authKey,
@@ -253,12 +313,75 @@ func (opts *daemonFlags) buildAutoUpOptions(serverURL, authKey string) client.Up
 		AdvertisedRoutes:  routes,
 		ExitNode:          opts.exitNode,
 		AllowLANAccess:    allowLAN,
+		ExitBypass:        bypass,
+		ExitBypassDomains: bypassDomains,
+		ExitBypassCN:      bypassCN,
+		ExitBypassDNS:     bypassDNS,
 		RelayMode:         types.RelayMode(opts.relayMode),
 		MaxRelayMbps:      opts.maxRelayMbps,
 		CanRelay:          opts.canRelay,
 		AllowInsecureHTTP: opts.allowInsecureHTTP,
 		TrustOnFirstUse:   true,
 	}
+}
+
+func validateDaemonExitBypass(rawCSV string) ([]string, error) {
+	items := splitCSVList(rawCSV)
+	for _, item := range items {
+		pfx, err := netip.ParsePrefix(item)
+		if err != nil {
+			if addr, aErr := netip.ParseAddr(item); aErr == nil && addr.Zone() == "" {
+				addr = addr.Unmap()
+				pfx = netip.PrefixFrom(addr, addr.BitLen())
+			}
+		}
+		if pfx.Bits() <= 0 || pfx.Addr().Is4In6() || types.IsSpecialNonRoutableAddr(pfx.Masked().Addr()) {
+			return nil, fmt.Errorf("invalid -exit-bypass IP or CIDR: %q", item)
+		}
+	}
+	return items, nil
+}
+
+func validateDaemonExitBypassDNS(rawCSV string) ([]string, error) {
+	items := splitCSVList(rawCSV)
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if strings.Contains(item, "://") || strings.ContainsAny(item, "/?#") {
+			return nil, fmt.Errorf("invalid -exit-bypass-dns server %q", item)
+		}
+		var (
+			ip      netip.Addr
+			port    uint16 = 53
+			hasPort bool
+		)
+		if pIP, err := netip.ParseAddr(item); err == nil && pIP.Zone() == "" {
+			ip = pIP.Unmap()
+		} else if ap, apErr := netip.ParseAddrPort(item); apErr == nil && ap.Addr().Zone() == "" && ap.Port() != 0 {
+			ip, port, hasPort = ap.Addr().Unmap(), ap.Port(), true
+		} else if host, portStr, splitErr := net.SplitHostPort(item); splitErr == nil {
+			p, pErr := strconv.ParseUint(portStr, 10, 16)
+			if pErr != nil || p == 0 {
+				return nil, fmt.Errorf("invalid -exit-bypass-dns port in %q", item)
+			}
+			if strings.EqualFold(host, "localhost") {
+				ip = netip.AddrFrom4([4]byte{127, 0, 0, 1})
+			} else if pHost, hErr := netip.ParseAddr(host); hErr == nil && pHost.Zone() == "" {
+				ip = pHost.Unmap()
+			}
+			port, hasPort = uint16(p), true
+		}
+		if !ip.IsValid() || ip.IsUnspecified() || ip.IsMulticast() || ip == netip.AddrFrom4([4]byte{255, 255, 255, 255}) ||
+			ip == dns.MagicDNSIPv4 || ip == dns.MagicDNSIPv6 || types.IsOverlayAddr(ip) ||
+			(ip == netip.MustParseAddr("127.0.0.53") && port == 53) {
+			return nil, fmt.Errorf("invalid -exit-bypass-dns server %q", item)
+		}
+		if hasPort {
+			out = append(out, netip.AddrPortFrom(ip, port).String())
+		} else {
+			out = append(out, ip.String())
+		}
+	}
+	return out, nil
 }
 
 func runDaemon(args []string) {
@@ -394,6 +517,26 @@ func serveDaemonWithRestartStatus(runCtx context.Context, opts *daemonFlags, asS
 			log.Printf("[acktierd] cleanup: %v", err)
 		}
 	}()
+	if opts.exitBypassSet || opts.exitBypassDomainsSet || opts.exitBypassCNSet || opts.exitBypassDNSSet {
+		var initOpts client.ExitNodeOptions
+		initOpts.KeepTarget = true
+		if opts.exitBypassSet {
+			initOpts.Bypass = slices.Clone(opts.parsedExitBypass)
+		}
+		if opts.exitBypassDomainsSet {
+			initOpts.BypassDomains = slices.Clone(opts.parsedExitBypassDom)
+		}
+		if opts.exitBypassCNSet {
+			v := opts.exitBypassCN
+			initOpts.BypassCN = &v
+		}
+		if opts.exitBypassDNSSet {
+			initOpts.BypassDNS = slices.Clone(opts.parsedExitBypassDNS)
+		}
+		if err := node.ApplyExitNodeOptions(initOpts); err != nil {
+			return fmt.Errorf("apply exit bypass options: %w", err)
+		}
+	}
 
 	var logFile *os.File
 	writers := []io.Writer{node.LogWriter()}

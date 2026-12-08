@@ -2,9 +2,12 @@
 import { computed, defineAsyncComponent, onBeforeUnmount, onBeforeUpdate, onMounted, reactive, ref, useSlots, watch } from 'vue';
 import { messages } from './i18n.js';
 import { canShowPolicy, configGroups, hasMethod } from './api/capabilities.js';
+import { buildTransportStatusList, shortPort } from './transport_listeners.js';
+import { countExitBypassRules, formatExitBypassPreview } from './utils/exitBypass.js';
 import { exitProtectionFlags, exitProtectionFromFlags } from './utils/exitProtection.js';
 import { formatPeerRtt, summarizePeers } from './utils/peers.js';
 import { useOverviewTelemetry } from './utils/overviewTelemetry.js';
+import { isNonLoopbackHttp, useNodeSetup } from './utils/useNodeSetup.js';
 import AckTierLogo from '../../../../web/shared/AckTierLogo.vue';
 import OverviewKpiRow from './components/OverviewKpiRow.vue';
 import OverviewAnalyticsRow from './components/OverviewAnalyticsRow.vue';
@@ -63,6 +66,9 @@ const blockDirectBypass = ref(false);
 const exitNoFallback = ref(false);
 const exitProtection = computed(() => exitProtectionFromFlags(blockDirectBypass.value, exitNoFallback.value));
 const exitBypassList = ref([]);
+const exitBypassDomains = ref([]);
+const exitBypassCn = ref(false);
+const exitBypassDns = ref([]);
 const bypassDialogRef = ref(null);
 const protectionDialogRef = ref(null);
 const pendingStrictExit = ref('');
@@ -70,11 +76,14 @@ const selfIsExitNode = computed(() => status.value?.selfIsExitNode === true);
 const selfExitDialogRef = ref(null);
 const selfExitConflict = reactive({ cleared: '', attempted: '' });
 let lastAcknowledgedConflict = '';
-const exitBypassPreview = computed(() => {
-  const list = exitBypassList.value;
-  if (!list.length) return t.value.exitBypassEmpty;
-  return list.length <= 2 ? list.join(', ') : `${list.slice(0, 2).join(', ')} +${list.length - 2}`;
-});
+const exitBypassState = computed(() => ({
+  exitBypass: exitBypassList.value,
+  exitBypassDomains: exitBypassDomains.value,
+  exitBypassCn: exitBypassCn.value,
+  exitBypassDns: exitBypassDns.value,
+}));
+const exitBypassCount = computed(() => countExitBypassRules(exitBypassState.value));
+const exitBypassPreview = computed(() => formatExitBypassPreview(exitBypassState.value, t.value));
 
 const POLL_MS = 2500;
 const { trafficSamples, rxSeries, rttSeries, probes, observe, recordProbe } = useOverviewTelemetry();
@@ -121,23 +130,7 @@ const stateLabel = computed(() =>
 const peerMetrics = computed(() => summarizePeers(status.value?.peers || []));
 
 const exitCandidates = computed(() => (status.value?.peers || []).filter((p) => p.online || p.name === selectedExit.value));
-
-const transportList = computed(() => {
-  const map = status.value?.activeProtocols || {};
-  const errors = status.value?.transportListenErrors || {};
-  return [
-    { key: 'udp', label: 'UDP Direct', short: 'UDP', addr: map.udp || '' },
-    { key: 'hy2', label: 'Hysteria 2', short: 'HY2', addr: map.hy2 || '' },
-    { key: 'anytls', label: 'AnyTLS', short: 'AnyTLS', addr: map.anytls || '' },
-    { key: 'tcp', label: 'TCP Direct', short: 'TCP', addr: map.tcp || '' },
-  ].map(entry => ({ ...entry, error: errors[entry.key] || '' }));
-});
-
-function shortPort(addr) {
-  if (!addr) return 'off';
-  const idx = addr.lastIndexOf(':');
-  return idx >= 0 ? addr.slice(idx) : addr;
-}
+const transportList = computed(() => buildTransportStatusList(status.value));
 
 const navTabs = computed(() => {
   const list = [
@@ -187,6 +180,9 @@ async function loadOverview() {
         exitNoFallback.value = res.status.exitNoFallback === true;
       }
       exitBypassList.value = [...(res.status.exitBypass || [])];
+      exitBypassDomains.value = [...(res.status.exitBypassDomains || [])];
+      exitBypassCn.value = res.status.exitBypassCn === true;
+      exitBypassDns.value = [...(res.status.exitBypassDns || [])];
       status.value = res.status;
       checkSelfExitConflict(res.status);
     } else {
@@ -318,6 +314,9 @@ function syncExitStateFromStatus(st) {
   blockDirectBypass.value = st.blockDirectBypass === true;
   exitNoFallback.value = st.exitNoFallback === true;
   exitBypassList.value = [...(st.exitBypass || [])];
+  exitBypassDomains.value = [...(st.exitBypassDomains || [])];
+  exitBypassCn.value = st.exitBypassCn === true;
+  exitBypassDns.value = [...(st.exitBypassDns || [])];
   checkSelfExitConflict(st);
 }
 
@@ -329,9 +328,21 @@ async function handleSetExit(target = selectedExit.value, explicitBypass) {
     return;
   }
   const nextNoFallback = target ? undefined : false;
+  const isObj = Boolean(explicitBypass && !Array.isArray(explicitBypass) && typeof explicitBypass === 'object');
   selectedExit.value = target;
   await runDaemonAction(
-    () => bridge.setExitNode(target, allowLan.value, explicitBypass, undefined, nextNoFallback),
+    () => (isObj
+      ? bridge.setExitNode(
+          target,
+          allowLan.value,
+          explicitBypass.exitBypass,
+          undefined,
+          nextNoFallback,
+          explicitBypass.exitBypassDomains,
+          explicitBypass.exitBypassCn,
+          explicitBypass.exitBypassDns,
+        )
+      : bridge.setExitNode(target, allowLan.value, explicitBypass, undefined, nextNoFallback)),
     t.value.toastExitUpdated,
     (st) => {
       if (!st || (st.exitNode || '') !== target || st.exitSystemRoutes !== Boolean(target)) {
@@ -511,6 +522,9 @@ async function handleDeleteEnrollment() {
     selectedExit.value = '';
     lastAcknowledgedConflict = '';
     exitBypassList.value = [];
+    exitBypassDomains.value = [];
+    exitBypassCn.value = false;
+    exitBypassDns.value = [];
     blockDirectBypass.value = false;
     exitNoFallback.value = false;
     allowLan.value = true;
@@ -530,87 +544,15 @@ async function handleDeleteEnrollment() {
   }
 }
 
-const setupDialogsRef = ref(null);
-const pairingBusy = ref(false);
-
-function openJoinModal() {
-  setupDialogsRef.value?.openJoin({
-    serverUrl: serverUrl.value,
-    hostname: joinDefaults.value.hostname || status.value?.selfName || '',
-  });
-}
-
-const pendingJoin = ref(null);
-const allowInsecureHttp = computed(() => Boolean(config.value?.insecure_http));
-const isNonLoopbackHttp = (raw) => {
-  try { const u = new URL(String(raw || '').trim()), h = u.hostname.toLowerCase(); return u.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]', '::1'].includes(h); } catch { return false; }
-};
-
-async function submitJoinModal(form) {
-  if (!supports('join', 'up')) return;
-  if (!allowInsecureHttp.value && isNonLoopbackHttp(form.serverUrl)) {
-    notify(t.value.joinHttpBlocked, true);
-    await setupDialogsRef.value?.closeJoin();
-    activeTab.value = 'config';
-    return;
-  }
-  await setupDialogsRef.value?.closeJoin();
-  const payload = {
-    serverUrl: form.serverUrl,
-    authKey: form.authKey,
-    hostname: form.hostname,
-    allowLanAccess: allowLan.value,
-    trustOnFirstUse: true,
-    ...(allowInsecureHttp.value ? { allowInsecureHttp: true } : {}),
-  };
-  await runDaemonAction(async () => {
-    const res = await bridge.up(payload);
-    if (typeof res?.error === 'string' && res.error.includes('waiting for owner approval')) {
-      pendingJoin.value = { serverUrl: payload.serverUrl, hostname: payload.hostname };
-      return { pendingApproval: true };
-    }
-    pendingJoin.value = null;
-    return res;
-  }, t.value.toastConnected);
-}
-
-function openTrustModal() {
-  setupDialogsRef.value?.openTrust();
-}
-
-async function submitTrustModal(text) {
-  if (!supports('saveTrust')) return;
-  const res = await bridge.saveTrust(text);
-  if (res?.error) {
-    notify(res.error, true);
-    return;
-  }
-  notify(t.value.toastTrustSaved);
-  await setupDialogsRef.value?.closeTrust();
-  await refreshConfig();
-}
-
-function openPairModal() {
-  setupDialogsRef.value?.openPair(serverUrl.value);
-}
-
-async function submitPairModal(form) {
-  if (!supports('trustedPair')) return;
-  pairingBusy.value = true;
-  try {
-    const res = await bridge.trustedPair(form.code, form.serverUrl);
-    if (!res?.ok) {
-      notify(res?.error || 'Pairing failed', true);
-      return;
-    }
-    notify(res.message || t.value.tnPairedOk);
-    await setupDialogsRef.value?.closePair();
-    await Promise.all([refreshTrustedRole(), refreshConfig(), refreshOverviewAfterAction()]);
-    if (showPolicy.value) activeTab.value = 'policy';
-  } finally {
-    pairingBusy.value = false;
-  }
-}
+const {
+  setupDialogsRef, pairingBusy, allowInsecureHttp,
+  openJoinModal, submitJoinModal, openTrustModal, submitTrustModal,
+  openPairModal, submitPairModal, retryPendingJoin,
+} = useNodeSetup({
+  bridge, supports, serverUrl, joinDefaults, status, config, allowLan,
+  busyAction, showPolicy, activeTab, t, notify, runDaemonAction,
+  refreshConfig, refreshTrustedRole, refreshOverviewAfterAction,
+});
 
 function toggleTheme() {
   userOverrodeTheme.value = true;
@@ -626,15 +568,7 @@ function onMediaChange(ev) {
 }
 
 async function poll() {
-  if (pendingJoin.value && !busyAction.value && !status.value?.networkAuthorized) {
-    const res = await bridge.up({ ...pendingJoin.value, allowLanAccess: allowLan.value, trustOnFirstUse: true, ...(allowInsecureHttp.value ? { allowInsecureHttp: true } : {}) }).catch(() => null);
-    if (res && !res.error) {
-      pendingJoin.value = null;
-      notify(t.value.toastConnected);
-    }
-  } else if (status.value?.networkAuthorized) {
-    pendingJoin.value = null;
-  }
+  await retryPendingJoin();
   await Promise.all([
     refreshOverview(),
     activeTab.value === 'logs' && !logsPaused.value ? refreshLogs() : null,
@@ -755,7 +689,7 @@ onBeforeUnmount(() => {
                   <span>{{ t.allowLan }}</span>
                 </label>
                 <button type="button" class="btn btn-sm" :disabled="busyAction || savingConfig" :title="exitBypassPreview" @click="bypassDialogRef?.open()">
-                  {{ t.exitBypass }} ({{ exitBypassList.length }}) · {{ t.exitBypassEdit }}
+                  {{ t.exitBypass }} ({{ exitBypassCount }}){{ exitBypassCn ? ` · ${t.exitBypassCnShort}` : '' }} · {{ t.exitBypassEdit }}
                 </button>
                 <div v-if="selfIsExitNode" class="self-exit-banner" role="status">
                   <span>{{ status?.exitConflictPending ? t.selfExitConflictPending : t.selfExitConflictBanner }}</span>
@@ -954,8 +888,11 @@ onBeforeUnmount(() => {
       ref="bypassDialogRef"
       :t="t"
       :items="exitBypassList"
+      :domains="exitBypassDomains"
+      :bypass-cn="exitBypassCn"
+      :direct-dns="exitBypassDns"
       :busy="busyAction || savingConfig"
-      @save="(items) => handleSetExit(selectedExit, items)"
+      @save="(payload) => handleSetExit(selectedExit, payload)"
     />
 
     <ExitProtectionDialog
@@ -965,6 +902,8 @@ onBeforeUnmount(() => {
       :exit-node="pendingStrictExit || selectedExit"
       :allow-lan="allowLan"
       :exit-bypass="exitBypassList"
+      :exit-bypass-domains="exitBypassDomains"
+      :exit-bypass-cn="exitBypassCn"
       :busy="busyAction || savingConfig"
       @confirm="confirmStrictProtection"
       @cancel="cancelStrictProtection"

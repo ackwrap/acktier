@@ -155,6 +155,7 @@ func (e *Engine) prepareMapConfigLocked(nm types.NetMap) (state.ConfigState, err
 			cfg.ExitNodeKey = exitKey
 		}
 	}
+	e.syncDirectBypassFromConfig(cfg, false)
 	return cfg, nil
 }
 

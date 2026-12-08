@@ -320,16 +320,62 @@ func (c *DaemonClient) SetExitNodeWithOptions(ctx context.Context, peer string, 
 	return c.SetExitNodeConfig(ctx, peer, allowLAN, blockDirectBypass, nil, bypass)
 }
 
+// ExitNodeRequest configures exit-node selection, guards, IP/CIDR bypass,
+// domain direct-bypass rules, China Mainland bypass, and custom direct DNS over LocalAPI.
+// Nil pointer or nil slice fields preserve saved settings; non-nil empty slices clear lists.
+type ExitNodeRequest struct {
+	ExitNode          string
+	KeepExitNode      bool
+	AllowLAN          *bool
+	BlockDirectBypass *bool
+	ExitNoFallback    *bool
+	ExitBypass        []string
+	ExitBypassDomains []string
+	ExitBypassCN      *bool
+	ExitBypassDNS     []string
+}
+
 func (c *DaemonClient) SetExitNodeConfig(ctx context.Context, peer string, allowLAN, blockDirectBypass, exitNoFallback *bool, bypass []string) error {
+	return c.ApplyExitNodeOptions(ctx, ExitNodeRequest{
+		ExitNode:          peer,
+		AllowLAN:          allowLAN,
+		BlockDirectBypass: blockDirectBypass,
+		ExitNoFallback:    exitNoFallback,
+		ExitBypass:        bypass,
+	})
+}
+
+func (c *DaemonClient) ApplyExitNodeOptions(ctx context.Context, opts ExitNodeRequest) error {
 	req := struct {
-		ExitNode          string    `json:"exitNode"`
+		ExitNode          *string   `json:"exitNode,omitempty"`
 		AllowLAN          *bool     `json:"allowLanAccess,omitempty"`
 		BlockDirectBypass *bool     `json:"blockDirectBypass,omitempty"`
 		ExitNoFallback    *bool     `json:"exitNoFallback,omitempty"`
 		Bypass            *[]string `json:"exitBypass,omitempty"`
-	}{ExitNode: peer, AllowLAN: allowLAN, BlockDirectBypass: blockDirectBypass, ExitNoFallback: exitNoFallback}
-	if bypass != nil {
-		req.Bypass = &bypass
+		BypassDomains     *[]string `json:"exitBypassDomains,omitempty"`
+		BypassCN          *bool     `json:"exitBypassCn,omitempty"`
+		BypassDNS         *[]string `json:"exitBypassDns,omitempty"`
+	}{
+		AllowLAN:          opts.AllowLAN,
+		BlockDirectBypass: opts.BlockDirectBypass,
+		ExitNoFallback:    opts.ExitNoFallback,
+		BypassCN:          opts.ExitBypassCN,
+	}
+	if !opts.KeepExitNode {
+		exit := opts.ExitNode
+		req.ExitNode = &exit
+	}
+	if opts.ExitBypass != nil {
+		b := opts.ExitBypass
+		req.Bypass = &b
+	}
+	if opts.ExitBypassDomains != nil {
+		d := opts.ExitBypassDomains
+		req.BypassDomains = &d
+	}
+	if opts.ExitBypassDNS != nil {
+		ns := opts.ExitBypassDNS
+		req.BypassDNS = &ns
 	}
 	return c.doJSON(ctx, http.MethodPost, "/local/v1/exit-node", req, nil)
 }

@@ -17,7 +17,6 @@ import 'nat_labels.dart';
 import 'netmap_path.dart';
 import 'overview_analytics_row.dart';
 import 'p2p_mesh_badges.dart';
-import 'policy_acl_helpers.dart' show splitCsvTokens;
 import 'self_exit_conflict_dialog.dart';
 import 'shared.dart';
 import 'theme.dart';
@@ -70,8 +69,11 @@ class LocalNodeOverview extends StatefulWidget {
   final Future<void> Function(
     String exitNode,
     bool allowLan,
-    List<String>? bypass,
-  )?
+    List<String>? bypass, {
+    List<String>? bypassDomains,
+    bool? bypassCn,
+    List<String>? bypassDns,
+  })?
   onApplyExitNode;
   final Future<void> Function(
     ExitProtectionLevel level, {
@@ -99,7 +101,7 @@ class LocalNodeOverview extends StatefulWidget {
 }
 
 class _LocalNodeOverviewState extends State<LocalNodeOverview> {
-  final _exitBypass = TextEditingController();
+  ExitBypassSettings _bypassSettings = const ExitBypassSettings();
   String _selectedExit = '';
   bool _allowLan = true;
   int _exitProtectionRevision = 0;
@@ -134,9 +136,12 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
           _allowLan == (oldWidget.status?['allowLanAccess'] != false)) {
         _allowLan = widget.status?['allowLanAccess'] != false;
       }
-      if (_exitBypass.text == _savedBypass(oldWidget.status)) {
-        final saved = _savedBypass(widget.status);
-        if (_exitBypass.text != saved) _exitBypass.text = saved;
+      final oldSaved = ExitBypassSettings.fromStatus(oldWidget.status);
+      final nextSaved = ExitBypassSettings.fromStatus(widget.status);
+      if (actionFinished ||
+          _bypassSettings == oldSaved ||
+          nextSaved != oldSaved) {
+        _bypassSettings = nextSaved;
       }
     }
     _checkSelfExitConflict(initial: false);
@@ -147,7 +152,7 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
     if (status == null) return;
     _selectedExit = '${status['exitNode'] ?? ''}';
     _allowLan = status['allowLanAccess'] != false;
-    _exitBypass.text = _savedBypass(status);
+    _bypassSettings = ExitBypassSettings.fromStatus(status);
   }
 
   String get _liveExitNode => '${widget.status?['exitNode'] ?? ''}'.trim();
@@ -166,115 +171,7 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
   ExitProtectionLevel get _exitProtection =>
       exitProtectionFromStatus(widget.status);
 
-  Future<void> _handleExitProtectionChanged(ExitProtectionLevel next) async {
-    final change = widget.onChangeExitProtection;
-    if (change == null || widget.busy || _confirmingExitProtection) {
-      setState(() => _exitProtectionRevision++);
-      return;
-    }
-    if (next == _exitProtection) {
-      setState(() => _exitProtectionRevision++);
-      return;
-    }
-    setState(() => _exitProtectionRevision++);
-
-    String? confirmedExit;
-    if (next == ExitProtectionLevel.strictNoFallback) {
-      if (_selfIsExitNode) return;
-      final liveExit = _liveExitNode;
-      final selectedExit = _selectedExit.trim();
-      if (liveExit.isEmpty ||
-          selectedExit.isEmpty ||
-          liveExit != selectedExit) {
-        return;
-      }
-      confirmedExit = liveExit;
-      final liveBypass = (widget.status?['exitBypass'] as List? ?? const [])
-          .map((item) => '$item'.trim())
-          .where((item) => item.isNotEmpty)
-          .toList(growable: false);
-      final effectiveAllowLan = widget.status?['allowLanAccess'] != false;
-      _confirmingExitProtection = true;
-      var confirmed = false;
-      try {
-        confirmed = await showExitNoFallbackConfirmDialog(
-          context,
-          exitNode: confirmedExit,
-          allowLan: effectiveAllowLan,
-          exitBypass: liveBypass,
-        );
-      } finally {
-        _confirmingExitProtection = false;
-      }
-      if (!mounted) return;
-      setState(() => _exitProtectionRevision++);
-      if (!confirmed) return;
-      final latestLiveExit = _liveExitNode;
-      final latestSelectedExit = _selectedExit.trim();
-      if (latestLiveExit.isEmpty ||
-          latestSelectedExit.isEmpty ||
-          latestLiveExit != confirmedExit ||
-          latestSelectedExit != confirmedExit) {
-        showNotice(
-          context,
-          'The global exit node changed while confirming; exit protection was not enabled.',
-        );
-        return;
-      }
-    }
-
-    await change(next, expectedExitNode: confirmedExit);
-    if (mounted) {
-      setState(() => _exitProtectionRevision++);
-    }
-  }
-
-  String _savedBypass(Json? status) =>
-      (status?['exitBypass'] as List? ?? const []).join(', ');
-
-  List<String>? _editedBypass() {
-    final bypass = splitCsvTokens(_exitBypass.text);
-    return bypass.join(', ') == _savedBypass(widget.status) ? null : bypass;
-  }
-
-  Future<void> _openBypassDialog() async {
-    final current = splitCsvTokens(_exitBypass.text);
-    final updated = await showExitBypassDialog(context, initialItems: current);
-    if (updated == null || !mounted) return;
-    setState(() => _exitBypass.text = updated.join(', '));
-    final apply = widget.onApplyExitNode;
-    if (apply != null) {
-      unawaited(apply(_selectedExit, _allowLan, updated));
-    }
-  }
-
-  void _applyExitChange({String? exitNode, bool? allowLan, bool submitBypass = false}) {
-    final nextExit = exitNode ?? _selectedExit;
-    final nextAllowLan = allowLan ?? _allowLan;
-    if (_selfIsExitNode && nextExit.trim().isNotEmpty) {
-      unawaited(
-        showSelfExitConflictDialog(context, attemptedExitNode: nextExit.trim()),
-      );
-      return;
-    }
-    if (!submitBypass && nextExit == _selectedExit && nextAllowLan == _allowLan) {
-      return;
-    }
-    setState(() {
-      _selectedExit = nextExit;
-      _allowLan = nextAllowLan;
-    });
-    final apply = widget.onApplyExitNode;
-    if (apply != null) {
-      unawaited(apply(nextExit, nextAllowLan, submitBypass ? _editedBypass() : null));
-    }
-  }
-
-  @override
-  void dispose() {
-    _exitBypass.dispose();
-    super.dispose();
-  }
+  void _updateState(VoidCallback fn) => setState(fn);
 
   @override
   Widget build(BuildContext context) {
@@ -431,7 +328,7 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
       exitProtectionRevision: _exitProtectionRevision,
       canArmStrictProtection: _canArmStrictProtection,
       selfIsExitNode: _selfIsExitNode,
-      exitBypass: _exitBypass,
+      exitBypass: _bypassSettings,
       transportStatus: widget.status,
       recoveryOnly: widget.recoveringExit,
       busy: widget.busy,

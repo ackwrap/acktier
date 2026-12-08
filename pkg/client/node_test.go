@@ -1,7 +1,9 @@
 package client
 
 import (
+	"context"
 	"errors"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -57,4 +59,60 @@ func TestNewNodeRefusesMemoryFallbackWhenSavedExitNodeActive(t *testing.T) {
 		t.Fatalf("expected TUNAuto fallback without saved exit node to succeed, got %v", err)
 	}
 	_ = node.Close()
+}
+
+func TestDaemonClientApplyExitNodeOptionsPreservesAndClears(t *testing.T) {
+	cfg := DefaultNodeConfig(filepath.Join(t.TempDir(), "client-state.json"))
+	cfg.TUNMode = TUNMemory
+	cfg.UDPListenAddr = ""
+	cfg.TCPListenAddr = ""
+	cfg.HY2ListenAddr = ""
+	cfg.AnyTLSListenAddr = ""
+	cfg.EnableUPnP = false
+	cfg.EnableLANDiscovery = false
+	node, err := NewNode(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer node.Close()
+
+	srv := httptest.NewServer(node.LocalAPIHandler())
+	defer srv.Close()
+
+	dc := NewDaemonClient(srv.URL, srv.Client())
+	dc.SetToken(node.LocalAPIToken())
+
+	yes := true
+	if err := dc.ApplyExitNodeOptions(context.Background(), ExitNodeRequest{
+		KeepExitNode:      true,
+		ExitBypass:        []string{"223.5.5.5"},
+		ExitBypassDomains: []string{"*.bilibili.com", ".cn"},
+		ExitBypassCN:      &yes,
+		ExitBypassDNS:     []string{"223.5.5.5", "119.29.29.29"},
+	}); err != nil {
+		t.Fatalf("ApplyExitNodeOptions set: %v", err)
+	}
+
+	st, err := dc.Status(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.ExitBypassCN || len(st.ExitBypass) != 1 || len(st.ExitBypassDomains) != 2 || len(st.ExitBypassDNS) != 2 {
+		t.Fatalf("Status mismatch after set: %+v", st)
+	}
+
+	// Omitted (nil) slices preserve saved state; empty non-nil []string{} clears ONLY ExitBypassDomains.
+	if err := dc.ApplyExitNodeOptions(context.Background(), ExitNodeRequest{
+		KeepExitNode:      true,
+		ExitBypassDomains: []string{},
+	}); err != nil {
+		t.Fatalf("ApplyExitNodeOptions partial clear: %v", err)
+	}
+	st, err = dc.Status(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.ExitBypassDomains) != 0 || len(st.ExitBypass) != 1 || len(st.ExitBypassDNS) != 2 || !st.ExitBypassCN {
+		t.Fatalf("Status mismatch after partial clear: %+v", st)
+	}
 }

@@ -78,6 +78,14 @@ export 'src/ui/cockpit_widgets.dart'
         CockpitSearchField,
         CockpitStatusPill,
         PillTone;
+export 'src/ui/exit_bypass_dialog.dart'
+    show
+        ExitBypassSettings,
+        isValidExitBypassIpOrCidr,
+        normalizeExitBypassDirectDns,
+        normalizeExitBypassDomainRule,
+        showExitBypassDialog,
+        showExitBypassSettingsDialog;
 export 'src/ui/exit_protection.dart'
     show
         ExitProtectionLevel,

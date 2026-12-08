@@ -158,3 +158,95 @@ func TestSelfExitNodeConflictReturnsHTTP409(t *testing.T) {
 		t.Fatalf("clearing exit node while self exit node got %d: %s", clearResp.Code, clearResp.Body.String())
 	}
 }
+
+func TestExitDirectBypassPostAndPatchPreservationAndClear(t *testing.T) {
+	srv, eng, _ := newTestP2PLocalAPI(t, t.TempDir(), "bypass", newTestRendezvousHub())
+	h := srv.Handler()
+	const tok = "test-token-bypass"
+	const path = "/local/v1/exit-node"
+
+	// 1. Set all direct-bypass fields via POST.
+	resp := doP2PReq(h, tok, http.MethodPost, path, map[string]any{
+		"exitNode":          "",
+		"exitBypass":        []string{"1.2.4.8", "223.5.5.0/24"},
+		"exitBypassDomains": []string{"*.Bilibili.com", ".cn", "=ip.sb", "keyword:baidu"},
+		"exitBypassCn":      true,
+		"exitBypassDns":     []string{"223.5.5.5", "127.0.0.1:5353"},
+	})
+	if resp.Code != http.StatusOK {
+		t.Fatalf("initial POST got %d: %s", resp.Code, resp.Body.String())
+	}
+	st := eng.Status()
+	if !st.ExitBypassCN || len(st.ExitBypass) != 2 || len(st.ExitBypassDomains) != 4 || len(st.ExitBypassDNS) != 2 {
+		t.Fatalf("unexpected status after initial POST: %+v", st)
+	}
+	if st.ExitBypassDomains[0] != "bilibili.com" || st.ExitBypassDomains[1] != ".cn" || st.ExitBypassDomains[2] != "full:ip.sb" {
+		t.Fatalf("normalized domains mismatch: %v", st.ExitBypassDomains)
+	}
+
+	// 2. Omitted fields on POST and PATCH preserve saved settings!
+	resp = doP2PReq(h, tok, http.MethodPost, path, map[string]any{
+		"allowLanAccess": false,
+	})
+	if resp.Code != http.StatusOK {
+		t.Fatalf("partial POST got %d: %s", resp.Code, resp.Body.String())
+	}
+	st = eng.Status()
+	if st.AllowLANAccess || !st.ExitBypassCN || len(st.ExitBypass) != 2 || len(st.ExitBypassDomains) != 4 || len(st.ExitBypassDNS) != 2 {
+		t.Fatalf("omitted fields were not preserved on POST: %+v", st)
+	}
+
+	resp = doP2PReq(h, tok, http.MethodPatch, path, map[string]any{
+		"exitBypassDomains": []string{"taobao.com"},
+	})
+	if resp.Code != http.StatusOK {
+		t.Fatalf("partial PATCH got %d: %s", resp.Code, resp.Body.String())
+	}
+	st = eng.Status()
+	if len(st.ExitBypassDomains) != 1 || st.ExitBypassDomains[0] != "taobao.com" || !st.ExitBypassCN || len(st.ExitBypass) != 2 || len(st.ExitBypassDNS) != 2 {
+		t.Fatalf("partial PATCH did not preserve other fields: %+v", st)
+	}
+
+	// 3. Invalid domain (IP in exitBypassDomains) and invalid DNS (MagicDNS IP) return 400 without mutating saved state.
+	badDom := doP2PReq(h, tok, http.MethodPost, path, map[string]any{
+		"exitBypassDomains": []string{"223.5.5.5"},
+	})
+	if badDom.Code != http.StatusBadRequest || !strings.Contains(badDom.Body.String(), "exitBypass") {
+		t.Fatalf("expected 400 mentioning exitBypass for IP in exitBypassDomains, got %d: %s", badDom.Code, badDom.Body.String())
+	}
+	badDNS := doP2PReq(h, tok, http.MethodPatch, path, map[string]any{
+		"exitBypassDns": []string{"100.100.100.100"},
+	})
+	if badDNS.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for MagicDNS IP in exitBypassDns, got %d: %s", badDNS.Code, badDNS.Body.String())
+	}
+	st = eng.Status()
+	if len(st.ExitBypassDomains) != 1 || st.ExitBypassDomains[0] != "taobao.com" || len(st.ExitBypassDNS) != 2 {
+		t.Fatalf("failed validation mutated saved state: %+v", st)
+	}
+
+	// 4. Explicit empty arrays [] on PATCH and POST clear the saved lists.
+	resp = doP2PReq(h, tok, http.MethodPatch, path, map[string]any{
+		"exitBypassDomains": []string{},
+		"exitBypassDns":     []string{},
+	})
+	if resp.Code != http.StatusOK {
+		t.Fatalf("clear PATCH got %d: %s", resp.Code, resp.Body.String())
+	}
+	st = eng.Status()
+	if len(st.ExitBypassDomains) != 0 || len(st.ExitBypassDNS) != 0 || len(st.ExitBypass) != 2 || !st.ExitBypassCN {
+		t.Fatalf("explicit [] clear on PATCH mismatch: %+v", st)
+	}
+
+	resp = doP2PReq(h, tok, http.MethodPost, path, map[string]any{
+		"exitBypass":   []string{},
+		"exitBypassCn": false,
+	})
+	if resp.Code != http.StatusOK {
+		t.Fatalf("clear POST got %d: %s", resp.Code, resp.Body.String())
+	}
+	st = eng.Status()
+	if len(st.ExitBypass) != 0 || st.ExitBypassCN {
+		t.Fatalf("explicit [] / false clear on POST mismatch: %+v", st)
+	}
+}

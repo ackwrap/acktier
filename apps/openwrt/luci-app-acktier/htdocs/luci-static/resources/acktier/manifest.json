@@ -7,6 +7,10 @@
     "file": "chunks/download-BDlBC_1n.js",
     "name": "download"
   },
+  "_exitBypass-D1nkhF9y.js": {
+    "file": "chunks/exitBypass-D1nkhF9y.js",
+    "name": "exitBypass"
+  },
   "_formatBytes-C4lbVlnZ.js": {
     "file": "chunks/formatBytes-C4lbVlnZ.js",
     "name": "formatBytes"
@@ -30,8 +34,8 @@
       "__plugin-vue_export-helper-BjV4ftQ0.js"
     ]
   },
-  "_transport_listeners-BzG0NEUg.js": {
-    "file": "chunks/transport_listeners-BzG0NEUg.js",
+  "_transport_listeners-Bmi_nxB9.js": {
+    "file": "chunks/transport_listeners-Bmi_nxB9.js",
     "name": "transport_listeners"
   },
   "_useDialog-BIix4YFK.js": {
@@ -42,13 +46,16 @@
     ]
   },
   "src/api/simulator.js": {
-    "file": "chunks/simulator-DxjfISZV.js",
+    "file": "chunks/simulator-B2t6re5k.js",
     "name": "simulator",
     "src": "src/api/simulator.js",
-    "isDynamicEntry": true
+    "isDynamicEntry": true,
+    "imports": [
+      "_exitBypass-D1nkhF9y.js"
+    ]
   },
   "src/components/ConfigStudio.vue": {
-    "file": "chunks/ConfigStudio-CctyQ-LA.js",
+    "file": "chunks/ConfigStudio-Dk58LXVn.js",
     "name": "ConfigStudio",
     "src": "src/components/ConfigStudio.vue",
     "isDynamicEntry": true,
@@ -57,18 +64,19 @@
       "_runtime-dom.esm-bundler-CsH6MYjb.js",
       "_download-BDlBC_1n.js",
       "_useDialog-BIix4YFK.js",
-      "_transport_listeners-BzG0NEUg.js"
+      "_transport_listeners-Bmi_nxB9.js"
     ]
   },
   "src/components/ExitBypassDialog.vue": {
-    "file": "chunks/ExitBypassDialog-DsluWwdz.js",
+    "file": "chunks/ExitBypassDialog-Cac--5GT.js",
     "name": "ExitBypassDialog",
     "src": "src/components/ExitBypassDialog.vue",
     "isDynamicEntry": true,
     "imports": [
       "__plugin-vue_export-helper-BjV4ftQ0.js",
       "_runtime-dom.esm-bundler-CsH6MYjb.js",
-      "_useDialog-BIix4YFK.js"
+      "_useDialog-BIix4YFK.js",
+      "_exitBypass-D1nkhF9y.js"
     ]
   },
   "src/components/ExitLinkSettings.vue": {
@@ -129,19 +137,20 @@
     ]
   },
   "src/main.js": {
-    "file": "app-oVuq4meA.js",
+    "file": "app-BmqUwn8j.js",
     "name": "main",
     "src": "src/main.js",
     "isEntry": true,
     "imports": [
       "_runtime-dom.esm-bundler-CsH6MYjb.js",
       "__plugin-vue_export-helper-BjV4ftQ0.js",
+      "_transport_listeners-Bmi_nxB9.js",
+      "_exitBypass-D1nkhF9y.js",
       "_peers-Cfj3YzUk.js",
       "_nat-Cg3F5awj.js",
       "_formatBytes-C4lbVlnZ.js",
       "_logs-IGsjSVbI.js",
-      "_useDialog-BIix4YFK.js",
-      "_transport_listeners-BzG0NEUg.js"
+      "_useDialog-BIix4YFK.js"
     ],
     "dynamicImports": [
       "src/components/PeerMatrixTable.vue",
@@ -155,7 +164,7 @@
     ]
   },
   "style.css": {
-    "file": "app-CY-c5FZf.css",
+    "file": "app-QVqo7IB1.css",
     "src": "style.css"
   }
 }

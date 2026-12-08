@@ -69,6 +69,9 @@ class _ExitProtectionBackend extends LocalNodeBackend {
     bool? blockDirectBypass,
     bool? exitNoFallback,
     List<String>? exitBypass,
+    List<String>? exitBypassDomains,
+    bool? exitBypassCn,
+    List<String>? exitBypassDns,
   }) async {
     exitCalls.add((
       exitNode: exitNode,
@@ -438,7 +441,8 @@ void main() {
               busy: false,
               apiUrl: 'http://127.0.0.1:41920',
               onRefresh: () {},
-              onApplyExitNode: (_, _, _) async {},
+              onApplyExitNode:
+                  (_, _, _, {bypassDomains, bypassCn, bypassDns}) async {},
               onChangeExitProtection: (level, {expectedExitNode}) async {
                 calls++;
               },

@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ackwrap/acktier/internal/daemon/cnrules"
 	"github.com/ackwrap/acktier/internal/daemon/crypto"
 	"github.com/ackwrap/acktier/internal/daemon/ctrlproxy"
 	"github.com/ackwrap/acktier/internal/daemon/dns"
@@ -51,6 +52,7 @@ type Options struct {
 	GatewayTCPDial         netstack.DialStreamFunc // Optional outbound TCP dialer for Subnet Router / Exit Node
 	GatewayUDPDial         netstack.DialPacketFunc // Optional outbound UDP dialer for Subnet Router / Exit Node
 	ExitDNSQuery           dns.ForwardQuery        // Optional host resolver for Exit Node DNS.
+	DirectBypassDNSQuery   dns.ForwardQuery        // Optional host resolver for local Direct-Bypass DNS.
 	TLSCAFile              string                  // Optional custom Root CA PEM path for Control & Center Relay TLS verification
 	AllowInsecureHTTP      bool                    // Explicitly allow plaintext HTTP/Relay to non-loopback servers (lab testing only)
 	LocalAPIAddr           string                  // Optional LocalAPI bind address protected from Gateway SSRF
@@ -86,6 +88,10 @@ type UpRequest struct {
 	AllowLANAccess     *bool                     `json:"allowLanAccess,omitempty"`
 	BlockDirectBypass  *bool                     `json:"blockDirectBypass,omitempty"`
 	ExitNoFallback     *bool                     `json:"exitNoFallback,omitempty"`
+	ExitBypass         []string                  `json:"exitBypass,omitempty"`
+	ExitBypassDomains  []string                  `json:"exitBypassDomains,omitempty"`
+	ExitBypassCN       *bool                     `json:"exitBypassCn,omitempty"`
+	ExitBypassDNS      []string                  `json:"exitBypassDns,omitempty"`
 	RelayMode          types.RelayMode           `json:"relayMode,omitempty"` // "auto" (default) | "on" | "off"
 	MaxRelayMbps       float64                   `json:"maxRelayMbps,omitempty"`
 	CanRelay           bool                      `json:"canRelay,omitempty"`
@@ -128,6 +134,13 @@ type Engine struct {
 	dnsQueries              map[uint64]*exitDNSWait
 	gateway                 *netstack.Gateway
 	gatewayBaseDial         func(ctx context.Context, network, address string) (net.Conn, error)
+	gatewayTCPDial          netstack.DialStreamFunc
+	gatewayUDPDial          netstack.DialPacketFunc
+	directBypassDNSExchange dns.ForwardQuery
+	directBypass            atomic.Pointer[compiledDirectBypass]
+	directBypassIPCache     directBypassIPCache
+	directBypassGwMu        sync.Mutex
+	directBypassGw          *netstack.Gateway
 	exitUpstream            *exitupstream.Manager
 	kernelGateway           kernelforward.Forwarder
 	forwardingMode          kernelforward.Mode
@@ -323,6 +336,9 @@ func New(opts Options) (*Engine, error) {
 		dnsResolver:            dns.NewResolver(),
 		systemDNS:              &dns.SystemDNS{},
 		exitDNSQuery:           opts.ExitDNSQuery,
+		directBypassDNSExchange: opts.DirectBypassDNSQuery,
+		gatewayTCPDial:         opts.GatewayTCPDial,
+		gatewayUDPDial:         opts.GatewayUDPDial,
 		dnsSlots:               make(chan struct{}, 128),
 		dnsQueries:             make(map[uint64]*exitDNSWait),
 		underlay:               physical,
@@ -361,6 +377,7 @@ func New(opts Options) (*Engine, error) {
 	e.syncPublicSTUNFallback(st.ServerURL)
 	e.loadPeerTransports(st.PeerTransports)
 	e.loadPeerRelayState(st.PeerRelays, st.PeerRoutes)
+	e.syncDirectBypassFromConfig(st, false)
 	if trust != nil {
 		e.ownerNetworkID = trust.NetworkID()
 		plan := trust.Overlay
@@ -524,6 +541,26 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 	}
 	if err := e.applyListenersForUp(epoch, req.TransportListeners); err != nil {
 		return nil, err
+	}
+	var (
+		upBypassPrefixes []netip.Prefix
+		upBypassDomains  []string
+		upBypassDNS      []string
+	)
+	if req.ExitBypass != nil {
+		if upBypassPrefixes, err = parseExitBypass(req.ExitBypass); err != nil {
+			return nil, err
+		}
+	}
+	if req.ExitBypassDomains != nil {
+		if upBypassDomains, err = cnrules.NormalizeDomainRules(req.ExitBypassDomains); err != nil {
+			return nil, err
+		}
+	}
+	if req.ExitBypassDNS != nil {
+		if upBypassDNS, err = parseExitBypassDNS(req.ExitBypassDNS, e.overlayPlan()); err != nil {
+			return nil, err
+		}
 	}
 	requestedExit := normalizeExitTarget(req.ExitNode)
 	disableExit := req.ExitNode != "" && requestedExit == ""
@@ -698,6 +735,18 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 		} else if s.ExitNode == "" {
 			s.ExitNoFallback = false
 		}
+		if req.ExitBypass != nil {
+			s.ExitBypass = upBypassPrefixes
+		}
+		if req.ExitBypassDomains != nil {
+			s.ExitBypassDomains = upBypassDomains
+		}
+		if req.ExitBypassCN != nil {
+			s.ExitBypassCN = *req.ExitBypassCN
+		}
+		if req.ExitBypassDNS != nil {
+			s.ExitBypassDNS = upBypassDNS
+		}
 		s.RelayMode = relayMode
 		s.MaxRelayMbps = maxMbps
 		s.CanRelay = canRelay
@@ -814,6 +863,7 @@ func (e *Engine) stopSessionLocked() {
 		e.httpClient.CloseIdleConnections()
 	}
 	e.relayCli.CloseCurrent()
+	e.resetDirectBypassRuntime()
 	e.clearAuthorizationLocked()
 }
 
@@ -835,6 +885,7 @@ func (e *Engine) Close() error {
 			_ = e.exitUpstream.Close()
 		}
 		_ = e.gateway.Close()
+		e.closeDirectBypassGateway()
 		_ = e.dnsGateway.Close()
 		_ = e.hub.Close()
 		if e.tunWriteDone != nil {

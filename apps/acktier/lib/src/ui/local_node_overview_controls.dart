@@ -36,7 +36,7 @@ class _ExitOrStartCard {
   final bool canArmStrictProtection;
   final bool selfIsExitNode;
   final bool recoveryOnly;
-  final TextEditingController exitBypass;
+  final ExitBypassSettings exitBypass;
   final Json? transportStatus;
   final bool busy;
   final ValueChanged<String> onExitChanged;
@@ -52,25 +52,23 @@ class _ExitOrStartCard {
   final VoidCallback? onOpenPolicy;
 
   Widget _bypassField(BuildContext context) {
-    final items = splitCsvTokens(exitBypass.text);
     final p = CockpitPalette.of(context);
     final theme = Theme.of(context);
-    final preview = items.isEmpty
-        ? tr(context, 'No direct exceptions configured')
-        : items.length <= 2
-        ? items.join(', ')
-        : '${items.take(2).join(', ')} +${items.length - 2}';
+    final preview = formatExitBypassPreview(context, exitBypass);
+    final ruleCount = exitBypass.totalRuleCount;
+    final hasAny = !exitBypass.isEmpty;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: 4,
       children: [
         Text(
-          tr(context, 'Direct destinations (IP/CIDR)'),
+          tr(context, 'Direct bypass'),
           style: theme.textTheme.labelSmall?.copyWith(
             color: theme.colorScheme.onSurfaceVariant,
           ),
         ),
         InkWell(
+          key: const ValueKey('overview-direct-bypass-field'),
           borderRadius: BorderRadius.circular(10),
           onTap: busy ? null : onManageBypass,
           child: Container(
@@ -90,16 +88,22 @@ class _ExitOrStartCard {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.bodySmall?.copyWith(
-                      fontFamily: items.isEmpty ? null : 'monospace',
-                      color: items.isEmpty
-                          ? theme.colorScheme.onSurfaceVariant
-                          : theme.colorScheme.onSurface,
+                      fontFamily: hasAny ? 'monospace' : null,
+                      color: hasAny
+                          ? theme.colorScheme.onSurface
+                          : theme.colorScheme.onSurfaceVariant,
                     ),
                   ),
                 ),
-                if (items.isNotEmpty)
+                if (ruleCount > 0)
                   CockpitStatusPill(
-                    label: '${items.length}',
+                    label: '$ruleCount',
+                    tone: PillTone.info,
+                    compact: true,
+                  )
+                else if (exitBypass.directDns.isNotEmpty)
+                  CockpitStatusPill(
+                    label: 'DNS',
                     tone: PillTone.info,
                     compact: true,
                   ),
@@ -531,6 +535,132 @@ class _ExitOrStartCard {
               ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+extension _LocalNodeOverviewExitActions on _LocalNodeOverviewState {
+  bool get _hasPendingBypassChanges =>
+      _bypassSettings != ExitBypassSettings.fromStatus(widget.status);
+
+  Future<void> _handleExitProtectionChanged(ExitProtectionLevel next) async {
+    final change = widget.onChangeExitProtection;
+    if (change == null || widget.busy || _confirmingExitProtection) {
+      _updateState(() => _exitProtectionRevision++);
+      return;
+    }
+    if (next == _exitProtection) {
+      _updateState(() => _exitProtectionRevision++);
+      return;
+    }
+    _updateState(() => _exitProtectionRevision++);
+
+    String? confirmedExit;
+    if (next == ExitProtectionLevel.strictNoFallback) {
+      if (_selfIsExitNode) return;
+      final liveExit = _liveExitNode;
+      final selectedExit = _selectedExit.trim();
+      if (liveExit.isEmpty ||
+          selectedExit.isEmpty ||
+          liveExit != selectedExit) {
+        return;
+      }
+      confirmedExit = liveExit;
+      final liveBypass = ExitBypassSettings.fromStatus(widget.status);
+      final effectiveAllowLan = widget.status?['allowLanAccess'] != false;
+      _confirmingExitProtection = true;
+      var confirmed = false;
+      try {
+        confirmed = await showExitNoFallbackConfirmDialog(
+          context,
+          exitNode: confirmedExit,
+          allowLan: effectiveAllowLan,
+          exitBypass: liveBypass.ips,
+          exitBypassDomains: liveBypass.domains,
+          exitBypassCn: liveBypass.bypassCn,
+        );
+      } finally {
+        _confirmingExitProtection = false;
+      }
+      if (!mounted) return;
+      _updateState(() => _exitProtectionRevision++);
+      if (!confirmed) return;
+      final latestLiveExit = _liveExitNode;
+      final latestSelectedExit = _selectedExit.trim();
+      if (latestLiveExit.isEmpty ||
+          latestSelectedExit.isEmpty ||
+          latestLiveExit != confirmedExit ||
+          latestSelectedExit != confirmedExit) {
+        showNotice(
+          context,
+          'The global exit node changed while confirming; exit protection was not enabled.',
+        );
+        return;
+      }
+    }
+
+    await change(next, expectedExitNode: confirmedExit);
+    if (mounted) {
+      _updateState(() => _exitProtectionRevision++);
+    }
+  }
+
+  Future<void> _openBypassDialog() async {
+    final updated = await showExitBypassSettingsDialog(
+      context,
+      initialSettings: _bypassSettings,
+    );
+    if (updated == null || !mounted) return;
+    _updateState(() => _bypassSettings = updated);
+    final apply = widget.onApplyExitNode;
+    if (apply != null) {
+      unawaited(
+        apply(
+          _selectedExit,
+          _allowLan,
+          updated.ips,
+          bypassDomains: updated.domains,
+          bypassCn: updated.bypassCn,
+          bypassDns: updated.directDns,
+        ),
+      );
+    }
+  }
+
+  void _applyExitChange({
+    String? exitNode,
+    bool? allowLan,
+    bool submitBypass = false,
+  }) {
+    final nextExit = exitNode ?? _selectedExit;
+    final nextAllowLan = allowLan ?? _allowLan;
+    if (_selfIsExitNode && nextExit.trim().isNotEmpty) {
+      unawaited(
+        showSelfExitConflictDialog(context, attemptedExitNode: nextExit.trim()),
+      );
+      return;
+    }
+    if (!submitBypass &&
+        nextExit == _selectedExit &&
+        nextAllowLan == _allowLan) {
+      return;
+    }
+    _updateState(() {
+      _selectedExit = nextExit;
+      _allowLan = nextAllowLan;
+    });
+    final apply = widget.onApplyExitNode;
+    if (apply == null) return;
+    final bypassChanged = submitBypass && _hasPendingBypassChanges;
+    unawaited(
+      apply(
+        nextExit,
+        nextAllowLan,
+        bypassChanged ? _bypassSettings.ips : null,
+        bypassDomains: bypassChanged ? _bypassSettings.domains : null,
+        bypassCn: bypassChanged ? _bypassSettings.bypassCn : null,
+        bypassDns: bypassChanged ? _bypassSettings.directDns : null,
       ),
     );
   }

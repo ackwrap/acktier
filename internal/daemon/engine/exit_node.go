@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/ackwrap/acktier/internal/daemon/pktutil"
-	"github.com/ackwrap/acktier/internal/daemon/state"
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
@@ -86,84 +85,13 @@ func (e *Engine) SetExitProtection(expected string, block, noFallback bool) erro
 // Clearing the exit node ("") automatically disables ExitNoFallback so direct
 // broadband access is restored cleanly.
 func (e *Engine) SetExitNodeConfig(target string, allowLAN, blockDirectBypass, exitNoFallback *bool, bypass []string) error {
-	prefixes, err := parseExitBypass(bypass)
-	if err != nil {
-		return err
-	}
-	e.sessionMu.Lock()
-	defer e.sessionMu.Unlock()
-	target = normalizeExitTarget(target)
-	if target != "" && e.isSelfExitNode() {
-		return ErrSelfExitNodeConflict
-	}
-	if target == "" && exitNoFallback != nil && *exitNoFallback {
-		return errors.New("exit no-fallback requires a global exit node")
-	}
-	previous := e.stateMgr.Get()
-	e.mu.RLock()
-	nm, running := e.netMap, e.running
-	e.mu.RUnlock()
-	key := exitTargetKey(nm, target)
-	if key.IsZero() && strings.EqualFold(target, previous.ExitNode) {
-		key = previous.ExitNodeKey
-	}
-	if target != "" && key.IsZero() && !strings.EqualFold(target, previous.ExitNode) {
-		return fmt.Errorf("peer %q not found or has no approved default route", target)
-	}
-	if err := e.stateMgr.Update(func(s *state.ConfigState) {
-		s.ExitNode, s.ExitNodeKey = target, key
-		if allowLAN != nil {
-			s.AllowLANAccess = *allowLAN
-		}
-		if blockDirectBypass != nil {
-			s.BlockDirectBypass = *blockDirectBypass
-		}
-		if target == "" {
-			s.ExitNoFallback = false
-		} else if exitNoFallback != nil {
-			s.ExitNoFallback = *exitNoFallback
-		}
-		if bypass != nil {
-			s.ExitBypass = prefixes
-		}
-	}); err != nil {
-		return err
-	}
-	apply := func() error {
-		if !running {
-			return e.clearSystemNetworkLocked()
-		}
-		if nm.Self.ID != 0 {
-			err := e.applyNetMap(nm, false)
-			// A colliding pool is still reported in status, but it must
-			// not prevent the user from turning an exit off or disarming ExitNoFallback.
-			cur := e.stateMgr.Get()
-			if (cur.ExitNode == "" || (previous.ExitNoFallback && !cur.ExitNoFallback)) && isOnlyOverlayConflict(err) {
-				return nil
-			}
-			return err
-		}
-		return e.syncNetworkLocked(nm, nil)
-	}
-	if err := apply(); err != nil {
-		restore := e.stateMgr.Update(func(s *state.ConfigState) {
-			s.ExitNode, s.AllowLANAccess = previous.ExitNode, previous.AllowLANAccess
-			s.BlockDirectBypass = previous.BlockDirectBypass
-			s.ExitNoFallback = previous.ExitNoFallback
-			s.ExitNodeKey = previous.ExitNodeKey
-			s.ExitBypass = previous.ExitBypass
-		})
-		if restore == nil {
-			restore = apply()
-		}
-		return errors.Join(err, restore)
-	}
-	if target == "" {
-		e.mu.Lock()
-		e.exitConflictCleared = ""
-		e.mu.Unlock()
-	}
-	return nil
+	return e.ApplyExitNodeOptions(ExitNodeOptions{
+		Target:            target,
+		AllowLAN:          allowLAN,
+		BlockDirectBypass: blockDirectBypass,
+		ExitNoFallback:    exitNoFallback,
+		Bypass:            bypass,
+	})
 }
 
 func parseExitBypass(values []string) ([]netip.Prefix, error) {

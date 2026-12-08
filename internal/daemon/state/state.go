@@ -94,6 +94,9 @@ type ConfigState struct {
 	BlockDirectBypass  bool                            `json:"blockDirectBypass,omitempty"`
 	ExitNoFallback     bool                            `json:"exitNoFallback,omitempty"`
 	ExitBypass         []netip.Prefix                  `json:"exitBypass,omitempty"`
+	ExitBypassDomains  []string                        `json:"exitBypassDomains,omitempty"`
+	ExitBypassCN       bool                            `json:"exitBypassCn,omitempty"`
+	ExitBypassDNS      []string                        `json:"exitBypassDns,omitempty"`
 	ExitUpstream       *ExitUpstreamState              `json:"exitUpstream,omitempty"`
 	PeerTransport      types.TransportProto            `json:"peerTransport,omitempty"`
 	PeerTransports     map[string]types.TransportProto `json:"peerTransports,omitempty"`
@@ -203,6 +206,8 @@ func (m *Manager) cloneLocked() ConfigState {
 	}
 	cp.AdvertisedRoutes = append([]netip.Prefix(nil), m.state.AdvertisedRoutes...)
 	cp.ExitBypass = append([]netip.Prefix(nil), m.state.ExitBypass...)
+	cp.ExitBypassDomains = append([]string(nil), m.state.ExitBypassDomains...)
+	cp.ExitBypassDNS = append([]string(nil), m.state.ExitBypassDNS...)
 	cp.ExitUpstream = cp.ExitUpstream.Clone()
 	cp.PeerTransports = maps.Clone(m.state.PeerTransports)
 	cp.PeerRelays = maps.Clone(m.state.PeerRelays)

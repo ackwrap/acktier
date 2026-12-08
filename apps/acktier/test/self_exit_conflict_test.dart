@@ -75,6 +75,9 @@ class _SelfExitConflictBackend extends LocalNodeBackend {
     bool? blockDirectBypass,
     bool? exitNoFallback,
     List<String>? exitBypass,
+    List<String>? exitBypassDomains,
+    bool? exitBypassCn,
+    List<String>? exitBypassDns,
   }) async {
     setExitCalls.add(exitNode);
     this.exitNode = exitNode;
@@ -351,7 +354,8 @@ void main() {
               apiUrl: 'http://127.0.0.1:41920',
               onRefresh: () {},
               onPing: backend.ping,
-              onApplyExitNode: (_, _, _) async {
+              onApplyExitNode:
+                  (_, _, _, {bypassDomains, bypassCn, bypassDns}) async {
                 overviewExitCalls++;
               },
             ),

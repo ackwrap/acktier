@@ -246,7 +246,7 @@ func (e *Engine) syncSystemRoutesLocked(system tun.SystemDevice, nm types.NetMap
 		BlockDirectBypass: cfg.BlockDirectBypass || cfg.ExitNoFallback,
 		ExitNoFallback:    cfg.ExitNoFallback,
 		ExitBypass:        cfg.ExitBypass,
-		UnderlayPeers:     e.collectUnderlayPeerAddrs(nm),
+		UnderlayPeers:     e.collectUnderlayPeerAddrs(nm, cfg),
 		Overlay:           addressPlan,
 	}
 	var underlayErr error
@@ -484,7 +484,7 @@ func (e *Engine) refreshSystemNetwork(runCtx context.Context, force, addressesCh
 	}
 }
 
-func (e *Engine) collectUnderlayPeerAddrs(nm types.NetMap) []netip.Addr {
+func (e *Engine) collectUnderlayPeerAddrs(nm types.NetMap, cfg state.ConfigState) []netip.Addr {
 	seen := make(map[netip.Addr]bool)
 	var out []netip.Addr
 	addAddr := func(addr netip.Addr) {
@@ -529,5 +529,6 @@ func (e *Engine) collectUnderlayPeerAddrs(nm types.NetMap) []netip.Addr {
 			addHostPort(ep.Addr)
 		}
 	}
+	e.appendDirectBypassUnderlayAddrs(cfg, addAddr, addHostPort)
 	return out
 }

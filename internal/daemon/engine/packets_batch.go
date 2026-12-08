@@ -315,16 +315,21 @@ func (e *Engine) routeOutboundPacketCached(pkt []byte, cache *outboundBatchCache
 		peer    *peerRuntime
 		viaExit bool
 	)
-	if cache != nil && cache.lastDstIP == parsed.DstIP && cache.lastPeer != nil {
+	useCache := cache != nil && cache.lastDstIP == parsed.DstIP && cache.lastPeer != nil &&
+		!(parsed.Proto == pktutil.ProtoUDP && parsed.DstPort == 53)
+	if useCache {
 		peer = cache.lastPeer
 		viaExit = cache.lastViaExit
 	} else {
 		peer, viaExit = e.lookupPeerByDstIP(parsed.DstIP)
-		if cache != nil && peer != nil {
-			cache.lastDstIP = parsed.DstIP
-			cache.lastPeer = peer
-			cache.lastViaExit = viaExit
-		}
+	}
+	if viaExit && e.handleDirectBypassExitPacket(pkt, parsed) {
+		return nil, 0, returnRoute{}
+	}
+	if !useCache && cache != nil && peer != nil {
+		cache.lastDstIP = parsed.DstIP
+		cache.lastPeer = peer
+		cache.lastViaExit = viaExit
 	}
 	if peer == nil {
 		return nil, 0, returnRoute{}

@@ -39,6 +39,9 @@ async function checkView(source) {
     let exitNode = '';
     let allowLanAccess = true;
     let exitBypass = [];
+    let exitBypassDomains = [];
+    let exitBypassCn = false;
+    let exitBypassDns = [];
     let exitSystemRoutesEnabled = false;
     let exitAvailability = 'online';
     let blockDirectBypass = false;
@@ -64,7 +67,7 @@ async function checkView(source) {
       }
       if (method === 'set_exit_node') {
         exitWrites.push(args);
-        const [nextExit, nextLan, nextBypass, nextStrict, nextNoFallback] = args;
+        const [nextExit, nextLan, nextBypass, nextStrict, nextNoFallback, nextDomains, nextCn, nextDns] = args;
         if (rejectExitSave) return { ok: false, error: 'test exit protection failure' };
         if (!nextExit && nextNoFallback === true) {
           return { ok: false, error: 'exit no-fallback requires a global exit node' };
@@ -72,6 +75,9 @@ async function checkView(source) {
         exitNode = nextExit || '';
         allowLanAccess = nextLan !== false;
         if (nextBypass != null) exitBypass = [...nextBypass];
+        if (nextDomains != null) exitBypassDomains = [...nextDomains];
+        if (typeof nextCn === 'boolean') exitBypassCn = nextCn;
+        if (nextDns != null) exitBypassDns = [...nextDns];
         if (typeof nextStrict === 'boolean') blockDirectBypass = nextStrict;
         if (!exitNode) exitNoFallback = false;
         else if (typeof nextNoFallback === 'boolean') exitNoFallback = nextNoFallback;
@@ -103,7 +109,7 @@ async function checkView(source) {
           state: 'Running',
           networkAuthorized: true,
           exitUpstream: upstream,
-          exitNode, selfIsExitNode, exitConflictPending, exitConflictCleared, allowLanAccess, exitBypass, exitSystemRoutes: Boolean(exitConflictPending) || (exitSystemRoutesEnabled && Boolean(exitNode)), blockDirectBypass, exitNoFallback,
+          exitNode, selfIsExitNode, exitConflictPending, exitConflictCleared, allowLanAccess, exitBypass, exitBypassDomains, exitBypassCn, exitBypassDns, exitSystemRoutes: Boolean(exitConflictPending) || (exitSystemRoutesEnabled && Boolean(exitNode)), blockDirectBypass, exitNoFallback,
           exitNodeWarning: exitAvailability === 'online' ? '' : 'Selected exit is unavailable. Captured traffic is blocked until it returns or the exit is changed.',
           centerNodeKey: 'nodekey:center',
           serverUrl: 'https://center.example.test:15662',
@@ -266,11 +272,40 @@ async function checkView(source) {
     exitSystemRoutesEnabled = true;
     root.querySelector('.cmd-exit button').click();
     const bypassDialog = await waitFor(() => root.querySelector('.bypass-dialog[open]'));
+    result.bypassDomainCollapsedByDefault = !bypassDialog.querySelector('.bypass-adv-body')
+      && bypassDialog.querySelector('.bypass-adv-toggle')?.getAttribute('aria-expanded') === 'false';
     const draft = bypassDialog.querySelector('input');
+    draft.value = 'baidu.com';
+    draft.dispatchEvent(new Event('input', { bubbles: true }));
+    bypassDialog.querySelector('.bypass-add-row button').click();
+    await waitFor(() => bypassDialog.querySelector('.bypass-err')?.textContent.includes('Direct rules'));
+    result.domainInIpHintShown = bypassDialog.querySelector('.bypass-adv-title')?.textContent.trim() === 'Direct rules';
     draft.value = '192.168.50.0/24';
     draft.dispatchEvent(new Event('input', { bubbles: true }));
+    bypassDialog.querySelector('.bypass-adv-toggle').click();
+    const advBody = await waitFor(() => bypassDialog.querySelector('.bypass-adv-body'));
+    advBody.querySelector('input[type="checkbox"]').click();
+    const [, domainField, dnsField] = [...bypassDialog.querySelectorAll('input:not([type="checkbox"])')];
+    domainField.value = '*.baidu.com, cn';
+    domainField.dispatchEvent(new Event('input', { bubbles: true }));
+    dnsField.value = '223.5.5.5';
+    dnsField.dispatchEvent(new Event('input', { bubbles: true }));
     bypassDialog.querySelector('form').requestSubmit();
-    await waitFor(() => [...root.querySelectorAll('.toast-item:not(.err)')].some(el => el.textContent.includes('Exit node updated')));
+    await waitFor(() => [...root.querySelectorAll('.toast-item:not(.err)')].some(el => el.textContent.includes('Exit node updated'))
+      && root.querySelector('.cmd-exit button')?.textContent.includes('(4)'));
+    result.bypassButtonCountWithCn = root.querySelector('.cmd-exit button').textContent.includes('(4)')
+      && root.querySelector('.cmd-exit button').textContent.includes('CN bypass');
+    root.querySelector('.cmd-exit button').click();
+    const reopenedBypass = await waitFor(() => root.querySelector('.bypass-dialog[open]'));
+    result.reopenedCollapsedWithBadge = !reopenedBypass.querySelector('.bypass-adv-body')
+      && reopenedBypass.querySelector('.bypass-adv-badge.active')?.textContent.trim() === 'CN + 2 domains';
+    reopenedBypass.querySelector('.bypass-adv-toggle').click();
+    const reopenedAdv = await waitFor(() => reopenedBypass.querySelector('.bypass-adv-body'));
+    reopenedAdv.querySelector('input[type="checkbox"]').click();
+    for (const del of [...reopenedAdv.querySelectorAll('.chip-del')]) del.click();
+    reopenedBypass.querySelector('form').requestSubmit();
+    await waitFor(() => !root.querySelector('.bypass-dialog[open]')
+      && root.querySelector('.cmd-exit button')?.textContent.includes('(1)'));
 
     // Verify all 4 legacy boolean combinations map cleanly into the 3-tier selector.
     result.legacyCombinations = [];
@@ -555,6 +590,10 @@ try {
   assert.equal(result.localThemeControl, false);
   assert.equal(result.followedSystem, true);
   assert.equal(result.strictDisabledWithoutExit, true);
+  assert.equal(result.bypassDomainCollapsedByDefault, true);
+  assert.equal(result.domainInIpHintShown, true);
+  assert.equal(result.bypassButtonCountWithCn, true);
+  assert.equal(result.reopenedCollapsedWithBadge, true);
   assert.equal(result.prematureExitSuccess, false);
   assert.equal(result.runtimeSavedInactive, true);
   assert.deepEqual(result.legacyCombinations, [
@@ -580,7 +619,8 @@ try {
   assert.deepEqual(result.exitWrites, [
     ['measured-peer', true, null, null, null],
     ['measured-peer', false, null, null, null],
-    ['measured-peer', false, ['192.168.50.0/24'], null, null],
+    ['measured-peer', false, ['192.168.50.0/24'], null, null, ['baidu.com', '.cn'], true, ['223.5.5.5']],
+    ['measured-peer', false, ['192.168.50.0/24'], null, null, [], false, []],
     ['measured-peer', true, false],
     ['measured-peer', true, true],
     ['measured-peer', true, true],

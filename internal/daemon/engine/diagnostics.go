@@ -75,6 +75,9 @@ type StatusResponse struct {
 	BlockDirectBypass     bool                            `json:"blockDirectBypass"`
 	ExitNoFallback        bool                            `json:"exitNoFallback"`
 	ExitBypass            []netip.Prefix                  `json:"exitBypass,omitempty"`
+	ExitBypassDomains     []string                        `json:"exitBypassDomains,omitempty"`
+	ExitBypassCN          bool                            `json:"exitBypassCn,omitempty"`
+	ExitBypassDNS         []string                        `json:"exitBypassDns,omitempty"`
 	ExitUpstream          *exitupstream.Status            `json:"exitUpstream,omitempty"`
 	NetworkError          string                          `json:"networkError,omitempty"`
 	NetworkWarning        string                          `json:"networkWarning,omitempty"`
@@ -350,6 +353,9 @@ func (e *Engine) Status() StatusResponse {
 		BlockDirectBypass:     st.BlockDirectBypass,
 		ExitNoFallback:        st.ExitNoFallback && st.ExitNode != "",
 		ExitBypass:            st.ExitBypass,
+		ExitBypassDomains:     st.ExitBypassDomains,
+		ExitBypassCN:          st.ExitBypassCN,
+		ExitBypassDNS:         st.ExitBypassDNS,
 		NetworkError:          networkErr,
 		NetworkWarning:        networkWarn,
 		WantRunning:           st.WantRunning,

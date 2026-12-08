@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Sourced by the LuCI rpcd backend. Exit guards also persist in daemon state.
+# Sourced by the LuCI rpcd backend for UCI and live runtime configuration updates.
 commit_config_options() (
 	[ "$#" -gt 0 ] || return 0
 	local staging entry
@@ -9,56 +9,6 @@ commit_config_options() (
 		uci -q -t "$staging" set "$entry" || return 1
 	done
 	uci -q -t "$staging" commit "$UCI_PKG"
-)
-
-# Automatic exit changes update the daemon state without going through UCI.
-# Both JSON fields use omitempty, so a missing field in a saved state is false.
-add_saved_exit_guards() {
-	local file="$1"
-	[ -f "$file" ] && [ -r "$file" ] || return 0
-	# Unlike the guards, allowLanAccess is always serialized, including false.
-	case "$(jsonfilter -i "$file" -e '@.allowLanAccess' 2>/dev/null)" in
-		true|false) ;;
-		*) return 0 ;;
-	esac
-	json_add_boolean block_direct_bypass "$([ "$(jsonfilter -i "$file" -e '@.blockDirectBypass' 2>/dev/null)" = true ] && echo 1 || echo 0)"
-	json_add_boolean exit_no_fallback "$([ "$(jsonfilter -i "$file" -e '@.exitNoFallback' 2>/dev/null)" = true ] && echo 1 || echo 0)"
-}
-
-commit_exit_guards() {
-	local strict="$1" nofb="$2"
-	set --
-	[ -z "$strict" ] || set -- "$@" "${UCI_PKG}.main.block_direct_bypass=$strict"
-	[ -z "$nofb" ] || set -- "$@" "${UCI_PKG}.main.exit_no_fallback=$nofb"
-	commit_config_options "$@"
-}
-
-handle_set_exit_node() (
-	local input="$1" method="${2:-POST}" target strict='' nofb='' oldstrict='' oldnofb='' result
-	json_load "$input" || { rpc_error "invalid exit settings"; return; }
-	json_get_var target exitNode
-	if json_is_a blockDirectBypass boolean; then json_get_var strict blockDirectBypass; fi
-	if json_is_a exitNoFallback boolean; then json_get_var nofb exitNoFallback; fi
-	if [ "$method" = POST ]; then
-		case "$target" in ''|none|off) nofb=0 ;; esac
-	elif ! json_is_a exitNode string || [ -z "$strict" ] || [ -z "$nofb" ]; then
-		rpc_error "expected current exit and both protection flags"; return
-	fi
-	if [ -n "$strict" ]; then
-		oldstrict="$(configured_option block_direct_bypass)"
-		if [ "$strict" = "$oldstrict" ]; then strict=''; oldstrict=''; fi
-	fi
-	if [ -n "$nofb" ]; then
-		oldnofb="$(configured_option exit_no_fallback)"
-		if [ "$nofb" = "$oldnofb" ]; then nofb=''; oldnofb=''; fi
-	fi
-	commit_exit_guards "$strict" "$nofb" || { rpc_error "could not save exit settings"; return; }
-	result="$(localapi_call "$method" /local/v1/exit-node "$input")"
-	if ! json_load "$result" || ! json_is_a exitNode string; then
-		commit_exit_guards "$oldstrict" "$oldnofb" || { rpc_error "exit update failed and saved settings could not be restored"; return; }
-		if ! json_is_a error string; then rpc_error "invalid exit update response"; return; fi
-	fi
-	printf '%s' "$result"
 )
 
 configured_option() {
@@ -85,6 +35,51 @@ requested_option() {
 	else
 		configured_option "$1"
 	fi
+}
+
+valid_transport_listener() {
+	local value="$1" port
+	[ -z "$value" ] && return 0
+	case "$value" in *:*) ;; *) return 1 ;; esac
+	case "$value" in *[!a-zA-Z0-9_.:%\[\]-]*) return 1 ;; esac
+	port="${value##*:}"
+	case "$port" in ''|*[!0-9]*) return 1 ;; esac
+	[ "${#port}" -le 5 ] && [ "$port" -le 65535 ]
+}
+
+# Stage a single request separately so a failed option write cannot leave
+# changes behind for a later LuCI action to commit.
+handle_set_transport_listeners() {
+	local protocol value payload="$1" applied_live=0
+	json_load "$1" || { rpc_error "invalid listener settings"; return; }
+	set --
+	for protocol in udp hy2 anytls tcp; do
+		if ! json_is_a "$protocol" string; then
+			rpc_error "$protocol: expected a listen address"
+			return
+		fi
+		json_get_var value "$protocol"
+		if ! valid_transport_listener "$value"; then
+			rpc_error "$protocol: invalid listen address or port"
+			return
+		fi
+		set -- "$@" "${UCI_PKG}.main.${protocol}_addr=${value:-off}"
+	done
+	if is_daemon_running; then
+		apply_local_json "/local/v1/transport-listeners?apply=1" "$payload" || return 0
+		applied_live=1
+	fi
+	json_init
+	if commit_config_options "$@"; then
+		json_add_boolean "ok" 1
+		json_add_boolean "appliedLive" "$applied_live"
+		json_add_boolean "restarted" 0
+	else
+		[ "$applied_live" = 0 ] || apply_hot_options '{}' 1 0 >/dev/null
+		json_add_boolean "ok" 0
+		json_add_string "error" "could not save transport listeners"
+	fi
+	json_dump
 }
 
 apply_local_json() (
@@ -142,24 +137,6 @@ apply_hot_options() (
 	apply_local_json /local/v1/runtime-config "$(json_dump)"
 )
 
-# Snapshot only the guards explicitly being edited. In particular, neither
-# applying nor rolling back an unrelated option should change either guard.
-previous_exit_guards() (
-	local strict='' nofb='' status
-	json_load "$1" || return 1
-	if json_is_a block_direct_bypass boolean; then strict=1; fi
-	if json_is_a exit_no_fallback boolean; then nofb=1; fi
-	if [ -z "$strict$nofb" ]; then printf '{}'; return; fi
-	status="$(localapi_call GET /local/v1/status)"
-	json_load "$status" || return 1
-	if [ -n "$strict" ]; then json_is_a blockDirectBypass boolean && json_get_var strict blockDirectBypass || return 1; fi
-	if [ -n "$nofb" ]; then json_is_a exitNoFallback boolean && json_get_var nofb exitNoFallback || return 1; fi
-	json_init
-	[ -z "$strict" ] || json_add_boolean block_direct_bypass "$strict"
-	[ -z "$nofb" ] || json_add_boolean exit_no_fallback "$nofb"
-	json_dump
-)
-
 save_runtime_options() (
 	local requested="$1" listeners="$2" runtime="$3" restart="$4" previous='{}' live=0
 	shift 4
@@ -182,3 +159,82 @@ save_runtime_options() (
 		return 1
 	fi
 )
+
+handle_set_config() {
+	local requested="$1" k value prev restart=0 restart_failed=0 hot_runtime=0 hot_listeners=0 confirmed
+	json_load "$1" || { rpc_error "invalid settings"; return; }
+	set --
+
+	for k in udp_addr hy2_addr anytls_addr tcp_addr; do
+		if json_is_a "$k" string; then
+			json_get_var value "$k"
+			if [ "$value" != off ] && ! valid_transport_listener "$value"; then
+				rpc_error "$k: invalid listen address or port"
+				return
+			fi
+			prev="$(configured_option "$k")"
+			[ "$value" != "$prev" ] && hot_listeners=1
+			set -- "$@" "${UCI_PKG}.main.${k}=${value}"
+		fi
+	done
+	for k in enabled upnp lan_discovery allow_lan_access block_direct_bypass exit_no_fallback insecure_http firewall_masquerade; do
+		if json_is_a "$k" boolean; then
+			json_get_var value "$k"
+			prev="$(configured_option "$k")"
+			# Older UCI values may differ from the daemon's persisted exit policy.
+			case "$k" in block_direct_bypass|exit_no_fallback) hot_runtime=1 ;; esac
+			set -- "$@" "${UCI_PKG}.main.${k}=${value}"
+			if [ "$k" = enabled ] && [ "$value" = 0 ]; then
+				set -- "$@" "${UCI_PKG}.main.trusted_join_pending=0"
+			fi
+			if [ "$value" != "$prev" ]; then
+				case "$k" in
+					upnp|lan_discovery|block_direct_bypass|exit_no_fallback) hot_runtime=1 ;;
+					*) restart=1 ;;
+				esac
+			fi
+		fi
+	done
+
+	for k in server_url auth_key hostname owner_trust tls_ca tun_mode ifname exit_forwarding relay_mode relay_max_mbps exit_node advertised_routes control_lease_ttl; do
+		if json_is_a "$k" string || json_is_a "$k" int || json_is_a "$k" double; then
+			json_get_var value "$k"
+			prev="$(configured_option "$k")"
+			set -- "$@" "${UCI_PKG}.main.${k}=${value}"
+			if [ "$value" != "$prev" ]; then
+				case "$k" in
+					hostname|advertised_routes|relay_mode|relay_max_mbps|control_lease_ttl) hot_runtime=1 ;;
+					*) restart=1 ;;
+				esac
+			fi
+		fi
+	done
+
+	if json_is_a mtu int; then
+		json_get_var value mtu
+		prev="$(configured_option mtu)"
+		set -- "$@" "${UCI_PKG}.main.mtu=${value}"
+		[ "$value" != "$prev" ] && restart=1
+	fi
+
+	if [ "$restart" -eq 1 ]; then
+		json_get_var confirmed confirmExitRestart
+		if exit_restart_requires_confirm "$confirmed"; then
+			printf '{"confirmExitRestart":true}'
+			return
+		fi
+	fi
+	save_runtime_options "$requested" "$hot_listeners" "$hot_runtime" "$restart" "$@" || return 0
+	if [ "$restart" -eq 1 ]; then
+		if ! /etc/init.d/acktier restart >/dev/null 2>&1; then
+			restart_failed=1
+		fi
+	fi
+
+	json_init
+	json_add_boolean "ok" 1
+	json_add_boolean "restarted" "$restart"
+	json_add_boolean "restartFailed" "$restart_failed"
+	json_add_boolean "daemonRunning" "$(is_daemon_running && echo 1 || echo 0)"
+	json_dump
+}

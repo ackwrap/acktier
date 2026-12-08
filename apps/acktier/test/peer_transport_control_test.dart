@@ -347,7 +347,8 @@ void main() {
               busy: false,
               apiUrl: 'unix:///run/acktier/acktierd.sock',
               onRefresh: () {},
-              onApplyExitNode: (_, _, _) async {},
+              onApplyExitNode:
+                  (_, _, _, {bypassDomains, bypassCn, bypassDns}) async {},
               onStartDaemon: () {},
               onOpenLogs: () {},
             ),

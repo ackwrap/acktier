@@ -1,5 +1,6 @@
 import { createSimulatorP2P } from './simulator_p2p.js';
 import { createSimulatorExitUpstream } from './simulator_exit_upstream.js';
+import { validateExitBypassUpdate } from '../utils/exitBypass.js';
 
 // Dual-mode API bridge:
 // - On OpenWrt LuCI: routes all calls through authenticated ubus (/usr/libexec/rpcd/acktier)
@@ -18,6 +19,9 @@ export function createSimulatorBridge() {
   let blockDirectBypass = false;
   let exitNoFallback = false;
   let exitBypass = [];
+  let exitBypassDomains = [];
+  let exitBypassCn = false;
+  let exitBypassDns = [];
   let revision = 48;
   let tick = 0;
 
@@ -441,7 +445,10 @@ export function createSimulatorBridge() {
       allowLanAccess,
       blockDirectBypass,
       exitNoFallback: Boolean(exitNode) && exitNoFallback,
-      exitBypass,
+      exitBypass: [...exitBypass],
+      exitBypassDomains: [...exitBypassDomains],
+      exitBypassCn,
+      exitBypassDns: [...exitBypassDns],
       wantRunning: state === 'Running',
       relayMode: config.relay_mode,
       canRelay: config.relay_mode !== 'off',
@@ -621,6 +628,9 @@ export function createSimulatorBridge() {
       selfIsExitNode = false;
       exitConflictCleared = '';
       exitBypass = [];
+      exitBypassDomains = [];
+      exitBypassCn = false;
+      exitBypassDns = [];
       allowLanAccess = true;
       blockDirectBypass = false;
       exitNoFallback = false;
@@ -643,7 +653,7 @@ export function createSimulatorBridge() {
       });
       return { ok: true, daemonRunning };
     },
-    async setExitNode(node, allowLan, bypass, strictBypass, noFallback) {
+    async setExitNode(node, allowLan, bypass, strictBypass, noFallback, bypassDomains, bypassCn, bypassDns) {
       const target = node || '';
       if (target && selfIsExitNode) {
         return { ok: false, error: 'this device is approved as an exit node and cannot use another global exit node' };
@@ -651,17 +661,22 @@ export function createSimulatorBridge() {
       if (!target && noFallback === true) {
         return { ok: false, error: 'exit no-fallback requires a global exit node' };
       }
+      const parsed = validateExitBypassUpdate(bypass, bypassDomains, bypassCn, bypassDns);
+      if (parsed.error) return { ok: false, error: parsed.error };
       exitNode = target;
       allowLanAccess = allowLan !== false;
       if (typeof strictBypass === 'boolean') blockDirectBypass = strictBypass;
       if (!exitNode) exitNoFallback = false;
       else if (typeof noFallback === 'boolean') exitNoFallback = noFallback;
-      if (Array.isArray(bypass)) exitBypass = [...bypass];
+      if (parsed.exitBypass !== undefined) exitBypass = parsed.exitBypass;
+      if (parsed.exitBypassDomains !== undefined) exitBypassDomains = parsed.exitBypassDomains;
+      if (parsed.exitBypassCn !== undefined) exitBypassCn = parsed.exitBypassCn;
+      if (parsed.exitBypassDns !== undefined) exitBypassDns = parsed.exitBypassDns;
       config.exit_node = exitNode;
       config.allow_lan_access = allowLanAccess;
       config.block_direct_bypass = blockDirectBypass;
       config.exit_no_fallback = exitNoFallback;
-      pushLog('MESH', `exit-node switched to "${exitNode || 'none'}" (allowLanAccess=${allowLanAccess})`);
+      pushLog('MESH', `exit-node switched to "${exitNode || 'none'}" (allowLanAccess=${allowLanAccess}, bypassCn=${exitBypassCn})`);
       return { exitNode };
     },
     async setExitProtection(expectedExit, block, noFallback) {

@@ -71,6 +71,9 @@ abstract class LocalNodeBackend {
     bool? blockDirectBypass,
     bool? exitNoFallback,
     List<String>? exitBypass,
+    List<String>? exitBypassDomains,
+    bool? exitBypassCn,
+    List<String>? exitBypassDns,
   }) async => throw UnsupportedError('Exit node');
   Future<void> setExitProtection(
     String expectedExit, {

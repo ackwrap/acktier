@@ -20,7 +20,11 @@ const rpcCall = {
 	}),
 	down: rpc.declare({ object: 'acktier', method: 'down' }),
 	deleteEnrollment: rpc.declare({ object: 'acktier', method: 'delete_enrollment', params: ['confirm'] }),
-	setExitNode: rpc.declare({ object: 'acktier', method: 'set_exit_node', params: ['exitNode', 'allowLanAccess', 'exitBypass', 'blockDirectBypass', 'exitNoFallback'] }),
+	setExitNode: rpc.declare({
+		object: 'acktier',
+		method: 'set_exit_node',
+		params: ['exitNode', 'allowLanAccess', 'exitBypass', 'blockDirectBypass', 'exitNoFallback', 'exitBypassDomains', 'exitBypassCn', 'exitBypassDns']
+	}),
 	setExitProtection: rpc.declare({ object: 'acktier', method: 'set_exit_protection', params: ['exitNode', 'blockDirectBypass', 'exitNoFallback'] }),
 	setPeerTransport: rpc.declare({ object: 'acktier', method: 'set_peer_transport', params: ['peer', 'peerTransport'] }),
 	setPeerRelay: rpc.declare({ object: 'acktier', method: 'set_peer_relay', params: ['peer', 'peerRelay', 'hops'] }),
@@ -171,7 +175,23 @@ return view.extend({
 			),
 			down: () => rpcCall.down(),
 			deleteEnrollment: () => rpcCall.deleteEnrollment(true),
-			setExitNode: (exitNode, allowLanAccess, exitBypass, blockDirectBypass, exitNoFallback) => rpcCall.setExitNode(exitNode || '', allowLanAccess !== false, exitBypass ?? null, typeof blockDirectBypass === 'boolean' ? blockDirectBypass : null, typeof exitNoFallback === 'boolean' ? exitNoFallback : null),
+			setExitNode: (exitNode, allowLanAccess, exitBypass, blockDirectBypass, exitNoFallback, exitBypassDomains, exitBypassCn, exitBypassDns) => {
+				const args = [
+					exitNode || '',
+					allowLanAccess !== false,
+					exitBypass ?? null,
+					typeof blockDirectBypass === 'boolean' ? blockDirectBypass : null,
+					typeof exitNoFallback === 'boolean' ? exitNoFallback : null
+				];
+				if (exitBypassDomains !== undefined || exitBypassCn !== undefined || exitBypassDns !== undefined) {
+					args.push(
+						Array.isArray(exitBypassDomains) ? exitBypassDomains : null,
+						typeof exitBypassCn === 'boolean' ? exitBypassCn : null,
+						Array.isArray(exitBypassDns) ? exitBypassDns : null
+					);
+				}
+				return rpcCall.setExitNode.apply(null, args);
+			},
 			setExitProtection: (expectedExit, block, noFallback) => rpcCall.setExitProtection(expectedExit, block, noFallback),
 			setPeerTransport: (peer, peerTransport) => rpcCall.setPeerTransport(peer, peerTransport),
 			setPeerRelay: (peer, peerRelay, hops) => rpcCall.setPeerRelay(peer, peerRelay, Array.isArray(hops) && hops.length ? hops : null),

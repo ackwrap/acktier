@@ -258,6 +258,9 @@ class LocalNodeClient extends LocalNodeBackend {
     bool? blockDirectBypass,
     bool? exitNoFallback,
     List<String>? exitBypass,
+    List<String>? exitBypassDomains,
+    bool? exitBypassCn,
+    List<String>? exitBypassDns,
   }) async {
     await _call(
       'POST',
@@ -268,6 +271,9 @@ class LocalNodeClient extends LocalNodeBackend {
         'blockDirectBypass': ?blockDirectBypass,
         'exitNoFallback': ?exitNoFallback,
         'exitBypass': ?exitBypass,
+        'exitBypassDomains': ?exitBypassDomains,
+        'exitBypassCn': ?exitBypassCn,
+        'exitBypassDns': ?exitBypassDns,
       },
     );
   }

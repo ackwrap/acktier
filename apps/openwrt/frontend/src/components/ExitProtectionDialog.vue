@@ -1,14 +1,23 @@
 <script setup>
-import { ref, useId } from 'vue';
+import { computed, ref, useId } from 'vue';
 import { useDialogClose } from '../utils/useDialog.js';
+import { collectExitBypassItems } from '../utils/exitBypass.js';
 
 const props = defineProps({
   t: { type: Object, required: true },
   exitNode: { type: String, default: '' },
   allowLan: { type: Boolean, default: true },
   exitBypass: { type: Array, default: () => [] },
+  exitBypassDomains: { type: Array, default: () => [] },
+  exitBypassCn: { type: Boolean, default: false },
   busy: { type: Boolean, default: false },
 });
+
+const bypassItems = computed(() => collectExitBypassItems({
+  exitBypass: props.exitBypass,
+  exitBypassDomains: props.exitBypassDomains,
+  exitBypassCn: props.exitBypassCn,
+}, props.t));
 
 const emit = defineEmits(['confirm', 'cancel']);
 
@@ -72,7 +81,7 @@ defineExpose({ open, close });
             </li>
             <li>
               <span class="nf-allow-key">{{ t.exitProtectionDlgBypassLabel }}:</span>
-              <strong>{{ exitBypass.length ? exitBypass.join(', ') : t.exitProtectionDlgBypassNone }}</strong>
+              <strong>{{ bypassItems.length ? bypassItems.join(', ') : t.exitProtectionDlgBypassNone }}</strong>
             </li>
           </ul>
         </div>

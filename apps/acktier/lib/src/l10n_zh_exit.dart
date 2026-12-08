@@ -92,4 +92,26 @@ const _zhExit = {
       '本机当前已获批作为出口节点，不能同时选择其他全局出口节点。',
   'Details': '查看说明',
   'Unavailable while this device is an exit node': '本机作为出口节点时不可启用',
+  'CN': 'CN 直连',
+  'Direct bypass': '直连例外',
+  'IP / CIDR exceptions': 'IP / CIDR 直连例外',
+  'Enter IP/CIDR here. For domains, expand "Direct rules" below.':
+      '此处仅支持 IP / CIDR；域名规则请展开下方「直连规则」添加。',
+  'Direct rules': '直连规则',
+  'Click to configure': '点击展开配置',
+  'Custom DNS': '自定义 DNS',
+  'Bypass China mainland (CN domains & IPs)': '绕过中国大陆（CN 域名与大陆 IP 直连）',
+  'Route .cn, major mainland sites, and China mainland IP ranges directly':
+      '自动直连 .cn、国内主流网站域名及中国大陆公网 IP 段',
+  'Add direct domain or suffix': '添加直连域名或后缀规则',
+  'Invalid domain rule': '域名规则格式无效',
+  'Enter domains here. Add IP/CIDR in the box above.':
+      '此处用于添加域名规则，IP / CIDR 请在上方输入框添加。',
+  'No custom domain rules added': '暂未添加自定义域名规则',
+  'Custom direct DNS (blank uses physical NIC DNS)':
+      '自定义直连 DNS（留空默认用物理网卡 DNS）',
+  'Invalid direct DNS server': '直连 DNS 地址格式无效',
+  'Matched domains resolve via physical NIC / direct DNS so domestic CDNs stay local.':
+      '命中域名走本地物理网卡 / 直连 DNS 解析，确保国内 CDN 就近命中。',
+  'Direct bypass (domains / CN)': '直连例外（域名 / 大陆直连）',
 };

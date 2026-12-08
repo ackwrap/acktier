@@ -48,6 +48,7 @@ type (
 	NetCheckReport   = engine.NetCheckReport
 	PingResult       = engine.PingResult
 	UpOptions        = engine.UpRequest
+	ExitNodeOptions  = engine.ExitNodeOptions
 )
 
 // EventType describes lifecycle notifications emitted to SDK subscribers.
@@ -401,6 +402,16 @@ func (n *Node) SetHostname(ctx context.Context, hostname string) error {
 // SetExitNodeOptions changes the exit and optionally the local LAN bypass.
 func (n *Node) SetExitNodeOptions(peer string, allowLAN *bool) error {
 	if err := n.eng.SetExitNodeOptions(peer, allowLAN); err != nil {
+		return err
+	}
+	n.emit(EventExitChanged)
+	return nil
+}
+
+// ApplyExitNodeOptions validates, persists, and hot-applies exit-node selection,
+// guards, and IP/domain/CN/DNS direct-bypass options on the embedded Node.
+func (n *Node) ApplyExitNodeOptions(opts ExitNodeOptions) error {
+	if err := n.eng.ApplyExitNodeOptions(opts); err != nil {
 		return err
 	}
 	n.emit(EventExitChanged)

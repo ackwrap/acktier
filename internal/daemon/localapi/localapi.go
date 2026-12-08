@@ -265,7 +265,10 @@ func snapshotFingerprint(st engine.StatusResponse, mesh engine.MeshStatusReport)
 		st.ServerURL, st.RelayConnected, st.CenterRelaySignalingOnly, st.CenterRelayRTTMs)
 	fmt.Fprintf(&b, "%s|%s|%s|%s|%s|%s|",
 		st.NAT.Type, st.NAT.Mapping, st.NAT.Filtering, st.NAT.PublicUDPAddr, st.NAT.UPnPMappedUDP, st.NAT.UPnPMappedTCP)
-	fmt.Fprintf(&b, "%s|%s|%t|%s|%t|%s|%s|%d|%d|", st.ExitNode, st.ExitNodeState, st.ExitSystemRoutes, st.ExitNodeWarning, st.SelfIsExitNode, st.ExitConflictCleared, st.ExitConflictPending, len(st.Peers), len(mesh.Routes))
+	fmt.Fprintf(&b, "%s|%s|%t|%s|%t|%s|%s|%t|%d|%s|%s|%d|%d|",
+		st.ExitNode, st.ExitNodeState, st.ExitSystemRoutes, st.ExitNodeWarning, st.SelfIsExitNode,
+		st.ExitConflictCleared, st.ExitConflictPending, st.ExitBypassCN, len(st.ExitBypass),
+		strings.Join(st.ExitBypassDomains, ","), strings.Join(st.ExitBypassDNS, ","), len(st.Peers), len(mesh.Routes))
 	for _, protocol := range types.PeerTransports() {
 		fmt.Fprintf(&b, "%q:%q|", st.ActiveProtocols[protocol], st.TransportListenErrors[protocol])
 	}
@@ -404,17 +407,34 @@ func (s *Server) handleDNSLookup(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSetExitNode(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ExitNode          string   `json:"exitNode"`
-		AllowLAN          *bool    `json:"allowLanAccess,omitempty"`
-		BlockDirectBypass *bool    `json:"blockDirectBypass,omitempty"`
-		ExitNoFallback    *bool    `json:"exitNoFallback,omitempty"`
-		Bypass            []string `json:"exitBypass,omitempty"`
+		ExitNode          *string  `json:"exitNode"`
+		AllowLAN          *bool    `json:"allowLanAccess"`
+		BlockDirectBypass *bool    `json:"blockDirectBypass"`
+		ExitNoFallback    *bool    `json:"exitNoFallback"`
+		Bypass            []string `json:"exitBypass"`
+		BypassDomains     []string `json:"exitBypassDomains"`
+		BypassCN          *bool    `json:"exitBypassCn"`
+		BypassDNS         []string `json:"exitBypassDns"`
 	}
 	if err := decodeLocalJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-	if err := s.eng.SetExitNodeConfig(req.ExitNode, req.AllowLAN, req.BlockDirectBypass, req.ExitNoFallback, req.Bypass); err != nil {
+	var target string
+	if req.ExitNode != nil {
+		target = *req.ExitNode
+	}
+	if err := s.eng.ApplyExitNodeOptions(engine.ExitNodeOptions{
+		Target:            target,
+		KeepTarget:        req.ExitNode == nil,
+		AllowLAN:          req.AllowLAN,
+		BlockDirectBypass: req.BlockDirectBypass,
+		ExitNoFallback:    req.ExitNoFallback,
+		Bypass:            req.Bypass,
+		BypassDomains:     req.BypassDomains,
+		BypassCN:          req.BypassCN,
+		BypassDNS:         req.BypassDNS,
+	}); err != nil {
 		code := http.StatusBadRequest
 		if errors.Is(err, engine.ErrSelfExitNodeConflict) {
 			code = http.StatusConflict
@@ -422,9 +442,13 @@ func (s *Server) handleSetExitNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, code, err.Error())
 		return
 	}
-	s.logs.Add("INFO", "exit-node", fmt.Sprintf("exit node updated to %q", req.ExitNode))
+	appliedExit := s.eng.Status().ExitNode
+	if req.ExitNode != nil {
+		appliedExit = *req.ExitNode
+	}
+	s.logs.Add("INFO", "exit-node", fmt.Sprintf("exit node updated to %q", appliedExit))
 	s.NotifyWatchers()
-	writeJSON(w, http.StatusOK, map[string]string{"exitNode": req.ExitNode})
+	writeJSON(w, http.StatusOK, map[string]string{"exitNode": appliedExit})
 }
 
 func (s *Server) handleSetPeerTransport(w http.ResponseWriter, r *http.Request) {

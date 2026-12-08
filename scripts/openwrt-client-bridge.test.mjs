@@ -1,8 +1,22 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { canShowPolicy, configGroups, hasMethod } from '../apps/openwrt/frontend/src/api/capabilities.js';
 import { adaptOpenWrtBridge } from '../apps/openwrt/frontend/src/api/openwrt.js';
 import { createSimulatorBridge } from '../apps/openwrt/frontend/src/api/simulator.js';
+import { messages } from '../apps/openwrt/frontend/src/i18n.js';
+import {
+  countExitBypassRules,
+  formatExitBypassAdvBadge,
+  formatExitBypassPreview,
+  isValidBypassIpCidr,
+  looksLikeDomainCandidate,
+  normalizeBypassDnsEntry,
+  normalizeBypassDomainRule,
+} from '../apps/openwrt/frontend/src/utils/exitBypass.js';
 import { exitProtectionFlags, exitProtectionFromFlags } from '../apps/openwrt/frontend/src/utils/exitProtection.js';
 
 test('host methods must exist and may be explicitly denied', () => {
@@ -189,4 +203,215 @@ test('simulator supports exit upstream proxy configuration, random rotation, and
   assert.equal((await sim.rotateExitUpstream()).ok, false);
   await sim.deleteEnrollment();
   assert.equal((await sim.exitUpstreamStatus()).enabled, false);
+});
+
+test('exit bypass helpers normalize domains, direct DNS, and collapsed/overview summaries', () => {
+  assert.equal(isValidBypassIpCidr('192.168.100.0/24'), true);
+  assert.equal(isValidBypassIpCidr('2400:3200::1/128'), true);
+  assert.equal(isValidBypassIpCidr('baidu.com'), false);
+  assert.equal(looksLikeDomainCandidate('baidu.com'), true);
+  assert.equal(looksLikeDomainCandidate('*.cn'), true);
+  assert.equal(looksLikeDomainCandidate('999.999.1.1'), false);
+
+  assert.equal(normalizeBypassDomainRule('*.baidu.com'), 'baidu.com');
+  assert.equal(normalizeBypassDomainRule('.baidu.com'), 'baidu.com');
+  assert.equal(normalizeBypassDomainRule('BAIDU.COM.'), 'baidu.com');
+  assert.equal(normalizeBypassDomainRule('*.cn'), '.cn');
+  assert.equal(normalizeBypassDomainRule('cn'), '.cn');
+  assert.equal(normalizeBypassDomainRule('.cn'), '.cn');
+  assert.equal(normalizeBypassDomainRule('*.xn--fiqs8s.'), '.xn--fiqs8s');
+  assert.equal(normalizeBypassDomainRule('=foo.com'), 'full:foo.com');
+  assert.equal(normalizeBypassDomainRule('full:API.Example.com'), 'full:api.example.com');
+  assert.equal(normalizeBypassDomainRule('keyword:Bilibili'), 'keyword:bilibili');
+  assert.equal(normalizeBypassDomainRule('keyword:sf-express.'), 'keyword:sf-express');
+
+  for (const bad of ['192.168.1.1', '192.168.1.0/24', '2400:3200::1', 'http://baidu.com', 'https://foo.com/a', '1234', 'baidu.com..', 'domain:baidu.com', 'keyword:', 'keyword:a', 'keyword:-bad', 'keyword:bad_char']) {
+    assert.equal(normalizeBypassDomainRule(bad), null, `expected ${bad} to be rejected`);
+  }
+
+  assert.equal(normalizeBypassDnsEntry('223.5.5.5'), '223.5.5.5');
+  assert.equal(normalizeBypassDnsEntry('119.29.29.29:53'), '119.29.29.29:53');
+  assert.equal(normalizeBypassDnsEntry('2400:3200::1'), '2400:3200::1');
+  assert.equal(normalizeBypassDnsEntry('[2400:3200::1]:5353'), '[2400:3200::1]:5353');
+  for (const badDns of ['223.5.5.0/24', 'dns.alidns.com', 'https://223.5.5.5/dns-query', '223.5.5.5:0', '223.5.5.5:70000']) {
+    assert.equal(normalizeBypassDnsEntry(badDns), null, `expected ${badDns} to be rejected`);
+  }
+
+  assert.equal(countExitBypassRules({
+    exitBypass: ['192.168.100.0/24'],
+    exitBypassDomains: ['baidu.com', '.cn'],
+    exitBypassCn: true,
+  }), 4);
+
+  assert.deepEqual(
+    formatExitBypassAdvBadge({ domains: [], bypassCn: false, directDns: [] }, messages.zh),
+    { active: false, text: '点击展开配置' },
+  );
+  assert.deepEqual(
+    formatExitBypassAdvBadge({ domains: ['baidu.com', '.cn'], bypassCn: true, directDns: [] }, messages.zh),
+    { active: true, text: 'CN 直连 + 2 条域名' },
+  );
+  assert.deepEqual(
+    formatExitBypassAdvBadge({ domains: ['baidu.com', '.cn'], bypassCn: true, directDns: [] }, messages.en),
+    { active: true, text: 'CN + 2 domains' },
+  );
+
+  const preview = formatExitBypassPreview({
+    exitBypass: ['192.168.100.0/24'],
+    exitBypassDomains: ['baidu.com', '.cn'],
+    exitBypassCn: true,
+    exitBypassDns: ['223.5.5.5'],
+  }, messages.zh);
+  assert.match(preview, /CN 直连/);
+  assert.match(preview, /192\.168\.100\.0\/24/);
+  assert.match(preview, /baidu\.com/);
+  assert.match(preview, /DNS: 223\.5\.5\.5/);
+});
+
+test('simulator persists and resets exitBypassDomains, exitBypassCn, and exitBypassDns', async () => {
+  const sim = createSimulatorBridge();
+  const badDomain = await sim.setExitNode('tokyo-cn2-exit', true, ['192.168.100.0/24'], undefined, undefined, ['http://baidu.com'], true, []);
+  assert.equal(badDomain.ok, false);
+
+  const badDns = await sim.setExitNode('tokyo-cn2-exit', true, ['192.168.100.0/24'], undefined, undefined, ['baidu.com'], true, ['dns.alidns.com']);
+  assert.equal(badDns.ok, false);
+
+  await sim.setExitNode(
+    'tokyo-cn2-exit',
+    true,
+    ['192.168.100.0/24'],
+    undefined,
+    undefined,
+    ['*.baidu.com', 'cn', '=api.example.com', 'keyword:bilibili', 'baidu.com'],
+    true,
+    ['223.5.5.5', '119.29.29.29'],
+  );
+  let ov = await sim.overview();
+  assert.deepEqual(ov.status.exitBypass, ['192.168.100.0/24']);
+  assert.deepEqual(ov.status.exitBypassDomains, ['baidu.com', '.cn', 'full:api.example.com', 'keyword:bilibili']);
+  assert.equal(ov.status.exitBypassCn, true);
+  assert.deepEqual(ov.status.exitBypassDns, ['223.5.5.5', '119.29.29.29']);
+
+  // Switching exit node without passing bypass fields preserves existing direct rules.
+  await sim.setExitNode('hk-edge-gw', false);
+  ov = await sim.overview();
+  assert.equal(ov.status.exitNode, 'hk-edge-gw');
+  assert.equal(ov.status.allowLanAccess, false);
+  assert.deepEqual(ov.status.exitBypassDomains, ['baidu.com', '.cn', 'full:api.example.com', 'keyword:bilibili']);
+  assert.equal(ov.status.exitBypassCn, true);
+  assert.deepEqual(ov.status.exitBypassDns, ['223.5.5.5', '119.29.29.29']);
+
+  // Deleting enrollment resets all direct bypass rules.
+  await sim.deleteEnrollment();
+  const st = await sim.status();
+  assert.deepEqual(st.exitBypass, []);
+  assert.deepEqual(st.exitBypassDomains, []);
+  assert.equal(st.exitBypassCn, false);
+  assert.deepEqual(st.exitBypassDns, []);
+});
+
+test('OpenWrt rpcd bridge scripts use pure LF, stay under 1000 lines, and forward direct domain/CN/DNS fields', () => {
+  const rpcdPath = resolve('apps/openwrt/luci-app-acktier/root/usr/libexec/rpcd/acktier');
+  const shareFiles = [
+    'apps/openwrt/luci-app-acktier/root/usr/share/acktier/rpcd-exit.sh',
+    'apps/openwrt/luci-app-acktier/root/usr/share/acktier/runtime-config.sh',
+    'apps/openwrt/luci-app-acktier/root/usr/share/acktier/p2p.sh',
+    'apps/openwrt/luci-app-acktier/root/usr/share/acktier/exit-upstream.sh',
+  ].map((p) => resolve(p));
+
+  for (const file of [rpcdPath, ...shareFiles]) {
+    const buf = readFileSync(file);
+    assert.equal(buf.includes(13), false, `${file} must use LF line endings without CR`);
+    const lineCount = buf.toString('utf8').split('\n').length;
+    assert.ok(lineCount <= 1000, `${file} exceeds 1000 lines (${lineCount})`);
+  }
+  assert.ok(readFileSync(rpcdPath, 'utf8').split('\n').length < 930, 'rpcd/acktier must stay under 930 lines');
+
+  let hasSh = true;
+  try {
+    execFileSync('sh', ['-c', 'true'], { stdio: 'ignore' });
+  } catch {
+    hasSh = false;
+  }
+  if (!hasSh) return;
+
+  const work = mkdtempSync(join(tmpdir(), 'acktier-rpcd-test-'));
+  try {
+    const mockJshn = join(work, 'jshn.sh');
+    writeFileSync(mockJshn, [
+      'JSHN_JSON=""',
+      'json_init() { JSHN_JSON="{}"; }',
+      'json_load() { JSHN_JSON="$1"; node -e "JSON.parse(process.argv[1])" -- "$1" >/dev/null 2>&1; }',
+      'json_is_a() {',
+      '  node -e "const o=JSON.parse(process.argv[1]),v=o[process.argv[2]],t=process.argv[3];process.exit((t===\\"array\\"?Array.isArray(v):t===\\"boolean\\"?typeof v===\\"boolean\\":t===\\"string\\"?typeof v===\\"string\\":typeof v===t)?0:1)" -- "$JSHN_JSON" "$1" "$2"',
+      '}',
+      'json_get_type() {',
+      '  local __t',
+      '  __t="$(node -e "const o=JSON.parse(process.argv[1]),v=o[process.argv[2]];if(v!==undefined&&v!==null)process.stdout.write(Array.isArray(v)?\\"array\\":typeof v)" -- "$JSHN_JSON" "$2")"',
+      '  eval "$1=\\"\\$__t\\""',
+      '}',
+      'json_get_var() {',
+      '  local __v',
+      '  __v="$(node -e "const o=JSON.parse(process.argv[1]),v=o[process.argv[2]];if(typeof v===\\"boolean\\")process.stdout.write(v?\\"1\\":\\"0\\");else if(v!==undefined&&v!==null)process.stdout.write(String(v))" -- "$JSHN_JSON" "$2")"',
+      '  eval "$1=\\"\\$__v\\""',
+      '}',
+      'json_add_boolean() { JSHN_JSON="$(node -e "const o=JSON.parse(process.argv[1]);o[process.argv[2]]=process.argv[3]===\\"1\\"||process.argv[3]===\\"true\\";process.stdout.write(JSON.stringify(o))" -- "$JSHN_JSON" "$1" "$2")"; }',
+      'json_add_string() { JSHN_JSON="$(node -e "const o=JSON.parse(process.argv[1]);o[process.argv[2]]=process.argv[3];process.stdout.write(JSON.stringify(o))" -- "$JSHN_JSON" "$1" "$2")"; }',
+      'json_dump() { printf "%s" "$JSHN_JSON"; }',
+      '',
+    ].join('\n'), 'utf8');
+
+    const listJson = execFileSync('sh', [rpcdPath, 'list'], {
+      env: { ...process.env, ACKTIER_JSHN_SH: mockJshn },
+      encoding: 'utf8',
+    });
+    const methods = JSON.parse(listJson);
+    assert.deepEqual(methods.set_exit_node, {
+      exitNode: 'str',
+      allowLanAccess: true,
+      exitBypass: [],
+      exitBypassDomains: [],
+      exitBypassCn: false,
+      exitBypassDns: [],
+      blockDirectBypass: false,
+      exitNoFallback: false,
+    });
+
+    const captured = join(work, 'captured.json');
+    const harness = join(work, 'harness.sh');
+    const shareDir = resolve('apps/openwrt/luci-app-acktier/root/usr/share/acktier');
+    writeFileSync(harness, [
+      'set -e',
+      'sed \'/^case "\\$1" in$/,$d\' "$1" > "$2/functions.sh"',
+      '. "$2/functions.sh"',
+      'commit_config_options() { return 0; }',
+      'uci_get() { return 1; }',
+      'is_daemon_running() { return 0; }',
+      'payload=\'{"exitNode":"tokyo-cn2-exit","allowLanAccess":true,"exitBypass":["192.168.100.0/24"],"exitBypassDomains":["baidu.com",".cn"],"exitBypassCn":true,"exitBypassDns":["223.5.5.5"]}\'',
+      'res="$(cap_file="$4"; localapi_call() { if [ "$1" = POST ]; then printf "%s" "$3" > "$cap_file"; printf \'{"exitNode":"tokyo-cn2-exit"}\'; elif [ "$2" = /local/v1/status ]; then cat "$cap_file"; else printf \'{"routes":[]}\'; fi; }; handle_set_exit_node "$payload")"',
+      'printf "%s\\n" "$res"',
+      'ov="$(cap_file="$4"; localapi_call() { if [ "$2" = /local/v1/status ]; then cat "$cap_file"; else printf \'{"routes":[]}\'; fi; }; handle_overview)"',
+      'printf "%s\\n" "$ov"',
+      '',
+    ].join('\n'), 'utf8');
+
+    const out = execFileSync('sh', [harness, rpcdPath, work, shareDir, captured], {
+      env: { ...process.env, ACKTIER_JSHN_SH: mockJshn, ACKTIER_SHARE_DIR: shareDir },
+      encoding: 'utf8',
+    }).trim().split('\n');
+
+    assert.deepEqual(JSON.parse(out[0]), { exitNode: 'tokyo-cn2-exit' });
+    const forwarded = JSON.parse(readFileSync(captured, 'utf8'));
+    assert.deepEqual(forwarded.exitBypass, ['192.168.100.0/24']);
+    assert.deepEqual(forwarded.exitBypassDomains, ['baidu.com', '.cn']);
+    assert.equal(forwarded.exitBypassCn, true);
+    assert.deepEqual(forwarded.exitBypassDns, ['223.5.5.5']);
+    const overview = JSON.parse(out[1]);
+    assert.equal(overview.daemonRunning, true);
+    assert.deepEqual(overview.status.exitBypassDomains, ['baidu.com', '.cn']);
+    assert.equal(overview.status.exitBypassCn, true);
+    assert.deepEqual(overview.status.exitBypassDns, ['223.5.5.5']);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
 });

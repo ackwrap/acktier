@@ -597,77 +597,6 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
     );
   }
 
-  Future<void> _applyExitNode(
-    String exitNode, {
-    bool? allowLan,
-    List<String>? bypass,
-  }) async {
-    final client = _client;
-    final runtime = _runtime;
-    final clearingExit = exitNode.trim().isEmpty;
-    if (!clearingExit && isSelfExitNodeStatus(_status)) {
-      await showSelfExitConflictDialog(
-        context,
-        attemptedExitNode: exitNode.trim(),
-      );
-      return;
-    }
-    final wantsSystemExit = !clearingExit && runtime != null;
-    final routing = runtime is DesktopSystemRoutingRuntime
-        ? runtime as DesktopSystemRoutingRuntime
-        : null;
-    Json? appliedStatus;
-    var conflictDetected = false;
-    final ok = await _runAction(() async {
-      if (wantsSystemExit && !hasSystemTun(await client.status())) {
-        if (routing == null || !runtime.targetsLocalDaemon) {
-          throw const AppFailure('daemon_exit_routes_inactive');
-        }
-        _stopLiveWatch();
-        try {
-          await routing.enableSystemRouting();
-        } finally {
-          await _refreshServiceStatus();
-          if (mounted && widget.autoPoll) _startLiveWatch();
-        }
-      }
-      if (!mounted || _client != client || _runtime != runtime) return;
-      try {
-        await client.setExitNode(
-          exitNode,
-          allowLanAccess: allowLan,
-          exitNoFallback: clearingExit ? false : null,
-          exitBypass: bypass,
-        );
-      } on AppFailure catch (error) {
-        if (!clearingExit && error.code == 'local_conflict') {
-          conflictDetected = true;
-          return;
-        }
-        rethrow;
-      }
-      if (runtime != null) {
-        appliedStatus = await client.status();
-        if ((appliedStatus?['exitNode'] ?? '') != exitNode ||
-            (appliedStatus?['exitSystemRoutes'] == true) != wantsSystemExit) {
-          if (mounted) setState(() => _status = appliedStatus);
-          throw const AppFailure('daemon_exit_routes_inactive');
-        }
-      }
-    }, notifyFailure: true);
-    if (!ok || !mounted || _client != client || _runtime != runtime) return;
-    if (conflictDetected) {
-      await showSelfExitConflictDialog(
-        context,
-        attemptedExitNode: exitNode.trim(),
-      );
-      return;
-    }
-    final warning = '${(appliedStatus ?? _status)?['exitNodeWarning'] ?? ''}'
-        .trim();
-    showNotice(context, warning.isNotEmpty ? warning : 'Exit node updated');
-  }
-
   void _openTrustedPolicy() => setState(() => _tab = 'Policy');
   void _updateState(VoidCallback fn) => setState(fn);
 
@@ -767,10 +696,20 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
                 onRefresh: () => unawaited(_refresh()),
                 onApplyExitNode: !_has(NodeCapability.exitNode)
                     ? null
-                    : (exitNode, allowLan, bypass) => _applyExitNode(
+                    : (
+                        exitNode,
+                        allowLan,
+                        bypass, {
+                        bypassDomains,
+                        bypassCn,
+                        bypassDns,
+                      }) => _applyExitNode(
                         exitNode,
                         allowLan: allowLan,
                         bypass: bypass,
+                        bypassDomains: bypassDomains,
+                        bypassCn: bypassCn,
+                        bypassDns: bypassDns,
                       ),
                 onChangeExitProtection: !_has(NodeCapability.exitNode)
                     ? null

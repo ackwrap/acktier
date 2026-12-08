@@ -119,6 +119,9 @@ export interface NodeStatus extends Details {
   blockDirectBypass?: boolean;
   exitNoFallback?: boolean;
   exitBypass?: string[];
+  exitBypassDomains?: string[];
+  exitBypassCn?: boolean;
+  exitBypassDns?: string[];
   revision?: number;
   relayConnected?: boolean;
   centerRelaySignalingOnly?: boolean;
@@ -257,7 +260,16 @@ export interface AckTierBridge {
   netcheck?(): Awaitable<NetCheckResult | ErrorResult>;
   dns?(name: string): Awaitable<DnsResult | ErrorResult>;
   networkChange?(): Awaitable<ActionResult>;
-  setExitNode?(nodeName: string, allowLanAccess: boolean, exitBypass?: string[], blockDirectBypass?: boolean, exitNoFallback?: boolean): Awaitable<ActionResult>;
+  setExitNode?(
+    nodeName: string,
+    allowLanAccess: boolean,
+    exitBypass?: string[],
+    blockDirectBypass?: boolean,
+    exitNoFallback?: boolean,
+    exitBypassDomains?: string[],
+    exitBypassCn?: boolean,
+    exitBypassDns?: string[],
+  ): Awaitable<ActionResult>;
   setExitProtection?(expectedExit: string, blockDirectBypass: boolean, exitNoFallback: boolean): Awaitable<ActionResult>;
   setPeerTransport?(peerKey: string, protocol: Transport | 'auto' | 'direct'): Awaitable<ActionResult>;
   setPeerRelay?(peerKey: string, relayKey: string, hops?: PeerRelayHop[]): Awaitable<ActionResult>;
