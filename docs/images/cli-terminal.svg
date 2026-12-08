@@ -1,0 +1,189 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 540" width="1060" height="540" role="img" aria-label="AckTier CLI terminal showcase: acktierd status and acktierd ping">
+  <defs>
+    <linearGradient id="termBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0d161e"/>
+      <stop offset="100%" stop-color="#0b1218"/>
+    </linearGradient>
+    <linearGradient id="titleBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#15222d"/>
+      <stop offset="100%" stop-color="#101a23"/>
+    </linearGradient>
+    <style>
+      .mono {
+        font-family: 'JetBrains Mono', 'Cascadia Mono', 'SF Mono', 'Fira Code', Consolas, 'Liberation Mono', Menlo, monospace;
+        font-size: 13px;
+        font-variant-ligatures: none;
+      }
+      .title {
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+        font-size: 12.5px;
+        font-weight: 600;
+        fill: #9fb3c8;
+      }
+      .badge {
+        font-family: 'JetBrains Mono', 'Cascadia Mono', 'SF Mono', Consolas, monospace;
+        font-size: 11px;
+        font-weight: 600;
+      }
+      .muted { fill: #6e8499; }
+      .ink { fill: #d7e3ee; }
+      .bright { fill: #f0f6fc; font-weight: 600; }
+      .prompt { fill: #3dd68c; font-weight: 700; }
+      .host { fill: #58a6ff; font-weight: 600; }
+      .cmd { fill: #f0f6fc; font-weight: 600; }
+      .flag { fill: #ffab70; }
+      .ok { fill: #3dd68c; font-weight: 600; }
+      .teal { fill: #39c5cf; font-weight: 600; }
+      .amber { fill: #f2cc60; font-weight: 600; }
+      .orange { fill: #ff944d; font-weight: 600; }
+      .blue { fill: #79c0ff; }
+      .hdr { fill: #7f96ab; font-weight: 700; letter-spacing: 0.4px; font-size: 11.8px; }
+    </style>
+  </defs>
+
+  <!-- Outer Terminal Window -->
+  <rect x="1" y="1" width="1058" height="538" rx="14" fill="url(#termBg)" stroke="#1e2d3a" stroke-width="2"/>
+
+  <!-- Title Bar -->
+  <path d="M 15 2 H 1045 A 13 13 0 0 1 1058 15 V 42 H 2 V 15 A 13 13 0 0 1 15 2 Z" fill="url(#titleBg)"/>
+  <line x1="2" y1="42" x2="1058" y2="42" stroke="#1e2d3a" stroke-width="1.2"/>
+
+  <!-- Traffic Light Controls -->
+  <circle cx="24" cy="22" r="6" fill="#ff5f57"/>
+  <circle cx="44" cy="22" r="6" fill="#febc2e"/>
+  <circle cx="64" cy="22" r="6" fill="#28c840"/>
+
+  <!-- Window Title -->
+  <text x="530" y="26.5" text-anchor="middle" class="title">acktierd — prod-gateway-sg (Linux x86_64)</text>
+
+  <!-- Right Pill in Title Bar -->
+  <rect x="920" y="11" width="118" height="22" rx="6" fill="#0d1821" stroke="#243746" stroke-width="1"/>
+  <circle cx="933" cy="22" r="3.5" fill="#3dd68c"/>
+  <text x="943" y="26" class="badge" fill="#9fb3c8">Ed25519 · TUN</text>
+
+  <!-- ==================== Command 1: acktierd status ==================== -->
+  <g class="mono">
+    <text x="26" y="72">
+      <tspan class="host">root@prod-gateway-sg</tspan><tspan class="muted">:</tspan><tspan class="blue">~</tspan><tspan class="prompt"> $ </tspan><tspan class="cmd">acktierd status</tspan>
+    </text>
+
+    <!-- Status Summary Header Lines -->
+    <text x="26" y="98" class="ink">
+      <tspan class="muted">State:</tspan> <tspan class="ok">Running</tspan>
+      <tspan class="muted"> | TUN:</tspan> <tspan class="bright">acktier0</tspan> <tspan class="muted">(MTU 1420, kernel nftables forwarding)</tspan>
+      <tspan class="muted"> | NAT:</tspan> <tspan class="teal">endpoint-independent</tspan>
+    </text>
+
+    <text x="26" y="120" class="ink">
+      <tspan class="muted">Self :</tspan> <tspan class="bright">prod-gateway-sg</tspan>
+      <tspan class="muted"> | IPv4:</tspan> <tspan class="teal">100.64.0.14</tspan>
+      <tspan class="muted"> | IPv6:</tspan> <tspan class="blue">fd7a:115c:a1e0::e</tspan>
+      <tspan class="muted"> | AutoRelay:</tspan> <tspan class="ok">true (auto)</tspan>
+    </text>
+
+    <text x="26" y="142" class="ink">
+      <tspan class="muted">Owner Signature:</tspan> <tspan class="ok">v18 (Ed25519 verified)</tspan>
+      <tspan class="muted"> | Exit Node:</tspan> <tspan class="orange">tokyo-exit</tspan> <tspan class="amber">(strict leak guard active)</tspan>
+    </text>
+
+    <!-- Subtle Divider -->
+    <line x1="26" y1="158" x2="1034" y2="158" stroke="#182633" stroke-width="1"/>
+
+    <!-- Peer Table Header -->
+    <text y="180" class="hdr">
+      <tspan x="26">IPV4</tspan>
+      <tspan x="152">NAME</tspan>
+      <tspan x="292">OS</tspan>
+      <tspan x="366">STATUS</tspan>
+      <tspan x="448">PATH</tspan>
+      <tspan x="836">RTT</tspan>
+      <tspan x="922">RX / TX</tspan>
+    </text>
+
+    <!-- Row 1: edge-sg (direct udp 9.4ms) -->
+    <rect x="20" y="191" width="1020" height="24" rx="4" fill="#101b24" opacity="0.65"/>
+    <text y="207" class="ink">
+      <tspan x="26" class="blue">100.64.0.2</tspan>
+      <tspan x="152" class="bright">edge-sg</tspan>
+      <tspan x="292" class="muted">linux</tspan>
+      <tspan x="366" class="ok">● online</tspan>
+      <tspan x="448"><tspan class="ok">direct</tspan> <tspan class="muted">(udp 9.4ms · 198.51.100.12:41641)</tspan></tspan>
+      <tspan x="836" class="ok">9.40ms</tspan>
+      <tspan x="922" class="muted">1.84GB / 942MB</tspan>
+    </text>
+
+    <!-- Row 2: build-agent (direct hy2 18.2ms) -->
+    <text y="233" class="ink">
+      <tspan x="26" class="blue">100.64.0.3</tspan>
+      <tspan x="152" class="bright">build-agent</tspan>
+      <tspan x="292" class="muted">linux</tspan>
+      <tspan x="366" class="ok">● online</tspan>
+      <tspan x="448"><tspan class="teal">direct</tspan> <tspan class="muted">(hy2 18.2ms · 203.0.113.42:41643)</tspan></tspan>
+      <tspan x="836" class="ok">18.20ms</tspan>
+      <tspan x="922" class="muted">648MB / 1.29GB</tspan>
+    </text>
+
+    <!-- Row 3: tokyo-exit (direct anytls 27.6ms) -->
+    <rect x="20" y="243" width="1020" height="24" rx="4" fill="#101b24" opacity="0.65"/>
+    <text y="259" class="ink">
+      <tspan x="26" class="blue">100.64.0.5</tspan>
+      <tspan x="152" class="orange">tokyo-exit</tspan>
+      <tspan x="292" class="muted">linux</tspan>
+      <tspan x="366" class="ok">● online</tspan>
+      <tspan x="448"><tspan class="teal">direct</tspan> <tspan class="muted">(anytls 27.6ms · exit 0.0.0.0/0, ::/0)</tspan></tspan>
+      <tspan x="836" class="teal">27.60ms</tspan>
+      <tspan x="922" class="muted">4.12GB / 1.06GB</tspan>
+    </text>
+
+    <!-- Row 4: us-west (peer-mesh via edge-hk -> us-west, 84.1ms) -->
+    <text y="285" class="ink">
+      <tspan x="26" class="blue">100.64.0.9</tspan>
+      <tspan x="152" class="bright">us-west</tspan>
+      <tspan x="292" class="muted">linux</tspan>
+      <tspan x="366" class="ok">● online</tspan>
+      <tspan x="448"><tspan class="amber">peer-mesh</tspan> <tspan class="muted">(via edge-hk -&gt; us-west, 84.1ms)</tspan></tspan>
+      <tspan x="836" class="amber">84.10ms</tspan>
+      <tspan x="922" class="muted">312MB / 198MB</tspan>
+    </text>
+
+    <!-- Row 5: openwrt-gw (direct udp 11.8ms) -->
+    <rect x="20" y="295" width="1020" height="24" rx="4" fill="#101b24" opacity="0.65"/>
+    <text y="311" class="ink">
+      <tspan x="26" class="blue">100.64.0.11</tspan>
+      <tspan x="152" class="bright">openwrt-gw</tspan>
+      <tspan x="292" class="muted">linux</tspan>
+      <tspan x="366" class="ok">● online</tspan>
+      <tspan x="448"><tspan class="ok">direct</tspan> <tspan class="muted">(udp 11.8ms · subnet 192.168.50.0/24)</tspan></tspan>
+      <tspan x="836" class="ok">11.80ms</tspan>
+      <tspan x="922" class="muted">226MB / 145MB</tspan>
+    </text>
+
+    <!-- Divider between commands -->
+    <line x1="26" y1="336" x2="1034" y2="336" stroke="#182633" stroke-width="1"/>
+
+    <!-- ==================== Command 2: acktierd ping ==================== -->
+    <text x="26" y="366">
+      <tspan class="host">root@prod-gateway-sg</tspan><tspan class="muted">:</tspan><tspan class="blue">~</tspan><tspan class="prompt"> $ </tspan><tspan class="cmd">acktierd ping build-agent</tspan> <tspan class="flag">-c 3</tspan>
+    </text>
+
+    <text x="26" y="394" class="ink">
+      <tspan class="ok">pong</tspan> from <tspan class="bright">build-agent</tspan> (<tspan class="blue">100.64.0.3</tspan>) via <tspan class="teal">direct-hy2</tspan> [<tspan class="muted">203.0.113.42:41643 · AEAD auth</tspan>] time=<tspan class="ok">18.14 ms</tspan>
+    </text>
+    <text x="26" y="418" class="ink">
+      <tspan class="ok">pong</tspan> from <tspan class="bright">build-agent</tspan> (<tspan class="blue">100.64.0.3</tspan>) via <tspan class="teal">direct-hy2</tspan> [<tspan class="muted">203.0.113.42:41643 · AEAD auth</tspan>] time=<tspan class="ok">17.89 ms</tspan>
+    </text>
+    <text x="26" y="442" class="ink">
+      <tspan class="ok">pong</tspan> from <tspan class="bright">build-agent</tspan> (<tspan class="blue">100.64.0.3</tspan>) via <tspan class="teal">direct-hy2</tspan> [<tspan class="muted">203.0.113.42:41643 · AEAD auth</tspan>] time=<tspan class="ok">18.02 ms</tspan>
+    </text>
+
+    <text x="26" y="470" class="muted">
+      --- build-agent overlay ping statistics: 3 probes transmitted, 3 authenticated frames received, 0% loss, avg 18.02 ms ---
+    </text>
+
+    <!-- Active Prompt Cursor -->
+    <text x="26" y="504">
+      <tspan class="host">root@prod-gateway-sg</tspan><tspan class="muted">:</tspan><tspan class="blue">~</tspan><tspan class="prompt"> $ </tspan>
+    </text>
+    <rect x="223" y="491" width="8.5" height="16" rx="1.5" fill="#3dd68c" opacity="0.85"/>
+  </g>
+</svg>

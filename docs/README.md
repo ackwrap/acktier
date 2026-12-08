@@ -1,5 +1,7 @@
 # AckTier 中文专题文档目录
 
+> **返回仓库首页**：[仓库中文首页 (README_ZH.md)](../README_ZH.md) | [English README](../README.md)
+
 **AckTier** 是一款由 Go 语言编写的跨平台安全 Mesh 异地组网方案，融合了**所有权 Ed25519 签名信任**、**多协议自适应直连（UDP / HY2 / TCP / AnyTLS）**与**多跳 Peer Mesh 中继**。
 
 > **一站式部署手册**：[完整使用与部署指南（中文）](USER_GUIDE_ZH.md) | [Complete Guide (English)](USER_GUIDE.md) | [Docker 与 JSON/JSONC 配置指南](DOCKER_AND_CONFIG_ZH.md) | [反向代理部署指南](REVERSE_PROXY_ZH.md)
