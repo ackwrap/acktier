@@ -1,7 +1,9 @@
 package control
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"math"
 	"net/http"
 	"sync"
@@ -62,18 +64,49 @@ func (rt *tenantRuntime) writeWithdrawal(w *countingResponseWriter, rc *http.Res
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
 	_ = rc.SetWriteDeadline(now.Add(10 * time.Second))
-	err := json.NewEncoder(w).Encode(types.MapStreamEvent{
+	var frameBuf bytes.Buffer
+	err := json.NewEncoder(&frameBuf).Encode(types.MapStreamEvent{
 		Type: "netmap", SentAt: now.UnixMilli(),
 		NetMap: &types.NetMap{
 			OwnerNetworkID: networkID, OwnerAuthorization: env, Revision: rt.revision.Load(),
 			Self: types.PeerNode{ID: id, NodeKey: key}, UpdatedAt: now,
 		},
 	})
-	rt.mapStats.initMapBytes.Add(uint64(w.written.Load()))
-	if err == nil && rc.Flush() == nil {
+	if err == nil && writeCountedStreamPayload(w, rc, frameBuf.Bytes(), &rt.mapStats.initMapBytes, &rt.mapStats.initMapsSent) {
 		delivered = true
-		rt.mapStats.initMapsSent.Add(1)
 	}
+}
+
+// writeCountedStreamPayload records wire bytes and message delivery before
+// writing and flushing to the underlying HTTP stream, rolling back on write or
+// flush failure so a peer reading the trailing newline always observes updated
+// counters immediately without racing the server goroutine.
+func writeCountedStreamPayload(w io.Writer, rc *http.ResponseController, payload []byte, bytesCounter, sentCounter *atomic.Uint64) bool {
+	wireLen := uint64(len(payload))
+	if bytesCounter != nil && wireLen > 0 {
+		bytesCounter.Add(wireLen)
+	}
+	if sentCounter != nil {
+		sentCounter.Add(1)
+	}
+	n, err := w.Write(payload)
+	if err == nil {
+		err = rc.Flush()
+	}
+	if err != nil {
+		if sentCounter != nil {
+			sentCounter.Add(^uint64(0))
+		}
+		if bytesCounter != nil {
+			accepted := uint64(max(n, 0))
+			if wireLen > accepted {
+				rejected := wireLen - accepted
+				bytesCounter.Add(-rejected)
+			}
+		}
+		return false
+	}
+	return true
 }
 
 // NodeBroadcastCounts tracks per-node connectivity and metric broadcast triggers.

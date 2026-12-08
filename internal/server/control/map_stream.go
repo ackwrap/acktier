@@ -1,6 +1,7 @@
 package control
 
 import (
+	"bytes"
 	"compress/gzip"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/ackwrap/acktier/internal/owner"
@@ -651,10 +653,11 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 	cw.Header().Set("X-Accel-Buffering", "no")
 	cw.Header().Set("Connection", "keep-alive")
 	cw.Header().Add("Vary", "Accept-Encoding")
+	var frameBuf bytes.Buffer
 	var gz *gzip.Writer
-	var streamWriter io.Writer = cw
+	var streamWriter io.Writer = &frameBuf
 	if useGzip {
-		if gw, err := gzip.NewWriterLevel(cw, gzip.BestSpeed); err == nil {
+		if gw, err := gzip.NewWriterLevel(&frameBuf, gzip.BestSpeed); err == nil {
 			cw.Header().Set("Content-Encoding", "gzip")
 			gz = gw
 			streamWriter = gw
@@ -664,62 +667,59 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 					_ = rc.SetWriteDeadline(time.Now().Add(2 * time.Second))
 				}
 				sub.deadlineMu.Unlock()
-				_ = gz.Close()
+				frameBuf.Reset()
+				if gz.Close() == nil && frameBuf.Len() > 0 {
+					_, _ = cw.Write(frameBuf.Bytes())
+				}
 			}()
 		}
 	}
 	cw.WriteHeader(http.StatusOK)
 
 	enc := json.NewEncoder(streamWriter)
-	writeEvent := func(ev types.MapStreamEvent) (int64, bool) {
+	writeEvent := func(ev types.MapStreamEvent, bytesCounter, sentCounter *atomic.Uint64) bool {
 		if !rt.authenticateNodeToken(nodeKey, bearer) {
-			return 0, false
+			return false
 		}
 		sub.deadlineMu.Lock()
 		if sub.closed {
 			sub.deadlineMu.Unlock()
-			return 0, false
+			return false
 		}
 		_ = rc.SetWriteDeadline(time.Now().Add(streamWriteDeadline))
 		sub.deadlineMu.Unlock()
 
-		before := cw.written.Load()
+		frameBuf.Reset()
 		if err := enc.Encode(ev); err != nil {
-			return cw.written.Load() - before, false
+			return false
 		}
 		if gz != nil {
 			if err := gz.Flush(); err != nil {
-				return cw.written.Load() - before, false
+				return false
 			}
 		}
-		if err := rc.Flush(); err != nil {
-			return cw.written.Load() - before, false
+		if !writeCountedStreamPayload(cw, rc, frameBuf.Bytes(), bytesCounter, sentCounter) {
+			return false
 		}
-		written := cw.written.Load() - before
 
 		sub.deadlineMu.Lock()
 		if !sub.closed {
 			_ = rc.SetWriteDeadline(time.Time{})
 		}
 		sub.deadlineMu.Unlock()
-		return written, true
+		return true
 	}
 	initMap, ok := rt.buildNetMapFor(sn.Node.ID)
 	if !ok {
 		return
 	}
-	initBytes, wroteInit := writeEvent(types.MapStreamEvent{
+	if !writeEvent(types.MapStreamEvent{
 		Type:   "netmap",
 		NetMap: &initMap,
 		SentAt: time.Now().UnixMilli(),
-	})
-	if initBytes > 0 {
-		rt.mapStats.initMapBytes.Add(uint64(initBytes))
-	}
-	if !wroteInit {
+	}, &rt.mapStats.initMapBytes, &rt.mapStats.initMapsSent) {
 		return
 	}
-	rt.mapStats.initMapsSent.Add(1)
 	sentRevision := initMap.Revision
 
 	keepalive := time.NewTicker(20 * time.Second)
@@ -735,18 +735,13 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 			if nm.Revision <= sentRevision {
 				continue
 			}
-			bcastBytes, wroteBcast := writeEvent(types.MapStreamEvent{
+			if !writeEvent(types.MapStreamEvent{
 				Type:   "netmap",
 				NetMap: &nm,
 				SentAt: time.Now().UnixMilli(),
-			})
-			if bcastBytes > 0 {
-				rt.mapStats.broadcastMapBytes.Add(uint64(bcastBytes))
-			}
-			if !wroteBcast {
+			}, &rt.mapStats.broadcastMapBytes, &rt.mapStats.broadcastMapsSent) {
 				return
 			}
-			rt.mapStats.broadcastMapsSent.Add(1)
 			sentRevision = nm.Revision
 		case <-keepalive.C:
 			// A broadcast increments the revision before delivering its snapshot.
@@ -754,11 +749,11 @@ func (s *Server) handleNodeMapStream(w http.ResponseWriter, r *http.Request) {
 			if rt.revision.Load() != sentRevision {
 				continue
 			}
-			if _, ok := writeEvent(types.MapStreamEvent{
+			if !writeEvent(types.MapStreamEvent{
 				Type:     "keepalive",
 				Revision: sentRevision,
 				SentAt:   time.Now().UnixMilli(),
-			}); !ok {
+			}, nil, nil) {
 				return
 			}
 		}
