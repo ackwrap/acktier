@@ -351,7 +351,6 @@ class _RoutingBackend extends LocalNodeBackend {
     bool? exitNoFallback,
     List<String>? exitBypass,
     List<String>? exitBypassDomains,
-    bool? exitBypassCn,
     List<String>? exitBypassDns,
   }) async {
     expect(exitNode, 'ccs');

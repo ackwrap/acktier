@@ -60,14 +60,6 @@ validate_exit_bypass_fields() {
 				;;
 		esac
 	done
-	json_get_type kind exitBypassCn
-	case "$kind" in
-		''|boolean) ;;
-		*)
-			rpc_error "exitBypassCn: expected a boolean"
-			return 1
-			;;
-	esac
 	return 0
 }
 

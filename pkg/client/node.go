@@ -123,6 +123,7 @@ type NodeConfig struct {
 	ExitForwarding         string              // Gateway forwarding mode: "auto", "userspace", or "kernel".
 	KernelForwarding       bool                // Force native forwarding for this Linux gateway.
 	ExitUpstream           *ExitUpstreamConfig // Optional exit-node upstream SOCKS5 proxy pool configuration.
+	InitialExitOptions     *ExitNodeOptions    // Optional startup exit/bypass overrides validated and persisted before Engine init.
 
 	// Optional custom dialers/transports for custom host environments or sandboxed testing.
 	CustomUDPConn  net.PacketConn // Takes precedence over ListenPacket for ordinary UDP.
@@ -177,6 +178,11 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 		_ = stMgr.Update(func(s *state.ConfigState) {
 			s.Hostname = cfg.Hostname
 		})
+	}
+	if cfg.InitialExitOptions != nil {
+		if err := engine.ApplyInitialExitOptionsToState(stMgr, *cfg.InitialExitOptions); err != nil {
+			return nil, fmt.Errorf("client: apply initial exit options: %w", err)
+		}
 	}
 
 	mtu := cfg.MTU

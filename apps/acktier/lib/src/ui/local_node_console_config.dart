@@ -542,7 +542,6 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
     bool? allowLan,
     List<String>? bypass,
     List<String>? bypassDomains,
-    bool? bypassCn,
     List<String>? bypassDns,
   }) async {
     final client = _client;
@@ -582,7 +581,6 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
           exitNoFallback: clearingExit ? false : null,
           exitBypass: bypass,
           exitBypassDomains: bypassDomains,
-          exitBypassCn: bypassCn,
           exitBypassDns: bypassDns,
         );
       } on AppFailure catch (error) {

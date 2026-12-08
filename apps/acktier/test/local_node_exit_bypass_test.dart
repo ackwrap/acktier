@@ -8,7 +8,6 @@ typedef _RecordedBypassCall = ({
   bool? allowLan,
   List<String>? ips,
   List<String>? domains,
-  bool? bypassCn,
   List<String>? directDns,
 });
 
@@ -17,7 +16,6 @@ class _DirectBypassBackend extends LocalNodeBackend {
   bool allowLanAccess = true;
   List<String> exitBypass = [];
   List<String> exitBypassDomains = [];
-  bool exitBypassCn = false;
   List<String> exitBypassDns = [];
   final calls = <_RecordedBypassCall>[];
 
@@ -33,7 +31,6 @@ class _DirectBypassBackend extends LocalNodeBackend {
     'allowLanAccess': allowLanAccess,
     'exitBypass': List<String>.from(exitBypass),
     'exitBypassDomains': List<String>.from(exitBypassDomains),
-    'exitBypassCn': exitBypassCn,
     'exitBypassDns': List<String>.from(exitBypassDns),
     'peers': [
       {
@@ -53,7 +50,6 @@ class _DirectBypassBackend extends LocalNodeBackend {
     bool? exitNoFallback,
     List<String>? exitBypass,
     List<String>? exitBypassDomains,
-    bool? exitBypassCn,
     List<String>? exitBypassDns,
   }) async {
     calls.add((
@@ -61,7 +57,6 @@ class _DirectBypassBackend extends LocalNodeBackend {
       allowLan: allowLanAccess,
       ips: exitBypass,
       domains: exitBypassDomains,
-      bypassCn: exitBypassCn,
       directDns: exitBypassDns,
     ));
     this.exitNode = exitNode;
@@ -70,7 +65,6 @@ class _DirectBypassBackend extends LocalNodeBackend {
     if (exitBypassDomains != null) {
       this.exitBypassDomains = List<String>.from(exitBypassDomains);
     }
-    if (exitBypassCn != null) this.exitBypassCn = exitBypassCn;
     if (exitBypassDns != null) {
       this.exitBypassDns = List<String>.from(exitBypassDns);
     }
@@ -81,7 +75,7 @@ void main() {
   test('normalizes domain direct rules and validates custom direct DNS', () {
     expect(normalizeExitBypassDomainRule('baidu.com'), 'baidu.com');
     expect(normalizeExitBypassDomainRule('.baidu.com'), 'baidu.com');
-    expect(normalizeExitBypassDomainRule('*.bilibili.com'), 'bilibili.com');
+    expect(normalizeExitBypassDomainRule('*.example.com'), 'example.com');
     expect(normalizeExitBypassDomainRule('.cn'), '.cn');
     expect(normalizeExitBypassDomainRule('*.cn'), '.cn');
     expect(normalizeExitBypassDomainRule('CN'), '.cn');
@@ -93,7 +87,7 @@ void main() {
       normalizeExitBypassDomainRule('=api.example.com'),
       'full:api.example.com',
     );
-    expect(normalizeExitBypassDomainRule('keyword:Bilibili'), 'keyword:bilibili');
+    expect(normalizeExitBypassDomainRule('keyword:Corp'), 'keyword:corp');
 
     expect(normalizeExitBypassDomainRule('https://baidu.com/path'), isNull);
     expect(normalizeExitBypassDomainRule('baidu.com/api'), isNull);
@@ -150,7 +144,6 @@ void main() {
                     allowLan,
                     bypass, {
                     bypassDomains,
-                    bypassCn,
                     bypassDns,
                   }) async {
                     updates.add((allowLan, bypass));
@@ -201,7 +194,7 @@ void main() {
   }
 
   testWidgets(
-    'domain & CN bypass section starts collapsed, expands on click, validates separately, and sends all fields on Save & Apply',
+    'Direct rules section starts collapsed, expands on click with domain and custom DNS inputs only, and sends all fields on Save & Apply',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(1280, 960));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -239,7 +232,6 @@ void main() {
                 allowLan,
                 bypass, {
                 bypassDomains,
-                bypassCn,
                 bypassDns,
               }) async {
                 recorded.add((
@@ -247,7 +239,6 @@ void main() {
                   allowLan: allowLan,
                   ips: bypass,
                   domains: bypassDomains,
-                  bypassCn: bypassCn,
                   directDns: bypassDns,
                 ));
               },
@@ -265,14 +256,13 @@ void main() {
       expect(find.byKey(const ValueKey('exit-bypass-ip-input')), findsOneWidget);
       expect(find.text('Direct rules'), findsOneWidget);
       expect(find.text('Click to configure'), findsOneWidget);
-      expect(find.byKey(const ValueKey('exit-bypass-cn-switch')), findsNothing);
       expect(
         find.byKey(const ValueKey('exit-bypass-domain-input')),
         findsNothing,
       );
       expect(find.byKey(const ValueKey('exit-bypass-dns-input')), findsNothing);
 
-      // Typing a domain in the IP/CIDR box gives a helpful hint pointing to the domain section.
+      // Typing a domain in the IP/CIDR box gives a helpful hint pointing to Direct rules below.
       await tester.enterText(
         find.byKey(const ValueKey('exit-bypass-ip-input')),
         'baidu.com',
@@ -295,34 +285,27 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.widgetWithText(InputChip, '192.168.100.0/24'), findsOneWidget);
 
-      // Click header to expand Direct rules.
+      // Click header to expand Direct rules: only Domain Rules + Custom Direct DNS inputs (no CN toggle).
       await tester.tap(find.text('Direct rules'));
       await tester.pumpAndSettle();
 
-      expect(
-        find.byKey(const ValueKey('exit-bypass-cn-switch')),
-        findsOneWidget,
-      );
+      expect(find.byType(Switch), findsNothing);
       expect(
         find.byKey(const ValueKey('exit-bypass-domain-input')),
         findsOneWidget,
       );
       expect(find.byKey(const ValueKey('exit-bypass-dns-input')), findsOneWidget);
 
-      // Toggle Bypass China mainland switch.
-      await tester.tap(find.byKey(const ValueKey('exit-bypass-cn-switch')));
-      await tester.pumpAndSettle();
-
-      // Add domain rules (*.bilibili.com -> bilibili.com, .cn).
+      // Add domain rules (*.example.com -> example.com, .cn).
       await tester.enterText(
         find.byKey(const ValueKey('exit-bypass-domain-input')),
-        '*.bilibili.com, .cn',
+        '*.example.com, .cn',
       );
       await tester.tap(find.byKey(const ValueKey('exit-bypass-domain-add')));
       await tester.pumpAndSettle();
-      expect(find.widgetWithText(InputChip, 'bilibili.com'), findsOneWidget);
+      expect(find.widgetWithText(InputChip, 'example.com'), findsOneWidget);
       expect(find.widgetWithText(InputChip, '.cn'), findsOneWidget);
-      expect(find.text('CN + 2 domains'), findsOneWidget);
+      expect(find.text('2 domains'), findsOneWidget);
 
       // Add custom direct DNS (223.5.5.5).
       await tester.enterText(
@@ -332,6 +315,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('exit-bypass-dns-add')));
       await tester.pumpAndSettle();
       expect(find.widgetWithText(InputChip, '223.5.5.5'), findsOneWidget);
+      expect(find.text('2 domains · Custom DNS'), findsOneWidget);
 
       // Save & apply from dialog.
       await tester.tap(find.text('Save & apply'));
@@ -339,30 +323,28 @@ void main() {
 
       expect(recorded, hasLength(1));
       expect(recorded.last.ips, ['192.168.100.0/24']);
-      expect(recorded.last.domains, ['bilibili.com', '.cn']);
-      expect(recorded.last.bypassCn, isTrue);
+      expect(recorded.last.domains, ['example.com', '.cn']);
       expect(recorded.last.directDns, ['223.5.5.5']);
 
-      // Overview pill shows combined preview and total rule count badge (CN + 2 domains + 1 IP = 4).
+      // Overview pill shows combined preview and total rule count badge (2 domains + 1 IP = 3).
       expect(
-        find.text('CN, bilibili.com, .cn +1'),
+        find.text('example.com, .cn, 192.168.100.0/24'),
         findsOneWidget,
       );
-      expect(find.text('4'), findsOneWidget);
+      expect(find.text('3'), findsOneWidget);
 
-      // Clicking Apply on Overview while status has not yet echoed still submits all 4 dirty fields.
+      // Clicking Apply on Overview while status has not yet echoed still submits all dirty fields.
       await tester.tap(find.text('Apply'));
       await tester.pumpAndSettle();
       expect(recorded, hasLength(2));
       expect(recorded.last.ips, ['192.168.100.0/24']);
-      expect(recorded.last.domains, ['bilibili.com', '.cn']);
-      expect(recorded.last.bypassCn, isTrue);
+      expect(recorded.last.domains, ['example.com', '.cn']);
       expect(recorded.last.directDns, ['223.5.5.5']);
     },
   );
 
   testWidgets(
-    'LocalNodeConsole sends exitBypassDomains, exitBypassCn, and exitBypassDns to backend and renders Chinese summary badge when collapsed',
+    'LocalNodeConsole sends exitBypassDomains and exitBypassDns to backend and renders Chinese summary badge when collapsed',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(1280, 960));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -389,18 +371,19 @@ void main() {
       // Collapsed by default in Chinese locale too.
       expect(find.text('直连规则'), findsOneWidget);
       expect(find.text('点击展开配置'), findsOneWidget);
-      expect(find.byKey(const ValueKey('exit-bypass-cn-switch')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('exit-bypass-domain-input')),
+        findsNothing,
+      );
 
-      // Expand, enable CN, add domain + DNS, save.
+      // Expand, add domains + DNS, save.
       await tester.tap(find.text('直连规则'));
       await tester.pumpAndSettle();
-      expect(find.text('绕过中国大陆（CN 域名与大陆 IP 直连）'), findsOneWidget);
+      expect(find.byType(Switch), findsNothing);
 
-      await tester.tap(find.byKey(const ValueKey('exit-bypass-cn-switch')));
-      await tester.pumpAndSettle();
       await tester.enterText(
         find.byKey(const ValueKey('exit-bypass-domain-input')),
-        '*.bilibili.com',
+        '*.example.com, full:api.corp.internal',
       );
       await tester.enterText(
         find.byKey(const ValueKey('exit-bypass-dns-input')),
@@ -411,26 +394,31 @@ void main() {
 
       expect(backend.calls, hasLength(1));
       expect(backend.exitBypass, isEmpty);
-      expect(backend.exitBypassDomains, ['bilibili.com']);
-      expect(backend.exitBypassCn, isTrue);
+      expect(
+        backend.exitBypassDomains,
+        ['example.com', 'full:api.corp.internal'],
+      );
       expect(backend.exitBypassDns, ['223.5.5.5', '119.29.29.29']);
 
-      // Overview preview in Chinese reflects CN 直连 + domain and rule count 2.
-      expect(find.text('CN 直连, bilibili.com'), findsOneWidget);
+      // Overview preview in Chinese reflects configured domains and rule count 2.
+      expect(find.text('example.com, full:api.corp.internal'), findsOneWidget);
       expect(find.text('2'), findsOneWidget);
 
       // Re-opening dialog starts collapsed again while showing the active Chinese summary pill.
       await tester.tap(find.text('编辑'));
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('exit-bypass-cn-switch')), findsNothing);
-      expect(find.text('CN 直连 + 1 条域名'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('exit-bypass-domain-input')),
+        findsNothing,
+      );
+      expect(find.text('2 条域名 · 自定义 DNS'), findsOneWidget);
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
     },
   );
 
   testWidgets(
-    'strict protection confirm dialog lists domain and CN direct bypass rules when configured',
+    'strict protection confirm dialog lists domain direct bypass rules when configured',
     (tester) async {
       await tester.pumpWidget(
         MaterialApp(
@@ -443,8 +431,7 @@ void main() {
                     exitNode: 'yecao-hk',
                     allowLan: true,
                     exitBypass: const ['192.168.100.0/24'],
-                    exitBypassDomains: const ['bilibili.com', '.cn'],
-                    exitBypassCn: true,
+                    exitBypassDomains: const ['example.com', '.cn'],
                   );
                 },
                 child: const Text('Open confirm'),
@@ -461,7 +448,7 @@ void main() {
         findsOneWidget,
       );
       expect(
-        find.textContaining('Direct bypass (domains / CN): CN, bilibili.com, .cn'),
+        find.textContaining('Direct bypass (domains): example.com, .cn'),
         findsOneWidget,
       );
     },
@@ -512,7 +499,7 @@ void main() {
               apiUrl: 'unix:///run/acktier/acktierd.sock',
               onRefresh: () {},
               onApplyExitNode:
-                  (_, _, _, {bypassDomains, bypassCn, bypassDns}) async {},
+                  (_, _, _, {bypassDomains, bypassDns}) async {},
               onPeerTransport: (peer, protocol) async =>
                   updates.add((peer, protocol)),
               onStartDaemon: () {},

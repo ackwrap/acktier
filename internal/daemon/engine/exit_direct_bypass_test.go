@@ -387,8 +387,8 @@ func TestExitDirectBypassDomainSplitDNSAndDataPlane(t *testing.T) {
 	udpSw := newMemUDPSwitch()
 
 	// Mock direct vs exit backends.
-	// Use 203.0.113.x (RFC 5737 test range, explicitly excluded from IsCNIP!) so
-	// direct routing is proven to come strictly from directBypassIPCache!
+	// Use 203.0.113.x (RFC 5737 test range) so direct routing is proven to come
+	// strictly from the learned direct-bypass DNS IP cache!
 	directDNSAddr, directDNSHits := startSelectiveMockUDPDNS(t, map[string]netip.Addr{
 		"www.bilibili.com":  netip.MustParseAddr("203.0.113.10"),
 		"live.bilibili.com": netip.MustParseAddr("203.0.113.55"),
@@ -612,14 +612,14 @@ func TestExitDirectBypassDomainSplitDNSAndDataPlane(t *testing.T) {
 	}
 }
 
-func TestExitDirectBypassCNIPAndOverlaySubnetSafety(t *testing.T) {
+func TestExitDirectBypassCIDRAndOverlaySubnetSafety(t *testing.T) {
 	tmp := t.TempDir()
 	st, err := store.NewFileStore(filepath.Join(tmp, "center", "state.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	pak, err := st.CreatePreAuthKey("cn-e2e", true, false, nil, time.Hour)
+	pak, err := st.CreatePreAuthKey("bypass-e2e", true, false, nil, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -636,7 +636,7 @@ func TestExitDirectBypassCNIPAndOverlaySubnetSafety(t *testing.T) {
 	directDNSAddr, directDNSHits := startSelectiveMockUDPDNS(t, map[string]netip.Addr{
 		"www.baidu.com": netip.MustParseAddr("110.242.68.66"),
 	})
-	directUDPAddr, directUDPHits := startTaggedUDPEcho(t, "CN-DIRECT:")
+	directUDPAddr, directUDPHits := startTaggedUDPEcho(t, "BYPASS-DIRECT:")
 	exitUDPAddr, exitUDPHits := startTaggedUDPEcho(t, "GLOBAL-EXIT:")
 	subnetUDPAddr, subnetUDPHits := startTaggedUDPEcho(t, "CORP-SUBNET:")
 	var exitDNSHits atomic.Int64
@@ -673,8 +673,8 @@ func TestExitDirectBypassCNIPAndOverlaySubnetSafety(t *testing.T) {
 	}
 	approveNodeRoutes(t, httpCli, exitNM.Self.ID, []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")})
 
-	// 2. Corporate Subnet Router advertising 14.215.177.0/24 (an IP block inside China Telecom!).
-	// Owner-approved subnet routes MUST take priority and NEVER be hijacked by ExitBypassCN!
+	// 2. Corporate Subnet Router advertising 14.215.177.0/24 (inside broader 14.215.0.0/16 ExitBypass!).
+	// Owner-approved subnet routes MUST take priority and NEVER be hijacked by ExitBypass!
 	subState, _ := state.LoadOrCreate(filepath.Join(tmp, "subnet.json"))
 	subTUN := tun.NewMemoryDevice("ack-sub", tun.DefaultMTU)
 	engSub, err := engine.New(engine.Options{
@@ -692,19 +692,19 @@ func TestExitDirectBypassCNIPAndOverlaySubnetSafety(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer engSub.Close()
-	approvedCNSubnet := netip.MustParsePrefix("14.215.177.0/24")
+	approvedSubnet := netip.MustParsePrefix("14.215.177.0/24")
 	subNM, err := engSub.Up(context.Background(), engine.UpRequest{
 		ServerURL:        "http://127.0.0.1:8080",
 		AuthKey:          pak.Key,
 		Hostname:         "corp-router",
-		AdvertisedRoutes: []netip.Prefix{approvedCNSubnet},
+		AdvertisedRoutes: []netip.Prefix{approvedSubnet},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	approveNodeRoutes(t, httpCli, subNM.Self.ID, []netip.Prefix{approvedCNSubnet})
+	approveNodeRoutes(t, httpCli, subNM.Self.ID, []netip.Prefix{approvedSubnet})
 
-	// 3. Client Node with ExitBypassCN = true.
+	// 3. Client Node with explicit ExitBypass CIDRs and ExitBypassDomains.
 	cliState, _ := state.LoadOrCreate(filepath.Join(tmp, "client.json"))
 	cliTUN := tun.NewMemoryDevice("ack-cli", tun.DefaultMTU)
 	engCli, err := engine.New(engine.Options{
@@ -726,14 +726,14 @@ func TestExitDirectBypassCNIPAndOverlaySubnetSafety(t *testing.T) {
 	}
 	defer engCli.Close()
 
-	yes := true
 	cliNM, err := engCli.Up(context.Background(), engine.UpRequest{
-		ServerURL:     "http://127.0.0.1:8080",
-		AuthKey:       pak.Key,
-		Hostname:      "cn-laptop",
-		ExitNode:      "exit-gw",
-		ExitBypassCN:  &yes,
-		ExitBypassDNS: []string{directDNSAddr},
+		ServerURL:         "http://127.0.0.1:8080",
+		AuthKey:           pak.Key,
+		Hostname:          "bypass-laptop",
+		ExitNode:          "exit-gw",
+		ExitBypass:        []string{"223.5.5.0/24", "14.215.0.0/16"},
+		ExitBypassDomains: []string{"baidu.com"},
+		ExitBypassDNS:     []string{directDNSAddr},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -749,21 +749,21 @@ func TestExitDirectBypassCNIPAndOverlaySubnetSafety(t *testing.T) {
 		t.Fatalf("PingPeer(corp-router): %v", err)
 	}
 
-	// A. CN IP traffic routes directly WITHOUT needing any prior DNS query!
-	cnDirectIP := netip.MustParseAddr("223.5.5.5")
-	gotCN := queryTUNUDP(t, cliTUN, cliIP, cnDirectIP, 45000, 443, []byte("alidns-https"))
-	if string(gotCN) != "CN-DIRECT:alidns-https" || directUDPHits.Load() != 1 || exitUDPHits.Load() != 0 {
-		t.Fatalf("expected CN IP direct without prior DNS, got %q (direct=%d exit=%d)", string(gotCN), directUDPHits.Load(), exitUDPHits.Load())
+	// A. Explicit ExitBypass CIDR traffic routes directly without needing any prior DNS query!
+	directIP := netip.MustParseAddr("223.5.5.5")
+	gotDirect := queryTUNUDP(t, cliTUN, cliIP, directIP, 45000, 443, []byte("alidns-https"))
+	if string(gotDirect) != "BYPASS-DIRECT:alidns-https" || directUDPHits.Load() != 1 || exitUDPHits.Load() != 0 {
+		t.Fatalf("expected explicit bypass IP direct without prior DNS, got %q (direct=%d exit=%d)", string(gotDirect), directUDPHits.Load(), exitUDPHits.Load())
 	}
 
-	// B. Non-CN public IP (1.1.1.1) still routes through the Exit Node!
+	// B. Non-bypassed public IP (1.1.1.1) still routes through the Exit Node!
 	foreignIP := netip.MustParseAddr("1.1.1.1")
 	gotGlobal := queryTUNUDP(t, cliTUN, cliIP, foreignIP, 45001, 443, []byte("cf-https"))
 	if string(gotGlobal) != "GLOBAL-EXIT:cf-https" || exitUDPHits.Load() != 1 {
-		t.Fatalf("expected non-CN IP via exit node, got %q", string(gotGlobal))
+		t.Fatalf("expected non-bypassed IP via exit node, got %q", string(gotGlobal))
 	}
 
-	// C. Built-in CN domain (www.baidu.com) resolves via Direct DNS, while github.com resolves via Exit DNS!
+	// C. Configured domain (www.baidu.com) resolves via Direct DNS, while github.com resolves via Exit DNS!
 	_ = queryTUNUDP(t, cliTUN, cliIP, dns.MagicDNSIPv4, 53400, 53,
 		buildDNSQueryForHost(t, 31, "www.baidu.com", dnsmessage.TypeA))
 	_ = queryTUNUDP(t, cliTUN, cliIP, dns.MagicDNSIPv4, 53401, 53,
@@ -772,13 +772,13 @@ func TestExitDirectBypassCNIPAndOverlaySubnetSafety(t *testing.T) {
 		t.Fatalf("expected baidu->direct(1) and github->exit(1), got direct=%d exit=%d", directDNSHits.Load(), exitDNSHits.Load())
 	}
 
-	// D. Owner-approved subnet route (14.215.177.39 in 14.215.177.0/24) MUST route to corp-router, NEVER hijacked by ExitBypassCN!
+	// D. Owner-approved subnet route (14.215.177.39 in 14.215.177.0/24) MUST route to corp-router, NEVER hijacked by ExitBypass!
 	gotSubnet := queryTUNUDP(t, cliTUN, cliIP, netip.MustParseAddr("14.215.177.39"), 45002, 8443, []byte("intranet"))
 	if string(gotSubnet) != "CORP-SUBNET:intranet" || subnetUDPHits.Load() != 1 {
-		t.Fatalf("expected Owner-approved subnet route to take precedence over ExitBypassCN, got %q", string(gotSubnet))
+		t.Fatalf("expected Owner-approved subnet route to take precedence over ExitBypass, got %q", string(gotSubnet))
 	}
 
-	// E. Overlay peer IP traffic MUST deliver straight to the peer's TUN, NEVER hijacked by ExitBypassCN!
+	// E. Overlay peer IP traffic MUST deliver straight to the peer's TUN, NEVER hijacked by ExitBypass!
 	peerPkt := pktutil.BuildUDPPacket(cliIP, subNM.Self.IPv4, 45003, 9000, []byte("overlay-msg"))
 	if err := cliTUN.InjectOutbound(peerPkt); err != nil {
 		t.Fatal(err)
@@ -792,14 +792,13 @@ func TestExitDirectBypassCNIPAndOverlaySubnetSafety(t *testing.T) {
 		t.Fatal("overlay peer packet was not delivered directly to peer TUN")
 	}
 
-	// F. Disabling ExitBypassCN restores Exit Node routing for CN IPs.
-	no := false
-	if err := engCli.ApplyExitNodeOptions(engine.ExitNodeOptions{KeepTarget: true, BypassCN: &no}); err != nil {
+	// F. Clearing ExitBypass restores Exit Node routing for 223.5.5.5.
+	if err := engCli.ApplyExitNodeOptions(engine.ExitNodeOptions{KeepTarget: true, Bypass: []string{}}); err != nil {
 		t.Fatal(err)
 	}
-	gotAfterOff := queryTUNUDP(t, cliTUN, cliIP, cnDirectIP, 45004, 443, []byte("after-cn-off"))
-	if string(gotAfterOff) != "GLOBAL-EXIT:after-cn-off" {
-		t.Fatalf("expected CN IP to route via exit after BypassCN=false, got %q", string(gotAfterOff))
+	gotAfterOff := queryTUNUDP(t, cliTUN, cliIP, directIP, 45004, 443, []byte("after-clear"))
+	if string(gotAfterOff) != "GLOBAL-EXIT:after-clear" {
+		t.Fatalf("expected IP to route via exit after Bypass clear, got %q", string(gotAfterOff))
 	}
 	_ = io.Discard
 }

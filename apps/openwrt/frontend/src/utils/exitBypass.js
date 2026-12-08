@@ -1,7 +1,6 @@
 // Validation, normalization, and summary helpers for Exit Direct Exceptions:
 // - exitBypass: IPv4 / IPv6 / CIDR entries
 // - exitBypassDomains: suffix ('baidu.com', '.cn'), exact ('full:foo.com'), keyword ('keyword:bar')
-// - exitBypassCn: boolean one-click China mainland bypass
 // - exitBypassDns: optional custom direct DNS servers (IPv4, IPv6, IPv4:port, [IPv6]:port)
 
 const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -59,6 +58,40 @@ export function isValidBypassIpCidr(raw) {
   if (!/^\d{1,3}$/.test(parts[1])) return false;
   const bits = Number(parts[1]);
   return bits > 0 && bits <= (v6 ? 128 : 32);
+}
+
+function isValidPort(portStr) {
+  if (!/^\d{1,5}$/.test(portStr)) return false;
+  const n = Number(portStr);
+  return n >= 1 && n <= 65535;
+}
+
+export function normalizeBypassDnsEntry(raw) {
+  const s = String(raw || '').trim();
+  if (!s || s.includes('/') || s.includes('://') || /\s/.test(s)) return null;
+
+  const bracketed = /^\[([^\]]+)\](?::(\d{1,5}))?$/.exec(s);
+  if (bracketed) {
+    const [, ip6, port] = bracketed;
+    if (!isValidIpv6(ip6)) return null;
+    if (port !== undefined) {
+      return isValidPort(port) ? `[${ip6.toLowerCase()}]:${Number(port)}` : null;
+    }
+    return ip6.toLowerCase();
+  }
+
+  const v4Match = /^((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?$/.exec(s);
+  if (v4Match) {
+    const [, ip4, port] = v4Match;
+    if (!isValidIpv4(ip4)) return null;
+    if (port !== undefined) {
+      return isValidPort(port) ? `${ip4}:${Number(port)}` : null;
+    }
+    return ip4;
+  }
+
+  if (isValidIpv6(s)) return s.toLowerCase();
+  return null;
 }
 
 function isValidDomainLabels(domain) {
@@ -122,54 +155,19 @@ export function looksLikeDomainCandidate(raw) {
   return /^(?:full:|keyword:|=|\*\.)/i.test(s);
 }
 
-function isValidPort(portStr) {
-  if (!/^\d{1,5}$/.test(portStr)) return false;
-  const n = Number(portStr);
-  return n >= 1 && n <= 65535;
+export function countExitBypassRules({ exitBypass = [], exitBypassDomains = [] } = {}) {
+  return (exitBypass?.length || 0) + (exitBypassDomains?.length || 0);
 }
 
-export function normalizeBypassDnsEntry(raw) {
-  const s = String(raw || '').trim();
-  if (!s || s.includes('/') || s.includes('://') || /\s/.test(s)) return null;
-
-  const bracketed = /^\[([^\]]+)\](?::(\d{1,5}))?$/.exec(s);
-  if (bracketed) {
-    const [, ip6, port] = bracketed;
-    if (!isValidIpv6(ip6)) return null;
-    if (port !== undefined) {
-      return isValidPort(port) ? `[${ip6.toLowerCase()}]:${Number(port)}` : null;
-    }
-    return ip6.toLowerCase();
-  }
-
-  const v4Match = /^((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?$/.exec(s);
-  if (v4Match) {
-    const [, ip4, port] = v4Match;
-    if (!isValidIpv4(ip4)) return null;
-    if (port !== undefined) {
-      return isValidPort(port) ? `${ip4}:${Number(port)}` : null;
-    }
-    return ip4;
-  }
-
-  if (isValidIpv6(s)) return s.toLowerCase();
-  return null;
-}
-
-export function countExitBypassRules({ exitBypass = [], exitBypassDomains = [], exitBypassCn = false } = {}) {
-  return (exitBypass?.length || 0) + (exitBypassDomains?.length || 0) + (exitBypassCn ? 1 : 0);
-}
-
-export function collectExitBypassItems({ exitBypass = [], exitBypassDomains = [], exitBypassCn = false } = {}, t) {
+export function collectExitBypassItems({ exitBypass = [], exitBypassDomains = [] } = {}) {
   const out = [];
-  if (exitBypassCn) out.push(t?.exitBypassCnShort || 'CN');
   if (Array.isArray(exitBypass)) out.push(...exitBypass);
   if (Array.isArray(exitBypassDomains)) out.push(...exitBypassDomains);
   return out;
 }
 
 export function formatExitBypassPreview(state = {}, t = {}) {
-  const items = collectExitBypassItems(state, t);
+  const items = collectExitBypassItems(state);
   const dns = Array.isArray(state.exitBypassDns) ? state.exitBypassDns : [];
   if (!items.length && !dns.length) return t.exitBypassEmpty || '';
   let summary = items.length <= 3
@@ -182,30 +180,26 @@ export function formatExitBypassPreview(state = {}, t = {}) {
   return summary;
 }
 
-export function formatExitBypassAdvBadge({ domains = [], bypassCn = false, directDns = [] } = {}, t = {}) {
+export function formatExitBypassAdvBadge({ domains = [], directDns = [] } = {}, t = {}) {
   const parts = [];
-  if (bypassCn) {
-    parts.push(domains.length ? (t.exitBypassAdvCnPrefix || 'CN') : (t.exitBypassCnShort || 'CN'));
-  }
   if (domains.length === 1) {
     parts.push(t.exitBypassAdvDomainOne || '1 domain');
   } else if (domains.length > 1) {
     parts.push((t.exitBypassAdvDomainMany || '{0} domains').replace('{0}', String(domains.length)));
   }
-  if (!parts.length && directDns.length > 0) {
-    parts.push(`DNS ×${directDns.length}`);
+  if (directDns.length > 0) {
+    parts.push(t.exitBypassAdvCustomDns || 'Custom DNS');
   }
   if (parts.length > 0) {
-    return { active: true, text: parts.join(' + ') };
+    return { active: true, text: parts.join(' · ') };
   }
   return { active: false, text: t.exitBypassAdvExpandHint || 'Click to configure' };
 }
 
-export function validateExitBypassUpdate(bypass, bypassDomains, bypassCn, bypassDns) {
+export function validateExitBypassUpdate(bypass, bypassDomains, bypassDns) {
   const isObj = Boolean(bypass && !Array.isArray(bypass) && typeof bypass === 'object');
   const nextIps = isObj ? bypass.exitBypass : bypass;
   const nextDomains = isObj ? bypass.exitBypassDomains : bypassDomains;
-  const nextCn = isObj ? bypass.exitBypassCn : bypassCn;
   const nextDns = isObj ? bypass.exitBypassDns : bypassDns;
   const out = {};
   if (Array.isArray(nextIps)) {
@@ -224,7 +218,6 @@ export function validateExitBypassUpdate(bypass, bypassDomains, bypassCn, bypass
       if (!out.exitBypassDomains.includes(norm)) out.exitBypassDomains.push(norm);
     }
   }
-  if (typeof nextCn === 'boolean') out.exitBypassCn = nextCn;
   if (Array.isArray(nextDns)) {
     out.exitBypassDns = [];
     for (const raw of nextDns) {

@@ -90,7 +90,6 @@ type UpRequest struct {
 	ExitNoFallback     *bool                     `json:"exitNoFallback,omitempty"`
 	ExitBypass         []string                  `json:"exitBypass,omitempty"`
 	ExitBypassDomains  []string                  `json:"exitBypassDomains,omitempty"`
-	ExitBypassCN       *bool                     `json:"exitBypassCn,omitempty"`
 	ExitBypassDNS      []string                  `json:"exitBypassDns,omitempty"`
 	RelayMode          types.RelayMode           `json:"relayMode,omitempty"` // "auto" (default) | "on" | "off"
 	MaxRelayMbps       float64                   `json:"maxRelayMbps,omitempty"`
@@ -136,11 +135,11 @@ type Engine struct {
 	gatewayBaseDial         func(ctx context.Context, network, address string) (net.Conn, error)
 	gatewayTCPDial          netstack.DialStreamFunc
 	gatewayUDPDial          netstack.DialPacketFunc
-	directBypassDNSExchange dns.ForwardQuery
-	directBypass            atomic.Pointer[compiledDirectBypass]
-	directBypassIPCache     directBypassIPCache
-	directBypassGwMu        sync.Mutex
-	directBypassGw          *netstack.Gateway
+	directBypassDNSExchange             dns.ForwardQuery
+	directBypass                        atomic.Pointer[compiledDirectBypass]
+	directBypassGwMu                    sync.Mutex
+	directBypassGw                      *netstack.Gateway
+	syncStrictUnderlayOnBypassIPForTest bool
 	exitUpstream            *exitupstream.Manager
 	kernelGateway           kernelforward.Forwarder
 	forwardingMode          kernelforward.Mode
@@ -459,7 +458,7 @@ func New(opts Options) (*Engine, error) {
 	e.relayCli.onDataDisconnect = e.recoverRelayPeers
 	e.relayCli.SetBatchHandler(e.handleCenterRelayedBatch)
 
-	if _, system := opts.TUN.(tun.SystemDevice); system && (!st.WantRunning || st.ExitNode == "" || st.ServerURL == "") {
+	if _, system := opts.TUN.(tun.SystemDevice); system && !hasPendingExitResume(st) {
 		// Restore host networking before dialing the coordinator, including
 		// when a stopped node never calls Up.
 		if err := e.clearSystemNetworkLocked(); err != nil {
@@ -740,9 +739,6 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 		}
 		if req.ExitBypassDomains != nil {
 			s.ExitBypassDomains = upBypassDomains
-		}
-		if req.ExitBypassCN != nil {
-			s.ExitBypassCN = *req.ExitBypassCN
 		}
 		if req.ExitBypassDNS != nil {
 			s.ExitBypassDNS = upBypassDNS

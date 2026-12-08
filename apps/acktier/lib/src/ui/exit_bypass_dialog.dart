@@ -15,8 +15,7 @@ export 'exit_bypass_domain_section.dart'
         normalizeExitBypassDomainRule;
 
 /// Opens the modal dialog for managing direct-bypass IP/CIDR exceptions,
-/// one-click China mainland bypass, domain rules, and optional custom direct
-/// DNS.
+/// direct domain rules, and optional custom direct DNS.
 Future<ExitBypassSettings?> showExitBypassSettingsDialog(
   BuildContext context, {
   ExitBypassSettings initialSettings = const ExitBypassSettings(),
@@ -57,7 +56,6 @@ class _ExitBypassDialogState extends State<_ExitBypassDialog> {
   late final List<String> _domains = List<String>.from(
     widget.initialSettings.domains,
   );
-  late bool _bypassCn = widget.initialSettings.bypassCn;
   late final List<String> _directDns = List<String>.from(
     widget.initialSettings.directDns,
   );
@@ -188,16 +186,12 @@ class _ExitBypassDialogState extends State<_ExitBypassDialog> {
   }
 
   bool get _hasAnyConfig =>
-      _ips.isNotEmpty ||
-      _domains.isNotEmpty ||
-      _bypassCn ||
-      _directDns.isNotEmpty;
+      _ips.isNotEmpty || _domains.isNotEmpty || _directDns.isNotEmpty;
 
   void _clearAll() {
     setState(() {
       _ips.clear();
       _domains.clear();
-      _bypassCn = false;
       _directDns.clear();
       _ipError = null;
       _domainError = null;
@@ -228,7 +222,6 @@ class _ExitBypassDialogState extends State<_ExitBypassDialog> {
       ExitBypassSettings(
         ips: List<String>.unmodifiable(_ips),
         domains: List<String>.unmodifiable(_domains),
-        bypassCn: _bypassCn,
         directDns: List<String>.unmodifiable(_directDns),
       ),
     );
@@ -353,8 +346,6 @@ class _ExitBypassDialogState extends State<_ExitBypassDialog> {
                 expanded: _domainExpanded,
                 onToggleExpanded: () =>
                     setState(() => _domainExpanded = !_domainExpanded),
-                bypassCn: _bypassCn,
-                onBypassCnChanged: (next) => setState(() => _bypassCn = next),
                 domains: _domains,
                 domainController: _domainInput,
                 domainError: _domainError,

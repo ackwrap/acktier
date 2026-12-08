@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/ackwrap/acktier/internal/daemon/state"
@@ -82,12 +85,10 @@ func TestDaemonClientApplyExitNodeOptionsPreservesAndClears(t *testing.T) {
 	dc := NewDaemonClient(srv.URL, srv.Client())
 	dc.SetToken(node.LocalAPIToken())
 
-	yes := true
 	if err := dc.ApplyExitNodeOptions(context.Background(), ExitNodeRequest{
 		KeepExitNode:      true,
 		ExitBypass:        []string{"223.5.5.5"},
 		ExitBypassDomains: []string{"*.bilibili.com", ".cn"},
-		ExitBypassCN:      &yes,
 		ExitBypassDNS:     []string{"223.5.5.5", "119.29.29.29"},
 	}); err != nil {
 		t.Fatalf("ApplyExitNodeOptions set: %v", err)
@@ -97,7 +98,7 @@ func TestDaemonClientApplyExitNodeOptionsPreservesAndClears(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !st.ExitBypassCN || len(st.ExitBypass) != 1 || len(st.ExitBypassDomains) != 2 || len(st.ExitBypassDNS) != 2 {
+	if len(st.ExitBypass) != 1 || len(st.ExitBypassDomains) != 2 || len(st.ExitBypassDNS) != 2 {
 		t.Fatalf("Status mismatch after set: %+v", st)
 	}
 
@@ -112,7 +113,75 @@ func TestDaemonClientApplyExitNodeOptionsPreservesAndClears(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(st.ExitBypassDomains) != 0 || len(st.ExitBypass) != 1 || len(st.ExitBypassDNS) != 2 || !st.ExitBypassCN {
+	if len(st.ExitBypassDomains) != 0 || len(st.ExitBypass) != 1 || len(st.ExitBypassDNS) != 2 {
 		t.Fatalf("Status mismatch after partial clear: %+v", st)
 	}
+}
+
+type clientRecordingSystemTUN struct {
+	*tun.MemoryDevice
+	mu    sync.Mutex
+	plans []tun.RoutePlan
+}
+
+func (d *clientRecordingSystemTUN) ConfigureAddresses(_, _ netip.Prefix) error { return nil }
+
+func (d *clientRecordingSystemTUN) SyncRoutes(desired []netip.Prefix) error {
+	return d.SyncNetwork(tun.RoutePlan{Prefixes: desired})
+}
+
+func (d *clientRecordingSystemTUN) SyncNetwork(plan tun.RoutePlan) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.plans = append(d.plans, plan)
+	return nil
+}
+
+func TestNewNodeInitialExitOptionsPreservesArmedExitNoFallback(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "restart-state.json")
+	st, err := state.LoadOrCreate(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Update(func(c *state.ConfigState) {
+		c.WantRunning = true
+		c.ServerURL = "https://center.example:8443"
+		c.ExitNode = "exit-gw"
+		c.BlockDirectBypass = true
+		c.ExitNoFallback = true
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sysDev := &clientRecordingSystemTUN{MemoryDevice: tun.NewMemoryDevice("acktier-sys0", tun.DefaultMTU)}
+	cfg := DefaultNodeConfig(statePath)
+	cfg.TUNMode = TUNCustom
+	cfg.CustomTUN = sysDev
+	cfg.UDPListenAddr = ""
+	cfg.TCPListenAddr = ""
+	cfg.HY2ListenAddr = ""
+	cfg.AnyTLSListenAddr = ""
+	cfg.EnableUPnP = false
+	cfg.EnableLANDiscovery = false
+	cfg.InitialExitOptions = &ExitNodeOptions{
+		KeepTarget:    true,
+		BypassDomains: []string{"*.baidu.com"},
+		BypassDNS:     []string{"223.5.5.5"},
+	}
+
+	node, err := NewNode(cfg)
+	if err != nil {
+		t.Fatalf("NewNode: %v", err)
+	}
+	sysDev.mu.Lock()
+	startupPlans := len(sysDev.plans)
+	sysDev.mu.Unlock()
+	if startupPlans != 0 {
+		t.Fatalf("expected 0 SyncNetwork calls during NewNode with armed ExitNoFallback, got %d", startupPlans)
+	}
+	got := node.Status()
+	if got.ExitNode != "exit-gw" || !got.BlockDirectBypass || !got.ExitNoFallback || !slices.Equal(got.ExitBypassDomains, []string{"baidu.com"}) {
+		t.Fatalf("unexpected node status after NewNode: %+v", got)
+	}
+	_ = node.Close()
 }

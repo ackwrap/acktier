@@ -170,14 +170,13 @@ func TestExitDirectBypassPostAndPatchPreservationAndClear(t *testing.T) {
 		"exitNode":          "",
 		"exitBypass":        []string{"1.2.4.8", "223.5.5.0/24"},
 		"exitBypassDomains": []string{"*.Bilibili.com", ".cn", "=ip.sb", "keyword:baidu"},
-		"exitBypassCn":      true,
 		"exitBypassDns":     []string{"223.5.5.5", "127.0.0.1:5353"},
 	})
 	if resp.Code != http.StatusOK {
 		t.Fatalf("initial POST got %d: %s", resp.Code, resp.Body.String())
 	}
 	st := eng.Status()
-	if !st.ExitBypassCN || len(st.ExitBypass) != 2 || len(st.ExitBypassDomains) != 4 || len(st.ExitBypassDNS) != 2 {
+	if len(st.ExitBypass) != 2 || len(st.ExitBypassDomains) != 4 || len(st.ExitBypassDNS) != 2 {
 		t.Fatalf("unexpected status after initial POST: %+v", st)
 	}
 	if st.ExitBypassDomains[0] != "bilibili.com" || st.ExitBypassDomains[1] != ".cn" || st.ExitBypassDomains[2] != "full:ip.sb" {
@@ -192,7 +191,7 @@ func TestExitDirectBypassPostAndPatchPreservationAndClear(t *testing.T) {
 		t.Fatalf("partial POST got %d: %s", resp.Code, resp.Body.String())
 	}
 	st = eng.Status()
-	if st.AllowLANAccess || !st.ExitBypassCN || len(st.ExitBypass) != 2 || len(st.ExitBypassDomains) != 4 || len(st.ExitBypassDNS) != 2 {
+	if st.AllowLANAccess || len(st.ExitBypass) != 2 || len(st.ExitBypassDomains) != 4 || len(st.ExitBypassDNS) != 2 {
 		t.Fatalf("omitted fields were not preserved on POST: %+v", st)
 	}
 
@@ -203,7 +202,7 @@ func TestExitDirectBypassPostAndPatchPreservationAndClear(t *testing.T) {
 		t.Fatalf("partial PATCH got %d: %s", resp.Code, resp.Body.String())
 	}
 	st = eng.Status()
-	if len(st.ExitBypassDomains) != 1 || st.ExitBypassDomains[0] != "taobao.com" || !st.ExitBypassCN || len(st.ExitBypass) != 2 || len(st.ExitBypassDNS) != 2 {
+	if len(st.ExitBypassDomains) != 1 || st.ExitBypassDomains[0] != "taobao.com" || len(st.ExitBypass) != 2 || len(st.ExitBypassDNS) != 2 {
 		t.Fatalf("partial PATCH did not preserve other fields: %+v", st)
 	}
 
@@ -234,19 +233,156 @@ func TestExitDirectBypassPostAndPatchPreservationAndClear(t *testing.T) {
 		t.Fatalf("clear PATCH got %d: %s", resp.Code, resp.Body.String())
 	}
 	st = eng.Status()
-	if len(st.ExitBypassDomains) != 0 || len(st.ExitBypassDNS) != 0 || len(st.ExitBypass) != 2 || !st.ExitBypassCN {
+	if len(st.ExitBypassDomains) != 0 || len(st.ExitBypassDNS) != 0 || len(st.ExitBypass) != 2 {
 		t.Fatalf("explicit [] clear on PATCH mismatch: %+v", st)
 	}
 
 	resp = doP2PReq(h, tok, http.MethodPost, path, map[string]any{
-		"exitBypass":   []string{},
-		"exitBypassCn": false,
+		"exitBypass": []string{},
 	})
 	if resp.Code != http.StatusOK {
 		t.Fatalf("clear POST got %d: %s", resp.Code, resp.Body.String())
 	}
 	st = eng.Status()
-	if len(st.ExitBypass) != 0 || st.ExitBypassCN {
-		t.Fatalf("explicit [] / false clear on POST mismatch: %+v", st)
+	if len(st.ExitBypass) != 0 {
+		t.Fatalf("explicit [] clear on POST mismatch: %+v", st)
+	}
+}
+
+func TestPatchExitNodeAtomicRollbackOnInvalidBypassFields(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	stMgr, err := state.LoadOrCreate(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selfKey := stMgr.Get().NodeKey.Public()
+	var peerKey types.PublicKey
+	peerKey[0] = 0x77
+	nm := types.NetMap{
+		Revision: 1,
+		Self: types.PeerNode{
+			ID:      1,
+			Name:    "laptop",
+			NodeKey: selfKey,
+			IPv4:    netip.MustParseAddr("10.77.0.2"),
+			Online:  true,
+		},
+		Peers: []types.PeerNode{{
+			ID:             2,
+			Name:           "exit-gw",
+			NodeKey:        peerKey,
+			IPv4:           netip.MustParseAddr("10.77.0.5"),
+			Online:         true,
+			ApprovedRoutes: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")},
+		}},
+	}
+	ctrl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/node/register":
+			_ = json.NewEncoder(w).Encode(types.RegisterResponse{
+				NodeToken: "test-node-token",
+				NetMap:    nm,
+			})
+		case "/api/v1/node/map/stream":
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			w.WriteHeader(http.StatusOK)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			<-r.Context().Done()
+		case "/api/v1/node/heartbeat":
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ctrl.Close()
+
+	eng, err := engine.New(engine.Options{
+		State:             stMgr,
+		TUN:               tun.NewMemoryDevice("acktier-atomic", tun.DefaultMTU),
+		AllowInsecureHTTP: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	if _, err := eng.Up(context.Background(), engine.UpRequest{
+		ServerURL:         ctrl.URL,
+		ExitNode:          "exit-gw",
+		AllowInsecureHTTP: true,
+	}); err != nil {
+		t.Fatalf("Up failed: %v", err)
+	}
+
+	const tok = "test-token-atomic"
+	srv := NewServer(eng, tok)
+	h := srv.Handler()
+	wakeCh, unsub := srv.subscribeStateWake()
+	defer unsub()
+
+	cases := []struct {
+		name string
+		body map[string]any
+	}{
+		{
+			name: "invalid_domain_url",
+			body: map[string]any{
+				"exitNode":          "exit-gw",
+				"blockDirectBypass": true,
+				"exitNoFallback":    false,
+				"exitBypassDomains": []string{"http://invalid/url"},
+			},
+		},
+		{
+			name: "invalid_magicdns_ip",
+			body: map[string]any{
+				"exitNode":          "exit-gw",
+				"blockDirectBypass": true,
+				"exitNoFallback":    false,
+				"exitBypassDns":     []string{"100.100.100.100"},
+			},
+		},
+		{
+			name: "invalid_bypass_cidr",
+			body: map[string]any{
+				"exitNode":          "exit-gw",
+				"blockDirectBypass": true,
+				"exitNoFallback":    false,
+				"exitBypass":        []string{"not-a-valid-ip"},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := doP2PReq(h, tok, http.MethodPatch, "/local/v1/exit-node", tc.body)
+			if resp.Code != http.StatusBadRequest {
+				t.Fatalf("got HTTP %d, want 400; body=%s", resp.Code, resp.Body.String())
+			}
+			st := eng.Status()
+			if st.ExitNode != "exit-gw" || st.BlockDirectBypass || st.ExitNoFallback {
+				t.Fatalf("Status mutated after failed PATCH: exit=%q block=%v noFallback=%v",
+					st.ExitNode, st.BlockDirectBypass, st.ExitNoFallback)
+			}
+			persisted := stMgr.Get()
+			if persisted.ExitNode != "exit-gw" || persisted.BlockDirectBypass || persisted.ExitNoFallback {
+				t.Fatalf("in-memory stateMgr mutated after failed PATCH: %+v", persisted)
+			}
+			reloaded, err := state.LoadOrCreate(statePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			disk := reloaded.Get()
+			if disk.ExitNode != "exit-gw" || disk.BlockDirectBypass || disk.ExitNoFallback {
+				t.Fatalf("disk state.json mutated after failed PATCH: %+v", disk)
+			}
+			select {
+			case <-wakeCh:
+				t.Fatal("NotifyWatchers fired despite failed atomic PATCH")
+			default:
+			}
+		})
 	}
 }

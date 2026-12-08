@@ -67,7 +67,6 @@ const exitNoFallback = ref(false);
 const exitProtection = computed(() => exitProtectionFromFlags(blockDirectBypass.value, exitNoFallback.value));
 const exitBypassList = ref([]);
 const exitBypassDomains = ref([]);
-const exitBypassCn = ref(false);
 const exitBypassDns = ref([]);
 const bypassDialogRef = ref(null);
 const protectionDialogRef = ref(null);
@@ -79,7 +78,6 @@ let lastAcknowledgedConflict = '';
 const exitBypassState = computed(() => ({
   exitBypass: exitBypassList.value,
   exitBypassDomains: exitBypassDomains.value,
-  exitBypassCn: exitBypassCn.value,
   exitBypassDns: exitBypassDns.value,
 }));
 const exitBypassCount = computed(() => countExitBypassRules(exitBypassState.value));
@@ -181,7 +179,6 @@ async function loadOverview() {
       }
       exitBypassList.value = [...(res.status.exitBypass || [])];
       exitBypassDomains.value = [...(res.status.exitBypassDomains || [])];
-      exitBypassCn.value = res.status.exitBypassCn === true;
       exitBypassDns.value = [...(res.status.exitBypassDns || [])];
       status.value = res.status;
       checkSelfExitConflict(res.status);
@@ -315,7 +312,6 @@ function syncExitStateFromStatus(st) {
   exitNoFallback.value = st.exitNoFallback === true;
   exitBypassList.value = [...(st.exitBypass || [])];
   exitBypassDomains.value = [...(st.exitBypassDomains || [])];
-  exitBypassCn.value = st.exitBypassCn === true;
   exitBypassDns.value = [...(st.exitBypassDns || [])];
   checkSelfExitConflict(st);
 }
@@ -339,7 +335,6 @@ async function handleSetExit(target = selectedExit.value, explicitBypass) {
           undefined,
           nextNoFallback,
           explicitBypass.exitBypassDomains,
-          explicitBypass.exitBypassCn,
           explicitBypass.exitBypassDns,
         )
       : bridge.setExitNode(target, allowLan.value, explicitBypass, undefined, nextNoFallback)),
@@ -523,7 +518,6 @@ async function handleDeleteEnrollment() {
     lastAcknowledgedConflict = '';
     exitBypassList.value = [];
     exitBypassDomains.value = [];
-    exitBypassCn.value = false;
     exitBypassDns.value = [];
     blockDirectBypass.value = false;
     exitNoFallback.value = false;
@@ -689,7 +683,7 @@ onBeforeUnmount(() => {
                   <span>{{ t.allowLan }}</span>
                 </label>
                 <button type="button" class="btn btn-sm" :disabled="busyAction || savingConfig" :title="exitBypassPreview" @click="bypassDialogRef?.open()">
-                  {{ t.exitBypass }} ({{ exitBypassCount }}){{ exitBypassCn ? ` · ${t.exitBypassCnShort}` : '' }} · {{ t.exitBypassEdit }}
+                  {{ t.exitBypass }} ({{ exitBypassCount }}) · {{ t.exitBypassEdit }}
                 </button>
                 <div v-if="selfIsExitNode" class="self-exit-banner" role="status">
                   <span>{{ status?.exitConflictPending ? t.selfExitConflictPending : t.selfExitConflictBanner }}</span>
@@ -889,7 +883,6 @@ onBeforeUnmount(() => {
       :t="t"
       :items="exitBypassList"
       :domains="exitBypassDomains"
-      :bypass-cn="exitBypassCn"
       :direct-dns="exitBypassDns"
       :busy="busyAction || savingConfig"
       @save="(payload) => handleSetExit(selectedExit, payload)"
@@ -903,7 +896,6 @@ onBeforeUnmount(() => {
       :allow-lan="allowLan"
       :exit-bypass="exitBypassList"
       :exit-bypass-domains="exitBypassDomains"
-      :exit-bypass-cn="exitBypassCn"
       :busy="busyAction || savingConfig"
       @confirm="confirmStrictProtection"
       @cancel="cancelStrictProtection"

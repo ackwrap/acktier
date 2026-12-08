@@ -14,7 +14,6 @@ const props = defineProps({
   t: { type: Object, required: true },
   items: { type: Array, default: () => [] },
   domains: { type: Array, default: () => [] },
-  bypassCn: { type: Boolean, default: false },
   directDns: { type: Array, default: () => [] },
   busy: { type: Boolean, default: false },
 });
@@ -27,7 +26,6 @@ const closeDialog = useDialogClose(dialogRef);
 
 const draft = ref([]);
 const draftDomains = ref([]);
-const draftCn = ref(false);
 const draftDns = ref([]);
 
 const input = ref('');
@@ -41,18 +39,16 @@ const domainExpanded = ref(false);
 
 const advBadge = computed(() => formatExitBypassAdvBadge({
   domains: draftDomains.value,
-  bypassCn: draftCn.value,
   directDns: draftDns.value,
 }, props.t));
 
 const hasAnyRule = computed(() =>
-  draft.value.length > 0 || draftDomains.value.length > 0 || draftCn.value || draftDns.value.length > 0,
+  draft.value.length > 0 || draftDomains.value.length > 0 || draftDns.value.length > 0,
 );
 
 function syncFromProps() {
   draft.value = [...(props.items || [])];
   draftDomains.value = [...(props.domains || [])];
-  draftCn.value = Boolean(props.bypassCn);
   draftDns.value = [...(props.directDns || [])];
 }
 
@@ -176,7 +172,6 @@ function removeDns(addr) {
 function clearAll() {
   draft.value = [];
   draftDomains.value = [];
-  draftCn.value = false;
   draftDns.value = [];
   error.value = '';
   domainError.value = '';
@@ -196,7 +191,6 @@ async function submit() {
   const payload = {
     exitBypass: [...draft.value],
     exitBypassDomains: [...draftDomains.value],
-    exitBypassCn: Boolean(draftCn.value),
     exitBypassDns: [...draftDns.value],
   };
   await closeDialog();
@@ -204,7 +198,7 @@ async function submit() {
 }
 
 watch(
-  () => [props.items, props.domains, props.bypassCn, props.directDns],
+  () => [props.items, props.domains, props.directDns],
   () => {
     if (!dialogRef.value?.open) syncFromProps();
   },
@@ -271,20 +265,6 @@ defineExpose({ open });
         </button>
 
         <div v-if="domainExpanded" class="bypass-adv-body">
-          <label class="bypass-cn-row" :for="`${uid}-cn-toggle`">
-            <span class="bypass-cn-copy">
-              <strong class="bypass-cn-title">{{ t.exitBypassCnTitle }}</strong>
-              <span class="bypass-cn-desc">{{ t.exitBypassCnDesc }}</span>
-            </span>
-            <input
-              :id="`${uid}-cn-toggle`"
-              v-model="draftCn"
-              type="checkbox"
-              class="toggle-switch"
-              :disabled="busy"
-            />
-          </label>
-
           <div class="bypass-sub-block">
             <label class="bypass-field-label" :for="`${uid}-domain-input`">{{ t.exitBypassDomainLabel }}</label>
             <p :id="`${uid}-domain-hint`" class="bypass-sub-hint">{{ t.exitBypassDomainHint }}</p>
@@ -373,7 +353,7 @@ defineExpose({ open });
 <style scoped>
 .bypass-dialog {
   width: min(560px, calc(100vw - 24px));
-  max-height: min(88vh, 780px);
+  max-height: min(88vh, 760px);
   overflow-y: auto;
 }
 .bypass-header .sec-desc { margin: 4px 0 0; }
@@ -452,20 +432,6 @@ defineExpose({ open });
   flex-direction: column;
   gap: 13px;
 }
-.bypass-cn-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 9px 11px;
-  border-radius: 10px;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-faint);
-  cursor: pointer;
-}
-.bypass-cn-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.bypass-cn-title { font-size: 0.82rem; font-weight: 600; color: var(--text-main); }
-.bypass-cn-desc { font-size: 0.74rem; color: var(--text-muted); line-height: 1.38; }
 .bypass-dns-auto {
   padding: 7px 10px;
   border-radius: 8px;

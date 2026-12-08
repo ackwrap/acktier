@@ -70,7 +70,6 @@ func TestDaemonConfigJSONCAndAllFields(t *testing.T) {
   "allowLanAccess": false,
   "exitBypass": ["1.2.4.8", "223.5.5.0/24"],
   "exitBypassDomains": ["*.bilibili.com", ".cn", "full:ip.cn", "keyword:baidu"],
-  "exitBypassCn": true,
   "exitBypassDns": ["223.5.5.5", "119.29.29.29:53"],
   "tlsCa": "` + caPath + `",
   "insecureHttp": true,
@@ -153,9 +152,6 @@ func TestDaemonConfigJSONCAndAllFields(t *testing.T) {
 	}
 	if !reflect.DeepEqual(upOpts.ExitBypassDomains, []string{"bilibili.com", ".cn", "full:ip.cn", "keyword:baidu"}) {
 		t.Fatalf("ExitBypassDomains = %v", upOpts.ExitBypassDomains)
-	}
-	if upOpts.ExitBypassCN == nil || !*upOpts.ExitBypassCN {
-		t.Fatalf("ExitBypassCN = %v, want true", upOpts.ExitBypassCN)
 	}
 	if !reflect.DeepEqual(upOpts.ExitBypassDNS, []string{"223.5.5.5", "119.29.29.29:53"}) {
 		t.Fatalf("ExitBypassDNS = %v", upOpts.ExitBypassDNS)

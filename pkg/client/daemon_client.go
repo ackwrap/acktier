@@ -321,7 +321,7 @@ func (c *DaemonClient) SetExitNodeWithOptions(ctx context.Context, peer string, 
 }
 
 // ExitNodeRequest configures exit-node selection, guards, IP/CIDR bypass,
-// domain direct-bypass rules, China Mainland bypass, and custom direct DNS over LocalAPI.
+// domain direct-bypass rules, and custom direct DNS over LocalAPI.
 // Nil pointer or nil slice fields preserve saved settings; non-nil empty slices clear lists.
 type ExitNodeRequest struct {
 	ExitNode          string
@@ -331,7 +331,6 @@ type ExitNodeRequest struct {
 	ExitNoFallback    *bool
 	ExitBypass        []string
 	ExitBypassDomains []string
-	ExitBypassCN      *bool
 	ExitBypassDNS     []string
 }
 
@@ -353,13 +352,11 @@ func (c *DaemonClient) ApplyExitNodeOptions(ctx context.Context, opts ExitNodeRe
 		ExitNoFallback    *bool     `json:"exitNoFallback,omitempty"`
 		Bypass            *[]string `json:"exitBypass,omitempty"`
 		BypassDomains     *[]string `json:"exitBypassDomains,omitempty"`
-		BypassCN          *bool     `json:"exitBypassCn,omitempty"`
 		BypassDNS         *[]string `json:"exitBypassDns,omitempty"`
 	}{
 		AllowLAN:          opts.AllowLAN,
 		BlockDirectBypass: opts.BlockDirectBypass,
 		ExitNoFallback:    opts.ExitNoFallback,
-		BypassCN:          opts.ExitBypassCN,
 	}
 	if !opts.KeepExitNode {
 		exit := opts.ExitNode

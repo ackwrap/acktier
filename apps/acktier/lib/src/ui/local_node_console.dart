@@ -701,14 +701,12 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
                         allowLan,
                         bypass, {
                         bypassDomains,
-                        bypassCn,
                         bypassDns,
                       }) => _applyExitNode(
                         exitNode,
                         allowLan: allowLan,
                         bypass: bypass,
                         bypassDomains: bypassDomains,
-                        bypassCn: bypassCn,
                         bypassDns: bypassDns,
                       ),
                 onChangeExitProtection: !_has(NodeCapability.exitNode)

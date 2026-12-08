@@ -259,7 +259,6 @@ class LocalNodeClient extends LocalNodeBackend {
     bool? exitNoFallback,
     List<String>? exitBypass,
     List<String>? exitBypassDomains,
-    bool? exitBypassCn,
     List<String>? exitBypassDns,
   }) async {
     await _call(
@@ -272,7 +271,6 @@ class LocalNodeClient extends LocalNodeBackend {
         'exitNoFallback': ?exitNoFallback,
         'exitBypass': ?exitBypass,
         'exitBypassDomains': ?exitBypassDomains,
-        'exitBypassCn': ?exitBypassCn,
         'exitBypassDns': ?exitBypassDns,
       },
     );

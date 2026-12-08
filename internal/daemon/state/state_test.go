@@ -59,7 +59,6 @@ func TestExitDirectBypassStatePersistenceAndClone(t *testing.T) {
 	}
 	if err := m.Update(func(s *ConfigState) {
 		s.ExitBypassDomains = []string{"bilibili.com", ".cn"}
-		s.ExitBypassCN = true
 		s.ExitBypassDNS = []string{"223.5.5.5", "119.29.29.29"}
 	}); err != nil {
 		t.Fatal(err)
@@ -77,7 +76,7 @@ func TestExitDirectBypassStatePersistenceAndClone(t *testing.T) {
 		t.Fatal(err)
 	}
 	rg := reloaded.Get()
-	if !rg.ExitBypassCN || len(rg.ExitBypassDomains) != 2 || len(rg.ExitBypassDNS) != 2 {
+	if len(rg.ExitBypassDomains) != 2 || len(rg.ExitBypassDNS) != 2 {
 		t.Fatalf("reloaded state mismatch: %+v", rg)
 	}
 }

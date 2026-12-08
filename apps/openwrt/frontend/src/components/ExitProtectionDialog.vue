@@ -9,15 +9,13 @@ const props = defineProps({
   allowLan: { type: Boolean, default: true },
   exitBypass: { type: Array, default: () => [] },
   exitBypassDomains: { type: Array, default: () => [] },
-  exitBypassCn: { type: Boolean, default: false },
   busy: { type: Boolean, default: false },
 });
 
 const bypassItems = computed(() => collectExitBypassItems({
   exitBypass: props.exitBypass,
   exitBypassDomains: props.exitBypassDomains,
-  exitBypassCn: props.exitBypassCn,
-}, props.t));
+}));
 
 const emit = defineEmits(['confirm', 'cancel']);
 

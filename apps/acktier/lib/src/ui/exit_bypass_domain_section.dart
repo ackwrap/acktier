@@ -8,14 +8,12 @@ import 'cockpit_widgets.dart';
 import 'theme.dart';
 
 /// Immutable snapshot of all direct-bypass settings managed in the Direct
-/// Bypass dialog (`exitBypass`, `exitBypassDomains`, `exitBypassCn`,
-/// `exitBypassDns`).
+/// Bypass dialog (`exitBypass`, `exitBypassDomains`, `exitBypassDns`).
 @immutable
 class ExitBypassSettings {
   const ExitBypassSettings({
     this.ips = const [],
     this.domains = const [],
-    this.bypassCn = false,
     this.directDns = const [],
   });
 
@@ -27,36 +25,30 @@ class ExitBypassSettings {
     return ExitBypassSettings(
       ips: readList('exitBypass'),
       domains: readList('exitBypassDomains'),
-      bypassCn: status?['exitBypassCn'] == true,
       directDns: readList('exitBypassDns'),
     );
   }
 
   final List<String> ips;
   final List<String> domains;
-  final bool bypassCn;
   final List<String> directDns;
 
-  int get totalRuleCount => ips.length + domains.length + (bypassCn ? 1 : 0);
+  int get totalRuleCount => ips.length + domains.length;
 
-  bool get isEmpty =>
-      ips.isEmpty && domains.isEmpty && !bypassCn && directDns.isEmpty;
+  bool get isEmpty => ips.isEmpty && domains.isEmpty && directDns.isEmpty;
 
-  bool get hasDomainSectionConfig =>
-      bypassCn || domains.isNotEmpty || directDns.isNotEmpty;
+  bool get hasDomainSectionConfig => domains.isNotEmpty || directDns.isNotEmpty;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is ExitBypassSettings &&
-          other.bypassCn == bypassCn &&
           listEquals(other.ips, ips) &&
           listEquals(other.domains, domains) &&
           listEquals(other.directDns, directDns);
 
   @override
   int get hashCode => Object.hash(
-    bypassCn,
     Object.hashAll(ips),
     Object.hashAll(domains),
     Object.hashAll(directDns),
@@ -104,7 +96,7 @@ bool _isValidBypassDomainHost(String host) {
 /// - `example.com`, `.baidu.com`, `*.baidu.com` -> `baidu.com`
 /// - `.cn`, `*.cn`, `cn` -> `.cn`
 /// - `full:api.example.com`, `=api.example.com` -> `full:api.example.com`
-/// - `keyword:bilibili` -> `keyword:bilibili`
+/// - `keyword:corp` -> `keyword:corp`
 /// Returns `null` for invalid rules, URLs, paths, or IP/CIDR addresses.
 String? normalizeExitBypassDomainRule(String raw) {
   var s = raw.trim().toLowerCase();
@@ -194,26 +186,23 @@ String? normalizeExitBypassDirectDns(String raw) {
   return null;
 }
 
-/// Formats the summary badge shown on the right side of the Domain & CN card
-/// header (e.g. `CN + 2 domains` / `CN 直连 + 2 条域名`).
+/// Formats the summary badge shown on the right side of the `Direct rules`
+/// header (e.g. `2 domains` / `2 条域名` or `2 domains · Custom DNS` /
+/// `2 条域名 · 自定义 DNS`).
 String formatExitBypassDomainBadge(
   BuildContext context, {
-  required bool bypassCn,
   required int domainCount,
   required int dnsCount,
 }) {
   final isZh = Localizations.localeOf(context).languageCode == 'zh';
   final parts = <String>[
-    if (bypassCn) tr(context, 'CN'),
     if (domainCount > 0)
       isZh
           ? '$domainCount 条域名'
           : '$domainCount ${domainCount == 1 ? 'domain' : 'domains'}',
+    if (dnsCount > 0) tr(context, 'Custom DNS'),
   ];
-  if (parts.isEmpty && dnsCount > 0) {
-    return '${tr(context, 'Custom DNS')} ($dnsCount)';
-  }
-  return parts.join(' + ');
+  return parts.join(' · ');
 }
 
 /// Formats the compact preview text for the Overview direct-bypass field.
@@ -221,11 +210,7 @@ String formatExitBypassPreview(
   BuildContext context,
   ExitBypassSettings settings,
 ) {
-  final tokens = <String>[
-    if (settings.bypassCn) tr(context, 'CN'),
-    ...settings.domains,
-    ...settings.ips,
-  ];
+  final tokens = <String>[...settings.domains, ...settings.ips];
   if (tokens.isEmpty) {
     if (settings.directDns.isNotEmpty) {
       return 'DNS: ${settings.directDns.join(', ')}';
@@ -236,16 +221,13 @@ String formatExitBypassPreview(
   return '${tokens.take(3).join(', ')} +${tokens.length - 3}';
 }
 
-/// Collapsible section inside the Direct Bypass dialog for configuring
-/// one-click China mainland bypass, domain rules, and optional custom direct
-/// DNS.
+/// Collapsible `Direct rules` section inside the Direct Bypass dialog for
+/// configuring direct domain rules and optional custom direct DNS.
 class ExitBypassDomainSection extends StatelessWidget {
   const ExitBypassDomainSection({
     super.key,
     required this.expanded,
     required this.onToggleExpanded,
-    required this.bypassCn,
-    required this.onBypassCnChanged,
     required this.domains,
     required this.domainController,
     required this.domainError,
@@ -262,8 +244,6 @@ class ExitBypassDomainSection extends StatelessWidget {
 
   final bool expanded;
   final VoidCallback onToggleExpanded;
-  final bool bypassCn;
-  final ValueChanged<bool> onBypassCnChanged;
   final List<String> domains;
   final TextEditingController domainController;
   final String? domainError;
@@ -281,11 +261,10 @@ class ExitBypassDomainSection extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = CockpitPalette.of(context);
     final theme = Theme.of(context);
-    final hasActive = bypassCn || domains.isNotEmpty || directDns.isNotEmpty;
+    final hasActive = domains.isNotEmpty || directDns.isNotEmpty;
     final badgeText = hasActive
         ? formatExitBypassDomainBadge(
             context,
-            bypassCn: bypassCn,
             domainCount: domains.length,
             dnsCount: directDns.length,
           )
@@ -357,59 +336,6 @@ class ExitBypassDomainSection extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 spacing: 12,
                 children: [
-                  InkWell(
-                    borderRadius: BorderRadius.circular(10),
-                    onTap: () => onBypassCnChanged(!bypassCn),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
-                      ),
-                      decoration: BoxDecoration(
-                        color: theme.colorScheme.surface,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: p.border),
-                      ),
-                      child: Row(
-                        spacing: 10,
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              spacing: 2,
-                              children: [
-                                Text(
-                                  tr(
-                                    context,
-                                    'Bypass China mainland (CN domains & IPs)',
-                                  ),
-                                  style: theme.textTheme.bodyMedium?.copyWith(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                Text(
-                                  tr(
-                                    context,
-                                    'Route .cn, major mainland sites, and China mainland IP ranges directly',
-                                  ),
-                                  style: theme.textTheme.bodySmall?.copyWith(
-                                    fontSize: 11.5,
-                                    color: p.muted,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          Switch(
-                            key: const ValueKey('exit-bypass-cn-switch'),
-                            value: bypassCn,
-                            onChanged: onBypassCnChanged,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     spacing: 8,
@@ -424,7 +350,7 @@ class ExitBypassDomainSection extends StatelessWidget {
                               'Add direct domain or suffix',
                             ),
                             hintText:
-                                'baidu.com, *.cn, full:api.example.com, keyword:bilibili',
+                                'baidu.com, *.example.com, .cn, full:api.example.com, keyword:corp',
                             errorText: domainError,
                             isDense: true,
                           ),
@@ -526,7 +452,7 @@ class ExitBypassDomainSection extends StatelessWidget {
                       Text(
                         tr(
                           context,
-                          'Matched domains resolve via physical NIC / direct DNS so domestic CDNs stay local.',
+                          'Matched domains resolve via physical NIC / direct DNS and bypass the exit tunnel.',
                         ),
                         style: theme.textTheme.bodySmall?.copyWith(
                           fontSize: 11.5,

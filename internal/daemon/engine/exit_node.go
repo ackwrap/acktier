@@ -56,28 +56,13 @@ func (e *Engine) isSelfExitNode() bool {
 // SetExitProtection compares the exit shown in status and changes only the two
 // guards. Keep the comparison under the same lock as CLI and control updates.
 func (e *Engine) SetExitProtection(expected string, block, noFallback bool) error {
-	e.sessionMu.Lock()
-	defer e.sessionMu.Unlock()
-	cfg := e.stateMgr.Get()
-	e.mu.RLock()
-	name := ""
-	if p := e.exitNodePeer; p != nil {
-		p.mu.RLock()
-		name = p.meta.Name
-		p.mu.RUnlock()
-	}
-	systemExit := e.systemExitActive
-	e.mu.RUnlock()
-	if expected != exitTargetLabel(cfg.ExitNode, name) {
-		return ErrExitChanged
-	}
-	if noFallback && (!systemExit || !e.isRunning()) {
-		return errors.New("strict exit protection requires active system exit routes")
-	}
-	_, err := e.updateRuntimeExitGuardLocked(RuntimeConfigUpdate{
-		BlockDirectBypass: &block, ExitNoFallback: &noFallback,
+	return e.ApplyExitNodeOptions(ExitNodeOptions{
+		KeepTarget:              true,
+		ExpectedExitNode:        &expected,
+		RequireActiveSystemExit: true,
+		BlockDirectBypass:       &block,
+		ExitNoFallback:          &noFallback,
 	})
-	return err
 }
 
 // SetExitNodeConfig changes exit node, LAN bypass, direct-bypass firewall,

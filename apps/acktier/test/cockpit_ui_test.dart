@@ -853,7 +853,6 @@ class _FakeLocalNodeClient extends LocalNodeClient {
   bool allowLanAccess = true;
   List<String> exitBypass = const [];
   List<String> exitBypassDomains = const [];
-  bool exitBypassCn = false;
   List<String> exitBypassDns = const [];
   String? joinedServer;
   Future<Json>? enrollmentReply;
@@ -877,7 +876,6 @@ class _FakeLocalNodeClient extends LocalNodeClient {
     'allowLanAccess': allowLanAccess,
     if (exitBypass.isNotEmpty) 'exitBypass': exitBypass,
     if (exitBypassDomains.isNotEmpty) 'exitBypassDomains': exitBypassDomains,
-    if (exitBypassCn) 'exitBypassCn': true,
     if (exitBypassDns.isNotEmpty) 'exitBypassDns': exitBypassDns,
     'relayConnected': relayConnected,
     if (signalingOnly) 'centerRelaySignalingOnly': true,
@@ -930,7 +928,6 @@ class _FakeLocalNodeClient extends LocalNodeClient {
     bool? exitNoFallback,
     List<String>? exitBypass,
     List<String>? exitBypassDomains,
-    bool? exitBypassCn,
     List<String>? exitBypassDns,
   }) async {
     exitCalls++;
@@ -938,7 +935,6 @@ class _FakeLocalNodeClient extends LocalNodeClient {
     if (allowLanAccess != null) this.allowLanAccess = allowLanAccess;
     if (exitBypass != null) this.exitBypass = exitBypass;
     if (exitBypassDomains != null) this.exitBypassDomains = exitBypassDomains;
-    if (exitBypassCn != null) this.exitBypassCn = exitBypassCn;
     if (exitBypassDns != null) this.exitBypassDns = exitBypassDns;
   }
 

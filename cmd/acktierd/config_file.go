@@ -103,7 +103,6 @@ type daemonConfigFile struct {
 	AllowLANAccess    *bool         `json:"allowLanAccess"`
 	ExitBypass        stringOrSlice `json:"exitBypass"`
 	ExitBypassDomains stringOrSlice `json:"exitBypassDomains"`
-	ExitBypassCN      *bool         `json:"exitBypassCn"`
 	ExitBypassDNS     stringOrSlice `json:"exitBypassDns"`
 	TLSCA             *string       `json:"tlsCa"`
 	InsecureHTTP      *bool         `json:"insecureHttp"`
@@ -341,7 +340,6 @@ func applyDaemonConfig(cfg *daemonConfigFile, fs *flag.FlagSet, cliSet map[strin
 		func() error { return setBool("allow-lan-access", cfg.AllowLANAccess) },
 		func() error { return setList("exit-bypass", cfg.ExitBypass) },
 		func() error { return setList("exit-bypass-domains", cfg.ExitBypassDomains) },
-		func() error { return setBool("exit-bypass-cn", cfg.ExitBypassCN) },
 		func() error { return setList("exit-bypass-dns", cfg.ExitBypassDNS) },
 		func() error { return setStr("tls-ca", cfg.TLSCA) },
 		func() error { return setBool("insecure-http", cfg.InsecureHTTP) },

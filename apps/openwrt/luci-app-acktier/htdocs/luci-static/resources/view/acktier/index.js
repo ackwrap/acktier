@@ -23,7 +23,7 @@ const rpcCall = {
 	setExitNode: rpc.declare({
 		object: 'acktier',
 		method: 'set_exit_node',
-		params: ['exitNode', 'allowLanAccess', 'exitBypass', 'blockDirectBypass', 'exitNoFallback', 'exitBypassDomains', 'exitBypassCn', 'exitBypassDns']
+		params: ['exitNode', 'allowLanAccess', 'exitBypass', 'blockDirectBypass', 'exitNoFallback', 'exitBypassDomains', 'exitBypassDns']
 	}),
 	setExitProtection: rpc.declare({ object: 'acktier', method: 'set_exit_protection', params: ['exitNode', 'blockDirectBypass', 'exitNoFallback'] }),
 	setPeerTransport: rpc.declare({ object: 'acktier', method: 'set_peer_transport', params: ['peer', 'peerTransport'] }),
@@ -175,7 +175,7 @@ return view.extend({
 			),
 			down: () => rpcCall.down(),
 			deleteEnrollment: () => rpcCall.deleteEnrollment(true),
-			setExitNode: (exitNode, allowLanAccess, exitBypass, blockDirectBypass, exitNoFallback, exitBypassDomains, exitBypassCn, exitBypassDns) => {
+			setExitNode: (exitNode, allowLanAccess, exitBypass, blockDirectBypass, exitNoFallback, exitBypassDomains, exitBypassDns) => {
 				const args = [
 					exitNode || '',
 					allowLanAccess !== false,
@@ -183,10 +183,9 @@ return view.extend({
 					typeof blockDirectBypass === 'boolean' ? blockDirectBypass : null,
 					typeof exitNoFallback === 'boolean' ? exitNoFallback : null
 				];
-				if (exitBypassDomains !== undefined || exitBypassCn !== undefined || exitBypassDns !== undefined) {
+				if (exitBypassDomains !== undefined || exitBypassDns !== undefined) {
 					args.push(
 						Array.isArray(exitBypassDomains) ? exitBypassDomains : null,
-						typeof exitBypassCn === 'boolean' ? exitBypassCn : null,
 						Array.isArray(exitBypassDns) ? exitBypassDns : null
 					);
 				}

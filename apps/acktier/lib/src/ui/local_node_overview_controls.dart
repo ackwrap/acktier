@@ -578,7 +578,6 @@ extension _LocalNodeOverviewExitActions on _LocalNodeOverviewState {
           allowLan: effectiveAllowLan,
           exitBypass: liveBypass.ips,
           exitBypassDomains: liveBypass.domains,
-          exitBypassCn: liveBypass.bypassCn,
         );
       } finally {
         _confirmingExitProtection = false;
@@ -621,7 +620,6 @@ extension _LocalNodeOverviewExitActions on _LocalNodeOverviewState {
           _allowLan,
           updated.ips,
           bypassDomains: updated.domains,
-          bypassCn: updated.bypassCn,
           bypassDns: updated.directDns,
         ),
       );
@@ -659,7 +657,6 @@ extension _LocalNodeOverviewExitActions on _LocalNodeOverviewState {
         nextAllowLan,
         bypassChanged ? _bypassSettings.ips : null,
         bypassDomains: bypassChanged ? _bypassSettings.domains : null,
-        bypassCn: bypassChanged ? _bypassSettings.bypassCn : null,
         bypassDns: bypassChanged ? _bypassSettings.directDns : null,
       ),
     );

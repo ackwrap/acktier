@@ -120,7 +120,6 @@ export interface NodeStatus extends Details {
   exitNoFallback?: boolean;
   exitBypass?: string[];
   exitBypassDomains?: string[];
-  exitBypassCn?: boolean;
   exitBypassDns?: string[];
   revision?: number;
   relayConnected?: boolean;
@@ -267,7 +266,6 @@ export interface AckTierBridge {
     blockDirectBypass?: boolean,
     exitNoFallback?: boolean,
     exitBypassDomains?: string[],
-    exitBypassCn?: boolean,
     exitBypassDns?: string[],
   ): Awaitable<ActionResult>;
   setExitProtection?(expectedExit: string, blockDirectBypass: boolean, exitNoFallback: boolean): Awaitable<ActionResult>;

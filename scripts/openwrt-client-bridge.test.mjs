@@ -240,40 +240,41 @@ test('exit bypass helpers normalize domains, direct DNS, and collapsed/overview 
   assert.equal(countExitBypassRules({
     exitBypass: ['192.168.100.0/24'],
     exitBypassDomains: ['baidu.com', '.cn'],
-    exitBypassCn: true,
-  }), 4);
+  }), 3);
 
   assert.deepEqual(
-    formatExitBypassAdvBadge({ domains: [], bypassCn: false, directDns: [] }, messages.zh),
+    formatExitBypassAdvBadge({ domains: [], directDns: [] }, messages.zh),
     { active: false, text: '点击展开配置' },
   );
   assert.deepEqual(
-    formatExitBypassAdvBadge({ domains: ['baidu.com', '.cn'], bypassCn: true, directDns: [] }, messages.zh),
-    { active: true, text: 'CN 直连 + 2 条域名' },
+    formatExitBypassAdvBadge({ domains: ['baidu.com', '.cn'], directDns: [] }, messages.zh),
+    { active: true, text: '2 条域名' },
   );
   assert.deepEqual(
-    formatExitBypassAdvBadge({ domains: ['baidu.com', '.cn'], bypassCn: true, directDns: [] }, messages.en),
-    { active: true, text: 'CN + 2 domains' },
+    formatExitBypassAdvBadge({ domains: ['baidu.com', '.cn'], directDns: ['223.5.5.5'] }, messages.zh),
+    { active: true, text: '2 条域名 · 自定义 DNS' },
+  );
+  assert.deepEqual(
+    formatExitBypassAdvBadge({ domains: ['baidu.com', '.cn'], directDns: ['223.5.5.5'] }, messages.en),
+    { active: true, text: '2 domains · Custom DNS' },
   );
 
   const preview = formatExitBypassPreview({
     exitBypass: ['192.168.100.0/24'],
     exitBypassDomains: ['baidu.com', '.cn'],
-    exitBypassCn: true,
     exitBypassDns: ['223.5.5.5'],
   }, messages.zh);
-  assert.match(preview, /CN 直连/);
   assert.match(preview, /192\.168\.100\.0\/24/);
   assert.match(preview, /baidu\.com/);
   assert.match(preview, /DNS: 223\.5\.5\.5/);
 });
 
-test('simulator persists and resets exitBypassDomains, exitBypassCn, and exitBypassDns', async () => {
+test('simulator persists and resets exitBypassDomains and exitBypassDns', async () => {
   const sim = createSimulatorBridge();
-  const badDomain = await sim.setExitNode('tokyo-cn2-exit', true, ['192.168.100.0/24'], undefined, undefined, ['http://baidu.com'], true, []);
+  const badDomain = await sim.setExitNode('tokyo-cn2-exit', true, ['192.168.100.0/24'], undefined, undefined, ['http://baidu.com'], []);
   assert.equal(badDomain.ok, false);
 
-  const badDns = await sim.setExitNode('tokyo-cn2-exit', true, ['192.168.100.0/24'], undefined, undefined, ['baidu.com'], true, ['dns.alidns.com']);
+  const badDns = await sim.setExitNode('tokyo-cn2-exit', true, ['192.168.100.0/24'], undefined, undefined, ['baidu.com'], ['dns.alidns.com']);
   assert.equal(badDns.ok, false);
 
   await sim.setExitNode(
@@ -283,13 +284,11 @@ test('simulator persists and resets exitBypassDomains, exitBypassCn, and exitByp
     undefined,
     undefined,
     ['*.baidu.com', 'cn', '=api.example.com', 'keyword:bilibili', 'baidu.com'],
-    true,
     ['223.5.5.5', '119.29.29.29'],
   );
   let ov = await sim.overview();
   assert.deepEqual(ov.status.exitBypass, ['192.168.100.0/24']);
   assert.deepEqual(ov.status.exitBypassDomains, ['baidu.com', '.cn', 'full:api.example.com', 'keyword:bilibili']);
-  assert.equal(ov.status.exitBypassCn, true);
   assert.deepEqual(ov.status.exitBypassDns, ['223.5.5.5', '119.29.29.29']);
 
   // Switching exit node without passing bypass fields preserves existing direct rules.
@@ -298,7 +297,6 @@ test('simulator persists and resets exitBypassDomains, exitBypassCn, and exitByp
   assert.equal(ov.status.exitNode, 'hk-edge-gw');
   assert.equal(ov.status.allowLanAccess, false);
   assert.deepEqual(ov.status.exitBypassDomains, ['baidu.com', '.cn', 'full:api.example.com', 'keyword:bilibili']);
-  assert.equal(ov.status.exitBypassCn, true);
   assert.deepEqual(ov.status.exitBypassDns, ['223.5.5.5', '119.29.29.29']);
 
   // Deleting enrollment resets all direct bypass rules.
@@ -306,11 +304,10 @@ test('simulator persists and resets exitBypassDomains, exitBypassCn, and exitByp
   const st = await sim.status();
   assert.deepEqual(st.exitBypass, []);
   assert.deepEqual(st.exitBypassDomains, []);
-  assert.equal(st.exitBypassCn, false);
   assert.deepEqual(st.exitBypassDns, []);
 });
 
-test('OpenWrt rpcd bridge scripts use pure LF, stay under 1000 lines, and forward direct domain/CN/DNS fields', () => {
+test('OpenWrt rpcd bridge scripts use pure LF, stay under 1000 lines, and forward direct domain/DNS fields', () => {
   const rpcdPath = resolve('apps/openwrt/luci-app-acktier/root/usr/libexec/rpcd/acktier');
   const shareFiles = [
     'apps/openwrt/luci-app-acktier/root/usr/share/acktier/rpcd-exit.sh',
@@ -371,7 +368,6 @@ test('OpenWrt rpcd bridge scripts use pure LF, stay under 1000 lines, and forwar
       allowLanAccess: true,
       exitBypass: [],
       exitBypassDomains: [],
-      exitBypassCn: false,
       exitBypassDns: [],
       blockDirectBypass: false,
       exitNoFallback: false,
@@ -387,7 +383,7 @@ test('OpenWrt rpcd bridge scripts use pure LF, stay under 1000 lines, and forwar
       'commit_config_options() { return 0; }',
       'uci_get() { return 1; }',
       'is_daemon_running() { return 0; }',
-      'payload=\'{"exitNode":"tokyo-cn2-exit","allowLanAccess":true,"exitBypass":["192.168.100.0/24"],"exitBypassDomains":["baidu.com",".cn"],"exitBypassCn":true,"exitBypassDns":["223.5.5.5"]}\'',
+      'payload=\'{"exitNode":"tokyo-cn2-exit","allowLanAccess":true,"exitBypass":["192.168.100.0/24"],"exitBypassDomains":["baidu.com",".cn"],"exitBypassDns":["223.5.5.5"]}\'',
       'res="$(cap_file="$4"; localapi_call() { if [ "$1" = POST ]; then printf "%s" "$3" > "$cap_file"; printf \'{"exitNode":"tokyo-cn2-exit"}\'; elif [ "$2" = /local/v1/status ]; then cat "$cap_file"; else printf \'{"routes":[]}\'; fi; }; handle_set_exit_node "$payload")"',
       'printf "%s\\n" "$res"',
       'ov="$(cap_file="$4"; localapi_call() { if [ "$2" = /local/v1/status ]; then cat "$cap_file"; else printf \'{"routes":[]}\'; fi; }; handle_overview)"',
@@ -404,12 +400,10 @@ test('OpenWrt rpcd bridge scripts use pure LF, stay under 1000 lines, and forwar
     const forwarded = JSON.parse(readFileSync(captured, 'utf8'));
     assert.deepEqual(forwarded.exitBypass, ['192.168.100.0/24']);
     assert.deepEqual(forwarded.exitBypassDomains, ['baidu.com', '.cn']);
-    assert.equal(forwarded.exitBypassCn, true);
     assert.deepEqual(forwarded.exitBypassDns, ['223.5.5.5']);
     const overview = JSON.parse(out[1]);
     assert.equal(overview.daemonRunning, true);
     assert.deepEqual(overview.status.exitBypassDomains, ['baidu.com', '.cn']);
-    assert.equal(overview.status.exitBypassCn, true);
     assert.deepEqual(overview.status.exitBypassDns, ['223.5.5.5']);
   } finally {
     rmSync(work, { recursive: true, force: true });

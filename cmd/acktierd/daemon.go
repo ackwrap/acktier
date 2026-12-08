@@ -68,7 +68,6 @@ type daemonFlags struct {
 	allowLANAccess    bool
 	exitBypass        string
 	exitBypassDomains string
-	exitBypassCN      bool
 	exitBypassDNS     string
 	tlsCAFile         string
 	allowInsecureHTTP bool
@@ -84,7 +83,6 @@ type daemonFlags struct {
 	allowLANAccessSet      bool
 	exitBypassSet          bool
 	exitBypassDomainsSet   bool
-	exitBypassCNSet        bool
 	exitBypassDNSSet       bool
 }
 
@@ -130,7 +128,6 @@ func newDaemonFlagSetWithHandling(errorHandling flag.ErrorHandling) (*flag.FlagS
 	fs.BoolVar(&opts.allowLANAccess, "allow-lan-access", true, "Keep directly connected physical LAN routes outside the exit tunnel when -exit-node is set")
 	fs.StringVar(&opts.exitBypass, "exit-bypass", "", "Optional comma-separated IPs or CIDRs to route directly outside -exit-node")
 	fs.StringVar(&opts.exitBypassDomains, "exit-bypass-domains", "", "Optional comma-separated domain rules to resolve and route directly outside -exit-node")
-	fs.BoolVar(&opts.exitBypassCN, "exit-bypass-cn", false, "Bypass -exit-node for China Mainland domains and IPs")
 	fs.StringVar(&opts.exitBypassDNS, "exit-bypass-dns", "", "Optional comma-separated direct DNS servers (IP or IP:port) for bypassed domains")
 	fs.StringVar(&opts.tlsCAFile, "tls-ca", os.Getenv("ACKTIER_TLS_CA"), "Optional Root CA PEM file for verifying Control & Relay TLS")
 	fs.BoolVar(&opts.allowInsecureHTTP, "insecure-http", false, "Allow plaintext HTTP/Relay to non-loopback server (lab testing only)")
@@ -217,7 +214,6 @@ func parseDaemonOptionsFromFlagSet(fs *flag.FlagSet, opts *daemonFlags, args []s
 	opts.allowLANAccessSet = cliSet["allow-lan-access"] || cfgSet["allow-lan-access"]
 	opts.exitBypassSet = cliSet["exit-bypass"] || cfgSet["exit-bypass"]
 	opts.exitBypassDomainsSet = cliSet["exit-bypass-domains"] || cfgSet["exit-bypass-domains"]
-	opts.exitBypassCNSet = cliSet["exit-bypass-cn"] || cfgSet["exit-bypass-cn"]
 	opts.exitBypassDNSSet = cliSet["exit-bypass-dns"] || cfgSet["exit-bypass-dns"]
 
 	if opts.exitBypassSet {
@@ -301,11 +297,6 @@ func (opts *daemonFlags) buildAutoUpOptions(serverURL, authKey string) client.Up
 	if opts.exitBypassDNSSet {
 		bypassDNS = slices.Clone(opts.parsedExitBypassDNS)
 	}
-	var bypassCN *bool
-	if opts.exitBypassCNSet {
-		v := opts.exitBypassCN
-		bypassCN = &v
-	}
 	return client.UpOptions{
 		ServerURL:         serverURL,
 		AuthKey:           authKey,
@@ -315,7 +306,6 @@ func (opts *daemonFlags) buildAutoUpOptions(serverURL, authKey string) client.Up
 		AllowLANAccess:    allowLAN,
 		ExitBypass:        bypass,
 		ExitBypassDomains: bypassDomains,
-		ExitBypassCN:      bypassCN,
 		ExitBypassDNS:     bypassDNS,
 		RelayMode:         types.RelayMode(opts.relayMode),
 		MaxRelayMbps:      opts.maxRelayMbps,
@@ -507,6 +497,19 @@ func serveDaemonWithRestartStatus(runCtx context.Context, opts *daemonFlags, asS
 	cfg.RequireOwner = true
 	cfg.DeferOwnerCheckUntilUp = true
 	cfg.LocalAPIAddr = opts.apiAddr
+	if opts.exitBypassSet || opts.exitBypassDomainsSet || opts.exitBypassDNSSet {
+		initOpts := client.ExitNodeOptions{KeepTarget: true}
+		if opts.exitBypassSet {
+			initOpts.Bypass = slices.Clone(opts.parsedExitBypass)
+		}
+		if opts.exitBypassDomainsSet {
+			initOpts.BypassDomains = slices.Clone(opts.parsedExitBypassDom)
+		}
+		if opts.exitBypassDNSSet {
+			initOpts.BypassDNS = slices.Clone(opts.parsedExitBypassDNS)
+		}
+		cfg.InitialExitOptions = &initOpts
+	}
 
 	node, err := client.NewNode(cfg)
 	if err != nil {
@@ -517,26 +520,6 @@ func serveDaemonWithRestartStatus(runCtx context.Context, opts *daemonFlags, asS
 			log.Printf("[acktierd] cleanup: %v", err)
 		}
 	}()
-	if opts.exitBypassSet || opts.exitBypassDomainsSet || opts.exitBypassCNSet || opts.exitBypassDNSSet {
-		var initOpts client.ExitNodeOptions
-		initOpts.KeepTarget = true
-		if opts.exitBypassSet {
-			initOpts.Bypass = slices.Clone(opts.parsedExitBypass)
-		}
-		if opts.exitBypassDomainsSet {
-			initOpts.BypassDomains = slices.Clone(opts.parsedExitBypassDom)
-		}
-		if opts.exitBypassCNSet {
-			v := opts.exitBypassCN
-			initOpts.BypassCN = &v
-		}
-		if opts.exitBypassDNSSet {
-			initOpts.BypassDNS = slices.Clone(opts.parsedExitBypassDNS)
-		}
-		if err := node.ApplyExitNodeOptions(initOpts); err != nil {
-			return fmt.Errorf("apply exit bypass options: %w", err)
-		}
-	}
 
 	var logFile *os.File
 	writers := []io.Writer{node.LogWriter()}

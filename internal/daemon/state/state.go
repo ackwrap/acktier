@@ -95,7 +95,6 @@ type ConfigState struct {
 	ExitNoFallback     bool                            `json:"exitNoFallback,omitempty"`
 	ExitBypass         []netip.Prefix                  `json:"exitBypass,omitempty"`
 	ExitBypassDomains  []string                        `json:"exitBypassDomains,omitempty"`
-	ExitBypassCN       bool                            `json:"exitBypassCn,omitempty"`
 	ExitBypassDNS      []string                        `json:"exitBypassDns,omitempty"`
 	ExitUpstream       *ExitUpstreamState              `json:"exitUpstream,omitempty"`
 	PeerTransport      types.TransportProto            `json:"peerTransport,omitempty"`

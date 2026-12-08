@@ -12,7 +12,6 @@ Future<bool> showExitNoFallbackConfirmDialog(
   bool allowLan = true,
   List<String> exitBypass = const [],
   List<String> exitBypassDomains = const [],
-  bool exitBypassCn = false,
 }) async {
   final result = await showDialog<bool>(
     context: context,
@@ -21,7 +20,6 @@ Future<bool> showExitNoFallbackConfirmDialog(
       allowLan: allowLan,
       exitBypass: exitBypass,
       exitBypassDomains: exitBypassDomains,
-      exitBypassCn: exitBypassCn,
     ),
   );
   return result == true;
@@ -33,14 +31,12 @@ class _ExitNoFallbackConfirmDialog extends StatelessWidget {
     required this.allowLan,
     required this.exitBypass,
     this.exitBypassDomains = const [],
-    this.exitBypassCn = false,
   });
 
   final String exitNode;
   final bool allowLan;
   final List<String> exitBypass;
   final List<String> exitBypassDomains;
-  final bool exitBypassCn;
 
   @override
   Widget build(BuildContext context) {
@@ -58,15 +54,13 @@ class _ExitNoFallbackConfirmDialog extends StatelessWidget {
     final bypassSummary = bypassItems.isEmpty
         ? tr(context, 'Direct bypass (IP/CIDR): None configured')
         : '${tr(context, 'Direct bypass (IP/CIDR)')}: ${bypassItems.join(', ')}';
-    final domainTokens = <String>[
-      if (exitBypassCn) tr(context, 'CN'),
-      ...exitBypassDomains
-          .map((item) => item.trim())
-          .where((item) => item.isNotEmpty),
-    ];
+    final domainTokens = exitBypassDomains
+        .map((item) => item.trim())
+        .where((item) => item.isNotEmpty)
+        .toList(growable: false);
     final domainSummary = domainTokens.isEmpty
         ? null
-        : '${tr(context, 'Direct bypass (domains / CN)')}: ${domainTokens.join(', ')}';
+        : '${tr(context, 'Direct bypass (domains)')}: ${domainTokens.join(', ')}';
 
     return AlertDialog(
       title: Row(

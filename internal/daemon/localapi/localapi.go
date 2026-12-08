@@ -265,9 +265,9 @@ func snapshotFingerprint(st engine.StatusResponse, mesh engine.MeshStatusReport)
 		st.ServerURL, st.RelayConnected, st.CenterRelaySignalingOnly, st.CenterRelayRTTMs)
 	fmt.Fprintf(&b, "%s|%s|%s|%s|%s|%s|",
 		st.NAT.Type, st.NAT.Mapping, st.NAT.Filtering, st.NAT.PublicUDPAddr, st.NAT.UPnPMappedUDP, st.NAT.UPnPMappedTCP)
-	fmt.Fprintf(&b, "%s|%s|%t|%s|%t|%s|%s|%t|%d|%s|%s|%d|%d|",
+	fmt.Fprintf(&b, "%s|%s|%t|%s|%t|%s|%s|%d|%s|%s|%d|%d|",
 		st.ExitNode, st.ExitNodeState, st.ExitSystemRoutes, st.ExitNodeWarning, st.SelfIsExitNode,
-		st.ExitConflictCleared, st.ExitConflictPending, st.ExitBypassCN, len(st.ExitBypass),
+		st.ExitConflictCleared, st.ExitConflictPending, len(st.ExitBypass),
 		strings.Join(st.ExitBypassDomains, ","), strings.Join(st.ExitBypassDNS, ","), len(st.Peers), len(mesh.Routes))
 	for _, protocol := range types.PeerTransports() {
 		fmt.Fprintf(&b, "%q:%q|", st.ActiveProtocols[protocol], st.TransportListenErrors[protocol])
@@ -413,7 +413,6 @@ func (s *Server) handleSetExitNode(w http.ResponseWriter, r *http.Request) {
 		ExitNoFallback    *bool    `json:"exitNoFallback"`
 		Bypass            []string `json:"exitBypass"`
 		BypassDomains     []string `json:"exitBypassDomains"`
-		BypassCN          *bool    `json:"exitBypassCn"`
 		BypassDNS         []string `json:"exitBypassDns"`
 	}
 	if err := decodeLocalJSON(w, r, &req); err != nil {
@@ -432,7 +431,6 @@ func (s *Server) handleSetExitNode(w http.ResponseWriter, r *http.Request) {
 		ExitNoFallback:    req.ExitNoFallback,
 		Bypass:            req.Bypass,
 		BypassDomains:     req.BypassDomains,
-		BypassCN:          req.BypassCN,
 		BypassDNS:         req.BypassDNS,
 	}); err != nil {
 		code := http.StatusBadRequest

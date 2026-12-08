@@ -124,7 +124,7 @@ Usage:
     acktierd mesh [--json]
     acktierd netcheck [--json]
     acktierd dns <hostname>
-    acktierd exit-node [--allow-lan-access[=true|false]] [--exit-bypass <ip-or-cidr,...>] [--exit-bypass-domains <rule,...>] [--exit-bypass-cn[=true|false]] [--exit-bypass-dns <ip,...>] <peer-name-or-none>
+    acktierd exit-node [--allow-lan-access[=true|false]] [--exit-bypass <ip-or-cidr,...>] [--exit-bypass-domains <rule,...>] [--exit-bypass-dns <ip,...>] <peer-name-or-none>
     acktierd exit-upstream [status|set|rotate|clear] [flags]
   acktierd transport [<peer> <udp|tcp|hy2|anytls>]
   acktierd peer-relay <peer> <auto | relay[@proto] [hop[@proto] ...]>
@@ -301,9 +301,9 @@ func writeStatusOutput(w io.Writer, st *client.StatusResponse) {
 	if st.ExitNode != "" {
 		fmt.Fprintf(w, "Exit node: %s | %s | System routes: %t | LAN access: %t | Block direct bypass: %t | No fallback: %t\n",
 			st.ExitNode, st.ExitNodeState, st.ExitSystemRoutes, st.AllowLANAccess, st.BlockDirectBypass, st.ExitNoFallback)
-		if st.ExitBypassCN || len(st.ExitBypass) > 0 || len(st.ExitBypassDomains) > 0 || len(st.ExitBypassDNS) > 0 {
-			fmt.Fprintf(w, "Exit bypass: CN=%t | CIDRs=%d | Domains=%d | Direct DNS=%v\n",
-				st.ExitBypassCN, len(st.ExitBypass), len(st.ExitBypassDomains), st.ExitBypassDNS)
+		if len(st.ExitBypass) > 0 || len(st.ExitBypassDomains) > 0 || len(st.ExitBypassDNS) > 0 {
+			fmt.Fprintf(w, "Exit bypass: CIDRs=%d | Domains=%d | Direct DNS=%v\n",
+				len(st.ExitBypass), len(st.ExitBypassDomains), st.ExitBypassDNS)
 		}
 		if st.ExitNodeWarning != "" {
 			fmt.Fprintf(w, "Exit warning: %s\n", st.ExitNodeWarning)
@@ -491,7 +491,6 @@ func runExitNode(apiBase string, args []string) {
 	noFallback := fs.Bool("exit-no-fallback", false, "Fail closed instead of ever falling back to direct Internet if exit/relay/daemon fails (requires an exit node)")
 	bypassFlag := fs.String("exit-bypass", "", "Comma-separated IPs or CIDRs to route directly (an empty value clears the list)")
 	bypassDomainsFlag := fs.String("exit-bypass-domains", "", "Comma-separated domain rules (e.g. bilibili.com,*.cn,full:ip.cn,keyword:baidu) to resolve and route directly (empty clears)")
-	bypassCNFlag := fs.Bool("exit-bypass-cn", false, "Route China Mainland domains and IPs directly outside the exit tunnel (omit to keep the saved setting)")
 	bypassDNSFlag := fs.String("exit-bypass-dns", "", "Comma-separated direct DNS servers (IP or IP:port) for bypassed domains (empty clears)")
 	// Accept flags before or after the peer name.
 	var target string
@@ -522,7 +521,7 @@ func runExitNode(apiBase string, args []string) {
 	} else if target == "" && fs.NArg() == 0 && visitedCount > 0 {
 		keepTarget = true
 	} else if target == "" || fs.NArg() != 0 {
-		fatalf("usage: acktierd exit-node [--allow-lan-access[=true|false]] [--block-direct-bypass[=true|false]] [--exit-no-fallback[=true|false]] [--exit-bypass <ip-or-cidr,...>] [--exit-bypass-domains <rule,...>] [--exit-bypass-cn[=true|false]] [--exit-bypass-dns <ip,...>] <peer-name-or-none>")
+		fatalf("usage: acktierd exit-node [--allow-lan-access[=true|false]] [--block-direct-bypass[=true|false]] [--exit-no-fallback[=true|false]] [--exit-bypass <ip-or-cidr,...>] [--exit-bypass-domains <rule,...>] [--exit-bypass-dns <ip,...>] <peer-name-or-none>")
 	}
 	dc := client.NewDaemonClient(apiBase, nil)
 	if err := dc.ApplyExitNodeOptions(context.Background(), client.ExitNodeRequest{
@@ -533,7 +532,6 @@ func runExitNode(apiBase string, args []string) {
 		ExitNoFallback:    optionalBoolFlag(fs, "exit-no-fallback", noFallback),
 		ExitBypass:        bypass,
 		ExitBypassDomains: bypassDomains,
-		ExitBypassCN:      optionalBoolFlag(fs, "exit-bypass-cn", bypassCNFlag),
 		ExitBypassDNS:     bypassDNS,
 	}); err != nil {
 		fatalf("%v", err)

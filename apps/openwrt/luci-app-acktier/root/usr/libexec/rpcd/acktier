@@ -163,7 +163,6 @@ json_list_methods() {
 		"allowLanAccess": true,
 		"exitBypass": [],
 		"exitBypassDomains": [],
-		"exitBypassCn": false,
 		"exitBypassDns": [],
 		"blockDirectBypass": false,
 		"exitNoFallback": false
