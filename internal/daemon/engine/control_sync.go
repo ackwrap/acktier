@@ -255,16 +255,9 @@ func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) error {
 			e.ctrlProxy.RemovePeer(revoked)
 		}
 		e.ctrlMu.Lock()
-		delete(e.ctrlProxyReplyEp, revoked)
+		e.deleteCtrlProxyRepliesForPeerLocked(revoked)
 		e.ctrlMu.Unlock()
 		e.hub.DisconnectBoundPeer(revoked)
-	}
-	if len(revokedPeers) > 0 {
-		e.ctrlMu.Lock()
-		for _, revoked := range revokedPeers {
-			delete(e.ctrlProxyReplyEp, revoked)
-		}
-		e.ctrlMu.Unlock()
 	}
 
 	if previousExit != selectedExit {

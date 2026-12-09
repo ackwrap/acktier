@@ -250,11 +250,12 @@ func (e *Engine) sendViaPeerMeshPlan(dstPeer types.PublicKey, plan outboundMeshP
 		var batchConnID uint64
 		for i := range chunk {
 			frame := protocol.MeshForward{
-				TTL:    protocol.DefaultHopTTL,
-				Source: localPub,
-				Target: dstPeer,
-				Route:  plan.remaining,
-				Inner:  innerPkts[totalSent+i],
+				TTL:          protocol.DefaultHopTTL,
+				StrictReturn: plan.strictReturn,
+				Source:       localPub,
+				Target:       dstPeer,
+				Route:        plan.remaining,
+				Inner:        innerPkts[totalSent+i],
 			}
 			encoded, connID, err := e.encodeMeshHopInto(bufs[i][:], nextHop, ep, frame)
 			if err != nil {
@@ -759,8 +760,8 @@ func (e *Engine) processInboundMeshFrame(pkt []byte, pType protocol.PacketType, 
 		}
 		frame = protocol.MeshForward{
 			Previous: circuit.key.peer, Source: circuit.key.route.Source, Target: circuit.key.route.Target,
-			TTL: circuit.key.route.TTL, Route: circuit.key.route.SourceRoute(),
-			Return: circuit.key.route.ReturnRoute(), Inner: cd.Inner,
+			TTL: circuit.key.route.TTL, StrictReturn: circuit.key.route.StrictReturn,
+			Route: circuit.key.route.SourceRoute(), Return: circuit.key.route.ReturnRoute(), Inner: cd.Inner,
 		}
 	case protocol.PacketMeshBound:
 		boundPeer, ok := e.hub.BoundStreamRxPeer(srcEp, srcConnID)
@@ -790,7 +791,7 @@ func (e *Engine) processInboundMeshFrame(pkt []byte, pType protocol.PacketType, 
 	}
 	e.recordMeshPayloadHop(frame.Previous, frame.Inner)
 	if frame.Target == e.cryptoMgr.LocalPublicKey() {
-		ret := meshReturnRoute(frame.Source, frame.Previous, srcEp.Proto, frame.Return)
+		ret := meshReturnRoute(frame.Source, frame.Previous, srcEp.Proto, frame.Return, frame.StrictReturn)
 		e.handleIncomingWirePacketWithReturn(frame.Inner, types.Endpoint{}, sourcePeerRelay, frame.Source, ret, 0)
 		return queuedRelayFrame{}, false
 	}

@@ -16,6 +16,7 @@ import (
 type returnRoute struct {
 	direct   types.Endpoint
 	meshLen  uint8
+	strict   bool
 	meshHops [mesh.MaxMeshHops]types.PeerRouteHop
 }
 
@@ -26,11 +27,12 @@ func directReturnRoute(ep types.Endpoint) returnRoute {
 	return returnRoute{direct: ep}
 }
 
-func meshReturnRoute(src, prev types.PublicKey, prevProto types.TransportProto, trail []protocol.MeshRouteHop) returnRoute {
+func meshReturnRoute(src, prev types.PublicKey, prevProto types.TransportProto, trail []protocol.MeshRouteHop, strict bool) returnRoute {
 	if prev.IsZero() || prev == src || prevProto == "" {
 		return returnRoute{}
 	}
 	var out returnRoute
+	out.strict = strict
 	out.meshHops[0] = types.PeerRouteHop{Target: prev, Proto: prevProto}
 	n := 1
 	for _, h := range trail {
@@ -109,8 +111,13 @@ func (t *returnPathTable) observe(peer *peerRuntime, pkt pktutil.ParsedPacket, r
 	now := time.Now()
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if old, ok := t.flows.Lookup(key, now, true); ok && (old.initiated || old.route == route) {
-		return
+	if old, ok := t.flows.Lookup(key, now, true); ok {
+		if old.initiated && !route.strict {
+			return
+		}
+		if !old.initiated && old.route == route {
+			return
+		}
 	}
 	t.flows.Record(key, returnFlowPath{route: route}, now, flowtrack.IdleTimeout(key.proto))
 }
@@ -244,7 +251,7 @@ func (e *Engine) resolveReturnMeshPlan(dstPeer types.PublicKey, reply returnRout
 }
 
 func (e *Engine) sendDataBatch(pr *peerRuntime, wire [][]byte, flows []uint64, reply returnRoute) {
-	if reply.hasMesh() && !e.hasLocalOutboundOverride(pr.nodeKey) {
+	if reply.hasMesh() && reply.strict && !e.hasLocalOutboundOverride(pr.nodeKey) {
 		if plan, ok := e.resolveReturnMeshPlan(pr.nodeKey, reply); ok {
 			if _, err := e.sendViaPeerMeshPlan(pr.nodeKey, plan, wire); err == nil {
 				return
@@ -274,6 +281,11 @@ func (e *Engine) sendDataBatch(pr *peerRuntime, wire [][]byte, flows []uint64, r
 		return
 	}
 	if reply.hasMesh() {
+		if plan, ok := e.resolveReturnMeshPlan(pr.nodeKey, reply); ok {
+			if _, err := e.sendViaPeerMeshPlan(pr.nodeKey, plan, wire); err == nil {
+				return
+			}
+		}
 		e.sendWireBatch(pr, wire, flows)
 		return
 	}

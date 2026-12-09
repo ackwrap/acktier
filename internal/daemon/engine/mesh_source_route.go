@@ -336,11 +336,12 @@ func (e *Engine) transitHopEndpoint(peer types.PublicKey, proto types.TransportP
 }
 
 type outboundMeshPlan struct {
-	nextHop   types.PublicKey
-	proto     types.TransportProto
-	endpoint  types.Endpoint
-	remaining []protocol.MeshRouteHop
-	route     mesh.Route
+	nextHop      types.PublicKey
+	proto        types.TransportProto
+	endpoint     types.Endpoint
+	remaining    []protocol.MeshRouteHop
+	route        mesh.Route
+	strictReturn bool
 }
 
 // resolveOutboundMeshPlan checks the usable first hop and the advertised
@@ -369,7 +370,7 @@ func (e *Engine) resolveOutboundMeshPlan(dstPeer types.PublicKey) (outboundMeshP
 		return outboundMeshPlan{}, "unavailable-peer-relay", false
 	}
 
-	plan := outboundMeshPlan{nextHop: first.Target, proto: first.Proto, endpoint: ep, route: rt}
+	plan := outboundMeshPlan{nextHop: first.Target, proto: first.Proto, endpoint: ep, route: rt, strictReturn: true}
 	if len(cfg) == 1 {
 		return plan, "", true
 	}

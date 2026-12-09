@@ -13,12 +13,13 @@ const (
 	MeshCircuitAuthHop  byte = 0
 	MeshCircuitAuthGMAC byte = 1
 
-	meshCircuitPhaseShift      = 6
-	meshCircuitFlagSourceRoute = byte(1 << 5)
-	meshCircuitFlagReturnRoute = byte(1 << 4)
-	meshCircuitTTLMask         = byte((1 << 4) - 1)
-	meshCircuitSetupSize       = HeaderMinSize + 3*types.KeySize + 8 + 2*16
-	MeshCircuitHeaderSize      = HeaderMinSize + 16 + 8 + 8 // Header(4) + CircuitID(16) + SentAt(8) + Sequence(8)
+	meshCircuitPhaseShift            = 6
+	meshCircuitFlagSourceRoute       = byte(1 << 5)
+	meshCircuitFlagReturnRoute       = byte(1 << 4)
+	meshCircuitTTLMask               = byte((1 << 4) - 1)
+	meshCircuitRouteFlagStrictReturn = byte(1 << 0)
+	meshCircuitSetupSize             = HeaderMinSize + 3*types.KeySize + 8 + 2*16 + 1
+	MeshCircuitHeaderSize            = HeaderMinSize + 16 + 8 + 8 // Header(4) + CircuitID(16) + SentAt(8) + Sequence(8)
 )
 
 // MeshCircuitDataFrame holds a decoded, unverified per-hop authenticated
@@ -43,6 +44,7 @@ type MeshCircuitID [16]byte
 type MeshCircuitRoute struct {
 	Source, Target types.PublicKey
 	TTL            byte
+	StrictReturn   bool
 	HopCount       uint8
 	Hops           [MaxSourceRouteHops]MeshRouteHop
 	ReturnCount    uint8
@@ -151,6 +153,11 @@ func EncodeMeshCircuitSetup(s MeshCircuitSetup, next types.PublicKey, sign func(
 	binary.BigEndian.PutUint64(pkt[100:108], uint64(s.SentAt))
 	copy(pkt[108:124], s.Nonce[:])
 	copy(pkt[124:140], s.ID[:])
+	var routeFlags byte
+	if s.StrictReturn {
+		routeFlags |= meshCircuitRouteFlagStrictReturn
+	}
+	pkt[140] = routeFlags
 	if extLen > 0 {
 		if _, err := encodeMeshRoutesInto(pkt[meshCircuitSetupSize:bodyLen], route, ret, s.Source, s.Target); err != nil {
 			return nil, err
@@ -190,6 +197,11 @@ func DecodeMeshCircuitSetup(pkt []byte, verify func(types.PublicKey, []byte, [Co
 	s.SentAt = int64(binary.BigEndian.Uint64(pkt[100:108]))
 	s.Nonce = [16]byte(pkt[108:124])
 	s.ID = MeshCircuitID(pkt[124:140])
+	routeFlags := pkt[140]
+	if routeFlags&^meshCircuitRouteFlagStrictReturn != 0 {
+		return MeshCircuitSetup{}, ErrInvalidSourceRoute
+	}
+	s.StrictReturn = routeFlags&meshCircuitRouteFlagStrictReturn != 0
 	tag := [ControlAuthTagSize]byte(pkt[bodyLen:])
 	if !s.valid() || verify == nil || !verify(s.Sender, pkt[:bodyLen], tag) {
 		return MeshCircuitSetup{}, ErrControlUnauth
@@ -199,7 +211,9 @@ func DecodeMeshCircuitSetup(pkt []byte, verify func(types.PublicKey, []byte, [Co
 		if decErr != nil || meshCircuitSetupSize+n != bodyLen {
 			return MeshCircuitSetup{}, ErrShortPacket
 		}
+		strict := s.StrictReturn
 		s.MeshCircuitRoute = NewMeshCircuitRoute(s.Source, s.Target, s.TTL, route, ret...)
+		s.StrictReturn = strict
 	}
 	return s, nil
 }

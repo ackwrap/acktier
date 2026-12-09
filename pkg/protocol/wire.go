@@ -444,6 +444,7 @@ const meshForwardHeaderSize = HeaderMinSize + 3*types.KeySize + 2*8
 // metadata. Each relay verifies the incoming hop and signs a new wrapper.
 type MeshForward struct {
 	TTL                      byte
+	StrictReturn             bool
 	Previous, Source, Target types.PublicKey
 	SentAt                   int64
 	Sequence                 uint64
@@ -477,6 +478,9 @@ func EncodeMeshForwardWithSigner(frame MeshForward, next types.PublicKey, sign f
 	}
 	if retLen > 0 {
 		flags |= MeshFlagReturnRoute
+	}
+	if frame.StrictReturn {
+		flags |= MeshFlagStrictReturn
 	}
 	WriteHeader(out, PacketMeshForward, flags)
 	copy(out[4:36], frame.Previous[:])
@@ -523,6 +527,7 @@ func DecodeMeshForwardWithVerifier(pkt []byte, verify func(types.PublicKey, []by
 		return frame, ErrShortPacket
 	}
 	frame.TTL = ttl
+	frame.StrictReturn = (rawFlags & MeshFlagStrictReturn) != 0
 	copy(frame.Previous[:], pkt[4:36])
 	copy(frame.Source[:], pkt[36:68])
 	copy(frame.Target[:], pkt[68:100])
@@ -592,6 +597,9 @@ func EncodeMeshBoundInto(dst []byte, frame MeshForward) ([]byte, error) {
 	if retLen > 0 {
 		flags |= MeshFlagReturnRoute
 	}
+	if frame.StrictReturn {
+		flags |= MeshFlagStrictReturn
+	}
 	WriteHeader(out, PacketMeshBound, flags)
 	copy(out[4:36], frame.Source[:])
 	copy(out[36:68], frame.Target[:])
@@ -618,6 +626,7 @@ func DecodeMeshBound(pkt []byte, boundPeer types.PublicKey) (MeshForward, error)
 		return frame, ErrShortPacket
 	}
 	frame.TTL = ttl
+	frame.StrictReturn = (rawFlags & MeshFlagStrictReturn) != 0
 	frame.Previous = boundPeer
 	copy(frame.Source[:], pkt[4:36])
 	copy(frame.Target[:], pkt[36:68])
@@ -672,6 +681,9 @@ func EncodeMeshFastInto(dst []byte, frame MeshForward, next types.PublicKey, sig
 	if retLen > 0 {
 		flags |= MeshFlagReturnRoute
 	}
+	if frame.StrictReturn {
+		flags |= MeshFlagStrictReturn
+	}
 	WriteHeader(out, PacketMeshFast, flags)
 	copy(out[4:36], frame.Previous[:])
 	copy(out[36:68], frame.Source[:])
@@ -700,7 +712,11 @@ func ReencodeMeshFastInPlace(pkt []byte, frame MeshForward, next types.PublicKey
 		return nil, ErrShortPacket
 	}
 	bodyLen := len(pkt) - ControlAuthTagSize
-	WriteHeader(pkt, PacketMeshFast, frame.TTL&meshHopTTLMask)
+	flags := frame.TTL & meshHopTTLMask
+	if frame.StrictReturn {
+		flags |= MeshFlagStrictReturn
+	}
+	WriteHeader(pkt, PacketMeshFast, flags)
 	copy(pkt[4:36], frame.Previous[:])
 	binary.BigEndian.PutUint64(pkt[100:108], uint64(frame.SentAt))
 	binary.BigEndian.PutUint64(pkt[108:116], frame.Sequence)
@@ -727,6 +743,7 @@ func DecodeMeshFastWithVerifier(pkt []byte, verify func(previous types.PublicKey
 		return frame, ErrShortPacket
 	}
 	frame.TTL = ttl
+	frame.StrictReturn = (rawFlags & MeshFlagStrictReturn) != 0
 	copy(frame.Previous[:], pkt[4:36])
 	copy(frame.Source[:], pkt[36:68])
 	copy(frame.Target[:], pkt[68:100])

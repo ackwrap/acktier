@@ -13,7 +13,10 @@ const (
 	// MeshFlagReturnRoute marks frames carrying the traversed reverse hop/protocol trail
 	// so the destination can return replies along the same hops and transport protocols.
 	MeshFlagReturnRoute byte = 0x40
-	meshHopTTLMask      byte = 0x3F
+	// MeshFlagStrictReturn marks frames sent over an explicitly pinned relay route so
+	// the destination enforces symmetric return without falling back to other paths.
+	MeshFlagStrictReturn byte = 0x20
+	meshHopTTLMask       byte = 0x1F
 
 	MaxSourceRouteHops = 4
 

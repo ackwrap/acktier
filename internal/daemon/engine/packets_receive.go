@@ -163,7 +163,7 @@ func (e *Engine) acceptDecryptedInboundDataWithReturn(peerKey types.PublicKey, p
 	} else if srcMode == sourcePeerRelay {
 		reply = meshRet
 	}
-	if e.handleInboundCtrlProxyFrame(pr, peerKey, plainIP, srcEp, srcMode) {
+	if e.handleInboundCtrlProxyFrame(pr, peerKey, plainIP, srcEp, srcMode, reply) {
 		return nil
 	}
 	if e.handleExitDNSFrame(pr, peerKey, plainIP, reply) {

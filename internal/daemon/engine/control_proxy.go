@@ -74,17 +74,85 @@ func (e *Engine) dialActiveControlDirect(ctx context.Context) (net.Conn, error) 
 	return e.directControlDial(ctx, "tcp", addr)
 }
 
-func (e *Engine) handleInboundCtrlProxyFrame(pr *peerRuntime, peerKey types.PublicKey, raw []byte, srcEp types.Endpoint, srcMode incomingSource) bool {
+const (
+	ctrlProxyReplyTTL        = 10 * time.Minute
+	ctrlProxyReplyMaxEntries = 256
+)
+
+type ctrlProxyStreamKey struct {
+	peer     types.PublicKey
+	streamID uint64
+}
+
+type ctrlProxyReplyEntry struct {
+	initiated bool
+	route     returnRoute
+	updatedAt time.Time
+}
+
+func (e *Engine) deleteCtrlProxyRepliesForPeerLocked(peer types.PublicKey) {
+	for key := range e.ctrlProxyReplies {
+		if key.peer == peer {
+			delete(e.ctrlProxyReplies, key)
+		}
+	}
+}
+
+func (e *Engine) pruneCtrlProxyRepliesLocked(now time.Time) {
+	if len(e.ctrlProxyReplies) == 0 {
+		return
+	}
+	for key, entry := range e.ctrlProxyReplies {
+		if now.Sub(entry.updatedAt) > ctrlProxyReplyTTL {
+			delete(e.ctrlProxyReplies, key)
+		}
+	}
+	for len(e.ctrlProxyReplies) >= ctrlProxyReplyMaxEntries {
+		var oldestKey ctrlProxyStreamKey
+		var oldestAt time.Time
+		first := true
+		for key, entry := range e.ctrlProxyReplies {
+			if first || entry.updatedAt.Before(oldestAt) {
+				oldestKey, oldestAt, first = key, entry.updatedAt, false
+			}
+		}
+		delete(e.ctrlProxyReplies, oldestKey)
+	}
+}
+
+func (e *Engine) handleInboundCtrlProxyFrame(pr *peerRuntime, peerKey types.PublicKey, raw []byte, srcEp types.Endpoint, srcMode incomingSource, reply returnRoute) bool {
 	if !ctrlproxy.IsFrame(raw) || e.ctrlProxy == nil {
 		return false
 	}
 	if srcMode == sourceDirect && srcEp.Addr != "" {
 		e.onAuthenticatedInboundDirectRx(pr, peerKey, srcEp)
+	}
+	if frame, ok := ctrlproxy.Parse(raw); ok {
+		key := ctrlProxyStreamKey{peer: peerKey, streamID: frame.StreamID}
+		now := time.Now()
 		e.ctrlMu.Lock()
-		if e.ctrlProxyReplyEp == nil {
-			e.ctrlProxyReplyEp = make(map[types.PublicKey]types.Endpoint)
+		if frame.Kind == ctrlproxy.KindRST {
+			delete(e.ctrlProxyReplies, key)
+		} else {
+			if e.ctrlProxyReplies == nil {
+				e.ctrlProxyReplies = make(map[ctrlProxyStreamKey]ctrlProxyReplyEntry)
+			}
+			if reply.hasDirect() {
+				for existingKey, existing := range e.ctrlProxyReplies {
+					if existingKey.peer == peerKey && !existing.initiated && existing.route.hasDirect() && existing.route.direct != reply.direct {
+						existing.route = reply
+						e.ctrlProxyReplies[existingKey] = existing
+					}
+				}
+			}
+			old, exists := e.ctrlProxyReplies[key]
+			if !exists {
+				e.pruneCtrlProxyRepliesLocked(now)
+			}
+			if !exists || !old.initiated || reply.strict {
+				e.ctrlProxyReplies[key] = ctrlProxyReplyEntry{route: reply, updatedAt: now}
+			}
 		}
-		e.ctrlProxyReplyEp[peerKey] = srcEp
 		e.ctrlMu.Unlock()
 	}
 	return e.ctrlProxy.HandleFrame(peerKey, raw)
@@ -93,11 +161,33 @@ func (e *Engine) handleInboundCtrlProxyFrame(pr *peerRuntime, peerKey types.Publ
 func (e *Engine) sendCtrlProxyFrame(peerKey types.PublicKey, raw []byte) {
 	if pr := e.getPeerRuntime(peerKey); pr != nil && e.isRunning() {
 		var ret returnRoute
-		e.ctrlMu.Lock()
-		replyEp := e.ctrlProxyReplyEp[peerKey]
-		e.ctrlMu.Unlock()
-		if replyEp.Addr != "" && e.selector.HasVerifiedEndpoint(peerKey, replyEp) {
-			ret = directReturnRoute(replyEp)
+		if frame, ok := ctrlproxy.Parse(raw); ok {
+			key := ctrlProxyStreamKey{peer: peerKey, streamID: frame.StreamID}
+			now := time.Now()
+			e.ctrlMu.Lock()
+			if frame.Kind == ctrlproxy.KindSYN {
+				if e.ctrlProxyReplies == nil {
+					e.ctrlProxyReplies = make(map[ctrlProxyStreamKey]ctrlProxyReplyEntry)
+				}
+				if _, exists := e.ctrlProxyReplies[key]; !exists {
+					e.pruneCtrlProxyRepliesLocked(now)
+				}
+				e.ctrlProxyReplies[key] = ctrlProxyReplyEntry{initiated: true, updatedAt: now}
+			} else if entry, found := e.ctrlProxyReplies[key]; found {
+				if !entry.initiated {
+					ret = entry.route
+				}
+				if frame.Kind == ctrlproxy.KindRST {
+					delete(e.ctrlProxyReplies, key)
+				} else {
+					entry.updatedAt = now
+					e.ctrlProxyReplies[key] = entry
+				}
+			}
+			e.ctrlMu.Unlock()
+		}
+		if ret.hasDirect() && !e.selector.HasVerifiedEndpoint(peerKey, ret.direct) {
+			ret = returnRoute{}
 		}
 		e.encryptAndDispatchToPeer(pr, raw, ret)
 		return

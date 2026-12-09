@@ -490,4 +490,28 @@ func TestMeshSourceRouteFramingAndCircuitSetup(t *testing.T) {
 	} else if got, err := protocol.DecodeMeshCircuitSetup(w, verifyHop(hopD, target)); err != nil || got.MeshCircuitRoute != retSetup.MeshCircuitRoute {
 		t.Fatalf("DecodeMeshCircuitSetup return trail mismatch: %+v want %+v err=%v", got, retSetup, err)
 	}
+
+	// 5. StrictReturn flag round-trip across MeshForward, MeshFast, MeshBound, and MeshCircuitSetup.
+	retFrame.StrictReturn = true
+	if w, err := protocol.EncodeMeshForwardWithSigner(retFrame, target, signHop); err != nil {
+		t.Fatalf("EncodeMeshForwardWithSigner strict: %v", err)
+	} else if got, err := protocol.DecodeMeshForwardWithVerifier(w, verifyHop(hopD, target)); err != nil || !got.StrictReturn {
+		t.Fatalf("DecodeMeshForwardWithVerifier strict=%v err=%v", got.StrictReturn, err)
+	}
+	if w, err := protocol.EncodeMeshFastInto(nil, retFrame, target, signFast); err != nil {
+		t.Fatalf("EncodeMeshFastInto strict: %v", err)
+	} else if got, err := protocol.DecodeMeshFastWithVerifier(w, verifyFastD); err != nil || !got.StrictReturn {
+		t.Fatalf("DecodeMeshFastWithVerifier strict=%v err=%v", got.StrictReturn, err)
+	}
+	if w, err := protocol.EncodeMeshBoundInto(nil, retFrame); err != nil {
+		t.Fatalf("EncodeMeshBoundInto strict: %v", err)
+	} else if got, err := protocol.DecodeMeshBound(w, hopD); err != nil || !got.StrictReturn {
+		t.Fatalf("DecodeMeshBound strict=%v err=%v", got.StrictReturn, err)
+	}
+	retSetup.StrictReturn = true
+	if w, err := protocol.EncodeMeshCircuitSetup(retSetup, target, signHop); err != nil {
+		t.Fatalf("EncodeMeshCircuitSetup strict: %v", err)
+	} else if got, err := protocol.DecodeMeshCircuitSetup(w, verifyHop(hopD, target)); err != nil || !got.StrictReturn || got.MeshCircuitRoute != retSetup.MeshCircuitRoute {
+		t.Fatalf("DecodeMeshCircuitSetup strict mismatch: %+v want %+v err=%v", got, retSetup, err)
+	}
 }

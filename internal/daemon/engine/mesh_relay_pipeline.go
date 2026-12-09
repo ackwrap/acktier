@@ -641,9 +641,11 @@ func (e *Engine) encodeMeshCircuitCached(
 		return nil, 0, time.Time{}, nil
 	}
 	ep.IsLAN = false
+	circuitRoute := protocol.NewMeshCircuitRoute(frame.Source, frame.Target, frame.TTL, frame.Route, frame.Return...)
+	circuitRoute.StrictReturn = frame.StrictReturn
 	key := meshCircuitKey{
 		peer: next, ep: ep, connID: connID,
-		route: protocol.NewMeshCircuitRoute(frame.Source, frame.Target, frame.TTL, frame.Route, frame.Return...),
+		route: circuitRoute,
 	}
 	var (
 		id    protocol.MeshCircuitID
@@ -791,8 +793,8 @@ func (e *Engine) processInboundMeshFrameCached(
 		}
 		frame = protocol.MeshForward{
 			Previous: circuit.key.peer, Source: circuit.key.route.Source, Target: circuit.key.route.Target,
-			TTL: circuit.key.route.TTL, Route: circuit.key.route.SourceRoute(),
-			Return: circuit.key.route.ReturnRoute(), Inner: cd.Inner,
+			TTL: circuit.key.route.TTL, StrictReturn: circuit.key.route.StrictReturn,
+			Route: circuit.key.route.SourceRoute(), Return: circuit.key.route.ReturnRoute(), Inner: cd.Inner,
 		}
 	case protocol.PacketMeshBound:
 		boundPeer, ok := e.hub.BoundStreamRxPeer(srcEp, srcConnID)
@@ -829,7 +831,7 @@ func (e *Engine) processInboundMeshFrameCached(
 	}
 	e.recordMeshPayloadHop(frame.Previous, frame.Inner)
 	if frame.Target == e.cryptoMgr.LocalPublicKey() {
-		ret := meshReturnRoute(frame.Source, frame.Previous, srcEp.Proto, frame.Return)
+		ret := meshReturnRoute(frame.Source, frame.Previous, srcEp.Proto, frame.Return, frame.StrictReturn)
 		return queuedRelayFrame{}, false, frame.Source, frame.Inner, ret, true
 	}
 	if frame.TTL <= 1 {

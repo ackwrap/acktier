@@ -652,11 +652,12 @@ func (e *Engine) sendMeshHopWithRetry(ctx context.Context, next types.PublicKey,
 
 func (e *Engine) outboundMeshFrame(plan outboundMeshPlan, innerPkt []byte) protocol.MeshForward {
 	return protocol.MeshForward{
-		TTL:    protocol.DefaultHopTTL,
-		Source: e.cryptoMgr.LocalPublicKey(),
-		Target: plan.route.Destination,
-		Route:  plan.remaining,
-		Inner:  innerPkt,
+		TTL:          protocol.DefaultHopTTL,
+		StrictReturn: plan.strictReturn,
+		Source:       e.cryptoMgr.LocalPublicKey(),
+		Target:       plan.route.Destination,
+		Route:        plan.remaining,
+		Inner:        innerPkt,
 	}
 }
 
@@ -689,8 +690,10 @@ func (e *Engine) sendReplyOverMeshReturn(dstPeer types.PublicKey, innerPkt []byt
 				return
 			}
 		}
-		e.probeReturnFirstHop(ret.meshHops[0])
-		return
+		if ret.strict {
+			e.probeReturnFirstHop(ret.meshHops[0])
+			return
+		}
 	}
 	e.sendReplyOverMeshOrRelay(dstPeer, innerPkt, preferred)
 }

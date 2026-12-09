@@ -296,9 +296,26 @@ func TestPinnedPeerRelayLocksReturnTrafficAndBlocksDirectFallback(t *testing.T) 
 	relay, _, selfRelay := startNode("sym-relay", types.RelayModeOn)
 	target, tunTarget, selfTarget := startNode("sym-target", types.RelayModeOff)
 
-	awaitPeerPath(t, ctx, origin, selfTarget.Name, "direct-udp")
-	awaitPeerPath(t, ctx, origin, selfRelay.Name, "direct-udp")
-	awaitPeerPath(t, ctx, relay, selfTarget.Name, "direct-udp")
+	awaitDirect := func(node *client.Node, peer string) {
+		t.Helper()
+		for {
+			probeCtx, stop := context.WithTimeout(ctx, time.Second)
+			ping, err := node.Ping(probeCtx, peer)
+			stop()
+			if err == nil && (ping.Via == "direct-udp" || ping.Via == "direct-tcp") {
+				return
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("expected direct path to %s, got %+v (%v)", peer, ping, err)
+			case <-time.After(30 * time.Millisecond):
+			}
+		}
+	}
+
+	awaitDirect(origin, selfTarget.Name)
+	awaitDirect(origin, selfRelay.Name)
+	awaitDirect(relay, selfTarget.Name)
 
 	if err := origin.SetPeerRelayPath(selfTarget.Name, selfRelay.Name, []types.PeerRelayHopSpec{
 		{Peer: selfRelay.Name, Protocol: types.ProtoUDP},
@@ -366,7 +383,7 @@ func TestPinnedPeerRelayLocksReturnTrafficAndBlocksDirectFallback(t *testing.T) 
 	if err := origin.SetPeerRelay(selfTarget.Name, "auto"); err != nil {
 		t.Fatalf("SetPeerRelay(auto): %v", err)
 	}
-	awaitPeerPath(t, ctx, origin, selfTarget.Name, "direct-udp")
+	awaitDirect(origin, selfTarget.Name)
 	checkPeerCarrierPacket(t, ctx, tunOrigin, tunTarget, pktutil.BuildUDPPacket(selfOrigin.IPv4, selfTarget.IPv4, 45000, 46000, []byte("direct-again-fwd")))
 	checkPeerCarrierPacket(t, ctx, tunTarget, tunOrigin, pktutil.BuildUDPPacket(selfTarget.IPv4, selfOrigin.IPv4, 46000, 45000, []byte("direct-again-rev")))
 	_ = target

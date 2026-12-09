@@ -321,9 +321,11 @@ func (e *Engine) encodeMeshCircuit(dst []byte, next types.PublicKey, ep types.En
 		return nil, 0, nil
 	}
 	ep.IsLAN = false
+	circuitRoute := protocol.NewMeshCircuitRoute(frame.Source, frame.Target, frame.TTL, frame.Route, frame.Return...)
+	circuitRoute.StrictReturn = frame.StrictReturn
 	key := meshCircuitKey{
 		peer: next, ep: ep, connID: connID,
-		route: protocol.NewMeshCircuitRoute(frame.Source, frame.Target, frame.TTL, frame.Route, frame.Return...),
+		route: circuitRoute,
 	}
 	now := time.Now()
 	id, nonce := e.meshCircuits.outgoing(key, now)
