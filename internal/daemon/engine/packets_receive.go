@@ -132,11 +132,11 @@ func (e *Engine) acceptDecryptedInboundDataCached(peerKey types.PublicKey, plain
 }
 
 func (e *Engine) acceptDecryptedInboundDataWithReturn(peerKey types.PublicKey, plainIP []byte, err error, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey, meshRet returnRoute, cache *inboundBatchCache) []byte {
-	if !e.allowPeerTransport(peerKey, srcEp, srcMode) {
+	if !e.allowInboundPeerPath(peerKey, srcEp, srcMode, meshRet) {
 		return nil
 	}
 	if errors.Is(err, crypto.ErrNoActiveSession) {
-		e.recoverMissingPeerSession(peerKey, srcEp, srcMode, relaySrc)
+		e.recoverMissingPeerSession(peerKey, srcEp, srcMode, relaySrc, meshRet)
 		return nil
 	}
 	if err != nil || (srcMode != sourceDirect && relaySrc != peerKey) {

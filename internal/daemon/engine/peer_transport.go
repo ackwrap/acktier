@@ -149,6 +149,43 @@ func (e *Engine) allowPeerTransport(key types.PublicKey, ep types.Endpoint, sour
 	return p == "" || (source == sourceDirect && ep.Proto == p)
 }
 
+func (e *Engine) allowInboundPeerRoute(key types.PublicKey, source incomingSource, ret returnRoute) bool {
+	cfg := e.configuredPeerRoute(key)
+	if len(cfg) == 0 {
+		return true
+	}
+	if source != sourcePeerRelay || !ret.hasMesh() {
+		return false
+	}
+	if len(cfg) == 1 {
+		hop := ret.meshHops[0]
+		if hop.Target != cfg[0].Target {
+			return false
+		}
+		return cfg[0].Proto == "" || hop.Proto == cfg[0].Proto
+	}
+	if int(ret.meshLen) != len(cfg) {
+		return false
+	}
+	for i, want := range cfg {
+		got := ret.meshHops[i]
+		if got.Target != want.Target {
+			return false
+		}
+		if want.Proto != "" && got.Proto != want.Proto {
+			return false
+		}
+	}
+	return true
+}
+
+func (e *Engine) allowInboundPeerPath(key types.PublicKey, ep types.Endpoint, source incomingSource, ret returnRoute) bool {
+	if !e.allowPeerTransport(key, ep, source) {
+		return false
+	}
+	return e.allowInboundPeerRoute(key, source, ret)
+}
+
 func (e *Engine) meshHopEndpoint(key types.PublicKey) (types.Endpoint, bool) {
 	q, ok := e.meshHopQuality(key)
 	return q.Endpoint, ok

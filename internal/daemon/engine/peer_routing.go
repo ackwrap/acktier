@@ -166,6 +166,9 @@ func (e *Engine) collectPeerLinks(report bool) (links, sleeping []types.PeerLink
 
 	for _, peer := range peers {
 		k := peer.nodeKey
+		if !e.pinnedPeerRelay(k).IsZero() {
+			continue
+		}
 		q, ok := e.meshHopQuality(k)
 		var idle bool
 		var wakeOnly bool
@@ -677,7 +680,7 @@ func (e *Engine) sendPeerMeshPacket(ctx context.Context, dstPeer types.PublicKey
 }
 
 func (e *Engine) sendReplyOverMeshReturn(dstPeer types.PublicKey, innerPkt []byte, preferred incomingSource, ret returnRoute) {
-	if preferred == sourcePeerRelay && ret.hasMesh() {
+	if preferred == sourcePeerRelay && ret.hasMesh() && !e.hasLocalOutboundOverride(dstPeer) {
 		if plan, ok := e.resolveReturnMeshPlan(dstPeer, ret); ok {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			err := e.sendMeshHopWithRetry(ctx, plan.nextHop, plan.proto, plan.endpoint, e.outboundMeshFrame(plan, innerPkt), nil)
@@ -686,6 +689,8 @@ func (e *Engine) sendReplyOverMeshReturn(dstPeer types.PublicKey, innerPkt []byt
 				return
 			}
 		}
+		e.probeReturnFirstHop(ret.meshHops[0])
+		return
 	}
 	e.sendReplyOverMeshOrRelay(dstPeer, innerPkt, preferred)
 }

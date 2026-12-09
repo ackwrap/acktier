@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ackwrap/acktier/internal/daemon/mesh"
+	"github.com/ackwrap/acktier/internal/daemon/transport"
 	"github.com/ackwrap/acktier/pkg/protocol"
 	"github.com/ackwrap/acktier/pkg/types"
 )
@@ -220,10 +221,23 @@ func (e *Engine) SetPeerRelayPath(target, via string, specs []types.PeerRelayHop
 	}
 	peer.resetAutoPathState()
 	e.loadPeerRelayState(relays, routes)
-	if len(chain) > 0 && chain[0].Proto != "" {
-		e.probePeerProtoCandidates(chain[0].Target, chain[0].Proto)
+	if len(chain) > 0 {
+		e.selector.ResetPeerProofs(peer.nodeKey)
+		peer.wakePath.Store(nil)
+		peer.mu.Lock()
+		peer.reportedPrimary = transport.PathQuality{}
+		peer.lastMaintenancePath = types.Endpoint{}
+		peer.mu.Unlock()
+		if chain[0].Proto != "" {
+			e.probePeerProtoCandidates(chain[0].Target, chain[0].Proto)
+		}
+	} else {
+		e.selector.ResetCandidateRetries(peer.nodeKey)
+		e.probeAfterPathLoss(peer.nodeKey)
+		e.triggerCoordinatedHolePunch(peer)
 	}
 	e.recomputeMeshRoutes()
+	e.requestImmediateHeartbeat()
 	peer.mu.Lock()
 	peer.meshSchedule = meshProbeSchedule{}
 	peer.pendingMeshProbe = meshRTTProbe{}

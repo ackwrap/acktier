@@ -80,7 +80,7 @@ func (e *Engine) sendPathLoad(ctx context.Context, peer types.PublicKey, ep type
 
 func (e *Engine) handlePathLoadFrame(pkt []byte, ep types.Endpoint) {
 	frame, ok := protocol.DecodePathLoadFrame(pkt, e.cryptoMgr.VerifyControl)
-	if !ok || e.getPeerRuntime(frame.Sender) == nil {
+	if !ok || e.getPeerRuntime(frame.Sender) == nil || !e.pinnedPeerRelay(frame.Sender).IsZero() {
 		return
 	}
 	age := time.Since(time.Unix(0, frame.SentAt))

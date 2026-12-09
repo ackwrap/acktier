@@ -131,7 +131,7 @@ func decodePathDeliveryReport(observation string) transport.PathDeliveryReport {
 }
 
 func (e *Engine) sendPeerProbe(ctx context.Context, pr *peerRuntime, rawEp types.Endpoint, probeID uint64, pkt []byte, measure bool, punch *udpPunchAttempt) {
-	if ctx.Err() != nil || !e.isRunning() {
+	if ctx.Err() != nil || !e.isRunning() || !e.pinnedPeerRelay(pr.nodeKey).IsZero() {
 		return
 	}
 	ep, ok := e.selector.SanitizeEndpoint(rawEp)

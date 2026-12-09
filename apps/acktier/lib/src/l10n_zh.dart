@@ -320,8 +320,8 @@ const _zh = {
   'Source-routed': '本机可控',
   'Add transit hop': '添加下一跳中继',
   'Remove hop': '移除此跳',
-  'Per-hop relays and protocols are source-routed from this device; return traffic follows the same path and protocols by default.':
-      '各跳节点与传输协议由本机源路由指定；对端回程流量默认沿相同路径与协议返回。',
+  'Per-hop relays and protocols are source-routed from this device; return traffic strictly follows the same path and protocols without falling back.':
+      '各跳节点与传输协议由本机源路由锁定；去程与回程严格沿相同路径和协议转发，不回退直连或其它中继。',
   'Each relay chooses its next hop automatically. The displayed downstream route is estimated from node reports.':
       '各中继自动选择下一跳；所示后续线路根据节点上报推算。',
   'Selected relay unavailable': '指定中继不可用',

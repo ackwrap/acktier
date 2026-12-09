@@ -180,7 +180,7 @@ func (e *Engine) handleIncomingMTUProbe(pkt []byte, srcEp types.Endpoint, srcMod
 		return
 	}
 	pr := e.getPeerRuntime(probe.Sender)
-	if pr == nil || !e.allowInboundPeerPing(pr) {
+	if pr == nil || !e.pinnedPeerRelay(probe.Sender).IsZero() || !e.allowInboundPeerPing(pr) {
 		return
 	}
 	ack := protocol.MTUProbe{

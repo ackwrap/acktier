@@ -265,3 +265,109 @@ func TestSourceRoutedPerHopProtocolsConfiguredOnOriginOnly(t *testing.T) {
 	awaitPeerPath(t, ctx, nodeA, selfC.Name, "peer-relay")
 	checkPeerCarrierPacket(t, ctx, tunA, tunC, makePkt("restored-tcp-without-reapplying-source-route"))
 }
+
+func TestPinnedPeerRelayLocksReturnTrafficAndBlocksDirectFallback(t *testing.T) {
+	ctrl := startSystemExitControl(t)
+	ctrl.srv.SetNodeFlapLimit(0, 0)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+
+	startNode := func(name string, mode types.RelayMode) (*client.Node, *tun.MemoryDevice, types.PeerNode) {
+		t.Helper()
+		device := tun.NewMemoryDevice(name, tun.DefaultMTU)
+		node, err := client.NewNode(client.NodeConfig{
+			TUNMode:       client.TUNCustom,
+			CustomTUN:     device,
+			UDPListenAddr: "127.0.0.1:0",
+			TCPListenAddr: "127.0.0.1:0",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = node.Close() })
+		nm, err := node.Up(ctx, client.UpOptions{ServerURL: ctrl.url, AuthKey: ctrl.key, Hostname: name, RelayMode: mode})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return node, device, nm.Self
+	}
+
+	origin, tunOrigin, selfOrigin := startNode("sym-origin", types.RelayModeOff)
+	relay, _, selfRelay := startNode("sym-relay", types.RelayModeOn)
+	target, tunTarget, selfTarget := startNode("sym-target", types.RelayModeOff)
+
+	awaitPeerPath(t, ctx, origin, selfTarget.Name, "direct-udp")
+	awaitPeerPath(t, ctx, origin, selfRelay.Name, "direct-udp")
+	awaitPeerPath(t, ctx, relay, selfTarget.Name, "direct-udp")
+
+	if err := origin.SetPeerRelayPath(selfTarget.Name, selfRelay.Name, []types.PeerRelayHopSpec{
+		{Peer: selfRelay.Name, Protocol: types.ProtoUDP},
+		{Peer: selfTarget.Name, Protocol: types.ProtoTCP},
+	}); err != nil {
+		t.Fatalf("SetPeerRelayPath: %v", err)
+	}
+
+	for {
+		ready := false
+		for _, peer := range origin.Status().Peers {
+			if peer.Name == selfTarget.Name && peer.ActivePath == "peer-relay" && len(peer.PathHops) == 2 &&
+				peer.PathHops[0].Protocol == "udp" && peer.PathHops[1].Protocol == "tcp" {
+				ready = true
+			}
+		}
+		if ready {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("pinned route did not become active")
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+
+	req := pktutil.BuildUDPPacket(selfOrigin.IPv4, selfTarget.IPv4, 41000, 42000, []byte("forward-over-pinned"))
+	resp := pktutil.BuildUDPPacket(selfTarget.IPv4, selfOrigin.IPv4, 42000, 41000, []byte("return-over-pinned"))
+
+	before := relay.Status().PeerRelayedFrames
+	checkPeerCarrierPacket(t, ctx, tunOrigin, tunTarget, req)
+	afterForward := relay.Status().PeerRelayedFrames
+	if afterForward <= before {
+		t.Fatalf("forward packet bypassed pinned relay: before=%d after=%d", before, afterForward)
+	}
+	checkPeerCarrierPacket(t, ctx, tunTarget, tunOrigin, resp)
+	afterReturn := relay.Status().PeerRelayedFrames
+	if afterReturn <= afterForward {
+		t.Fatalf("return packet bypassed pinned relay: afterForward=%d afterReturn=%d", afterForward, afterReturn)
+	}
+
+	// Shut down the pinned relay: neither outbound nor return traffic may fall back to direct/center relay.
+	if err := relay.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := tunTarget.InjectOutbound(pktutil.BuildUDPPacket(selfTarget.IPv4, selfOrigin.IPv4, 42000, 41000, []byte("return-must-not-fallback"))); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-tunOrigin.ReceiveInbound():
+		t.Fatal("return traffic fell back to direct or center relay after pinned relay closed")
+	case <-time.After(250 * time.Millisecond):
+	}
+	// Even a brand new flow initiated by target directly toward origin must be rejected while origin pins target.
+	if err := tunTarget.InjectOutbound(pktutil.BuildUDPPacket(selfTarget.IPv4, selfOrigin.IPv4, 43000, 44000, []byte("unsolicited-direct-must-drop"))); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-tunOrigin.ReceiveInbound():
+		t.Fatal("origin accepted direct inbound packet while target was pinned to relay")
+	case <-time.After(250 * time.Millisecond):
+	}
+
+	// Clearing the pin back to auto must restore direct bidirectional traffic cleanly.
+	if err := origin.SetPeerRelay(selfTarget.Name, "auto"); err != nil {
+		t.Fatalf("SetPeerRelay(auto): %v", err)
+	}
+	awaitPeerPath(t, ctx, origin, selfTarget.Name, "direct-udp")
+	checkPeerCarrierPacket(t, ctx, tunOrigin, tunTarget, pktutil.BuildUDPPacket(selfOrigin.IPv4, selfTarget.IPv4, 45000, 46000, []byte("direct-again-fwd")))
+	checkPeerCarrierPacket(t, ctx, tunTarget, tunOrigin, pktutil.BuildUDPPacket(selfTarget.IPv4, selfOrigin.IPv4, 46000, 45000, []byte("direct-again-rev")))
+	_ = target
+}

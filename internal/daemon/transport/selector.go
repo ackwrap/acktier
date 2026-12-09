@@ -643,6 +643,32 @@ func (s *Selector) OnLocalNetworkChange() {
 	s.resetNetworkProofsLocked()
 }
 
+// ResetPeerProofs clears verified direct-path proofs for peer while preserving
+// its candidate addresses so direct probing can resume if a relay pin is cleared.
+func (s *Selector) ResetPeerProofs(peer types.PublicKey) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.preferred, peer)
+	for _, pm := range s.peers[peer] {
+		pm.retry = candidateRetry{}
+		pm.proofAt = time.Time{}
+		pm.lastRxNano.Store(0)
+		pm.unansweredTxNano.Store(0)
+		pm.tcpConnID = 0
+		pm.verification = probeHistory{}
+		pm.measurements = probeHistory{}
+		pm.pendingMeasurement = probeSlot{}
+		pm.lastMeasuredTx = time.Time{}
+		pm.hasMeasuredRTT = false
+		pm.delivery.lastProbe = time.Time{}
+		pm.delivery.lastReport = PathDeliveryReport{}
+		pm.delivery.validUntil = time.Time{}
+		pm.delivery.reverseUntil = time.Time{}
+		pm.load = pathLoad{}
+		pm.probeBlockedUntil = time.Time{}
+	}
+}
+
 func (s *Selector) resetNetworkProofsLocked() {
 	backdated := time.Now().Add(-s.fastProbeAfter).UnixNano()
 	clear(s.preferred)

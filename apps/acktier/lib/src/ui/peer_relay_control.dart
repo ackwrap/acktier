@@ -852,7 +852,7 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
           tr(
             context,
             isPinned && supportsSourceRoute
-                ? 'Per-hop relays and protocols are source-routed from this device; return traffic follows the same path and protocols by default.'
+                ? 'Per-hop relays and protocols are source-routed from this device; return traffic strictly follows the same path and protocols without falling back.'
                 : 'Each relay chooses its next hop automatically. The displayed downstream route is estimated from node reports.',
           ),
           style: theme.textTheme.bodySmall?.copyWith(color: palette.muted),

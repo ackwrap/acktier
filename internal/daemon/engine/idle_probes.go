@@ -33,6 +33,9 @@ func (pr *peerRuntime) probeActivityLocked(now time.Time) (active, woke bool) {
 
 // Returns whether additional load and degraded-path checks are appropriate.
 func (e *Engine) probeMaintenancePeer(peer types.PublicKey, now time.Time) bool {
+	if !e.pinnedPeerRelay(peer).IsZero() {
+		return false
+	}
 	pr := e.getPeerRuntime(peer)
 	if pr == nil {
 		return false

@@ -202,3 +202,194 @@ func TestMeshReturnPathMirrorsMultiHopProtocols(t *testing.T) {
 		t.Fatalf("returnPaths.outbound = %+v, want %+v", got, ret)
 	}
 }
+
+func TestMeshReturnPathDoesNotFallBackToDirectOrOtherProtocol(t *testing.T) {
+	st, err := state.LoadOrCreate("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(Options{State: st, TUN: tun.NewMemoryDevice("mesh-return-strict", 1280)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	until := time.Now().Add(time.Minute)
+	e.controlUntil.Store(&until)
+
+	srcA := types.PublicKey{20}
+	r1 := types.PublicKey{21}
+	e.cryptoMgr.SetAuthorizedPeers([]types.PublicKey{srcA, r1})
+	prA := &peerRuntime{nodeKey: srcA, meta: types.PeerNode{NodeKey: srcA, Online: true}}
+	prR1 := &peerRuntime{nodeKey: r1, meta: types.PeerNode{NodeKey: r1, Online: true, CanRelay: true, MeshSourceRoute: true}}
+	e.mu.Lock()
+	e.peersByKey[srcA] = prA
+	e.peersByKey[r1] = prR1
+	e.mu.Unlock()
+
+	directA := types.Endpoint{Proto: types.ProtoUDP, Addr: "192.0.2.30:41641"}
+	r1UDP := types.Endpoint{Proto: types.ProtoUDP, Addr: "192.0.2.31:41641"}
+	r1HY2 := types.Endpoint{Proto: types.ProtoHY2, Addr: "192.0.2.31:41643"}
+	ud := &replyRecorder{proto: types.ProtoUDP}
+	hd := &replyRecorder{proto: types.ProtoHY2, failAddr: r1HY2.Addr}
+	e.hub.Register(ud)
+	e.hub.Register(hd)
+	e.selector.RecordRx(srcA, directA, 2*time.Millisecond)
+	e.selector.RecordRx(r1, r1UDP, 3*time.Millisecond)
+	e.selector.RecordRx(r1, r1HY2, 10*time.Millisecond)
+
+	ret := meshReturnRoute(srcA, r1, types.ProtoHY2, []protocol.MeshRouteHop{{Proto: types.ProtoTCP}})
+	// Even if srcA has a pending direct wake path, a mesh return route must not
+	// bypass the symmetric relay path or fall back to direct/UDP when HY2 fails.
+	prA.wakePath.Store(&idleWakePath{endpoint: directA, started: time.Now()})
+	e.sendDataBatch(prA, [][]byte{[]byte("reply-payload")}, nil, ret)
+	if len(hd.calls) == 0 || hd.calls[0] != r1HY2.Addr {
+		t.Fatalf("expected HY2 attempt to %s, got %v", r1HY2.Addr, hd.calls)
+	}
+	if len(ud.calls) != 0 {
+		t.Fatalf("failed mesh return fell back to UDP/direct: %v", ud.calls)
+	}
+
+	// Once HY2 recovers, the reply uses R1 over HY2 while still ignoring directA.
+	hd.failAddr = ""
+	hd.calls = nil
+	e.selector.RecordRx(r1, r1HY2, 10*time.Millisecond)
+	e.sendDataBatch(prA, [][]byte{[]byte("reply-recovered")}, nil, ret)
+	if !slices.Equal(hd.calls, []string{r1HY2.Addr}) {
+		t.Fatalf("recovered mesh return calls = %v, want [%s]", hd.calls, r1HY2.Addr)
+	}
+	if len(ud.calls) != 0 {
+		t.Fatalf("recovered mesh return leaked to UDP/direct: %v", ud.calls)
+	}
+}
+
+func TestAllowInboundPeerRouteEnforcesPinnedHopsAndProtocols(t *testing.T) {
+	st, err := state.LoadOrCreate("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(Options{State: st, TUN: tun.NewMemoryDevice("inbound-route-lock", 1280)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+
+	dst := types.PublicKey{30}
+	r1 := types.PublicKey{31}
+	r2 := types.PublicKey{32}
+
+	routes := map[types.PublicKey][]types.PeerRouteHop{
+		dst: {
+			{Target: r1, Proto: types.ProtoTCP},
+			{Target: r2, Proto: types.ProtoHY2},
+			{Target: dst, Proto: types.ProtoAnyTLS},
+		},
+	}
+	e.peerRoutes.Store(&routes)
+
+	exact := meshReturnRoute(dst, r1, types.ProtoTCP, []protocol.MeshRouteHop{
+		{Peer: r2, Proto: types.ProtoHY2},
+		{Proto: types.ProtoAnyTLS},
+	})
+	if !e.allowInboundPeerRoute(dst, sourcePeerRelay, exact) {
+		t.Fatal("exact matching multi-hop return route was rejected")
+	}
+	if e.allowInboundPeerRoute(dst, sourceDirect, returnRoute{}) {
+		t.Fatal("direct inbound packet should be rejected when peer route is pinned")
+	}
+	if e.allowInboundPeerRoute(dst, sourceCenterRelay, returnRoute{}) {
+		t.Fatal("center-relay inbound packet should be rejected when peer route is pinned")
+	}
+	wrongProto := meshReturnRoute(dst, r1, types.ProtoUDP, []protocol.MeshRouteHop{
+		{Peer: r2, Proto: types.ProtoHY2},
+		{Proto: types.ProtoAnyTLS},
+	})
+	if e.allowInboundPeerRoute(dst, sourcePeerRelay, wrongProto) {
+		t.Fatal("wrong first-hop protocol should be rejected")
+	}
+	wrongLastProto := meshReturnRoute(dst, r1, types.ProtoTCP, []protocol.MeshRouteHop{
+		{Peer: r2, Proto: types.ProtoHY2},
+		{Proto: types.ProtoUDP},
+	})
+	if e.allowInboundPeerRoute(dst, sourcePeerRelay, wrongLastProto) {
+		t.Fatal("wrong downstream protocol should be rejected")
+	}
+	wrongHop := meshReturnRoute(dst, r2, types.ProtoTCP, []protocol.MeshRouteHop{
+		{Peer: r1, Proto: types.ProtoHY2},
+		{Proto: types.ProtoAnyTLS},
+	})
+	if e.allowInboundPeerRoute(dst, sourcePeerRelay, wrongHop) {
+		t.Fatal("wrong relay order should be rejected")
+	}
+	shorter := meshReturnRoute(dst, r1, types.ProtoTCP, []protocol.MeshRouteHop{
+		{Proto: types.ProtoAnyTLS},
+	})
+	if e.allowInboundPeerRoute(dst, sourcePeerRelay, shorter) {
+		t.Fatal("mismatched hop count should be rejected")
+	}
+
+	// Single first-hop pin with auto protocol allows matching first hop only.
+	firstOnly := map[types.PublicKey][]types.PeerRouteHop{
+		dst: {{Target: r1}},
+	}
+	e.peerRoutes.Store(&firstOnly)
+	if !e.allowInboundPeerRoute(dst, sourcePeerRelay, shorter) {
+		t.Fatal("first-hop pin should allow matching first hop with any protocol")
+	}
+	if e.allowInboundPeerRoute(dst, sourcePeerRelay, wrongHop) {
+		t.Fatal("first-hop pin should reject traffic returning from a different relay")
+	}
+	if e.allowInboundPeerRoute(dst, sourceDirect, returnRoute{}) {
+		t.Fatal("first-hop pin should reject direct inbound traffic")
+	}
+}
+
+func TestPinnedPeerRelaySuppressesDirectProbes(t *testing.T) {
+	st, err := state.LoadOrCreate("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(Options{State: st, TUN: tun.NewMemoryDevice("suppress-direct-probes", 1280)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	until := time.Now().Add(time.Minute)
+	e.controlUntil.Store(&until)
+
+	dst := types.PublicKey{40}
+	r1 := types.PublicKey{41}
+	ep := types.Endpoint{Proto: types.ProtoUDP, Addr: "192.0.2.40:41641"}
+	prDst := &peerRuntime{nodeKey: dst, meta: types.PeerNode{NodeKey: dst, Online: true, Endpoints: []types.Endpoint{ep}}}
+	e.mu.Lock()
+	e.peersByKey[dst] = prDst
+	e.mu.Unlock()
+
+	ud := &replyRecorder{proto: types.ProtoUDP}
+	e.hub.Register(ud)
+	e.selector.SetCandidates(dst, []types.Endpoint{ep})
+	e.selector.RecordRx(dst, ep, 5*time.Millisecond)
+
+	routes := map[types.PublicKey][]types.PeerRouteHop{
+		dst: {{Target: r1, Proto: types.ProtoAnyTLS}, {Target: dst, Proto: types.ProtoAnyTLS}},
+	}
+	e.peerRoutes.Store(&routes)
+	e.selector.ResetPeerProofs(dst)
+
+	if _, _, ok := e.selector.BestEndpoint(dst); ok {
+		t.Fatal("ResetPeerProofs did not clear verified direct endpoint")
+	}
+	if cands := e.selector.AllCandidates(dst); len(cands) != 1 || cands[0] != ep {
+		t.Fatalf("ResetPeerProofs lost candidates: %v", cands)
+	}
+	e.probePeerCandidates(dst, []types.Endpoint{ep}, true)
+	e.executePunchBurst(dst, []types.Endpoint{ep}, 0, 0, false)
+	e.probeMaintenancePeer(dst, time.Now())
+	e.onAuthenticatedInboundDirectRx(prDst, dst, ep)
+	time.Sleep(30 * time.Millisecond)
+	if len(ud.calls) != 0 {
+		t.Fatalf("pinned relay target received direct probes: %v", ud.calls)
+	}
+	if links := e.collectDirectLinks(); len(links) != 0 {
+		t.Fatalf("collectDirectLinks advertised pinned relay target: %+v", links)
+	}
+}

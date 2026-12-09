@@ -48,7 +48,7 @@ func (e *Engine) pinnedPeerRelay(target types.PublicKey) types.PublicKey {
 }
 
 // SetPeerRelay selects the first transit peer (or comma-separated hop[@proto] chain) for local traffic to target.
-// Auto restores regular path selection. The reverse direction is independent.
+// Auto restores regular path selection. Pinned routes enforce matching symmetric return paths.
 func (e *Engine) SetPeerRelay(target, via string) error {
 	return e.SetPeerRelayPath(target, via, nil)
 }

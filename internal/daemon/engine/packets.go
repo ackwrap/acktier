@@ -74,8 +74,11 @@ func (e *Engine) sealOutboundPacket(dst []byte, pr *peerRuntime, pkt []byte) []b
 // A restarted receiver can recover even when its application only listens.
 // The undecryptable frame does not prove identity; it can only prompt the
 // ordinary authenticated handshake on a path already associated with the peer.
-func (e *Engine) recoverMissingPeerSession(peerKey types.PublicKey, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey) {
+func (e *Engine) recoverMissingPeerSession(peerKey types.PublicKey, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey, meshRet returnRoute) {
 	if srcMode != sourceDirect && (relaySrc != peerKey || e.peerDirectOnly(peerKey)) {
+		return
+	}
+	if !e.allowInboundPeerRoute(peerKey, srcMode, meshRet) {
 		return
 	}
 	pr := e.getPeerRuntime(peerKey)
@@ -105,7 +108,7 @@ func (e *Engine) recoverMissingPeerSession(peerKey types.PublicKey, srcEp types.
 		}
 	}
 	if !e.peerDirectOnly(peerKey) {
-		e.sendReplyOverMeshOrRelay(peerKey, initPkt, srcMode)
+		e.sendReplyOverMeshReturn(peerKey, initPkt, srcMode, meshRet)
 	}
 }
 
@@ -216,7 +219,14 @@ func (e *Engine) handleIncomingWirePacketWithReturn(pkt []byte, srcEp types.Endp
 		e.handlePolicySnapshotPacket(pkt, srcEp)
 
 	case protocol.PacketHandshakeInit:
-		if srcMode != sourceDirect && (e.peerDirectOnly(relaySrc) || !handshakeMatchesRelay(pkt, relaySrc)) {
+		_, hsSender, _, _, _, hsErr := protocol.DecodeHandshakePacket(pkt)
+		if hsErr != nil {
+			return
+		}
+		if srcMode != sourceDirect && (e.peerDirectOnly(relaySrc) || hsSender != relaySrc) {
+			return
+		}
+		if !e.allowInboundPeerRoute(hsSender, srcMode, meshRet) {
 			return
 		}
 		peerKey, ackPkt, queued, err := e.cryptoMgr.HandleHandshakeInit(pkt)
@@ -237,7 +247,14 @@ func (e *Engine) handleIncomingWirePacketWithReturn(pkt []byte, srcEp types.Endp
 		e.flushQueuedPackets(pr, peerKey, queued)
 
 	case protocol.PacketHandshakeAck:
-		if srcMode != sourceDirect && (e.peerDirectOnly(relaySrc) || !handshakeMatchesRelay(pkt, relaySrc)) {
+		_, hsSender, _, _, _, hsErr := protocol.DecodeHandshakePacket(pkt)
+		if hsErr != nil {
+			return
+		}
+		if srcMode != sourceDirect && (e.peerDirectOnly(relaySrc) || hsSender != relaySrc) {
+			return
+		}
+		if !e.allowInboundPeerRoute(hsSender, srcMode, meshRet) {
 			return
 		}
 		peerKey, queued, err := e.cryptoMgr.HandleHandshakeAck(pkt)
@@ -279,7 +296,7 @@ func (e *Engine) handleIncomingWirePacketWithReturn(pkt []byte, srcEp types.Endp
 			return
 		}
 		pr := e.getPeerRuntime(sender)
-		if pr == nil || !e.cryptoMgr.AcceptPunchCoordTimestamp(sender, txNano) {
+		if pr == nil || !e.pinnedPeerRelay(sender).IsZero() || !e.cryptoMgr.AcceptPunchCoordTimestamp(sender, txNano) {
 			return
 		}
 
@@ -323,6 +340,9 @@ func (e *Engine) handleIncomingWirePacketWithReturn(pkt []byte, srcEp types.Endp
 		}
 		pr := e.getPeerRuntime(sender)
 		if pr == nil || !e.allowInboundPeerPing(pr) {
+			return
+		}
+		if !e.allowInboundPeerRoute(sender, srcMode, meshRet) {
 			return
 		}
 		if request == peerDiagnosticRequest && !e.allowPeerTransport(sender, srcEp, srcMode) {
@@ -369,6 +389,9 @@ func (e *Engine) handleIncomingWirePacketWithReturn(pkt []byte, srcEp types.Endp
 		}
 		// A peer Pong must bind to an active outbound probe ID.
 		if srcMode != sourceDirect && (relaySrc != sender || e.peerDirectOnly(sender)) {
+			return
+		}
+		if !e.allowInboundPeerRoute(sender, srcMode, meshRet) {
 			return
 		}
 		pr := e.getPeerRuntime(sender)
@@ -490,11 +513,6 @@ func (e *Engine) handleIncomingWirePacketWithReturn(pkt []byte, srcEp types.Endp
 			}
 		}
 	}
-}
-
-func handshakeMatchesRelay(pkt []byte, relaySrc types.PublicKey) bool {
-	_, sender, _, _, _, err := protocol.DecodeHandshakePacket(pkt)
-	return err == nil && sender == relaySrc
 }
 
 func (e *Engine) handleNativeNATProbeReply(pkt []byte, srcEp types.Endpoint) {

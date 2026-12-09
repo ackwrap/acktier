@@ -161,6 +161,21 @@ func (e *Engine) returnEndpoint(pr *peerRuntime, observed types.Endpoint) types.
 	return types.Endpoint{}
 }
 
+func (e *Engine) hasLocalOutboundOverride(peer types.PublicKey) bool {
+	return !e.pinnedPeerRelay(peer).IsZero() || e.peerDirectOnly(peer) || e.manualPeerTransport(peer) != ""
+}
+
+func (e *Engine) probeReturnFirstHop(hop types.PeerRouteHop) {
+	if hop.Target.IsZero() {
+		return
+	}
+	if hop.Proto != "" {
+		e.probePeerProtoCandidates(hop.Target, hop.Proto)
+		return
+	}
+	e.probePeerCandidates(hop.Target, e.selector.AllCandidates(hop.Target), true)
+}
+
 // resolveReturnMeshPlan validates an observed inbound mesh path and builds a
 // symmetric reverse source-routed plan preserving each hop's transport protocol.
 func (e *Engine) resolveReturnMeshPlan(dstPeer types.PublicKey, reply returnRoute) (outboundMeshPlan, bool) {
@@ -168,7 +183,7 @@ func (e *Engine) resolveReturnMeshPlan(dstPeer types.PublicKey, reply returnRout
 	if n <= 0 || n > mesh.MaxMeshHops {
 		return outboundMeshPlan{}, false
 	}
-	if !e.pinnedPeerRelay(dstPeer).IsZero() || e.peerDirectOnly(dstPeer) || e.manualPeerTransport(dstPeer) != "" {
+	if e.hasLocalOutboundOverride(dstPeer) {
 		return outboundMeshPlan{}, false
 	}
 	selfKey := e.cryptoMgr.LocalPublicKey()
@@ -201,9 +216,12 @@ func (e *Engine) resolveReturnMeshPlan(dstPeer types.PublicKey, reply returnRout
 	}
 
 	first := hops[0]
-	ep, ok := e.meshHopEndpointWithProto(first.Target, first.Proto)
+	if firstPR := e.getPeerRuntime(first.Target); firstPR != nil {
+		e.wakeSleepingPeer(firstPR)
+	}
+	ep, ok := e.usableMeshHopEndpoint(first.Target, first.Proto)
 	if !ok {
-		e.probePeerProtoCandidates(first.Target, first.Proto)
+		e.probeReturnFirstHop(first)
 		return outboundMeshPlan{}, false
 	}
 	plan := outboundMeshPlan{
@@ -226,6 +244,15 @@ func (e *Engine) resolveReturnMeshPlan(dstPeer types.PublicKey, reply returnRout
 }
 
 func (e *Engine) sendDataBatch(pr *peerRuntime, wire [][]byte, flows []uint64, reply returnRoute) {
+	if reply.hasMesh() && !e.hasLocalOutboundOverride(pr.nodeKey) {
+		if plan, ok := e.resolveReturnMeshPlan(pr.nodeKey, reply); ok {
+			if _, err := e.sendViaPeerMeshPlan(pr.nodeKey, plan, wire); err == nil {
+				return
+			}
+		}
+		e.probeReturnFirstHop(reply.meshHops[0])
+		return
+	}
 	woke := e.wakePayloadPaths(pr)
 	if (woke || pr.wakePath.Load() != nil) && e.pinnedPeerRelay(pr.nodeKey).IsZero() {
 		if _, live := e.directPathQuality(pr, pr.nodeKey); !live {
@@ -247,11 +274,6 @@ func (e *Engine) sendDataBatch(pr *peerRuntime, wire [][]byte, flows []uint64, r
 		return
 	}
 	if reply.hasMesh() {
-		if plan, ok := e.resolveReturnMeshPlan(pr.nodeKey, reply); ok {
-			if _, err := e.sendViaPeerMeshPlan(pr.nodeKey, plan, wire); err == nil {
-				return
-			}
-		}
 		e.sendWireBatch(pr, wire, flows)
 		return
 	}

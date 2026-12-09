@@ -93,6 +93,9 @@ func (e *Engine) restartEndpointDiscovery() {
 }
 
 func (e *Engine) triggerCoordinatedHolePunch(pr *peerRuntime) {
+	if !e.pinnedPeerRelay(pr.nodeKey).IsZero() {
+		return
+	}
 	pr.mu.Lock()
 	if time.Since(pr.lastPunch) < 2*time.Second {
 		pr.mu.Unlock()
@@ -120,7 +123,7 @@ func (e *Engine) triggerCoordinatedHolePunch(pr *peerRuntime) {
 }
 
 func (e *Engine) executePunchBurst(peerKey types.PublicKey, cands []types.Endpoint, peerKind nat.Kind, peerStep int16, coordinated bool) {
-	if !e.isRunning() {
+	if !e.isRunning() || !e.pinnedPeerRelay(peerKey).IsZero() {
 		return
 	}
 	pr := e.getPeerRuntime(peerKey)
@@ -161,7 +164,7 @@ func (e *Engine) buildAuthProbe(pktType protocol.PacketType, peerKey types.Publi
 // onAuthenticatedInboundDirectRx refreshes LastRx if srcEp is ALREADY round-trip verified;
 // otherwise it dispatches an immediate bound Ping probe so dynamic NAT pinholes verify in 1 RTT without trusting spoofed source IPs!
 func (e *Engine) onAuthenticatedInboundDirectRx(pr *peerRuntime, peerKey types.PublicKey, srcEp types.Endpoint) {
-	if pr == nil {
+	if pr == nil || !e.pinnedPeerRelay(peerKey).IsZero() {
 		return
 	}
 	if e.selector.RefreshVerifiedRx(peerKey, srcEp) {
@@ -225,7 +228,7 @@ func (e *Engine) probePeerCalibrationBurst(peerKey types.PublicKey, cands []type
 }
 
 func (e *Engine) probePeerCandidates(peerKey types.PublicKey, cands []types.Endpoint, measure bool) {
-	if !e.isRunning() {
+	if !e.isRunning() || !e.pinnedPeerRelay(peerKey).IsZero() {
 		return
 	}
 	pr := e.getPeerRuntime(peerKey)
