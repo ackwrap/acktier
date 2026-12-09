@@ -87,6 +87,7 @@ type daemonConfigFile struct {
 	IfName            *string       `json:"ifname"`
 	MTU               *int          `json:"mtu"`
 	ExitForwarding    *string       `json:"exitForwarding"`
+	ExitTCPProxy      *bool         `json:"exitTcpProxy"`
 	ExitUpstream      stringOrSlice `json:"exitUpstream"`
 	Sub2Proxy         *string       `json:"sub2proxy"`
 	ExitUpstreamMode  *string       `json:"exitUpstreamMode"`
@@ -324,6 +325,7 @@ func applyDaemonConfig(cfg *daemonConfigFile, fs *flag.FlagSet, cliSet map[strin
 		func() error { return setStr("ifname", cfg.IfName) },
 		func() error { return setInt("mtu", cfg.MTU) },
 		func() error { return setStr("exit-forwarding", cfg.ExitForwarding) },
+		func() error { return setBool("exit-tcp-proxy", cfg.ExitTCPProxy) },
 		func() error { return setList("exit-upstream", cfg.ExitUpstream) },
 		func() error { return setStr("sub2proxy", cfg.Sub2Proxy) },
 		func() error { return setStr("exit-upstream-mode", cfg.ExitUpstreamMode) },

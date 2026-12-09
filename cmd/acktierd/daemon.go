@@ -52,6 +52,7 @@ type daemonFlags struct {
 	ifName            string
 	mtu               int
 	exitForwarding    string
+	exitTCPProxy      bool
 	exitUpstream      string
 	sub2ProxyURL      string
 	exitUpstreamMode  string
@@ -112,6 +113,7 @@ func newDaemonFlagSetWithHandling(errorHandling flag.ErrorHandling) (*flag.FlagS
 	fs.StringVar(&opts.ifName, "ifname", tun.DefaultInterfaceName, "System TUN name on Linux and Windows (macOS assigns utunN)")
 	fs.IntVar(&opts.mtu, "mtu", tun.DefaultMTU, "Inner tunnel MTU in bytes")
 	fs.StringVar(&opts.exitForwarding, "exit-forwarding", "auto", "Gateway forwarding: auto | userspace | kernel (auto prefers Linux kernel forwarding when safe)")
+	fs.BoolVar(&opts.exitTCPProxy, "exit-tcp-proxy", false, "Experimental: terminate outbound exit TCP locally and multiplex byte streams to the exit node")
 	fs.StringVar(&opts.exitUpstream, "exit-upstream", "", "Comma-separated upstream SOCKS5 proxy URLs (socks5://[user:pass@]host:port) for exit-node traffic")
 	fs.StringVar(&opts.sub2ProxyURL, "sub2proxy", "", "Optional sub2proxy HTTP Feed URL (e.g. http://127.0.0.1:38470 or auto) for exit-node upstream pool")
 	fs.StringVar(&opts.exitUpstreamMode, "exit-upstream-mode", "random", "Exit upstream proxy selection mode: random | per-flow")
@@ -471,6 +473,7 @@ func serveDaemonWithRestartStatus(runCtx context.Context, opts *daemonFlags, asS
 	cfg.MTU = opts.mtu
 	cfg.ExitForwarding = opts.exitForwarding
 	cfg.KernelForwarding = opts.exitForwarding == "kernel"
+	cfg.ExitTCPProxy = opts.exitTCPProxy
 	if eu := buildDaemonExitUpstreamConfig(opts); eu != nil {
 		cfg.ExitUpstream = eu
 	}

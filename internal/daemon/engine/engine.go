@@ -22,6 +22,7 @@ import (
 	"github.com/ackwrap/acktier/internal/daemon/crypto"
 	"github.com/ackwrap/acktier/internal/daemon/ctrlproxy"
 	"github.com/ackwrap/acktier/internal/daemon/dns"
+	"github.com/ackwrap/acktier/internal/daemon/exitstream"
 	"github.com/ackwrap/acktier/internal/daemon/exitupstream"
 	"github.com/ackwrap/acktier/internal/daemon/filter"
 	"github.com/ackwrap/acktier/internal/daemon/kernelforward"
@@ -74,6 +75,7 @@ type Options struct {
 	UnmanagedUnderlay      bool                    // An injected socket/dialer cannot be rebound by the engine.
 	ExitForwarding         kernelforward.Mode                                                  // "auto", "userspace", or "kernel" (empty defaults to userspace unless KernelForwarding is set).
 	KernelForwarding       bool                                                                // Force Linux kernel forwarding for approved routes served by this node.
+	ExitTCPProxy           bool                                                                // Experimental opt-in: terminate outbound exit TCP locally and multiplex streams to the exit node.
 	ExitUpstream           *exitupstream.Config                                                // Optional startup exit-node upstream SOCKS5 proxy pool configuration.
 	RendezvousProvider     func(rendezvousKey []byte, relays []string) (rendezvous.Provider, error) // Optional signaling provider factory for decentralized mode (defaults to rendezvous.NewMQTTPoolProvider).
 }
@@ -140,7 +142,12 @@ type Engine struct {
 	directBypassGwMu                    sync.Mutex
 	directBypassGw                      *netstack.Gateway
 	syncStrictUnderlayOnBypassIPForTest bool
-	exitUpstream            *exitupstream.Manager
+	exitTCPProxy                        bool
+	exitStream                          *exitstream.Manager
+	exitTCPProxyGwMu                    sync.Mutex
+	exitTCPProxyGw                      *netstack.Gateway
+	exitTCPProxyPeer                    atomic.Pointer[types.PublicKey]
+	exitUpstream                        *exitupstream.Manager
 	kernelGateway           kernelforward.Forwarder
 	forwardingMode          kernelforward.Mode
 	exitFlows               exitFlowTracker
@@ -163,6 +170,7 @@ type Engine struct {
 	rootCAs                 *x509.CertPool
 	allowInsecureHTTP       bool
 	localAPIAddr            string
+	localHostIPs            atomic.Pointer[localIPCache]
 	cryptoMgr               *crypto.Manager
 	relayCli                *RelayClient
 	disableUDP              bool
@@ -393,6 +401,8 @@ func New(opts Options) (*Engine, error) {
 	}
 	e.initMeshSeq()
 	e.initCtrlProxy()
+	e.exitTCPProxy = opts.ExitTCPProxy
+	e.initExitStream()
 	if defaultControlTransport != nil {
 		e.httpClient.Transport = newControlTransport(e, defaultControlTransport)
 	}
@@ -434,12 +444,12 @@ func New(opts Options) (*Engine, error) {
 	e.gateway = netstack.NewGateway(netstack.GatewayOptions{
 		MTU: opts.TUN.MTU(), DialTCP: e.dialGatewayTCP, DialUDP: e.dialGatewayUDP, Underlay: physical,
 		HostProtected: e.isHostManagementOrLocalIP, IsOverlayAddr: e.isOverlayAddr,
-		AllowFlow: e.gatewayAllowsFlow, SendBack: e.sendPlainPacketToOverlay,
+		AllowFlow: e.gatewayAllowsFlow, SendBack: e.sendPlainPacketToOverlay, SendBackBatch: e.sendPlainPacketBatchToOverlay,
 	})
 	e.dnsGateway = e.newDNSGateway()
 	switch fwMode {
 	case kernelforward.ModeKernel:
-		kernel, err := kernelforward.New(opts.TUN.MTU(), e.sendPlainPacketToOverlay)
+		kernel, err := kernelforward.NewBatch(opts.TUN.MTU(), e.sendPlainPacketBatchToOverlay)
 		if err != nil {
 			_ = e.exitUpstream.Close()
 			return nil, err
@@ -447,7 +457,7 @@ func New(opts Options) (*Engine, error) {
 		e.kernelGateway = kernel
 	case kernelforward.ModeAuto:
 		if physical != nil && !customGatewayDial {
-			e.kernelGateway = kernelforward.NewAuto(opts.TUN.MTU(), e.sendPlainPacketToOverlay)
+			e.kernelGateway = kernelforward.NewAutoBatch(opts.TUN.MTU(), e.sendPlainPacketBatchToOverlay)
 		}
 	}
 	if physical != nil && opts.RelayDial == nil {
@@ -858,6 +868,7 @@ func (e *Engine) stopSessionLocked() {
 		e.httpClient.CloseIdleConnections()
 	}
 	e.relayCli.CloseCurrent()
+	e.invalidateLocalInterfaceIPs()
 	e.resetDirectBypassRuntime()
 	e.clearAuthorizationLocked()
 }
@@ -881,6 +892,7 @@ func (e *Engine) Close() error {
 		}
 		_ = e.gateway.Close()
 		e.closeDirectBypassGateway()
+		e.closeExitTCPProxyGateway()
 		_ = e.dnsGateway.Close()
 		_ = e.hub.Close()
 		if e.tunWriteDone != nil {

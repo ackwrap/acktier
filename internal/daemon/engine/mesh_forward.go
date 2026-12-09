@@ -369,7 +369,7 @@ func (e *Engine) OnTransportPacketBatch(pkts [][]byte, srcEp types.Endpoint, con
 		writer = nil
 	}
 	asyncWrite := e.tunWriteCh != nil && writer != nil
-	if asyncWrite && len(pkts) >= 16 && len(pkts) <= maxInboundBatch {
+	if asyncWrite && len(pkts) >= 4 && len(pkts) <= maxInboundBatch {
 		if e.tryFastInboundDataBatch(pkts, srcEp, connID, lease, &rxCache) {
 			return
 		}

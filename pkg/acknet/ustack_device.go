@@ -63,6 +63,8 @@ func newUserspaceStack(mtu int) (*UserspaceStack, error) {
 		st.Destroy()
 		return nil, fmt.Errorf("acknet: configure TCP loss recovery: %s", err)
 	}
+	delay := tcpip.TCPDelayEnabled(false)
+	_ = st.SetTransportProtocolOption(tcp.ProtocolNumber, &delay)
 	link := channel.New(4096, uint32(mtu), "")
 	if err := st.CreateNIC(socketNIC, link); err != nil {
 		link.Close()

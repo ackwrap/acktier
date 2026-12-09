@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"fmt"
@@ -10,6 +11,29 @@ import (
 
 	"github.com/ackwrap/acktier/pkg/types"
 )
+
+const anyTLSAuthenticatedReadBufSize = 64 << 10
+
+// anyTLSBufferedConn coalesces raw socket reads beneath crypto/tls after stream
+// authentication so multiple 16 KiB TLS records arrive in a single OS Read call
+// without allocating large buffers for unauthenticated probes.
+type anyTLSBufferedConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (c *anyTLSBufferedConn) Read(p []byte) (int, error) {
+	if c.r != nil {
+		return c.r.Read(p)
+	}
+	return c.Conn.Read(p)
+}
+
+func (c *anyTLSBufferedConn) enableReadBuffer() {
+	if c.r == nil {
+		c.r = bufio.NewReaderSize(c.Conn, anyTLSAuthenticatedReadBufSize)
+	}
+}
 
 // AnyTLSDriver carries length-prefixed AckTier frames inside a standard
 // AnyTLS session. Its only destination is the built-in AckTier stream.
@@ -80,7 +104,8 @@ func (d *AnyTLSDriver) acceptSession(ctx context.Context, raw net.Conn, cert *tl
 	if err := raw.SetDeadline(time.Now().Add(tcpFirstFrameTimeout)); err != nil {
 		return
 	}
-	conn := tls.Server(raw, cert)
+	bufRaw := &anyTLSBufferedConn{Conn: raw}
+	conn := tls.Server(bufRaw, cert)
 	if err := conn.HandshakeContext(ctx); err != nil {
 		return
 	}
@@ -88,6 +113,7 @@ func (d *AnyTLSDriver) acceptSession(ctx context.Context, raw net.Conn, cert *tl
 	if err != nil || !stop() {
 		return
 	}
+	bufRaw.enableReadBuffer()
 	if err := raw.SetDeadline(time.Time{}); err != nil {
 		return
 	}
@@ -120,7 +146,8 @@ func dialAnyTLS(ctx context.Context, dial StreamDialFunc, cert *tls.Config, addr
 	}
 	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
 	defer stop()
-	conn := tls.Client(raw, cert)
+	bufRaw := &anyTLSBufferedConn{Conn: raw}
+	conn := tls.Client(bufRaw, cert)
 	if err := conn.HandshakeContext(ctx); err != nil {
 		_ = raw.Close()
 		return nil, fmt.Errorf("AnyTLS handshake: %w", err)
@@ -134,6 +161,7 @@ func dialAnyTLS(ctx context.Context, dial StreamDialFunc, cert *tls.Config, addr
 		_ = raw.Close()
 		return nil, fmt.Errorf("AnyTLS peer stream: %w", err)
 	}
+	bufRaw.enableReadBuffer()
 	return &carrierStream{
 		Conn:   stream,
 		socket: raw,

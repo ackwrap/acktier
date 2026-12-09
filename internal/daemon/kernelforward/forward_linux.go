@@ -33,10 +33,11 @@ const (
 )
 
 type forwarder struct {
-	mtu     int
-	nft     string
-	auto    bool
-	deliver func([]byte)
+	mtu          int
+	nft          string
+	auto         bool
+	deliver      func([]byte)
+	deliverBatch func([][]byte)
 
 	mu             sync.RWMutex
 	dev            tun.Device
@@ -77,6 +78,14 @@ func New(mtu int, deliver func([]byte)) (Forwarder, error) {
 	return &forwarder{mtu: mtu, nft: nft, deliver: deliver}, nil
 }
 
+func NewBatch(mtu int, deliverBatch func([][]byte)) (Forwarder, error) {
+	nft, err := exec.LookPath("nft")
+	if err != nil {
+		return nil, fmt.Errorf("kernel exit forwarding needs nftables: %w", err)
+	}
+	return &forwarder{mtu: mtu, nft: nft, deliverBatch: deliverBatch}, nil
+}
+
 func NewAuto(mtu int, deliver func([]byte)) Forwarder {
 	nft, err := exec.LookPath("nft")
 	if err != nil {
@@ -86,6 +95,17 @@ func NewAuto(mtu int, deliver func([]byte)) Forwarder {
 		return nil
 	}
 	return &forwarder{mtu: mtu, nft: nft, auto: true, deliver: deliver}
+}
+
+func NewAutoBatch(mtu int, deliverBatch func([][]byte)) Forwarder {
+	nft, err := exec.LookPath("nft")
+	if err != nil {
+		return nil
+	}
+	if _, err := exec.LookPath("ip"); err != nil {
+		return nil
+	}
+	return &forwarder{mtu: mtu, nft: nft, auto: true, deliverBatch: deliverBatch}
 }
 
 func (f *forwarder) Active() bool {
@@ -505,19 +525,23 @@ func (f *forwarder) HandlePacket(raw []byte) bool {
 }
 
 func (f *forwarder) readReplies(dev tun.Device) {
-	buf := make([]byte, 65535)
-	for {
-		n, err := dev.ReadPacket(buf)
-		if err != nil {
-			return
-		}
+	ReadReplyBursts(dev, func(pkts [][]byte) {
 		f.mu.RLock()
 		active := f.active && f.dev == dev
 		f.mu.RUnlock()
-		if active && f.deliver != nil {
-			f.deliver(buf[:n])
+		if !active {
+			return
 		}
-	}
+		if f.deliverBatch != nil {
+			f.deliverBatch(pkts)
+			return
+		}
+		if f.deliver != nil {
+			for _, pkt := range pkts {
+				f.deliver(pkt)
+			}
+		}
+	})
 }
 
 func (f *forwarder) Stats() uint64 { return f.packets.Load() }

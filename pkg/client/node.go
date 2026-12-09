@@ -122,6 +122,7 @@ type NodeConfig struct {
 	DeferOwnerCheckUntilUp bool          // Allow standby startup before owner trust is provisioned; enforce on Up.
 	ExitForwarding         string              // Gateway forwarding mode: "auto", "userspace", or "kernel".
 	KernelForwarding       bool                // Force native forwarding for this Linux gateway.
+	ExitTCPProxy           bool                // Experimental opt-in: terminate outbound exit TCP locally and multiplex streams to the exit node.
 	ExitUpstream           *ExitUpstreamConfig // Optional exit-node upstream SOCKS5 proxy pool configuration.
 	InitialExitOptions     *ExitNodeOptions    // Optional startup exit/bypass overrides validated and persisted before Engine init.
 
@@ -268,6 +269,7 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 		UnmanagedUnderlay:      cfg.CustomUDPConn != nil || cfg.Listen != nil || cfg.ListenPacket != nil || cfg.DialContext != nil,
 		ExitForwarding:         kernelforward.Mode(cfg.ExitForwarding),
 		KernelForwarding:       cfg.KernelForwarding,
+		ExitTCPProxy:           cfg.ExitTCPProxy,
 		ExitUpstream:           cfg.ExitUpstream,
 	})
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/ackwrap/acktier/internal/daemon/ctrlproxy"
 	"github.com/ackwrap/acktier/internal/daemon/dns"
+	"github.com/ackwrap/acktier/internal/daemon/exitstream"
 	"github.com/ackwrap/acktier/internal/daemon/netstack"
 	"github.com/ackwrap/acktier/internal/daemon/pktutil"
 	"github.com/ackwrap/acktier/internal/daemon/tun"
@@ -272,6 +273,9 @@ func (e *Engine) allowExitDNS(pr *peerRuntime, kind byte, inbound bool) bool {
 func (e *Engine) allowQueuedPacket(pr *peerRuntime, raw []byte) bool {
 	if ctrlproxy.IsFrame(raw) {
 		return true
+	}
+	if exitstream.IsFrame(raw) {
+		return e.allowQueuedExitStreamFrame(pr, raw)
 	}
 	if dns.IsExitFrame(raw) {
 		message, ok := dns.ParseExitFrame(raw)

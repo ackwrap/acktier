@@ -37,6 +37,7 @@ func cryptoRandUint64() uint64 {
 // NotifyNetworkChange clears stale connection hints, starts STUN and roaming
 // probes, and requests a heartbeat when the host changes networks.
 func (e *Engine) NotifyNetworkChange() {
+	e.invalidateLocalInterfaceIPs()
 	if e.underlay != nil {
 		e.refreshSystemNetwork(nil, true, false)
 		return
@@ -49,6 +50,7 @@ func (e *Engine) restartEndpointDiscovery() {
 		return
 	}
 	e.gateway.RevalidateFlows()
+	e.revalidateExitStreams()
 	e.mu.RLock()
 	peers := make([]*peerRuntime, 0, len(e.peersByKey))
 	for _, pr := range e.peersByKey {

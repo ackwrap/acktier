@@ -33,18 +33,23 @@ const (
 // DialStreamFunc dials an outbound TCP connection on the gateway host.
 type DialStreamFunc func(ctx context.Context, network, address string) (net.Conn, error)
 
+// DialTCPFlowFunc dials an outbound TCP flow with full overlay source/destination 4-tuple context.
+type DialTCPFlowFunc func(ctx context.Context, src, dst netip.AddrPort) (net.Conn, error)
+
 // DialPacketFunc dials a connected UDP socket on the gateway host.
 type DialPacketFunc func(ctx context.Context, network, address string) (net.Conn, error)
 
 type GatewayOptions struct {
 	MTU           int
 	DialTCP       DialStreamFunc
+	DialTCPFlow   DialTCPFlowFunc
 	DialUDP       DialPacketFunc
 	Underlay      *underlay.Network
 	HostProtected func(netip.Addr) bool
 	IsOverlayAddr func(netip.Addr) bool
 	AllowFlow     func(src netip.Addr, srcPort uint16, dst netip.Addr, dstPort uint16, proto uint8) bool
 	SendBack      func([]byte)
+	SendBackBatch func([][]byte)
 	LocalService  func(netip.Addr) bool // Exclusively virtual destinations, never host-proxied.
 }
 
@@ -215,8 +220,12 @@ func (g *Gateway) newStack() (*gatewayStack, tcpip.Error) {
 		{Destination: header.IPv6EmptySubnet, NIC: gatewayNIC},
 	})
 	sack := tcpip.TCPSACKEnabled(true)
+	delay := tcpip.TCPDelayEnabled(false)
+	var recovery tcpip.TCPRecovery
 	retries := tcpip.TCPSynRetriesOption(3)
 	_ = st.SetTransportProtocolOption(tcp.ProtocolNumber, &sack)
+	_ = st.SetTransportProtocolOption(tcp.ProtocolNumber, &delay)
+	_ = st.SetTransportProtocolOption(tcp.ProtocolNumber, &recovery)
 	_ = st.SetTransportProtocolOption(tcp.ProtocolNumber, &retries)
 	forwardTCP := tcp.NewForwarder(st, tcp.MaxBufferSize, maxPendingTCP, func(req *tcp.ForwarderRequest) {
 		g.forwardTCP(s, req)
@@ -230,17 +239,47 @@ func (g *Gateway) newStack() (*gatewayStack, tcpip.Error) {
 }
 
 func (g *Gateway) writeReplies(s *gatewayStack) {
+	const maxReplyBatch = 64
+	var views [maxReplyBatch]*buffer.View
+	var raws [maxReplyBatch][]byte
 	for {
 		packet := s.link.ReadContext(s.ctx)
 		if packet == nil {
 			return
 		}
-		reply := packet.ToView()
-		packet.DecRef()
-		if g.opts.SendBack != nil && s.ctx.Err() == nil {
-			g.opts.SendBack(reply.AsSlice())
+		if g.opts.SendBackBatch == nil {
+			reply := packet.ToView()
+			packet.DecRef()
+			if g.opts.SendBack != nil && s.ctx.Err() == nil {
+				g.opts.SendBack(reply.AsSlice())
+			}
+			reply.Release()
+			continue
 		}
-		reply.Release()
+		v0 := packet.ToView()
+		packet.DecRef()
+		views[0] = v0
+		raws[0] = v0.AsSlice()
+		count := 1
+		for count < maxReplyBatch {
+			next := s.link.Read()
+			if next == nil {
+				break
+			}
+			v := next.ToView()
+			next.DecRef()
+			views[count] = v
+			raws[count] = v.AsSlice()
+			count++
+		}
+		if s.ctx.Err() == nil {
+			g.opts.SendBackBatch(raws[:count])
+		}
+		for i := range count {
+			views[i].Release()
+			views[i] = nil
+			raws[i] = nil
+		}
 	}
 }
 

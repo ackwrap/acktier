@@ -148,6 +148,9 @@ func (e *Engine) SetExitUpstream(ctx context.Context, cfg exitupstream.Config) (
 	if e.gateway != nil {
 		e.gateway.ResetFlows()
 	}
+	if e.exitStream != nil {
+		e.exitStream.ResetAll()
+	}
 	return status, nil
 }
 
@@ -163,6 +166,9 @@ func (e *Engine) RotateExitUpstream(ctx context.Context) (exitupstream.Status, e
 	}
 	if e.gateway != nil {
 		e.gateway.ResetFlows()
+	}
+	if e.exitStream != nil {
+		e.exitStream.ResetAll()
 	}
 	return status, nil
 }

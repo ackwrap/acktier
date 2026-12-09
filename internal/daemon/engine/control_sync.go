@@ -254,11 +254,18 @@ func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) error {
 		if e.ctrlProxy != nil {
 			e.ctrlProxy.RemovePeer(revoked)
 		}
+		if e.exitStream != nil {
+			e.exitStream.ResetPeer(revoked)
+		}
 		e.hub.DisconnectBoundPeer(revoked)
 	}
 
 	if previousExit != selectedExit {
 		e.cancelDNSQueries()
+		e.resetExitTCPProxyGatewayFlows()
+		if previousExit != nil && e.exitStream != nil {
+			e.exitStream.ResetPeer(previousExit.nodeKey)
+		}
 	}
 	if selectedExit != nil {
 		e.exitFlows.SetPeer(selectedExit.nodeKey)
@@ -268,6 +275,7 @@ func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) error {
 
 	// Immediately evict any Gateway NAT proxy flows whose peer was removed, route unapproved, or ACL revoked!
 	e.gateway.RevalidateFlows()
+	e.revalidateExitStreams()
 
 	e.recomputeMeshRoutes()
 

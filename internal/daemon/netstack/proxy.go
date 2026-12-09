@@ -121,7 +121,15 @@ func (g *Gateway) forwardTCP(s *gatewayStack, req *tcp.ForwarderRequest) {
 	defer func() { g.finishFlow(s, key, flow, graceful) }()
 
 	ctx, cancel := context.WithTimeout(flow.ctx, 5*time.Second)
-	host, err := g.opts.DialTCP(ctx, "tcp", netip.AddrPortFrom(key.dst.Unmap(), key.dstPort).String())
+	var (
+		host net.Conn
+		err  error
+	)
+	if g.opts.DialTCPFlow != nil {
+		host, err = g.opts.DialTCPFlow(ctx, netip.AddrPortFrom(key.src.Unmap(), key.srcPort), netip.AddrPortFrom(key.dst.Unmap(), key.dstPort))
+	} else {
+		host, err = g.opts.DialTCP(ctx, "tcp", netip.AddrPortFrom(key.dst.Unmap(), key.dstPort).String())
+	}
 	cancel()
 	if err != nil {
 		g.mu.Lock()
@@ -155,6 +163,8 @@ func (g *Gateway) forwardTCP(s *gatewayStack, req *tcp.ForwarderRequest) {
 		return
 	}
 	ep.SocketOptions().SetKeepAlive(true)
+	ep.SocketOptions().SetSendBufferSize(tcp.MaxBufferSize, false)
+	ep.SocketOptions().SetReceiveBufferSize(tcp.MaxBufferSize, false)
 	keepAlive := tcpip.KeepaliveIdleOption(2 * time.Minute)
 	_ = ep.SetSockOpt(&keepAlive)
 	overlay := gonet.NewTCPConn(&wq, ep)
