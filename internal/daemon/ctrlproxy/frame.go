@@ -18,6 +18,7 @@ const (
 	KindACK    byte = 4
 	KindFIN    byte = 5
 	KindRST    byte = 6
+	KindBusy   byte = 7 // SYN refused at capacity. Payload: this peer's occupying stream IDs (big-endian uint64).
 )
 
 type Frame struct {
@@ -53,7 +54,7 @@ func Parse(raw []byte) (Frame, bool) {
 		return Frame{}, false
 	}
 	kind := raw[2]
-	if kind < KindSYN || kind > KindRST {
+	if kind < KindSYN || kind > KindBusy {
 		return Frame{}, false
 	}
 	var payload []byte

@@ -157,7 +157,6 @@ type Engine struct {
 	ctrlProxy               *ctrlproxy.Manager
 	ctrlMu                  sync.Mutex
 	controlConnectionStatus controlPaths // ctrlMu
-	ctrlProxyReplies        map[ctrlProxyStreamKey]ctrlProxyReplyEntry
 	bootstrapRelays         map[types.PublicKey]state.ControlRelayEntry
 	bootstrapLastHS         map[types.PublicKey]time.Time
 	bootstrapActive         atomic.Bool

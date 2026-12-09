@@ -14,6 +14,70 @@ import (
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
+func TestActiveStreamsKeepIndependentReplyPaths(t *testing.T) {
+	type delivery struct {
+		id   uint64
+		kind byte
+		path string
+	}
+	deliveries := make(chan delivery, 16)
+	stop := make(chan struct{})
+	defer close(stop)
+	upstream := make(chan net.Conn, 2)
+	m := NewManager(Options{
+		AllowServerPeer: func(types.PublicKey) bool { return true },
+		DialUpstream: func(context.Context) (net.Conn, error) {
+			a, b := net.Pipe()
+			upstream <- b
+			return a, nil
+		},
+	})
+	defer m.Close()
+	peer := types.PublicKey{1}
+	receive := func(id uint64, kind byte, path string) {
+		f := Frame{StreamID: id, Kind: kind, Window: maxWindow}
+		m.HandleFrameVia(peer, f.Marshal(), func(out Frame) {
+			select {
+			case deliveries <- delivery{out.StreamID, out.Kind, path}:
+			case <-stop:
+			}
+		}, false)
+	}
+	expect := func(id uint64, kind byte, path string) {
+		t.Helper()
+		select {
+		case got := <-deliveries:
+			if got != (delivery{id, kind, path}) {
+				t.Fatalf("got %+v; want stream %d kind %d via %s", got, id, kind, path)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for stream %d via %s", id, path)
+		}
+	}
+	receive(1, KindSYN, "tcp")
+	expect(1, KindSYNACK, "tcp")
+	first := <-upstream
+	defer first.Close()
+	receive(2, KindSYN, "udp")
+	expect(2, KindSYNACK, "udp")
+	second := <-upstream
+	defer second.Close()
+	receive(2, KindACK, "new-udp-port")
+	for id := uint64(3); id < 300; id++ {
+		receive(id, KindACK, "other")
+	}
+	if _, err := first.Write([]byte("first stream still open")); err != nil {
+		t.Fatal(err)
+	}
+	expect(1, KindDATA, "tcp")
+	receive(1, KindRST, "tcp")
+	if _, err := second.Write([]byte("second stream moved")); err != nil {
+		t.Fatal(err)
+	}
+	expect(2, KindDATA, "new-udp-port")
+	receive(2, KindRST, "new-udp-port")
+}
+
 func TestControlProxyReliableOverLossyReorderedChannel(t *testing.T) {
 	keyA := types.PublicKey{1}
 	keyB := types.PublicKey{2}
@@ -173,4 +237,15 @@ func TestControlProxyRefusesUnauthorizedAndEnforcesPerPeerCap(t *testing.T) {
 	if _, err := mgrA.Dial(ctx3, keyB); err == nil {
 		t.Fatal("expected second concurrent dial exceeding MaxPerPeer=1 to be refused")
 	}
+
+	// Lose all client state without sending a FIN or RST to the relay.
+	// A new SYN must reclaim the orphan without raising MaxPerPeer.
+	mgrA.Reset()
+	ctx4, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	recovered, err := mgrA.Dial(ctx4, keyB)
+	if err != nil {
+		t.Fatalf("could not reclaim orphaned relay slot after restart: %v", err)
+	}
+	defer recovered.Close()
 }

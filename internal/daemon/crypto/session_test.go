@@ -102,7 +102,7 @@ func TestHandshakeAndAEADSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("HandleHandshakeAck: %v", err)
 	}
-	if gotPeerB != pubB || len(queued) != 1 || string(queued[0]) != "queued-first-packet" {
+	if gotPeerB != pubB || len(queued) != 1 || string(queued[0].Plain) != "queued-first-packet" {
 		t.Fatalf("unexpected ack result: peer=%s queued=%d", gotPeerB, len(queued))
 	}
 

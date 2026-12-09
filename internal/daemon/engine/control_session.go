@@ -146,11 +146,6 @@ func (e *Engine) clearAuthorizationLocked() {
 		e.ctrlProxy.Reset()
 	}
 	e.ctrlMu.Lock()
-	clear(e.ctrlProxyReplies)
-	e.ctrlMu.Unlock()
-
-	e.ctrlMu.Lock()
-	clear(e.ctrlProxyReplies)
 	clear(e.bootstrapLastHS)
 	e.ctrlMu.Unlock()
 

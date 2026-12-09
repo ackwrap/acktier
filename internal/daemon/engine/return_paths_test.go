@@ -23,19 +23,22 @@ import (
 )
 
 type replyRecorder struct {
-	proto    types.TransportProto
-	failAddr string
-	calls    []string
+	proto              types.TransportProto
+	failAddr           string
+	calls              []string
+	packets            [][]byte
+	allowBeforeFailure int
 }
 
 func (d *replyRecorder) Proto() types.TransportProto { return d.proto }
 func (*replyRecorder) LocalAddr() string             { return "" }
 func (*replyRecorder) Close() error                  { return nil }
-func (d *replyRecorder) Send(_ context.Context, addr string, _ []byte) error {
+func (d *replyRecorder) Send(_ context.Context, addr string, pkt []byte) error {
 	d.calls = append(d.calls, addr)
-	if addr == d.failAddr {
+	if addr == d.failAddr && len(d.calls) > d.allowBeforeFailure {
 		return net.ErrClosed
 	}
+	d.packets = append(d.packets, bytes.Clone(pkt))
 	return nil
 }
 
@@ -445,13 +448,15 @@ func TestAutoMeshReturnFallsBackWhenReverseRelayFails(t *testing.T) {
 	)
 
 	autoRet := meshReturnRoute(srcA, r1, types.ProtoHY2, []protocol.MeshRouteHop{{Proto: types.ProtoTCP}}, false)
-	e.sendDataBatch(prA, [][]byte{[]byte("auto-reply")}, nil, autoRet)
+	hd.allowBeforeFailure = 1
+	e.sendDataBatch(prA, [][]byte{[]byte("first"), []byte("second"), []byte("third")}, []uint64{1, 2, 3}, autoRet)
 	if len(hd.calls) == 0 || hd.calls[0] != r1HY2.Addr {
 		t.Fatalf("expected initial symmetric attempt via %s, got %v", r1HY2.Addr, hd.calls)
 	}
-	if !slices.Equal(ud.calls, []string{directA.Addr}) {
-		t.Fatalf("auto mesh return did not fall back to direct UDP: %v", ud.calls)
+	if !slices.Equal(ud.calls, []string{directA.Addr, directA.Addr}) || !slices.EqualFunc(ud.packets, [][]byte{[]byte("second"), []byte("third")}, bytes.Equal) {
+		t.Fatalf("fallback must send only the unsent suffix: addresses=%v packets=%q", ud.calls, ud.packets)
 	}
+	hd.allowBeforeFailure = 0
 
 	// Control replies (HandshakeAck / Pong) also fall back for auto mesh, but not for strict pinned routes.
 	ud.calls = nil
@@ -511,7 +516,7 @@ func TestStrictPinnedInboundRefreshesExpiredFlowMarkedInitiated(t *testing.T) {
 	}
 }
 
-func TestControlProxyPreservesMeshReturnRoutePerSession(t *testing.T) {
+func TestControlProxyQueuedResetKeepsMeshReturnRoute(t *testing.T) {
 	st, err := state.LoadOrCreate("")
 	if err != nil {
 		t.Fatal(err)
@@ -538,18 +543,6 @@ func TestControlProxyPreservesMeshReturnRoutePerSession(t *testing.T) {
 	r1 := types.PublicKey{71}
 	e.cryptoMgr.SetAuthorizedPeers([]types.PublicKey{srcA, r1})
 	engA.cryptoMgr.SetAuthorizedPeers([]types.PublicKey{e.cryptoMgr.LocalPublicKey()})
-	initPkt, err := engA.cryptoMgr.InitiateHandshake(e.cryptoMgr.LocalPublicKey())
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, ackPkt, _, err := e.cryptoMgr.HandleHandshakeInit(initPkt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := engA.cryptoMgr.HandleHandshakeAck(ackPkt); err != nil {
-		t.Fatal(err)
-	}
-
 	prA := &peerRuntime{nodeKey: srcA, meta: types.PeerNode{NodeKey: srcA, Online: true}}
 	prR1 := &peerRuntime{nodeKey: r1, meta: types.PeerNode{NodeKey: r1, Online: true, CanRelay: true, MeshSourceRoute: true}}
 	e.mu.Lock()
@@ -572,58 +565,31 @@ func TestControlProxyPreservesMeshReturnRoutePerSession(t *testing.T) {
 	if !e.handleInboundCtrlProxyFrame(prA, srcA, synRaw, types.Endpoint{}, sourcePeerRelay, strictRet) {
 		t.Fatal("handleInboundCtrlProxyFrame did not consume SYN")
 	}
-	// AllowServerPeer is false in this minimal setup, so Manager immediately replied with RST
-	// over sendCtrlProxyFrame; verify it used the pinned mesh return route and never direct UDP.
-	if len(hd.calls) == 0 || hd.calls[0] != r1HY2.Addr {
-		t.Fatalf("ctrlproxy reply did not use mesh return hop %s: hy2=%v udp=%v", r1HY2.Addr, hd.calls, ud.calls)
+	// The refused stream has no live slot. Both the handshake and the queued
+	// RST must nevertheless use its original relay, not directA.
+	inner := func(i int) []byte {
+		t.Helper()
+		if len(hd.packets) != i+1 || hd.calls[i] != r1HY2.Addr || len(ud.calls) != 0 {
+			t.Fatalf("unexpected return path: hy2=%v udp=%v", hd.calls, ud.calls)
+		}
+		frame, err := protocol.DecodeMeshForwardWithVerifier(hd.packets[i], func(_ types.PublicKey, body []byte, tag [protocol.ControlAuthTagSize]byte) bool {
+			want, err := e.cryptoMgr.SignMeshHop(r1, body)
+			return err == nil && tag == want
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return frame.Inner
 	}
-	if len(ud.calls) != 0 {
-		t.Fatalf("ctrlproxy reply leaked to direct UDP: %v", ud.calls)
+	_, ackPkt, _, err := engA.cryptoMgr.HandleHandshakeInit(inner(0))
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	// Verify an active session continues using its saved mesh return route for DATA replies
-	// and does not fall back to direct UDP when the pinned return hop fails.
-	hd.calls = nil
-	ud.calls = nil
-	activeKey := ctrlProxyStreamKey{peer: srcA, streamID: streamID + 1}
-	e.ctrlMu.Lock()
-	e.ctrlProxyReplies[activeKey] = ctrlProxyReplyEntry{route: strictRet, updatedAt: time.Now()}
-	e.ctrlMu.Unlock()
-	dataOut := (ctrlproxy.Frame{Kind: ctrlproxy.KindDATA, StreamID: streamID + 1, Seq: 1, Payload: []byte("ok")}).Marshal()
-	e.sendCtrlProxyFrame(srcA, dataOut)
-	if !slices.Equal(hd.calls, []string{r1HY2.Addr}) || len(ud.calls) != 0 {
-		t.Fatalf("ctrlproxy DATA reply used wrong path: hy2=%v udp=%v", hd.calls, ud.calls)
-	}
-
-	hd.calls = nil
-	ud.calls = nil
-	hd.failAddr = r1HY2.Addr
-	e.sendCtrlProxyFrame(srcA, dataOut)
-	if len(hd.calls) == 0 || len(ud.calls) != 0 {
-		t.Fatalf("failed strict ctrlproxy reply fell back to direct: hy2=%v udp=%v", hd.calls, ud.calls)
-	}
-
-	// A direct frame from a new port refreshes older direct streams (e.g. after reboot/NAT rebind)
-	// without overwriting an active mesh stream's return route.
-	oldDirectKey := ctrlProxyStreamKey{peer: srcA, streamID: streamID + 2}
-	newDirectEp := types.Endpoint{Proto: types.ProtoUDP, Addr: "192.0.2.70:42641"}
-	e.selector.RecordRx(srcA, newDirectEp, 2*time.Millisecond)
-	e.ctrlMu.Lock()
-	e.ctrlProxyReplies[oldDirectKey] = ctrlProxyReplyEntry{route: directReturnRoute(directA), updatedAt: time.Now()}
-	e.ctrlMu.Unlock()
-	ackRaw := (ctrlproxy.Frame{Kind: ctrlproxy.KindACK, StreamID: streamID + 3}).Marshal()
-	if !e.handleInboundCtrlProxyFrame(prA, srcA, ackRaw, newDirectEp, sourceDirect, directReturnRoute(newDirectEp)) {
-		t.Fatal("handleInboundCtrlProxyFrame did not consume direct ACK")
-	}
-	e.ctrlMu.Lock()
-	refreshedDirect := e.ctrlProxyReplies[oldDirectKey].route
-	keptMesh := e.ctrlProxyReplies[activeKey].route
-	e.ctrlMu.Unlock()
-	if refreshedDirect != directReturnRoute(newDirectEp) {
-		t.Fatalf("stale direct ctrlproxy stream did not refresh to %+v: got %+v", newDirectEp, refreshedDirect)
-	}
-	if keptMesh != strictRet {
-		t.Fatalf("direct ctrlproxy frame overwrote mesh stream return route: got %+v want %+v", keptMesh, strictRet)
+	e.handleIncomingWirePacketWithReturn(ackPkt, types.Endpoint{}, sourcePeerRelay, srcA, strictRet, 0)
+	_, raw, err := engA.cryptoMgr.OpenPacket(inner(1))
+	f, ok := ctrlproxy.Parse(raw)
+	if err != nil || !ok || f.Kind != ctrlproxy.KindRST || f.StreamID != streamID {
+		t.Fatalf("queued reply = %+v, parsed=%v err=%v", f, ok, err)
 	}
 }
 

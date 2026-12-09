@@ -245,7 +245,7 @@ func (e *Engine) tunReadLoop() {
 			}
 			if sealedCount == 0 {
 				for i := range count {
-					if wire := e.sealOutboundPacket(b.wireBuffers[sealedCount][:], peers[i], plainSlice[i]); wire != nil {
+					if wire := e.sealOutboundPacket(b.wireBuffers[sealedCount][:], peers[i], plainSlice[i], nil); wire != nil {
 						b.frames[sealedCount] = outboundFrame{peer: peers[i], wire: wire, flow: flows[i], reply: replies[i]}
 						sealedCount++
 					}
@@ -266,7 +266,7 @@ func (e *Engine) tunReadLoop() {
 			pkt := firstPkt
 			for reads := 1; ; reads++ {
 				if peer, flow, reply := e.routeOutboundPacketCached(pkt, &txCache); peer != nil {
-					if wire := e.sealOutboundPacket(b.wireBuffers[count][:], peer, pkt); wire != nil {
+					if wire := e.sealOutboundPacket(b.wireBuffers[count][:], peer, pkt, nil); wire != nil {
 						b.frames[count] = outboundFrame{peer: peer, wire: wire, flow: flow, reply: reply}
 						count++
 						wireBytes += len(wire) + 2

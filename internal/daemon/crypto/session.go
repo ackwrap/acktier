@@ -125,7 +125,14 @@ type peerEntry struct {
 	meshReplay     map[int64]*replayWindow
 	pending        *pendingHandshake
 	active         *activeCipher
-	pendingPkts    [][]byte
+	pendingPkts    []QueuedPacket
+}
+
+// QueuedPacket keeps the delivery choice made before a cipher was available.
+// The engine rechecks authorization before sending the newly sealed frame.
+type QueuedPacket struct {
+	Plain      []byte
+	SendSealed func([]byte)
 }
 
 // Manager manages Noise-style X25519 + HKDF-SHA256 + AES-256-GCM E2EE sessions
@@ -277,11 +284,12 @@ func (m *Manager) HasActiveSession(peerPub types.PublicKey) bool {
 	return ok
 }
 
-func (pe *peerEntry) queuePacketLocked(ipPkt []byte) {
+func (pe *peerEntry) queuePacketLocked(ipPkt []byte, sendSealed func([]byte)) {
 	if len(pe.pendingPkts) >= 32 {
+		pe.pendingPkts[0] = QueuedPacket{}
 		pe.pendingPkts = pe.pendingPkts[1:]
 	}
-	pe.pendingPkts = append(pe.pendingPkts, bytes.Clone(ipPkt))
+	pe.pendingPkts = append(pe.pendingPkts, QueuedPacket{Plain: bytes.Clone(ipPkt), SendSealed: sendSealed})
 }
 
 // InitiateHandshake generates a forward-secret HandshakeInit packet for peerPub.
@@ -355,7 +363,7 @@ func (m *Manager) initiateHandshake(peerPub types.PublicKey, missingOnly bool) (
 }
 
 // HandleHandshakeInit validates an incoming HandshakeInit, installs responder session keys, and returns HandshakeAck + queued packets.
-func (m *Manager) HandleHandshakeInit(pkt []byte) (peerPub types.PublicKey, ackPkt []byte, queuedPlain [][]byte, err error) {
+func (m *Manager) HandleHandshakeInit(pkt []byte) (peerPub types.PublicKey, ackPkt []byte, queuedPlain []QueuedPacket, err error) {
 	pType, initPub, initEphPub, tsNano, sealed, err := protocol.DecodeHandshakePacket(pkt)
 	if err != nil || pType != protocol.PacketHandshakeInit {
 		return peerPub, nil, nil, errors.New("crypto: malformed handshake init")
@@ -478,7 +486,7 @@ func (m *Manager) HandleHandshakeInit(pkt []byte) (peerPub types.PublicKey, ackP
 
 // HandleHandshakeAck validates HandshakeAck, atomically consumes pending handshake state once,
 // installs initiator session keys without ever resetting txCounter on duplicate ACKs, and drains queued packets.
-func (m *Manager) HandleHandshakeAck(pkt []byte) (peerPub types.PublicKey, queuedPlain [][]byte, err error) {
+func (m *Manager) HandleHandshakeAck(pkt []byte) (peerPub types.PublicKey, queuedPlain []QueuedPacket, err error) {
 	pType, respPub, respEphPub, ackTs, ackProof, err := protocol.DecodeHandshakePacket(pkt)
 	if err != nil || pType != protocol.PacketHandshakeAck {
 		return peerPub, nil, errors.New("crypto: malformed handshake ack")
@@ -573,22 +581,22 @@ func (m *Manager) HandleHandshakeAck(pkt []byte) (peerPub types.PublicKey, queue
 
 // SealPacket encrypts an outbound IP packet into a wire PacketData frame.
 func (m *Manager) SealPacket(peerPub types.PublicKey, plainIPPkt []byte) ([]byte, error) {
-	return m.sealPacket(nil, peerPub, plainIPPkt, false)
+	return m.sealPacket(nil, peerPub, plainIPPkt, false, nil)
 }
 
 // SealOrQueuePacket buffers the plaintext on ErrNoActiveSession under the
 // same lock used to install a cipher and drain the queue.
 func (m *Manager) SealOrQueuePacket(peerPub types.PublicKey, plainIPPkt []byte) ([]byte, error) {
-	return m.SealOrQueuePacketInto(nil, peerPub, plainIPPkt)
+	return m.SealOrQueuePacketInto(nil, peerPub, plainIPPkt, nil)
 }
 
 // SealOrQueuePacketInto uses dst as scratch for a complete wire frame when it
 // has enough capacity. dst must not overlap the plaintext.
-func (m *Manager) SealOrQueuePacketInto(dst []byte, peerPub types.PublicKey, plainIPPkt []byte) ([]byte, error) {
-	return m.sealPacket(dst, peerPub, plainIPPkt, true)
+func (m *Manager) SealOrQueuePacketInto(dst []byte, peerPub types.PublicKey, plainIPPkt []byte, sendSealed func([]byte)) ([]byte, error) {
+	return m.sealPacket(dst, peerPub, plainIPPkt, true, sendSealed)
 }
 
-func (m *Manager) sealPacket(dst []byte, peerPub types.PublicKey, plainIPPkt []byte, queue bool) ([]byte, error) {
+func (m *Manager) sealPacket(dst []byte, peerPub types.PublicKey, plainIPPkt []byte, queue bool, sendSealed func([]byte)) ([]byte, error) {
 	m.mu.RLock()
 	pe := m.peers[peerPub]
 	m.mu.RUnlock()
@@ -603,7 +611,7 @@ func (m *Manager) sealPacket(dst []byte, peerPub types.PublicKey, plainIPPkt []b
 		pe.mu.Lock()
 		ac = pe.active
 		if ac == nil {
-			pe.queuePacketLocked(plainIPPkt)
+			pe.queuePacketLocked(plainIPPkt, sendSealed)
 		}
 		pe.mu.Unlock()
 	}

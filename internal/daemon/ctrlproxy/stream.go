@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -44,11 +45,12 @@ func seqBefore(a, b uint32) bool { return int32(a-b) < 0 }
 func seqAfter(a, b uint32) bool  { return int32(a-b) > 0 }
 
 type Stream struct {
-	id       uint64
-	local    net.Addr
-	remote   net.Addr
-	sendFn   func(Frame)
-	onClosed func()
+	id          uint64
+	local       net.Addr
+	remote      net.Addr
+	sendDefault func(Frame)
+	reply       atomic.Pointer[func(Frame)]
+	onClosed    func()
 
 	mu          sync.Mutex
 	txUna       uint32
@@ -82,22 +84,30 @@ type Stream struct {
 
 func newStream(id uint64, local, remote string, sendFn func(Frame), onClosed func()) *Stream {
 	s := &Stream{
-		id:         id,
-		local:      proxyAddr{label: local},
-		remote:     proxyAddr{label: remote},
-		sendFn:     sendFn,
-		onClosed:   onClosed,
-		txUna:      1,
-		txNext:     1,
-		peerWindow: maxWindow,
-		rxNext:     1,
-		rxOOO:      make(map[uint32][]byte),
-		rxWake:     make(chan struct{}, 1),
-		txWake:     make(chan struct{}, 1),
-		stopCh:     make(chan struct{}),
+		id:          id,
+		local:       proxyAddr{label: local},
+		remote:      proxyAddr{label: remote},
+		sendDefault: sendFn,
+		onClosed:    onClosed,
+		txUna:       1,
+		txNext:      1,
+		peerWindow:  maxWindow,
+		rxNext:      1,
+		rxOOO:       make(map[uint32][]byte),
+		rxWake:      make(chan struct{}, 1),
+		txWake:      make(chan struct{}, 1),
+		stopCh:      make(chan struct{}),
 	}
 	go s.retransmitLoop()
 	return s
+}
+
+func (s *Stream) sendFn(f Frame) {
+	if reply := s.reply.Load(); reply != nil {
+		(*reply)(f)
+		return
+	}
+	s.sendDefault(f)
 }
 
 func notifyChan(ch chan struct{}) {

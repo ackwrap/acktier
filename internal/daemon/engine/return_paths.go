@@ -282,8 +282,13 @@ func (e *Engine) sendDataBatch(pr *peerRuntime, wire [][]byte, flows []uint64, r
 	}
 	if reply.hasMesh() {
 		if plan, ok := e.resolveReturnMeshPlan(pr.nodeKey, reply); ok {
-			if _, err := e.sendViaPeerMeshPlan(pr.nodeKey, plan, wire); err == nil {
+			sent, err := e.sendViaPeerMeshPlan(pr.nodeKey, plan, wire)
+			if err == nil || sent == len(wire) {
 				return
+			}
+			wire = wire[sent:]
+			if len(flows) != 0 {
+				flows = flows[sent:]
 			}
 		}
 		e.sendWireBatch(pr, wire, flows)

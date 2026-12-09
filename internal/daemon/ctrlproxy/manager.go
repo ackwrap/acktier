@@ -32,6 +32,7 @@ type pendingDial struct {
 
 type serverDial struct {
 	cancel context.CancelFunc
+	reply  func(Frame) // protected by Manager.mu until the stream takes ownership
 }
 
 type Options struct {
@@ -154,18 +155,30 @@ func (m *Manager) Dial(ctx context.Context, peer types.PublicKey) (net.Conn, err
 
 // HandleFrame dispatches an authenticated inbound ctrlproxy frame from peer.
 func (m *Manager) HandleFrame(peer types.PublicKey, raw []byte) bool {
+	return m.HandleFrameVia(peer, raw, nil, false)
+}
+
+// HandleFrameVia binds the observed reply path to this stream only. Locally
+// initiated streams keep their own path selection unless the peer pins a return.
+func (m *Manager) HandleFrameVia(peer types.PublicKey, raw []byte, reply func(Frame), strict bool) bool {
 	f, ok := Parse(raw)
 	if !ok || f.StreamID == 0 {
 		return false
 	}
 	key := streamKey{peer: peer, id: f.StreamID}
+	if reply == nil {
+		reply = func(f Frame) { m.send(peer, f) }
+	}
 
 	switch f.Kind {
 	case KindSYN:
-		m.handleSYN(key)
+		m.handleSYN(key, reply)
 		return true
 	case KindSYNACK:
-		m.handleSYNACK(key)
+		m.handleSYNACK(key, reply, strict)
+		return true
+	case KindBusy:
+		m.handleBusy(key, f.Payload, reply)
 		return true
 	case KindRST:
 		m.mu.Lock()
@@ -187,10 +200,17 @@ func (m *Manager) HandleFrame(peer types.PublicKey, raw []byte) bool {
 	default:
 		m.mu.Lock()
 		s := m.streams[key]
+		if s != nil {
+			if m.serverKeys[key] != nil || strict {
+				s.reply.Store(&reply)
+			} else {
+				s.reply.Store(nil)
+			}
+		}
 		m.mu.Unlock()
 		if s == nil {
 			if f.Kind == KindDATA || f.Kind == KindFIN {
-				m.send(peer, Frame{Kind: KindRST, StreamID: f.StreamID})
+				reply(Frame{Kind: KindRST, StreamID: f.StreamID})
 			}
 			return true
 		}
@@ -199,59 +219,107 @@ func (m *Manager) HandleFrame(peer types.PublicKey, raw []byte) bool {
 	}
 }
 
-func (m *Manager) handleSYNACK(key streamKey) {
+// A reboot can strand server slots when the old port will never answer a FIN.
+// Only the initiating peer knows which streams it has actually lost. Leave a
+// dial pending for its normal SYN retry if it can release any such slots.
+func (m *Manager) handleBusy(key streamKey, occupied []byte, reply func(Frame)) {
+	m.mu.Lock()
+	pd := m.pending[key]
+	if pd == nil {
+		m.mu.Unlock()
+		return // delayed response to a completed or cancelled dial
+	}
+	var missing []uint64
+	if len(occupied)%8 == 0 {
+		for len(occupied) != 0 {
+			id := binary.BigEndian.Uint64(occupied)
+			k := streamKey{key.peer, id}
+			if id != 0 && m.streams[k] == nil && m.pending[k] == nil && m.serverKeys[k] == nil {
+				missing = append(missing, id)
+			}
+			occupied = occupied[8:]
+		}
+	}
+	if len(missing) == 0 {
+		delete(m.pending, key)
+	}
+	m.mu.Unlock()
+	if len(missing) == 0 {
+		pd.readyCh <- errors.New("ctrlproxy: relay stream limit reached")
+		return
+	}
+	for _, id := range missing {
+		reply(Frame{Kind: KindRST, StreamID: id})
+	}
+}
+
+func (m *Manager) handleSYNACK(key streamKey, reply func(Frame), strict bool) {
 	m.mu.Lock()
 	pd := m.pending[key]
 	if pd == nil || m.closed {
 		unknown := m.streams[key] == nil
 		m.mu.Unlock()
 		if unknown {
-			m.send(key.peer, Frame{Kind: KindRST, StreamID: key.id})
+			reply(Frame{Kind: KindRST, StreamID: key.id})
 		}
 		return
 	}
 	delete(m.pending, key)
-	s := newStream(key.id, "local", key.peer.ShortString(), func(f Frame) {
-		m.send(key.peer, f)
-	}, func() {
+	s := newStream(key.id, "local", key.peer.ShortString(), func(f Frame) { m.send(key.peer, f) }, func() {
 		m.removeStream(key)
 	})
+	if strict {
+		s.reply.Store(&reply)
+	}
 	m.streams[key] = s
 	pd.stream = s
 	m.mu.Unlock()
 	pd.readyCh <- nil
 }
 
-func (m *Manager) handleSYN(key streamKey) {
+func (m *Manager) handleSYN(key streamKey, reply func(Frame)) {
 	if m.allowServer == nil || m.dialUp == nil || !m.allowServer(key.peer) {
-		m.send(key.peer, Frame{Kind: KindRST, StreamID: key.id})
+		reply(Frame{Kind: KindRST, StreamID: key.id})
 		return
 	}
 
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
-		m.send(key.peer, Frame{Kind: KindRST, StreamID: key.id})
+		reply(Frame{Kind: KindRST, StreamID: key.id})
 		return
 	}
-	if _, exists := m.streams[key]; exists {
+	if s := m.streams[key]; s != nil {
 		// Idempotent re-ACK for retransmitted SYN over lossy UDP.
+		if m.serverKeys[key] != nil {
+			s.reply.Store(&reply)
+		}
 		m.mu.Unlock()
-		m.send(key.peer, Frame{Kind: KindSYNACK, StreamID: key.id, Window: maxWindow})
+		reply(Frame{Kind: KindSYNACK, StreamID: key.id, Window: maxWindow})
 		return
 	}
-	if m.serverKeys[key] != nil {
+	if slot := m.serverKeys[key]; slot != nil {
 		// Upstream dial already in flight for this stream ID.
+		slot.reply = reply
 		m.mu.Unlock()
 		return
 	}
 	if m.serverCount[key.peer] >= m.maxPerPeer || m.serverTotal >= m.maxTotal {
+		busy := Frame{Kind: KindBusy, StreamID: key.id}
+		for k := range m.serverKeys {
+			if k.peer == key.peer {
+				busy.Payload = binary.BigEndian.AppendUint64(busy.Payload, k.id)
+				if len(busy.Payload)+8 > MaxPayload {
+					break
+				}
+			}
+		}
 		m.mu.Unlock()
-		m.send(key.peer, Frame{Kind: KindRST, StreamID: key.id})
+		reply(busy)
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), upstreamDialTimeout)
-	slot := &serverDial{cancel: cancel}
+	slot := &serverDial{cancel: cancel, reply: reply}
 	m.serverKeys[key] = slot
 	m.serverCount[key.peer]++
 	m.serverTotal++
@@ -271,25 +339,25 @@ func (m *Manager) acceptServerStream(ctx context.Context, key streamKey, slot *s
 		}
 		return
 	}
+	reply := slot.reply
+	slot.reply = nil
 	if err != nil || m.closed {
 		m.releaseServerSlotLocked(key)
 		m.mu.Unlock()
 		if up != nil {
 			_ = up.Close()
 		}
-		m.send(key.peer, Frame{Kind: KindRST, StreamID: key.id})
+		reply(Frame{Kind: KindRST, StreamID: key.id})
 		return
 	}
-	s := newStream(key.id, "relay", key.peer.ShortString(), func(f Frame) {
-		m.send(key.peer, f)
-	}, func() {
+	s := newStream(key.id, "relay", key.peer.ShortString(), reply, func() {
 		m.removeStream(key)
 		_ = up.Close()
 	})
 	m.streams[key] = s
 	m.mu.Unlock()
 
-	m.send(key.peer, Frame{Kind: KindSYNACK, StreamID: key.id, Window: maxWindow})
+	s.sendFn(Frame{Kind: KindSYNACK, StreamID: key.id, Window: maxWindow})
 
 	done := make(chan struct{})
 	go func() {
@@ -330,13 +398,11 @@ func (m *Manager) removeStream(key streamKey) {
 func (m *Manager) RemovePeer(peer types.PublicKey) {
 	var streams []*Stream
 	var pending []*pendingDial
-	var ids []uint64
 
 	m.mu.Lock()
 	for k, s := range m.streams {
 		if k.peer == peer {
 			streams = append(streams, s)
-			ids = append(ids, k.id)
 		}
 	}
 	for k, pd := range m.pending {
@@ -355,8 +421,8 @@ func (m *Manager) RemovePeer(peer types.PublicKey) {
 	for _, pd := range pending {
 		pd.readyCh <- errors.New("ctrlproxy: peer removed")
 	}
-	for i, s := range streams {
-		m.send(peer, Frame{Kind: KindRST, StreamID: ids[i]})
+	for _, s := range streams {
+		s.sendFn(Frame{Kind: KindRST, StreamID: s.id})
 		s.abort(net.ErrClosed)
 	}
 }

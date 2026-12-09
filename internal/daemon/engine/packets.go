@@ -48,25 +48,41 @@ func (e *Engine) sendPlainPacketToOverlay(plainPkt []byte) {
 }
 
 func (e *Engine) encryptAndDispatchToPeer(pr *peerRuntime, pkt []byte, reply returnRoute) {
-	if wirePkt := e.sealOutboundPacket(nil, pr, pkt); wirePkt != nil {
-		e.sendDataBatch(pr, [][]byte{wirePkt}, nil, reply)
+	if wire := e.sealOutboundPacket(nil, pr, pkt, nil); wire != nil {
+		e.sendDataBatch(pr, [][]byte{wire}, nil, reply)
 	}
 }
 
-func (e *Engine) sealOutboundPacket(dst []byte, pr *peerRuntime, pkt []byte) []byte {
+func (e *Engine) sealOutboundPacket(dst []byte, pr *peerRuntime, pkt []byte, proxyReply *returnRoute) []byte {
 	peerKey := pr.nodeKey
-	wirePkt, err := e.cryptoMgr.SealOrQueuePacketInto(dst, peerKey, pkt)
+	var sendSealed func([]byte)
+	if proxyReply != nil {
+		// The stream can close (e.g. after sending RST) before the handshake.
+		sendSealed = func(wire []byte) {
+			if e.getPeerRuntime(peerKey) == pr {
+				e.sendDataBatch(pr, [][]byte{wire}, nil, *proxyReply)
+			}
+		}
+	}
+	wirePkt, err := e.cryptoMgr.SealOrQueuePacketInto(dst, peerKey, pkt, sendSealed)
 	if err == nil {
 		pr.txBytes.Add(uint64(len(pkt)))
 		return wirePkt
 	}
 
-	if errors.Is(err, crypto.ErrNoActiveSession) {
-		e.wakePayloadPaths(pr)
-		if initPkt := e.startMissingPeerHandshake(pr, handshakeRetryInterval); initPkt != nil {
-			e.triggerCoordinatedHolePunch(pr)
-			e.sendControlOrProbeToPeer(pr, initPkt)
+	if !errors.Is(err, crypto.ErrNoActiveSession) {
+		return nil
+	}
+	if proxyReply != nil && proxyReply.hasMesh() {
+		if init := e.startMissingPeerHandshake(pr, handshakeRetryInterval); init != nil {
+			e.sendReplyOverMeshReturn(peerKey, init, sourcePeerRelay, *proxyReply)
 		}
+		return nil
+	}
+	e.wakePayloadPaths(pr)
+	if init := e.startMissingPeerHandshake(pr, handshakeRetryInterval); init != nil {
+		e.triggerCoordinatedHolePunch(pr)
+		e.sendControlOrProbeToPeer(pr, init)
 	}
 	return nil
 }
@@ -112,13 +128,18 @@ func (e *Engine) recoverMissingPeerSession(peerKey types.PublicKey, srcEp types.
 	}
 }
 
-func (e *Engine) flushQueuedPackets(pr *peerRuntime, peerKey types.PublicKey, queued [][]byte) {
-	for _, ipPkt := range queued {
+func (e *Engine) flushQueuedPackets(pr *peerRuntime, peerKey types.PublicKey, queued []crypto.QueuedPacket) {
+	for _, packet := range queued {
+		ipPkt := packet.Plain
 		if !e.isRunning() || !e.allowQueuedPacket(pr, ipPkt) {
 			continue
 		}
 		if wirePkt, err := e.cryptoMgr.SealPacket(peerKey, ipPkt); err == nil {
 			pr.txBytes.Add(uint64(len(ipPkt)))
+			if packet.SendSealed != nil {
+				packet.SendSealed(wirePkt)
+				continue
+			}
 			var reply returnRoute
 			if parsed, parseErr := pktutil.Parse(ipPkt); parseErr == nil {
 				reply = e.returnPaths.outbound(pr, parsed)
