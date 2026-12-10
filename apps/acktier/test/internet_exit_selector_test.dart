@@ -42,6 +42,7 @@ void main() {
       final key = GlobalKey<InternetExitSelectorState>();
       await tester.pumpWidget(
         MaterialApp(
+          theme: ackTierTheme(Brightness.light, platform: TargetPlatform.linux),
           home: Scaffold(
             body: InternetExitSelector(
               key: key,
@@ -53,7 +54,16 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byType(DropdownButton<String>));
+      final trigger = find.text('Follow exit default');
+      expect(
+        tester
+            .getSize(
+              find.ancestor(of: trigger, matching: find.byType(InputDecorator)),
+            )
+            .height,
+        closeTo(34, 2),
+      );
+      await tester.tap(trigger);
       await tester.pumpAndSettle();
       expect(find.textContaining('Tokyo 01').last, findsOneWidget);
       await tester.tap(find.textContaining('Office').last);

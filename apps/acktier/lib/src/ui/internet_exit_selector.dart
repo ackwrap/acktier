@@ -5,7 +5,9 @@ import 'package:material_ui/material_ui.dart';
 import '../l10n.dart';
 import '../services/center.dart';
 import '../services/node_backend.dart';
+import 'cockpit_forms.dart';
 import 'country_flags.dart';
+import 'theme.dart';
 
 class InternetExitSelector extends StatefulWidget {
   const InternetExitSelector({
@@ -68,7 +70,7 @@ class InternetExitSelectorState extends State<InternetExitSelector> {
         if (draft == saved || value != saved) draft = value;
         saved = value;
         catalogue = result;
-        if(error=='Exit catalogue unavailable') error=null;
+        if (error == 'Exit catalogue unavailable') error = null;
       });
     } catch (_) {
       if (mounted && seq == generation && catalogue != null) {
@@ -115,64 +117,111 @@ class InternetExitSelectorState extends State<InternetExitSelector> {
     if (catalogue?['enabled'] != true && saved.isEmpty) {
       return const SizedBox.shrink();
     }
-    final labels = <String, String>{'': tr(context, 'Follow exit default')};
-    final unavailable = <String>{};
+    final defaultName = tr(context, 'Follow exit default');
+    final options =
+        <String, ({String name, String label, String detail, bool enabled})>{
+          '': (
+            name: defaultName,
+            label: defaultName,
+            detail: '',
+            enabled: true,
+          ),
+        };
     final choices = (catalogue?['choices'] as List? ?? []).whereType<Map>();
     for (final kind in ['direct', 'node', 'group', 'custom']) {
       for (final item in choices.where((e) => e['kind'] == kind)) {
         final id = '${item['id']}';
-        final name = '${item['name']}';
-        final port = item['port'];
-        final label = switch (kind) {
-          'direct' => tr(context, 'Exit host direct'),
-          'custom' => '${tr(context, 'Custom SOCKS5')} · $name',
-          _ =>
-            'sub2proxy · $name${kind == 'group' ? ' (${tr(context, 'Auto group')})' : ''}${port == null ? '' : ' · $port'}',
-        };
         final down = item['status'] == 'unavailable';
-        if (down) unavailable.add(id);
-        final verified = [
-          if (item['tcpVerified'] == true) 'TCP ✓',
-          if (item['udpVerified'] == true) 'UDP ✓',
-        ];
-        labels[id] = down
-            ? '$label (${tr(context, 'Unavailable')})'
-            : [label, ...verified].join(' · ');
+        final name = kind == 'direct'
+            ? tr(context, 'Exit host direct')
+            : '${item['name']}';
+        final detail = [
+          if (kind == 'group') tr(context, 'Auto group'),
+          if (item['port'] case final String port when port.isNotEmpty) port,
+          if (down)
+            tr(context, 'Unavailable')
+          else ...[
+            if (item['tcpVerified'] == true) 'TCP ✓',
+            if (item['udpVerified'] == true) 'UDP ✓',
+          ],
+        ].join(' · ');
+        final label = [
+          name,
+          if (kind == 'custom') tr(context, 'Custom SOCKS5'),
+          if (kind == 'node' || kind == 'group') 'sub2proxy',
+          if (detail.isNotEmpty) detail,
+        ].join(' · ');
+        options[id] = (
+          name: name,
+          label: label,
+          detail: detail,
+          enabled: !down,
+        );
       }
     }
     for (final id in [saved, draft]) {
-      if (!labels.containsKey(id)) {
-        labels[id] = tr(context, 'Selected exit unavailable');
-        unavailable.add(id);
-      }
+      options.putIfAbsent(id, () {
+        final name = tr(context, 'Selected exit unavailable');
+        return (name: name, label: name, detail: '', enabled: false);
+      });
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        InputDecorator(
-          decoration: InputDecoration(labelText: tr(context, 'Internet exit')),
-          child: DropdownButtonHideUnderline(
-            child: DropdownButton<String>(
-              isExpanded: true,
-              value: draft,
-              items: [
-                for (final e in labels.entries)
-                  DropdownMenuItem(
-                    value: e.key,
-                    enabled: !unavailable.contains(e.key),
-                    child: Text.rich(
-                      countryFlagText(e.value),
-                      overflow: TextOverflow.ellipsis,
+        CockpitSelectField<String>(
+          label: tr(context, 'Internet exit'),
+          value: draft,
+          items: [
+            for (final e in options.entries)
+              DropdownMenuItem(
+                value: e.key,
+                enabled: e.value.enabled,
+                child: Text.rich(
+                  countryFlagText(e.value.label),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+          ],
+          selectedItemBuilder: (context) => [
+            for (final option in options.values)
+              Tooltip(
+                message: option.label,
+                excludeFromSemantics: true,
+                child: Row(
+                  spacing: 8,
+                  children: [
+                    Expanded(
+                      flex: 2,
+                      child: Text.rich(
+                        countryFlagText(option.name),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
-                  ),
-              ],
-              onChanged: widget.busy || applying
-                  ? null
-                  : (v) {
-                      if (v != null) setState(() => draft = v);
-                    },
-            ),
-          ),
+                    if (option.detail.isNotEmpty)
+                      Flexible(
+                        child: Align(
+                          alignment: AlignmentDirectional.centerEnd,
+                          child: Text(
+                            option.detail,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: CockpitPalette.of(context).muted,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+          ],
+          onChanged: widget.busy || applying
+              ? null
+              : (v) {
+                  if (v != null) setState(() => draft = v);
+                },
         ),
         if (error != null) Text(tr(context, error!)),
       ],

@@ -245,7 +245,8 @@ async function checkView(source) {
     const [receive, send] = [...trafficChart.closest('.traffic-body').querySelectorAll('.stat-val')]
       .map((element) => parseFloat(element.textContent));
     result.measuredTraffic = send > 0 && Math.abs(receive * 1000 / send - 2) < 0.05;
-    result.measuredPeer = [...root.querySelectorAll('.q-val')].map((element) => element.textContent.trim());
+    result.analyticsTitles = [...root.querySelectorAll('.analytics-grid .ana-title')]
+      .map((element) => element.textContent.trim());
     const center = await waitFor(() => root.querySelector('.combined-center'));
     const stage = center.closest('.topo-stage');
     const renderedLinks = () => [...stage.querySelectorAll('[data-link]')].map((line) => line.dataset.link);
@@ -684,7 +685,7 @@ try {
   assert.equal(result.narrowChartAxes, true);
   assert.equal(result.singleUpstreamCannotRotate, true);
   assert.equal(result.externalUpstreamClear, true);
-  assert.deepEqual(result.measuredPeer, ['37 ms', '—', '0.00%']);
+  assert.deepEqual(result.analyticsTitles, ['本机实时流量', '最新事件 (实时)']);
   assert.equal(result.mergedCenter, true);
   assert.equal(result.narrowMerged, true);
   assert.deepEqual(result.directLinks, ['peer:measured-peer']);

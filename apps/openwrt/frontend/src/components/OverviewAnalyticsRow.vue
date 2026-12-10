@@ -2,13 +2,10 @@
 import { computed, useId } from 'vue';
 import { logLines, parseLogLine } from '../utils/logs.js';
 import OverviewTimeChart from './OverviewTimeChart.vue';
-import { formatPeerLoss, formatPeerRtt } from '../utils/peers.js';
 
 const props = defineProps({
   t: { type: Object, required: true },
   trafficSamples: { type: Array, default: () => [] },
-  peerProbes: { type: Array, default: () => [] },
-  selectedPeer: { type: Object, default: null },
   logsText: { type: String, default: '' },
   showLogs: { type: Boolean, default: true },
 });
@@ -17,11 +14,6 @@ const emit = defineEmits(['open-logs']);
 
 const uid = useId();
 const latestTraffic = computed(() => props.trafficSamples.at(-1));
-const measuredProbes = computed(() => props.selectedPeer?.online ? props.peerProbes : []);
-const rttChange = computed(() => {
-  const samples = measuredProbes.value;
-  return samples.length < 2 ? null : Math.abs(samples.at(-1).rttMillis - samples.at(-2).rttMillis);
-});
 
 function makeChartCurve(samples, field, maxVal) {
   if (samples.length < 2) return null;
@@ -40,9 +32,6 @@ function makeChartCurve(samples, field, maxVal) {
 const trafficMax = computed(() => Math.ceil(Math.max(1, ...props.trafficSamples.map((s) => Math.max(s.rxMbps, s.txMbps)))));
 const dlCurve = computed(() => makeChartCurve(props.trafficSamples, 'rxMbps', trafficMax.value));
 const ulCurve = computed(() => makeChartCurve(props.trafficSamples, 'txMbps', trafficMax.value));
-
-const qualityMax = computed(() => Math.ceil(Math.max(20, ...measuredProbes.value.map((s) => s.rttMillis)) / 20) * 20);
-const rttCurve = computed(() => makeChartCurve(measuredProbes.value, 'rttMillis', qualityMax.value));
 
 const timeLabel = (sample) => new Date(sample.at).toTimeString().slice(0, 8);
 
@@ -120,52 +109,7 @@ const recentEvents = computed(() => {
       </div>
     </article>
 
-    <!-- Card 2: Selected Peer Link Quality -->
-    <article class="panel-surface ana-card">
-      <div class="ana-head">
-        <div class="ana-title-wrap">
-          <span class="ana-ico ico-teal" aria-hidden="true">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M5 12.55a11 11 0 0 1 14.08 0M8.53 16.11a6 6 0 0 1 6.95 0M12 20h.01" /></svg>
-          </span>
-          <h3 class="ana-title">
-            {{ t.chartQualityTitle }}
-            <span v-if="selectedPeer" class="ana-sub-peer">({{ t.chartSelectedPrefix }}: {{ selectedPeer.name }})</span>
-          </h3>
-        </div>
-      </div>
-
-      <div class="qual-pills">
-        <div class="q-chip">
-          <span class="q-lbl">{{ t.lblLatency }}</span>
-          <strong class="q-val">{{ formatPeerRtt(selectedPeer) }}</strong>
-        </div>
-        <div class="q-chip">
-          <span class="q-lbl">{{ t.chartJitter }}</span>
-          <strong class="q-val">{{ rttChange === null ? '—' : `${rttChange.toFixed(1)} ms` }}</strong>
-        </div>
-        <div class="q-chip">
-          <span class="q-lbl">{{ t.lblPacketLoss }}</span>
-          <strong class="q-val">
-            {{ formatPeerLoss(selectedPeer, 2) }}
-          </strong>
-        </div>
-      </div>
-
-      <OverviewTimeChart v-if="rttCurve" :height="100" :maximum="qualityMax"
-                         :start-label="timeLabel(measuredProbes[0])" :end-label="timeLabel(measuredProbes.at(-1))">
-        <defs>
-          <linearGradient :id="`qr-${uid}`" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="var(--status-ok)" stop-opacity="0.22" />
-            <stop offset="100%" stop-color="var(--status-ok)" stop-opacity="0.01" />
-          </linearGradient>
-        </defs>
-        <path :d="rttCurve.area" :fill="`url(#qr-${uid})`" />
-        <path :d="rttCurve.line" fill="none" stroke="var(--status-ok)" stroke-width="1.9" vector-effect="non-scaling-stroke" stroke-linecap="round" />
-      </OverviewTimeChart>
-      <p v-else class="chart-empty">{{ t.chartWaitingForProbes }}</p>
-    </article>
-
-    <!-- Card 3: Live Recent Events -->
+    <!-- Card 2: Live Recent Events -->
     <article v-if="showLogs" class="panel-surface ana-card">
       <div class="ana-head">
         <div class="ana-title-wrap">
@@ -198,10 +142,9 @@ const recentEvents = computed(() => {
   gap: 10px;
 }
 @container (min-width: 1060px) {
-  .analytics-grid {
-    grid-template-columns: 1.05fr 1fr 1.05fr;
+  .analytics-grid:not(.without-logs) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .analytics-grid.without-logs { grid-template-columns: 1fr 1fr; }
 }
 .ana-card {
   padding: 14px var(--panel-inset);
@@ -231,7 +174,6 @@ const recentEvents = computed(() => {
   flex-shrink: 0;
 }
 .ico-ok { background: color-mix(in srgb, var(--status-ok) 14%, transparent); color: var(--status-ok); }
-.ico-teal { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
 .ico-blue { background: color-mix(in srgb, #3b82f6 14%, transparent); color: #3b82f6; }
 .ana-title {
   margin: 0;
@@ -241,11 +183,6 @@ const recentEvents = computed(() => {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.ana-sub-peer {
-  font-weight: 500;
-  font-size: 0.76rem;
-  color: var(--text-muted);
 }
 .traffic-body {
   display: grid;
@@ -283,29 +220,6 @@ const recentEvents = computed(() => {
   text-align: center;
   font-size: var(--text-sm);
   color: var(--text-muted);
-}
-.qual-pills {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
-}
-.q-chip {
-  padding: 6px 8px;
-  border-radius: 9px;
-  border: 1px solid var(--border-hairline);
-  background: var(--bg-panel-alt);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.q-lbl {
-  font-size: 0.69rem;
-  color: var(--text-muted);
-}
-.q-val {
-  font-size: 0.84rem;
-  font-weight: 800;
-  color: var(--text-main);
 }
 .evt-all {
   border: none;

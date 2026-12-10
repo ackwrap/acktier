@@ -56,7 +56,6 @@ const busyAction = ref(false);
 const savingConfig = ref(false);
 const isTrustedNode = ref(false);
 const simLargeScale = ref(false);
-const selectedOverviewPeer = ref(null);
 const pingBusy = ref('');
 const lastPing = ref(null);
 const pingMap = reactive({});
@@ -85,7 +84,7 @@ const exitBypassCount = computed(() => countExitBypassRules(exitBypassState.valu
 const exitBypassPreview = computed(() => formatExitBypassPreview(exitBypassState.value, t.value));
 
 const POLL_MS = 2500;
-const { trafficSamples, rxSeries, rttSeries, probes, observe, recordProbe } = useOverviewTelemetry();
+const { trafficSamples, rxSeries, rttSeries, observe } = useOverviewTelemetry();
 let overviewRequest = null;
 
 const toasts = ref([]);
@@ -435,7 +434,6 @@ async function handlePing(target) {
     } else {
       lastPing.value = res;
       pingMap[target] = res;
-      recordProbe(target, res);
       notify(`${res.targetName}: ${res.rttMillis} ms (${res.via})`);
     }
   } catch (err) {
@@ -528,7 +526,6 @@ async function handleDeleteEnrollment() {
     blockDirectBypass.value = false;
     exitNoFallback.value = false;
     allowLan.value = true;
-    selectedOverviewPeer.value = null;
     lastPing.value = null;
     for (const key of Object.keys(pingMap)) delete pingMap[key];
     config.value = null;
@@ -720,8 +717,6 @@ onBeforeUnmount(() => {
         <OverviewAnalyticsRow
           :t="t"
           :traffic-samples="trafficSamples"
-          :selected-peer="selectedOverviewPeer"
-          :peer-probes="probes.get(selectedOverviewPeer?.name)"
           :logs-text="logsText"
           :show-logs="showLogs"
           @open-logs="activeTab = 'logs'"
@@ -752,7 +747,6 @@ onBeforeUnmount(() => {
           @set-exit="handleSetExit"
           @open-lab="activeTab = 'lab'"
           @copy="copyText"
-          @select-peer="selectedOverviewPeer = $event"
         />
 
         <section class="sheet footer-bar-sheet">

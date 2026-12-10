@@ -384,8 +384,6 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
             exitLink: exitLink,
           )
         : null;
-    Widget activity(Json? peer) =>
-        _analytics(peer, exitPanelBuilder: exitPanelBuilder);
 
     return AppPage.workbench(
       children: [
@@ -495,8 +493,11 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
             );
           },
         ),
-        if (!isDesktopConsole(context) || topology == null)
-          activity(onlinePeers.firstOrNull ?? peers.firstOrNull),
+        OverviewAnalyticsRow(
+          events: widget.events,
+          exitPanelBuilder: exitPanelBuilder,
+          onOpenLogs: widget.onOpenLogs,
+        ),
         if (isDesktopConsole(context) && topology != null)
           TopologyPreview(
             topology,
@@ -506,7 +507,6 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
                 widget.onPing == null && widget.onOpenDiagnostics == null
                 ? null
                 : _peerActions,
-            desktopAbove: (node) => activity(node?['localPeer'] as Json?),
             desktopMetadata: [
               if (widget.updateLabel case final label?)
                 CockpitStatusPill(
@@ -589,16 +589,6 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
       ),
     );
   }
-
-  Widget _analytics(
-    Json? peer, {
-    Widget Function(bool sideBySide)? exitPanelBuilder,
-  }) => OverviewAnalyticsRow(
-    selectedPeer: peer,
-    events: widget.events,
-    exitPanelBuilder: exitPanelBuilder,
-    onOpenLogs: widget.onOpenLogs,
-  );
 
   Widget _peerActions(Json node) {
     final peer = node['localPeer'] as Json?;

@@ -2,14 +2,16 @@
   grid-column: 1 / -1;
 }
 .command-slot .command-bar { border-block-start: 0; }
-.command-slot .cmd-protection {
+.command-slot .cmd-protection,
+.command-slot .cmd-internet-exit {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
   max-width: 100%;
 }
-.command-slot .cmd-protection-select {
+.command-slot .cmd-protection-select,
+.command-slot .cmd-internet-exit select {
   width: 248px;
   max-width: 100%;
 }
@@ -75,11 +77,13 @@
     font-size: 0.74rem;
     padding-inline: 8px 20px;
   }
-  .command-slot .cmd-protection {
+  .command-slot .cmd-protection,
+  .command-slot .cmd-internet-exit {
     flex: 1 1 260px;
     gap: 6px;
   }
-  .command-slot .cmd-protection-select {
+  .command-slot .cmd-protection-select,
+  .command-slot .cmd-internet-exit select {
     flex: 1 1 180px;
     width: auto;
   }
@@ -103,14 +107,16 @@
     min-width: 0;
     max-width: 100%;
   }
-  .command-slot .cmd-protection {
+  .command-slot .cmd-protection,
+  .command-slot .cmd-internet-exit {
     display: flex;
     flex-wrap: wrap;
     flex: 1 1 100%;
     width: 100%;
     gap: 4px 8px;
   }
-  .command-slot .cmd-protection-select {
+  .command-slot .cmd-protection-select,
+  .command-slot .cmd-internet-exit select {
     flex: 1 1 100%;
     width: 100%;
     min-width: 0;

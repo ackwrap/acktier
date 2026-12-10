@@ -19,7 +19,7 @@ const props = defineProps({
   transports: { type: Array, default: () => [] },
 });
 
-const emit = defineEmits(['ping', 'set-exit', 'open-lab', 'copy', 'select-peer']);
+const emit = defineEmits(['ping', 'set-exit', 'open-lab', 'copy']);
 
 const selectedName = ref('');
 const pulseTarget = ref('');
@@ -78,14 +78,6 @@ const selectedPeer = computed(() => {
     || visible[0]
     || null;
 });
-
-watch(
-  selectedPeer,
-  (peer) => {
-    emit('select-peer', peer || null);
-  },
-  { immediate: true },
-);
 
 const pathTelemetry = computed(() => {
   const peer = selectedPeer.value;

@@ -1,4 +1,4 @@
-import { computed, reactive, ref } from 'vue';
+import { computed, ref } from 'vue';
 
 const peerID = (peer) => peer.nodePublicKey || peer.nodeKey || peer.ipv4 || peer.name;
 const isCounter = (value) => Number.isFinite(value) && value >= 0;
@@ -24,7 +24,6 @@ export function measurePeerTraffic(before, after, elapsedMs) {
 export function useOverviewTelemetry() {
   const trafficSamples = ref([]);
   const rttSeries = ref([]);
-  const probes = reactive(new Map());
   const rxSeries = computed(() => trafficSamples.value.map((sample) => sample.rxMbps));
   let last = null;
 
@@ -32,7 +31,6 @@ export function useOverviewTelemetry() {
     last = null;
     trafficSamples.value = [];
     rttSeries.value = [];
-    probes.clear();
   }
 
   function observe(status) {
@@ -58,11 +56,5 @@ export function useOverviewTelemetry() {
     }
   }
 
-  function recordProbe(target, result) {
-    if (!Number.isFinite(result?.rttMillis) || result.rttMillis < 0) return;
-    const samples = probes.get(target) || [];
-    probes.set(target, [...samples.slice(-29), { at: Date.now(), rttMillis: result.rttMillis }]);
-  }
-
-  return { trafficSamples, rxSeries, rttSeries, probes, observe, recordProbe };
+  return { trafficSamples, rxSeries, rttSeries, observe };
 }

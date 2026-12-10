@@ -30,6 +30,7 @@ void main() {
             busy: false,
             apiUrl: '',
             onRefresh: () {},
+            onChangeExitProtection: (_, {expectedExitNode}) async {},
           ),
         ),
       ),
@@ -39,17 +40,24 @@ void main() {
     final summary = find.text('Network overview');
     expect(find.text('NetMap via cn2rak'), findsOneWidget);
     expect(find.text('NetMap: direct'), findsNothing);
-    final quality = find.text('Link quality');
+    expect(find.textContaining('Link quality'), findsNothing);
+    expect(find.text('Center relay RTT'), findsOneWidget);
+    final exit = find.text('Global exit & link settings');
     final events = find.text('Recent events');
+    final exitCard = find.ancestor(of: exit, matching: find.byType(Card)).first;
+    final eventsCard = find
+        .ancestor(of: events, matching: find.byType(Card))
+        .first;
+    expect(tester.getTopLeft(exitCard).dy, tester.getTopLeft(eventsCard).dy);
+    expect(
+      tester.getTopRight(exitCard).dx,
+      lessThan(tester.getTopLeft(eventsCard).dx),
+    );
     final topology = find.byKey(const ValueKey('mesh-topology-panel'));
     expect(find.text('Local live traffic'), findsNothing);
     expect(
       tester.getTopLeft(summary).dy,
-      lessThan(tester.getTopLeft(quality).dy),
-    );
-    expect(
-      tester.getTopLeft(quality).dy,
-      lessThan(tester.getTopLeft(topology).dy),
+      lessThan(tester.getTopLeft(events).dy),
     );
     expect(
       tester.getTopLeft(events).dy,
