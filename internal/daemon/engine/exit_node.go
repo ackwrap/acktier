@@ -175,30 +175,17 @@ func exitPathUnavailable(confirmed, missed, online, active bool) bool {
 	return missed || (!confirmed && !online && !active)
 }
 
-type localIPCache struct {
-	fetchedAt time.Time
-	addrs     []netip.Addr
-}
-
-const localIPCacheTTL = 5 * time.Second
-
 func (e *Engine) invalidateLocalInterfaceIPs() {
-	e.localHostIPs.Store(nil)
-}
-
-func (e *Engine) cachedLocalInterfaceIPs() []netip.Addr {
-	now := time.Now()
-	if snap := e.localHostIPs.Load(); snap != nil && now.Sub(snap.fetchedAt) < localIPCacheTTL {
-		return snap.addrs
-	}
-	addrs := localInterfaceIPs()
-	e.localHostIPs.Store(&localIPCache{fetchedAt: now, addrs: addrs})
-	return addrs
+	e.localHostIPs.invalidate()
 }
 
 func (e *Engine) isHostManagementOrLocalIP(dstIP netip.Addr) bool {
 	ip := dstIP.Unmap()
-	for _, lip := range e.cachedLocalInterfaceIPs() {
+	snapshot := e.localHostIPs.load(enumerateLocalInterfaceIPs)
+	if !snapshot.complete {
+		return true
+	}
+	for _, lip := range snapshot.addrs {
 		if lip == ip {
 			return true
 		}

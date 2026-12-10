@@ -2,9 +2,7 @@ package engine
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
-	"hash/fnv"
 	"net"
 	"net/netip"
 	"time"
@@ -60,36 +58,17 @@ func (e *Engine) allowQueuedExitStreamFrame(pr *peerRuntime, raw []byte) bool {
 	return true
 }
 
-func routeTagForReturn(ret returnRoute) uint64 {
-	if !ret.active() {
-		return 0
-	}
-	h := fnv.New64a()
-	if ret.hasMesh() {
-		_, _ = h.Write([]byte{ret.meshLen})
-		for _, hop := range ret.meshHops[:ret.meshLen] {
-			_, _ = h.Write(hop.Target[:])
-			_, _ = h.Write([]byte(hop.Proto))
-		}
-	}
-	tag := h.Sum64()
-	if tag == 0 {
-		var b [8]byte
-		binary.LittleEndian.PutUint64(b[:], 1)
-		tag = 1
-	}
-	return tag
-}
-
 func (e *Engine) handleInboundExitStreamFrame(pr *peerRuntime, peerKey types.PublicKey, raw []byte, reply returnRoute) bool {
 	if !exitstream.IsFrame(raw) || e.exitStream == nil {
 		return false
 	}
 	sender := exitstream.BatchSender{
-		RouteTag: routeTagForReturn(reply),
 		Send: func(frames [][]byte) {
 			e.sendExitStreamBatchVia(peerKey, frames, reply)
 		},
+	}
+	if reply.active() {
+		sender.RouteTag = reply
 	}
 	return e.exitStream.HandleFrameVia(peerKey, raw, sender, reply.strict)
 }

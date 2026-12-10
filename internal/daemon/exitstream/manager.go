@@ -143,7 +143,6 @@ func (m *Manager) schedulerLocked(peer types.PublicKey) *peerScheduler {
 
 func (m *Manager) defaultSender(peer types.PublicKey) BatchSender {
 	return BatchSender{
-		RouteTag: 0,
 		Send: func(frames [][]byte) {
 			if m.sendBatch != nil {
 				m.sendBatch(peer, frames)
@@ -247,13 +246,15 @@ func (m *Manager) HandleFrameVia(peer types.PublicKey, raw []byte, reply BatchSe
 
 func (m *Manager) handleOpen(key streamKey, f Frame, reply BatchSender) {
 	meta, initData, ok := DecodeOpenPayload(f.Payload)
-	if !ok || m.allowFlow == nil || m.dialUp == nil || !m.allowFlow(key.peer, meta) {
+	if !ok || m.allowFlow == nil || m.dialUp == nil {
 		reply.Send([][]byte{Frame{Kind: KindRst, StreamID: key.id}.Marshal()})
 		return
 	}
 
 	m.mu.Lock()
-	if m.closed {
+	// Serialize admission with RevalidateFlows: a policy scan must either see
+	// this entry or complete before we check the new policy.
+	if m.closed || !m.allowFlow(key.peer, meta) {
 		m.mu.Unlock()
 		reply.Send([][]byte{Frame{Kind: KindRst, StreamID: key.id}.Marshal()})
 		return
@@ -262,9 +263,8 @@ func (m *Manager) handleOpen(key streamKey, f Frame, reply BatchSender) {
 		if m.serverFlows[key] != nil {
 			r := reply
 			existing.replySend.Store(&r)
-			win := existing.maxWindow
 			m.mu.Unlock()
-			existing.enqueueFramesPrio(true, Frame{Kind: KindOpenAck, Flags: FlagConfirmed, StreamID: key.id, Ack: 1, Window: win}.Marshal())
+			existing.sendOpenAck()
 			return
 		}
 		m.mu.Unlock()
@@ -291,7 +291,9 @@ func (m *Manager) handleOpen(key streamKey, f Frame, reply BatchSender) {
 	r := reply
 	s.replySend.Store(&r)
 	if f.Window > 0 {
+		s.mu.Lock()
 		s.peerWindow = f.Window
+		s.mu.Unlock()
 	}
 	entry = &serverStreamEntry{meta: meta, stream: s, cancel: cancel}
 	m.streams[key] = s
@@ -309,15 +311,16 @@ func (m *Manager) handleOpen(key streamKey, f Frame, reply BatchSender) {
 			Payload:  initData,
 		})
 	}
-	s.enqueueFramesPrio(true, Frame{
-		Kind:     KindOpenAck,
-		Flags:    FlagConfirmed,
-		StreamID: key.id,
-		Ack:      1 + uint32(len(initData)),
-		Window:   m.maxWindow,
-	}.Marshal())
+	s.sendOpenAck()
 
 	go m.acceptServerStream(ctx, key, entry)
+}
+
+func (s *Stream) sendOpenAck() {
+	s.mu.Lock()
+	ack := Frame{Kind: KindOpenAck, Flags: FlagConfirmed, StreamID: s.id, Ack: s.ackSeqLocked(), Window: s.availWindowLocked()}
+	s.mu.Unlock()
+	s.enqueueFramesPrio(true, ack.Marshal())
 }
 
 func (m *Manager) acceptServerStream(ctx context.Context, key streamKey, entry *serverStreamEntry) {

@@ -557,13 +557,26 @@ func (e *Engine) refreshPortMappings(ctx context.Context) {
 }
 
 func localInterfaceIPs() []netip.Addr {
+	addrs, _ := enumerateLocalInterfaceIPs()
+	return addrs
+}
+
+func enumerateLocalInterfaceIPs() ([]netip.Addr, error) {
 	var out []netip.Addr
-	ifaces, _ := net.Interfaces()
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil, err
+	}
+	var scanErr error
 	for _, iface := range ifaces {
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
 			continue
 		}
-		addrs, _ := iface.Addrs()
+		addrs, err := iface.Addrs()
+		if err != nil {
+			scanErr = err
+			continue
+		}
 		for _, a := range addrs {
 			if ipNet, ok := a.(*net.IPNet); ok {
 				if ip, ok2 := netip.AddrFromSlice(ipNet.IP); ok2 {
@@ -572,5 +585,5 @@ func localInterfaceIPs() []netip.Addr {
 			}
 		}
 	}
-	return out
+	return out, scanErr
 }

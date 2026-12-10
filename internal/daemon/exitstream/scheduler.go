@@ -1,6 +1,7 @@
 package exitstream
 
 import (
+	"slices"
 	"sync"
 	"time"
 )
@@ -16,22 +17,51 @@ const (
 
 // BatchSender transmits a burst of marshaled exitstream frames along one peer route.
 type BatchSender struct {
-	RouteTag uint64
+	RouteTag any // Comparable route identity; nil selects default peer routing.
 	Send     func(frames [][]byte)
+}
+
+type queuedFrame struct {
+	raw    []byte
+	sender BatchSender
+}
+
+type frameQueue struct {
+	items []queuedFrame
+	head  int
+}
+
+func (q *frameQueue) take(dst [][]byte, limit int, sender *BatchSender) [][]byte {
+	for q.head < len(q.items) && limit > 0 {
+		f := q.items[q.head]
+		if sender.Send == nil {
+			*sender = f.sender
+		} else if f.sender.RouteTag != sender.RouteTag {
+			break
+		}
+		dst = append(dst, f.raw)
+		q.items[q.head] = queuedFrame{}
+		q.head++
+		limit--
+	}
+	if q.head == len(q.items) {
+		q.items = q.items[:0]
+		q.head = 0
+	} else if q.head >= 64 && q.head >= len(q.items)/2 {
+		n := copy(q.items, q.items[q.head:])
+		clear(q.items[n:])
+		q.items = q.items[:n]
+		q.head = 0
+	}
+	return dst
 }
 
 type streamOutQueue struct {
 	id       uint64
-	sender   BatchSender
-	prio     [][]byte // Control frames + initial handshake (<32 KiB) dequeued ahead of bulk data
-	prioHead int
-	frames   [][]byte
-	head     int
+	prio     frameQueue
+	bulk     frameQueue
 	inActive bool
-}
-
-func (q *streamOutQueue) pending() int {
-	return (len(q.prio) - q.prioHead) + (len(q.frames) - q.head)
+	closed   bool
 }
 
 // peerScheduler interleaves outbound frames across concurrent streams for the
@@ -40,7 +70,6 @@ func (q *streamOutQueue) pending() int {
 // concurrent bulk streams never cause outer-socket bufferbloat.
 type peerScheduler struct {
 	mu      sync.Mutex
-	queues  map[uint64]*streamOutQueue
 	active  []*streamOutQueue
 	rrIndex int
 	running bool
@@ -57,7 +86,6 @@ type peerScheduler struct {
 
 func newPeerScheduler() *peerScheduler {
 	return &peerScheduler{
-		queues:         make(map[uint64]*streamOutQueue),
 		budget:         basePeerInFlightBudget,
 		activeWriters:  make(map[uint64]int64),
 		closingWriters: make(map[uint64]bool),
@@ -181,22 +209,30 @@ func (ps *peerScheduler) releaseInFlight(streamID uint64, bytes int, rttSample t
 	}
 }
 
-func (ps *peerScheduler) enqueue(streamID uint64, sender BatchSender, priority bool, frames ...[]byte) {
+func (ps *peerScheduler) enqueue(q *streamOutQueue, sender BatchSender, priority bool, frames ...[]byte) {
 	if len(frames) == 0 || sender.Send == nil {
 		return
 	}
 	ps.mu.Lock()
-	q := ps.queues[streamID]
-	if q == nil {
-		q = &streamOutQueue{id: streamID}
-		ps.queues[streamID] = q
+	if q.closed {
+		ps.mu.Unlock()
+		return
 	}
-	q.sender = sender
+	pending := &q.bulk
 	if priority {
-		q.prio = append(q.prio, frames...)
-	} else {
-		q.frames = append(q.frames, frames...)
+		pending = &q.prio
 	}
+	for _, raw := range frames {
+		pending.items = append(pending.items, queuedFrame{raw, sender})
+	}
+	drain := ps.activateLocked(q, priority)
+	ps.mu.Unlock()
+	if drain {
+		ps.drain()
+	}
+}
+
+func (ps *peerScheduler) activateLocked(q *streamOutQueue, priority bool) bool {
 	if !q.inActive {
 		q.inActive = true
 		if priority {
@@ -210,17 +246,17 @@ func (ps *peerScheduler) enqueue(streamID uint64, sender BatchSender, priority b
 		}
 	}
 	if ps.running {
-		ps.mu.Unlock()
-		return
+		return false
 	}
 	ps.running = true
-	ps.mu.Unlock()
-
-	ps.drain()
+	return true
 }
 
-func (ps *peerScheduler) removeStream(streamID uint64) {
+// finish releases stream resources atomically with replacing pending data by
+// the final control frame. A caller that acquires the drainer runs it unlocked.
+func (ps *peerScheduler) finish(q *streamOutQueue, terminal queuedFrame) bool {
 	ps.mu.Lock()
+	streamID := q.id
 	if cur := ps.activeWriters[streamID]; cur > 0 {
 		ps.inFlight -= cur
 		if ps.inFlight < 0 {
@@ -231,15 +267,12 @@ func (ps *peerScheduler) removeStream(streamID uint64) {
 	}
 	waiters := ps.waiters
 	ps.waiters = nil
-	q := ps.queues[streamID]
-	if q != nil {
-		delete(ps.queues, streamID)
-		clear(q.prio)
-		q.prio = nil
-		q.prioHead = 0
-		clear(q.frames)
-		q.frames = nil
-		q.head = 0
+	q.closed = true
+	q.prio, q.bulk = frameQueue{}, frameQueue{}
+	drain := false
+	if terminal.sender.Send != nil {
+		q.prio.items = []queuedFrame{terminal}
+		drain = ps.activateLocked(q, true)
 	}
 	ps.mu.Unlock()
 
@@ -249,6 +282,7 @@ func (ps *peerScheduler) removeStream(streamID uint64) {
 		default:
 		}
 	}
+	return drain
 }
 
 func (ps *peerScheduler) drain() {
@@ -275,95 +309,33 @@ func (ps *peerScheduler) popFairBatchLocked(dst [][]byte) (int, BatchSender) {
 		if ps.rrIndex >= len(ps.active) {
 			ps.rrIndex = 0
 		}
-		var (
-			chosenSender BatchSender
-			hasSender    bool
-		)
+		var chosenSender BatchSender
 
 		// Pass 1: drain priority frames (OPEN/OPEN_ACK/ACK/FIN/RST + initial <32 KiB handshake) first.
 		for i := 0; i < len(ps.active) && len(dst) < schedulerMaxBatch; i++ {
 			q := ps.active[i]
-			if ps.queues[q.id] != q {
-				continue
-			}
-			pAvail := len(q.prio) - q.prioHead
-			if pAvail <= 0 {
-				continue
-			}
-			if !hasSender {
-				chosenSender = q.sender
-				hasSender = true
-			} else if q.sender.RouteTag != chosenSender.RouteTag {
-				continue
-			}
-			take := min(pAvail, schedulerMaxBatch-len(dst))
-			for k := range take {
-				dst = append(dst, q.prio[q.prioHead+k])
-				q.prio[q.prioHead+k] = nil
-			}
-			q.prioHead += take
-			if q.prioHead >= len(q.prio) {
-				q.prio = q.prio[:0]
-				q.prioHead = 0
-			}
+			dst = q.prio.take(dst, schedulerMaxBatch-len(dst), &chosenSender)
 		}
 
 		// Pass 2: fair round-robin across bulk data frames.
-		startIdx := ps.rrIndex
 		visited := 0
 		for len(ps.active) > 0 && len(dst) < schedulerMaxBatch && visited < len(ps.active) {
 			if ps.rrIndex >= len(ps.active) {
 				ps.rrIndex = 0
 			}
 			q := ps.active[ps.rrIndex]
-			if ps.queues[q.id] != q || q.pending() <= 0 {
+			before := len(dst)
+			dst = q.bulk.take(dst, min(schedulerStreamQuantum, schedulerMaxBatch-len(dst)), &chosenSender)
+			if len(q.prio.items) == 0 && len(q.bulk.items) == 0 {
 				q.inActive = false
-				ps.active = append(ps.active[:ps.rrIndex], ps.active[ps.rrIndex+1:]...)
-				if ps.rrIndex < startIdx && startIdx > 0 {
-					startIdx--
-				}
-				continue
-			}
-			avail := len(q.frames) - q.head
-			if avail <= 0 {
-				// Only priority frames remain for another RouteTag.
-				ps.rrIndex++
-				visited++
-				continue
-			}
-			if !hasSender {
-				chosenSender = q.sender
-				hasSender = true
-			} else if q.sender.RouteTag != chosenSender.RouteTag {
-				ps.rrIndex++
-				visited++
-				continue
-			}
-
-			take := min(avail, schedulerStreamQuantum, schedulerMaxBatch-len(dst))
-			for i := range take {
-				dst = append(dst, q.frames[q.head+i])
-				q.frames[q.head+i] = nil
-			}
-			q.head += take
-			if q.head >= len(q.frames) {
-				q.frames = q.frames[:0]
-				q.head = 0
-			} else if q.head >= 64 && q.head*2 >= len(q.frames) {
-				rem := copy(q.frames, q.frames[q.head:])
-				clear(q.frames[rem:])
-				q.frames = q.frames[:rem]
-				q.head = 0
-			}
-			if q.pending() <= 0 {
-				q.inActive = false
-				ps.active = append(ps.active[:ps.rrIndex], ps.active[ps.rrIndex+1:]...)
-				if ps.rrIndex < startIdx && startIdx > 0 {
-					startIdx--
-				}
+				ps.active = slices.Delete(ps.active, ps.rrIndex, ps.rrIndex+1)
 			} else {
 				ps.rrIndex++
+			}
+			if len(dst) > before {
 				visited = 0
+			} else if q.inActive {
+				visited++
 			}
 		}
 		if len(dst) > 0 {

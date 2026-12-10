@@ -315,7 +315,7 @@ func TestPeerSchedulerFairInterleaving(t *testing.T) {
 		},
 	}
 
-	// Pre-populate two concurrent queues under ps.mu so drain interleaves them in one burst.
+	// Hold the drainer until both streams have enqueued their frames.
 	var bulk, small [][]byte
 	for i := range 32 {
 		bulk = append(bulk, Frame{Kind: KindData, StreamID: 100, Seq: uint32(i + 1), Payload: []byte("bulk")}.Marshal())
@@ -324,14 +324,9 @@ func TestPeerSchedulerFairInterleaving(t *testing.T) {
 		small = append(small, Frame{Kind: KindData, StreamID: 200, Seq: uint32(i + 1), Payload: []byte("fast")}.Marshal())
 	}
 
-	ps.mu.Lock()
-	q1 := &streamOutQueue{id: 100, sender: sender, frames: bulk, inActive: true}
-	q2 := &streamOutQueue{id: 200, sender: sender, frames: small, inActive: true}
-	ps.queues[100] = q1
-	ps.queues[200] = q2
-	ps.active = []*streamOutQueue{q1, q2}
 	ps.running = true
-	ps.mu.Unlock()
+	ps.enqueue(&streamOutQueue{id: 100}, sender, false, bulk...)
+	ps.enqueue(&streamOutQueue{id: 200}, sender, false, small...)
 	ps.drain()
 
 	mu.Lock()

@@ -509,30 +509,22 @@ func (e *Engine) sendPlainPacketBatchToOverlay(plainPkts [][]byte) {
 			}
 			reply := e.returnPaths.outbound(pr, parsed)
 			flow := tcpFlowHash(parsed)
-			if len(plainPkt)+protocol.DataWireOverhead <= outboundWireBufSize {
-				if count == 0 {
-					firstPeer = pr
-				} else if pr != firstPeer {
-					samePeer = false
-				}
-				peers[count] = pr
-				flows[count] = flow
-				replies[count] = reply
-				plainSlice[count] = plainPkt
-				dstSlice[count] = b.wireBuffers[count][:]
-				count++
-			} else {
+			if count == 0 {
+				firstPeer = pr
+			} else if pr != firstPeer {
 				samePeer = false
-				if wire := e.sealOutboundPacket(nil, pr, plainPkt, nil); wire != nil {
-					b.frames[b.count] = outboundFrame{peer: pr, wire: wire, flow: flow, reply: reply}
-					b.count++
-				}
 			}
+			peers[count] = pr
+			flows[count] = flow
+			replies[count] = reply
+			plainSlice[count] = plainPkt
+			dstSlice[count] = b.wireBuffers[count][:]
+			count++
 		}
 
 		if count > 0 {
 			sealedOK := false
-			if b.count == 0 && samePeer && count >= 4 {
+			if samePeer && count >= 4 {
 				if n, err := e.cryptoMgr.SealPacketBatchInto(firstPeer.nodeKey, plainSlice[:count], dstSlice[:count], wireOut[:count]); err == nil && n == count {
 					var totalBytes uint64
 					for i := range count {

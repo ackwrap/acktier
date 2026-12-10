@@ -170,7 +170,7 @@ type Engine struct {
 	rootCAs                 *x509.CertPool
 	allowInsecureHTTP       bool
 	localAPIAddr            string
-	localHostIPs            atomic.Pointer[localIPCache]
+	localHostIPs            localIPCache
 	cryptoMgr               *crypto.Manager
 	relayCli                *RelayClient
 	disableUDP              bool

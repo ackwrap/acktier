@@ -5,7 +5,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,14 +17,14 @@ const (
 	lowWindowMark    = 256 << 10
 	delayedAckWait   = 5 * time.Millisecond
 
-	initialRTO         = 1200 * time.Millisecond
-	minAdaptiveRTO     = 500 * time.Millisecond
-	maxRTO             = 4000 * time.Millisecond
-	fastRetransCool    = 250 * time.Millisecond
-	maxUnackedAge      = 45 * time.Second
-	retransmitTick     = 100 * time.Millisecond
-	windowProbeWait    = 500 * time.Millisecond
-	prioritySeqCutoff  = 32 << 10
+	initialRTO        = 1200 * time.Millisecond
+	minAdaptiveRTO    = 500 * time.Millisecond
+	maxRTO            = 4000 * time.Millisecond
+	fastRetransCool   = 250 * time.Millisecond
+	maxUnackedAge     = 45 * time.Second
+	retransmitTick    = 100 * time.Millisecond
+	windowProbeWait   = 500 * time.Millisecond
+	prioritySeqCutoff = 32 << 10
 
 	FlagConfirmed byte = 1 << 0
 )
@@ -65,12 +64,14 @@ type Stream struct {
 	remote      net.Addr
 	maxWindow   uint32
 	sched       *peerScheduler
+	out         streamOutQueue
 	defaultSend BatchSender
 	replySend   atomic.Pointer[BatchSender]
 	onClosed    func()
 
 	mu            sync.Mutex
 	openPayload   []byte
+	openStartedAt time.Time
 	openSentAt    time.Time
 	openRTO       time.Duration
 	peerConfirmed bool
@@ -90,7 +91,7 @@ type Stream struct {
 	rxChunks      [][]byte
 	rxHeadOff     int
 	rxReadyBytes  int
-	rxOOO         map[uint32][]byte
+	rxOOO         []rxSegment // Disjoint, in sequence order.
 	rxOOOBytes    int
 	rxFinSet      bool
 	rxFinSeq      uint32
@@ -128,9 +129,11 @@ func newStream(id uint64, meta FlowMeta, local, remote string, maxWin uint32, sc
 		remote:        streamAddr{label: remote},
 		maxWindow:     maxWin,
 		sched:         sched,
+		out:           streamOutQueue{id: id},
 		defaultSend:   defaultSend,
 		onClosed:      onClosed,
 		openPayload:   openPayload,
+		openStartedAt: now,
 		openSentAt:    now,
 		openRTO:       initialRTO,
 		peerConfirmed: confirmed,
@@ -140,7 +143,6 @@ func newStream(id uint64, meta FlowMeta, local, remote string, maxWin uint32, sc
 		rxNext:        1,
 		lastAckSeq:    1,
 		lastAdvWindow: maxWin,
-		rxOOO:         make(map[uint32][]byte),
 		rxWake:        make(chan struct{}, 1),
 		txWake:        make(chan struct{}, 1),
 		stopCh:        make(chan struct{}),
@@ -166,7 +168,7 @@ func (s *Stream) enqueueFramesPrio(priority bool, frames ...[]byte) {
 	}
 	sender := s.activeSender()
 	if s.sched != nil {
-		s.sched.enqueue(s.id, sender, priority, frames...)
+		s.sched.enqueue(&s.out, sender, priority, frames...)
 		return
 	}
 	if sender.Send != nil {
@@ -232,22 +234,9 @@ func (s *Stream) sackBlocksLocked() []SACKBlock {
 	if len(s.rxOOO) == 0 {
 		return nil
 	}
-	keys := make([]uint32, 0, len(s.rxOOO))
-	for k := range s.rxOOO {
-		keys = append(keys, k)
-	}
-	slices.SortFunc(keys, func(a, b uint32) int {
-		if a == b {
-			return 0
-		}
-		if seqBefore(a, b) {
-			return -1
-		}
-		return 1
-	})
 	var blocks []SACKBlock
-	for _, start := range keys {
-		end := start + uint32(len(s.rxOOO[start]))
+	for _, seg := range s.rxOOO {
+		start, end := seg.seq, seg.end()
 		if n := len(blocks); n > 0 && !seqAfter(start, blocks[n-1].End) {
 			if seqAfter(end, blocks[n-1].End) {
 				blocks[n-1].End = end
@@ -418,10 +407,10 @@ func (s *Stream) retransmitLoop() {
 				s.mu.Unlock()
 				return
 			}
-			if !s.peerConfirmed && len(s.openPayload) > 0 && now.Sub(s.openSentAt) >= s.openRTO {
-				if now.Sub(s.openSentAt) >= maxUnackedAge {
+			if !s.peerConfirmed && len(s.openPayload) > 0 {
+				if now.Sub(s.openStartedAt) >= maxUnackedAge {
 					fail = true
-				} else {
+				} else if now.Sub(s.openSentAt) >= s.openRTO {
 					s.openSentAt = now
 					s.openRTO = min(s.openRTO*2, maxRTO)
 					toSend = append(toSend, Frame{
@@ -438,12 +427,12 @@ func (s *Stream) retransmitLoop() {
 			} else if !fail {
 				for i := range active {
 					seg := &active[i]
-					if seg.sacked {
-						continue
-					}
 					if now.Sub(seg.firstAt) >= maxUnackedAge {
 						fail = true
 						break
+					}
+					if seg.sacked {
+						continue
 					}
 					if now.Sub(seg.sentAt) >= seg.rto {
 						seg.retransmitted = true
@@ -569,7 +558,10 @@ func (s *Stream) handleFrame(f Frame) {
 				seq = s.rxNext
 			}
 		}
-		if len(data) > 0 && !seqAfter(seq+uint32(len(data)), s.rxNext+s.maxWindow) {
+		// Keep the right edge relative to the application's read position.
+		// Disjoint OOO segments within this span leave room for every gap.
+		span := s.maxWindow - uint32(s.rxReadyBytes)
+		if len(data) > 0 && uint64(seq-s.rxNext)+uint64(len(data)) <= uint64(span) {
 			if seq == s.rxNext {
 				s.rxChunks = append(s.rxChunks, data)
 				s.rxReadyBytes += len(data)
@@ -581,12 +573,7 @@ func (s *Stream) handleFrame(f Frame) {
 				}
 			} else {
 				immediateAck = true
-				if s.rxOOOBytes+len(data) <= int(s.maxWindow) {
-					if prev, ok := s.rxOOO[seq]; !ok || len(data) > len(prev) {
-						s.rxOOOBytes += len(data) - len(prev)
-						s.rxOOO[seq] = data
-					}
-				}
+				s.storeOOOLocked(seq, data)
 			}
 		} else {
 			immediateAck = true
@@ -623,23 +610,6 @@ func (s *Stream) handleFrame(f Frame) {
 	}
 }
 
-func (s *Stream) drainOOOLocked() {
-	for len(s.rxOOO) > 0 {
-		chunk, ok := s.rxOOO[s.rxNext]
-		if !ok {
-			break
-		}
-		delete(s.rxOOO, s.rxNext)
-		s.rxOOOBytes -= len(chunk)
-		s.rxChunks = append(s.rxChunks, chunk)
-		s.rxReadyBytes += len(chunk)
-		s.rxNext += uint32(len(chunk))
-	}
-	if s.rxFinSet && s.rxNext == s.rxFinSeq {
-		s.remoteEOF = true
-	}
-}
-
 func (s *Stream) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
@@ -665,7 +635,7 @@ func (s *Stream) Read(p []byte) (int, error) {
 				s.rxHeadOff = 0
 			}
 			avail := s.availWindowLocked()
-			sendWinUpdate := !s.closed && (avail-s.lastAdvWindow >= windowUpdateStep ||
+			sendWinUpdate := !s.closed && avail > s.lastAdvWindow && (avail-s.lastAdvWindow >= windowUpdateStep ||
 				(s.lastAdvWindow < lowWindowMark && avail >= lowWindowMark))
 			var ackRaw []byte
 			if sendWinUpdate {
@@ -820,7 +790,7 @@ func (s *Stream) CloseWrite() error {
 
 func (s *Stream) Close() error {
 	s.mu.Lock()
-	if s.closed {
+	if s.closed || s.readClosed {
 		s.mu.Unlock()
 		return nil
 	}
@@ -835,7 +805,7 @@ func (s *Stream) Close() error {
 		return nil
 	}
 	s.readClosed = true
-	cleanEOF := s.remoteEOF && len(s.activeTxSegsLocked()) == 0
+	cleanEOF := alreadySentFin && s.remoteEOF && len(s.activeTxSegsLocked()) == 0
 	if !alreadySentFin {
 		s.localClosed = true
 	}
@@ -878,27 +848,28 @@ func (s *Stream) Abort(err error) {
 }
 
 func (s *Stream) abortWithRST(err error, sendRST bool) {
-	var rstRaw []byte
-	s.mu.Lock()
-	if !s.closed {
-		if s.resetErr == nil {
-			s.resetErr = err
-		}
-		if sendRST {
-			rstRaw = Frame{Kind: KindRst, Flags: s.flagsLocked(), StreamID: s.id}.Marshal()
-		}
-	}
-	s.mu.Unlock()
-	if len(rstRaw) > 0 {
-		s.enqueueFramesPrio(true, rstRaw)
-	}
-	s.finalize()
+	s.finish(err, sendRST)
 }
 
 func (s *Stream) finalize() {
+	s.finish(nil, false)
+}
+
+func (s *Stream) finish(cause error, sendRST bool) {
+	var terminal queuedFrame
+	var drain bool
 	s.once.Do(func() {
 		s.mu.Lock()
 		s.closed = true
+		if sendRST {
+			terminal = queuedFrame{Frame{Kind: KindRst, Flags: s.flagsLocked(), StreamID: s.id}.Marshal(), s.activeSender()}
+		} else if cause == nil && s.remoteEOF {
+			// Finalization can race the ordinary ACK waiting in the drainer.
+			terminal = queuedFrame{s.buildAckFrameLocked(false), s.activeSender()}
+		}
+		if s.resetErr == nil {
+			s.resetErr = cause
+		}
 		if s.resetErr == nil {
 			s.resetErr = net.ErrClosed
 		}
@@ -914,24 +885,30 @@ func (s *Stream) finalize() {
 		clear(s.rxChunks)
 		s.rxChunks = nil
 		s.rxReadyBytes = 0
-		clear(s.rxOOO)
+		s.rxOOO = nil
 		s.rxOOOBytes = 0
 		clear(s.txSegs)
 		s.txSegs = nil
 		s.txHead = 0
 		s.openPayload = nil
+		if s.sched != nil {
+			drain = s.sched.finish(&s.out, terminal)
+		}
 		s.mu.Unlock()
 
 		close(s.stopCh)
 		notifyStreamChan(s.rxWake)
 		notifyStreamChan(s.txWake)
-		if s.sched != nil {
-			s.sched.removeStream(s.id)
-		}
 		if s.onClosed != nil {
 			s.onClosed()
 		}
 	})
+	// Send callbacks can synchronously deliver a peer response to this stream.
+	if drain {
+		s.sched.drain()
+	} else if s.sched == nil && terminal.sender.Send != nil {
+		terminal.sender.Send([][]byte{terminal.raw})
+	}
 }
 
 func (s *Stream) LocalAddr() net.Addr  { return s.local }
