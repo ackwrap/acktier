@@ -10,7 +10,7 @@
 
 ### 1.1 官方 GHCR 镜像与本地多目标构建
 
-仓库通过 `.github/workflows/docker.yml` 自动构建并发布支持 `linux/amd64` 与 `linux/arm64` 的多架构镜像（标签支持 `:latest`、发布版本号 `:vX.Y.Z` 及开发分支 `:main`）：
+发布工作流调用 `.github/workflows/docker.yml`，将 `linux/amd64` 和 `linux/arm64` 镜像推送到 GitHub Container Registry。稳定版 Git 标签 `vX.Y.Z` 对应镜像标签 `:X.Y.Z` 和 `:latest`；发布的提交是 `main` 分支最新提交时，也会更新 `:main`。将 `devel` 快进到 `main` 不会再构建一次镜像。
 
 | 镜像名称 | `Dockerfile` 构建目标 | 包含内容与适用角色 |
 | --- | --- | --- |

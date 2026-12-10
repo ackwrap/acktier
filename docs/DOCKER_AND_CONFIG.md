@@ -10,7 +10,7 @@ This guide covers deploying `acktier-server` (center) and `acktierd` (client, su
 
 ### 1.1 Official GHCR Images & Local Multi-Target Builds
 
-`.github/workflows/docker.yml` automatically builds and publishes multi-architecture (`linux/amd64` and `linux/arm64`) images to GitHub Container Registry (tagged `:latest`, release `:vX.Y.Z`, and `:main`):
+The release workflow calls `.github/workflows/docker.yml` to publish `linux/amd64` and `linux/arm64` images to GitHub Container Registry. For a stable release tag `vX.Y.Z`, use `:X.Y.Z` or `:latest`; `:main` is also set when releasing the tip of `main`. Promoting `devel` to `main` does not build the images a second time.
 
 | GHCR Image | `Dockerfile` Target | Contents & Role |
 | --- | --- | --- |

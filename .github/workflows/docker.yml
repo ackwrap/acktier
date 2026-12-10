@@ -2,9 +2,12 @@ name: AckTier Docker
 
 on:
   workflow_dispatch:
-  push:
-    branches: ["main"]
-    tags: ["v*"]
+  workflow_call:
+    inputs:
+      version:
+        description: Validated release tag
+        type: string
+        required: true
   pull_request:
     branches: ["main"]
     paths:
@@ -49,16 +52,25 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Resolve lowercase GHCR image name
+      - name: Resolve image name and release aliases
         id: image
         env:
           IMAGE_NAME: ${{ matrix.image }}
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           OWNER="${GITHUB_REPOSITORY_OWNER,,}"
           printf 'repository=ghcr.io/%s/%s\n' "$OWNER" "$IMAGE_NAME" >> "$GITHUB_OUTPUT"
+          main=false
+          if [[ -n "$VERSION" || "$GITHUB_REF" == refs/tags/v* ]]; then
+            tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+            if [[ "$tip" == "$GITHUB_SHA" ]]; then main=true; fi
+          fi
+          echo "main=$main" >> "$GITHUB_OUTPUT"
 
       - name: Set up QEMU
+        if: github.event_name != 'pull_request'
         uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
@@ -75,14 +87,16 @@ jobs:
       - name: Extract Docker metadata
         id: meta
         uses: docker/metadata-action@v5
+        env:
+          RELEASE_TAG: ${{ inputs.version || (github.ref_type == 'tag' && github.ref_name) || '' }}
         with:
           images: ${{ steps.image.outputs.repository }}
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=ref,event=branch
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-') }}
+            type=ref,event=branch,enable=${{ !env.RELEASE_TAG }}
+            type=raw,value=main,enable=${{ steps.image.outputs.main == 'true' }}
+            type=semver,pattern={{version}},value=${{ env.RELEASE_TAG }},enable=${{ env.RELEASE_TAG != '' }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ env.RELEASE_TAG }},enable=${{ env.RELEASE_TAG != '' }}
+            type=raw,value=latest,enable=${{ (startsWith(env.RELEASE_TAG, 'v') && !contains(env.RELEASE_TAG, '-')) || (!env.RELEASE_TAG && github.ref == 'refs/heads/main') }}
             type=sha,prefix=sha-
 
       - name: Build single-arch image for smoke check
@@ -107,12 +121,13 @@ jobs:
           docker run --rm "acktier-smoke:${TARGET}" "${IMAGE_BIN}" -h >/dev/null
 
       - name: Build and push multi-arch image
+        if: github.event_name != 'pull_request'
         uses: docker/build-push-action@v6
         with:
           context: .
           target: ${{ matrix.target }}
           platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name != 'pull_request' }}
+          push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=docker-${{ matrix.target }}

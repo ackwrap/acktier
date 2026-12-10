@@ -5,8 +5,8 @@
 
   *Owner-Signed Zero-Trust Overlay Mesh Network — Adaptive 4-Protocol Direct (`UDP` · `TCP` · `Hysteria 2` · `AnyTLS`), Multi-Hop Peer Mesh, Full-Platform Clients & Embeddable Go SDK.*
 
-  [![CI](https://github.com/ackwrap/acktier/actions/workflows/ci.yml/badge.svg)](https://github.com/ackwrap/acktier/actions/workflows/ci.yml)
-  [![Docker GHCR](https://github.com/ackwrap/acktier/actions/workflows/docker.yml/badge.svg)](https://github.com/ackwrap/acktier/actions/workflows/docker.yml)
+  [![CI](https://github.com/ackwrap/acktier/actions/workflows/ci.yml/badge.svg?branch=devel)](https://github.com/ackwrap/acktier/actions/workflows/ci.yml)
+  [![Docker GHCR](https://img.shields.io/badge/Docker-GHCR-2496ED?logo=docker&logoColor=white)](https://github.com/ackwrap/acktier/pkgs/container/acktier-server)
   [![Release](https://img.shields.io/github/v/release/ackwrap/acktier?include_prereleases&label=release&color=0d9488)](https://github.com/ackwrap/acktier/releases)
   [![Go 1.27+](https://img.shields.io/badge/Go-1.27+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
   [![Platforms](https://img.shields.io/badge/Platforms-Linux%20%7C%20Windows%20%7C%20macOS%20%7C%20Android%20%7C%20iOS%20%7C%20OpenWrt%20%7C%20Docker-3b73e0)](#platform-matrix)

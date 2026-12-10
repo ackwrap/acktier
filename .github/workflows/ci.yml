@@ -2,14 +2,14 @@ name: AckTier CI
 
 on:
   workflow_dispatch:
+  workflow_call:
   pull_request:
-    branches: ["main"]
+    branches: ["main", "devel"]
   push:
-    branches: ["main", "**"]
-    tags-ignore: ["v*"]
+    branches: ["devel"]
 
 concurrency:
-  group: acktier-ci-${{ github.ref }}
+  group: acktier-ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
