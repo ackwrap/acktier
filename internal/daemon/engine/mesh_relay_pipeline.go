@@ -15,7 +15,6 @@ const (
 	relayStreamHopFrameLimit    = 4096 // ~5 MiB BDP buffer for TCP/AnyTLS transit hops (e.g. 1 Gbps hop -> 150 ms WAN hop)
 	relayGlobalFrameLimit       = 16384
 	relayStreamBackpressureWait = 60 * time.Millisecond
-	relayWorkerIdleTimeout      = 30 * time.Second
 	minCircuitSendMargin        = 50 * time.Millisecond
 	// meshRelayHeadroom reserves enough leading space before frame.Inner so
 	// PacketMeshCircuitData (36B), PacketMeshBound (68B + source route), and PacketMeshFast

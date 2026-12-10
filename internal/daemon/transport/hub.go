@@ -200,6 +200,16 @@ func (h *Hub) HasPeerLane(ep types.Endpoint, peer types.PublicKey, exceptID uint
 	return ok && m.HasPeerLane(ep.Addr, peer, exceptID)
 }
 
+// CanScheduleStream reports driver capability, independent of socket handshake
+// state. A flow uses the same FIFO before and after its first authenticated lane.
+func (h *Hub) CanScheduleStream(proto types.TransportProto) bool {
+	if proto != types.ProtoTCP && proto != types.ProtoAnyTLS {
+		return false
+	}
+	_, ok := h.Driver(proto).(multiLanePeerDriver)
+	return ok
+}
+
 // StreamConnInfoForID returns exact connID's unique instance ID and TLS EKM channel binding.
 func (h *Hub) StreamConnInfoForID(ep types.Endpoint, connID uint64) (uint64, [32]byte, bool) {
 	if m, ok := h.Driver(ep.Proto).(multiLanePeerDriver); ok {

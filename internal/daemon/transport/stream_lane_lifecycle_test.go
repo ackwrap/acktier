@@ -157,3 +157,29 @@ func TestColdInboundBurstUsesNewReturnLanes(t *testing.T) {
 		used[id] = true
 	}
 }
+
+func TestLastFastLaneKeepsNegotiatedRoleDuringRecovery(t *testing.T) {
+	d := NewTCPDriver(nil, nil, nil)
+	defer d.Close()
+	peer := types.PublicKey{23}
+	fast := installTestLane(t, d, peer, "198.51.100.8:42301", true)
+	if !d.AcceptLaneChallenge(fast.addr, fast.id, peer, true) {
+		t.Fatal("fast role not negotiated")
+	}
+	old := installTestLane(t, d, peer, "198.51.100.8:42302", true)
+	d.removeConn(old.addr, old)
+	if !d.LaneProbeRole(fast.addr, fast.id) {
+		t.Fatal("remaining fast lane demoted unilaterally")
+	}
+	id, _, _ := d.SelectPeerConn(peer, fast.addr, false, 2)
+	if id != fast.id {
+		t.Fatal("sole surviving socket did not bootstrap")
+	}
+	data := installTestLane(t, d, peer, "198.51.100.8:42303", true)
+	if id, _, _ := d.SelectPeerConn(peer, fast.addr, false, 2); id != data.id {
+		t.Fatal("bulk did not leave the fast lane")
+	}
+	if id, _, _ := d.SelectPeerConn(peer, data.addr, true, 0); id != fast.id {
+		t.Fatal("priority lost its negotiated fast lane")
+	}
+}

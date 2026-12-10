@@ -1,67 +1,42 @@
 package engine
 
 import (
+	"context"
+	"slices"
+	"time"
+
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
-// Dispatch before blocking socket writes, including TUN origin and exit
-// return traffic. The queue owns the encrypted bytes; the producer is free
-// to reuse its batch immediately. Workers re-evaluate routes at send time.
-func (e *Engine) enqueueLocalStreamFrames(pr *peerRuntime, wire [][]byte, flows []uint64, reply returnRoute) bool {
-	if len(wire) == 0 || !e.hub.HasProto(types.ProtoTCP) && !e.hub.HasProto(types.ProtoAnyTLS) {
-		return false
-	}
+type localDataPath struct {
+	decision     pathDecisionKind
+	ep           types.Endpoint
+	mesh         *outboundMeshPlan
+	reverse      returnRoute
+	sameProtocol bool
+	ordinary     bool
+}
+
+func (e *Engine) enqueueLocalStreamFrames(pr *peerRuntime, wire [][]byte, flows []uint64, path localDataPath) {
 	peer := pr.nodeKey
-	ep := reply.direct
-	if !e.pinnedPeerRelay(peer).IsZero() {
-		plan, _, ok := e.resolveOutboundMeshPlan(peer)
-		if !ok {
-			return false
-		}
-		peer, ep = plan.nextHop, plan.endpoint
-	} else if reply.hasMesh() {
-		plan, ok := e.resolveReturnMeshPlan(peer, reply)
-		if !ok {
-			return false
-		}
-		peer, ep = plan.nextHop, plan.endpoint
-	} else if !reply.hasDirect() {
-		decision, direct, _, _ := e.peekPathDecision(pr, peer)
-		if decision == pathDecisionPeerMesh {
-			plan, _, ok := e.resolveOutboundMeshPlan(peer)
-			if !ok {
-				return false
-			}
-			peer, ep = plan.nextHop, plan.endpoint
-		} else if decision == pathDecisionDirect {
-			ep = direct
-		} else {
-			return false
-		}
-	}
-	if (ep.Proto != types.ProtoTCP && ep.Proto != types.ProtoAnyTLS) || !e.hub.HasPeerLane(ep, peer, 0) {
-		return false
+	if path.mesh != nil {
+		peer = path.mesh.nextHop
 	}
 	lease := e.controlUntil.Load()
 	var items [maxOutboundBatch]queuedRelayFrame
-	var saved *returnRoute
-	if reply.active() {
-		saved = &reply
-	}
 	for i := 0; i < len(wire); {
 		n := min(len(wire)-i, len(items))
 		for j := range n {
 			f := &items[j]
-			*f = queuedRelayFrame{localPeer: pr, localReply: saved, ep: ep, lease: lease}
+			*f = queuedRelayFrame{localPeer: pr, localPath: &path, ep: path.ep, lease: lease}
 			f.frame.Inner, f.poolBuf = cloneRelayInnerOwned(wire[i+j])
 			if len(flows) != 0 {
 				f.localFlow = flows[i+j]
 			}
 		}
-		e.relayQueues.enqueueFramesFrom(e, ep.Proto, peer, items[:n])
+		e.relayQueues.enqueueFramesFrom(e, path.ep.Proto, peer, items[:n])
 		i += n
 	}
-	return true
 }
 
 func (e *Engine) flushLocalStreamFrames(items []queuedRelayFrame) {
@@ -69,22 +44,87 @@ func (e *Engine) flushLocalStreamFrames(items []queuedRelayFrame) {
 	var flows [maxOutboundBatch]uint64
 	for len(items) > 0 {
 		first := items[0]
-		var reply returnRoute
-		if first.localReply != nil {
-			reply = *first.localReply
-		}
 		n := 0
 		for _, it := range items {
 			if it.localPeer != first.localPeer || it.lease != first.lease ||
-				(it.localReply == nil) != (first.localReply == nil) || it.localReply != nil && *it.localReply != reply {
+				(it.localPath != first.localPath && *it.localPath != *first.localPath) {
 				break
 			}
 			packets[n], flows[n] = it.frame.Inner, it.localFlow
 			n++
 		}
 		if e.isLeaseActive(first.lease) && e.getPeerRuntime(first.localPeer.nodeKey) == first.localPeer {
-			e.sendDataBatchNow(first.localPeer, packets[:n], flows[:n], reply)
+			path := *first.localPath
+			if e.localStreamPathValid(first.localPeer, path) {
+				e.sendLocalDataOnPath(first.localPeer, packets[:n], flows[:n], path)
+			} else if path.reverse.hasMesh() {
+				// A vanished reverse hop is a failed attempt with zero frames written.
+				e.retryLocalReverse(first.localPeer, packets[:n], flows[:n], path.reverse)
+			}
 		}
 		items = items[n:]
 	}
+}
+
+// Revalidate the queued hop against current authorization and configuration.
+// Never replay a fresh ordinary route selection from an unrelated stream shard.
+func (e *Engine) localStreamPathValid(pr *peerRuntime, path localDataPath) bool {
+	if path.mesh == nil {
+		return e.pinnedPeerRelay(pr.nodeKey).IsZero() && e.relayEndpointUsable(pr.nodeKey, path.ep, "")
+	}
+	var current outboundMeshPlan
+	var ok bool
+	if path.reverse.hasMesh() {
+		current, ok = e.resolveReturnMeshPlan(pr.nodeKey, path.reverse)
+	} else {
+		if e.peerDirectOnly(pr.nodeKey) || e.fixedPeerTransport(pr) != "" && e.pinnedPeerRelay(pr.nodeKey).IsZero() {
+			return false
+		}
+		current, _, ok = e.resolveOutboundMeshPlan(pr.nodeKey)
+	}
+	return ok && current.nextHop == path.mesh.nextHop && current.endpoint.Proto == path.ep.Proto && current.strictReturn == path.mesh.strictReturn && slices.Equal(current.remaining, path.mesh.remaining)
+}
+
+func (e *Engine) sendLocalDataOnPath(pr *peerRuntime, wire [][]byte, flows []uint64, path localDataPath) {
+	if plan := path.mesh; plan != nil {
+		selected := *plan
+		selected.proto = path.ep.Proto
+		send := wire
+		var tooBig [][]byte
+		if path.ordinary {
+			send, tooBig = e.partitionWireBatchForMTU(pr, wire, pathDecisionPeerMesh, types.Endpoint{})
+		}
+		sent, err := e.sendViaPeerMeshPlan(pr.nodeKey, selected, send)
+		if path.reverse.hasMesh() {
+			if err == nil || sent == len(wire) {
+				return
+			}
+			if len(flows) > 0 {
+				flows = flows[sent:]
+			}
+			e.retryLocalReverse(pr, wire[sent:], flows, path.reverse)
+		} else if !plan.strictReturn && e.pinnedPeerRelay(pr.nodeKey).IsZero() && e.isRunning() && e.relayCli.canRelayData() {
+			remaining := append(send[sent:], tooBig...)
+			if len(remaining) > 0 {
+				_, _ = e.relayCli.SendBatch(pr.nodeKey, remaining)
+				e.triggerCoordinatedHolePunch(pr)
+			}
+		}
+		return
+	}
+	if path.ordinary && path.ep.Proto == types.ProtoTCP && len(flows) > 0 && !e.hub.HasPeerLane(path.ep, pr.nodeKey, 0) {
+		now := time.Now()
+		if e.sendTCPFlowBatch(pr, path.ep, wire, flows, now, pr.tcpFlows.observe(flows, now)) {
+			return
+		}
+	}
+	e.sendWireBatchOnPath(context.Background(), pr, wire, path.decision, path.ep, path.sameProtocol)
+}
+
+func (e *Engine) retryLocalReverse(pr *peerRuntime, wire [][]byte, flows []uint64, reverse returnRoute) {
+	if reverse.strict {
+		e.probeReturnFirstHop(reverse.meshHops[0])
+		return
+	}
+	e.sendLocalDataOnPath(pr, wire, flows, e.ordinaryDataRoute(pr))
 }

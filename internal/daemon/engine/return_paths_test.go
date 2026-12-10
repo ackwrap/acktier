@@ -24,6 +24,7 @@ import (
 
 type replyRecorder struct {
 	proto              types.TransportProto
+	ignorePathProbes   bool // immutable; failure tests observe payload retries, not concurrent re-probes
 	failAddr           string
 	calls              []string
 	packets            [][]byte
@@ -34,6 +35,11 @@ func (d *replyRecorder) Proto() types.TransportProto { return d.proto }
 func (*replyRecorder) LocalAddr() string             { return "" }
 func (*replyRecorder) Close() error                  { return nil }
 func (d *replyRecorder) Send(_ context.Context, addr string, pkt []byte) error {
+	if d.ignorePathProbes {
+		if kind, _, _, err := protocol.ParseHeader(pkt); err == nil && kind == protocol.PacketPing {
+			return nil
+		}
+	}
 	d.calls = append(d.calls, addr)
 	if addr == d.failAddr && len(d.calls) > d.allowBeforeFailure {
 		return net.ErrClosed
@@ -238,8 +244,8 @@ func TestMeshReturnPathDoesNotFallBackToDirectOrOtherProtocol(t *testing.T) {
 	directA := types.Endpoint{Proto: types.ProtoUDP, Addr: "192.0.2.30:41641"}
 	r1UDP := types.Endpoint{Proto: types.ProtoUDP, Addr: "192.0.2.31:41641"}
 	r1HY2 := types.Endpoint{Proto: types.ProtoHY2, Addr: "192.0.2.31:41643"}
-	ud := &replyRecorder{proto: types.ProtoUDP}
-	hd := &replyRecorder{proto: types.ProtoHY2, failAddr: r1HY2.Addr}
+	ud := &replyRecorder{proto: types.ProtoUDP, ignorePathProbes: true}
+	hd := &replyRecorder{proto: types.ProtoHY2, failAddr: r1HY2.Addr, ignorePathProbes: true}
 	e.hub.Register(ud)
 	e.hub.Register(hd)
 	e.selector.RecordRx(srcA, directA, 2*time.Millisecond)
@@ -432,8 +438,8 @@ func TestAutoMeshReturnFallsBackWhenReverseRelayFails(t *testing.T) {
 	directA := types.Endpoint{Proto: types.ProtoUDP, Addr: "192.0.2.50:41641"}
 	r1HY2 := types.Endpoint{Proto: types.ProtoHY2, Addr: "192.0.2.51:41643"}
 	r2UDP := types.Endpoint{Proto: types.ProtoUDP, Addr: "192.0.2.52:41641"}
-	ud := &replyRecorder{proto: types.ProtoUDP}
-	hd := &replyRecorder{proto: types.ProtoHY2, failAddr: r1HY2.Addr}
+	ud := &replyRecorder{proto: types.ProtoUDP, ignorePathProbes: true}
+	hd := &replyRecorder{proto: types.ProtoHY2, failAddr: r1HY2.Addr, ignorePathProbes: true}
 	e.hub.Register(ud)
 	e.hub.Register(hd)
 	e.selector.RecordRx(srcA, directA, 5*time.Millisecond)

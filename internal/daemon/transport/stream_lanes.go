@@ -307,8 +307,8 @@ func (g *peerLaneGroup) pick(primary *tcpPeerConn, now time.Time) (best *tcpPeer
 		}
 	}
 	if best == nil {
-		// Only the fast socket survived. Retire its reservation while it
-		// serves as the bootstrap socket and request a new dedicated lane.
+		// The only surviving fast socket can bootstrap data temporarily;
+		// keep its negotiated role so replacements are ordinary data lanes.
 		return primary, true
 	}
 	return best, lowest != 0
@@ -333,16 +333,6 @@ func (d *TCPDriver) forgetLaneLocked(tc *tcpPeerConn) {
 		g.conns[i].laneIndex = i
 	}
 	tc.group = nil
-	// If the last data socket died, the remaining socket bootstraps the hop
-	// until a new dedicated fast lane can be negotiated.
-	if g.targetCount(tc) == 1 {
-		for _, other := range g.conns {
-			if tc.sameLaneTarget(other) {
-				other.fastLane = false
-				break
-			}
-		}
-	}
 	if tc.inbound && len(g.conns) > 0 {
 		if g.aliases == nil {
 			g.aliases = make(map[string]time.Time)

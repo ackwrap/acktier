@@ -305,7 +305,7 @@ func (e *Engine) sendViaPeerMeshPlan(dstPeer types.PublicKey, plan outboundMeshP
 
 type queuedRelayFrame struct {
 	localPeer    *peerRuntime
-	localReply   *returnRoute
+	localPath    *localDataPath
 	localFlow    uint64
 	nextPeer     types.PublicKey
 	ep           types.Endpoint

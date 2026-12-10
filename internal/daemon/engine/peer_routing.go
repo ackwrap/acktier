@@ -476,7 +476,7 @@ func (e *Engine) computePathDecision(
 	return pathDecisionNone, types.Endpoint{}, mesh.Route{}, 0, next, true
 }
 
-func (e *Engine) sendWireBatch(pr *peerRuntime, wirePkts [][]byte, flows []uint64) {
+func (e *Engine) ordinaryDataRoute(pr *peerRuntime) localDataPath {
 	peerKey := pr.nodeKey
 	decision, bestEp, _, _ := e.selectPathDecision(pr, peerKey)
 	if decision == pathDecisionDirect {
@@ -485,15 +485,14 @@ func (e *Engine) sendWireBatch(pr *peerRuntime, wirePkts [][]byte, flows []uint6
 			decision, bestEp, _, _ = e.selectPathDecision(pr, peerKey)
 		}
 	}
-	if decision == pathDecisionDirect && bestEp.Proto == types.ProtoTCP && len(flows) != 0 &&
-		!e.hub.HasPeerLane(bestEp, peerKey, 0) {
-		now := time.Now()
-		concurrent := pr.tcpFlows.observe(flows, now)
-		if e.sendTCPFlowBatch(pr, bestEp, wirePkts, flows, now, concurrent) {
-			return
+	path := localDataPath{decision: decision, ep: bestEp, ordinary: true}
+	if decision == pathDecisionPeerMesh {
+		if plan, _, ok := e.resolveOutboundMeshPlan(peerKey); ok {
+			path.mesh = &plan
+			path.ep = plan.endpoint
 		}
 	}
-	e.sendWireBatchOnPath(context.Background(), pr, wirePkts, decision, bestEp, false)
+	return path
 }
 
 func (e *Engine) sendWireBatchOnPath(ctx context.Context, pr *peerRuntime, wirePkts [][]byte, decision pathDecisionKind, bestEp types.Endpoint, sameProtocol bool) {

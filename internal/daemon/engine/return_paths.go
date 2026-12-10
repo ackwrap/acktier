@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"context"
 	"net/netip"
 	"sync"
 	"time"
@@ -251,21 +250,29 @@ func (e *Engine) resolveReturnMeshPlan(dstPeer types.PublicKey, reply returnRout
 }
 
 func (e *Engine) sendDataBatch(pr *peerRuntime, wire [][]byte, flows []uint64, reply returnRoute) {
-	if e.enqueueLocalStreamFrames(pr, wire, flows, reply) {
+	if len(wire) == 0 {
 		return
 	}
-	e.sendDataBatchNow(pr, wire, flows, reply)
+	path, ok := e.localDataRoute(pr, reply)
+	if !ok {
+		return
+	}
+	if e.hub.CanScheduleStream(path.ep.Proto) {
+		e.enqueueLocalStreamFrames(pr, wire, flows, path)
+	} else {
+		e.sendLocalDataOnPath(pr, wire, flows, path)
+	}
 }
 
-func (e *Engine) sendDataBatchNow(pr *peerRuntime, wire [][]byte, flows []uint64, reply returnRoute) {
+// Resolve the effective send plan once, including wake paths and local overrides.
+// A non-strict reverse mesh is a preferred attempt with ordinary routing fallback.
+func (e *Engine) localDataRoute(pr *peerRuntime, reply returnRoute) (localDataPath, bool) {
 	if reply.hasMesh() && reply.strict && !e.hasLocalOutboundOverride(pr.nodeKey) {
 		if plan, ok := e.resolveReturnMeshPlan(pr.nodeKey, reply); ok {
-			if _, err := e.sendViaPeerMeshPlan(pr.nodeKey, plan, wire); err == nil {
-				return
-			}
+			return localDataPath{ep: plan.endpoint, mesh: &plan, reverse: reply}, true
 		}
 		e.probeReturnFirstHop(reply.meshHops[0])
-		return
+		return localDataPath{}, false
 	}
 	woke := e.wakePayloadPaths(pr)
 	if (woke || pr.wakePath.Load() != nil) && e.pinnedPeerRelay(pr.nodeKey).IsZero() {
@@ -274,34 +281,24 @@ func (e *Engine) sendDataBatchNow(pr *peerRuntime, wire [][]byte, flows []uint64
 			ep, pending := e.pendingWakeEndpoint(pr, locked)
 			_, meshAvailable := e.meshRouter.LookupRelay(pr.nodeKey)
 			if (pending || !meshAvailable) && !e.peerDirectOnly(pr.nodeKey) && locked == "" && e.relayCli.canRelayData() {
-				e.sendWireBatchOnPath(context.Background(), pr, wire, pathDecisionCenterRelay, types.Endpoint{}, false)
-				return
+				return localDataPath{decision: pathDecisionCenterRelay}, true
 			}
 			if pending {
-				e.sendWireBatchOnPath(context.Background(), pr, wire, pathDecisionDirect, ep, false)
-				return
+				return localDataPath{decision: pathDecisionDirect, ep: ep}, true
 			}
 		}
 	}
 	if !reply.active() || !e.pinnedPeerRelay(pr.nodeKey).IsZero() {
-		e.sendWireBatch(pr, wire, flows)
-		return
+		return e.ordinaryDataRoute(pr), true
 	}
 	if reply.hasMesh() {
 		if plan, ok := e.resolveReturnMeshPlan(pr.nodeKey, reply); ok {
-			sent, err := e.sendViaPeerMeshPlan(pr.nodeKey, plan, wire)
-			if err == nil || sent == len(wire) {
-				return
-			}
-			wire = wire[sent:]
-			if len(flows) != 0 {
-				flows = flows[sent:]
-			}
+			return localDataPath{ep: plan.endpoint, mesh: &plan, reverse: reply}, true
 		}
-		e.sendWireBatch(pr, wire, flows)
-		return
+		return e.ordinaryDataRoute(pr), true
 	}
 	if ep := e.returnEndpoint(pr, reply.direct); ep.Proto != "" {
-		e.sendWireBatchOnPath(context.Background(), pr, wire, pathDecisionDirect, ep, true)
+		return localDataPath{decision: pathDecisionDirect, ep: ep, sameProtocol: true}, true
 	}
+	return localDataPath{}, false
 }
