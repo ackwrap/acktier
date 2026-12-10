@@ -24,8 +24,8 @@ The examples use `v1.2.3`, `amd64`, and `mesh.example.com`. Substitute your down
 
 For the Linux desktop GUI, download the `.deb` on Debian/Ubuntu or the `.rpm` on
 Fedora-compatible systems (x86-64, glibc 2.38 or newer). Verify it against the
-release checksums, then install the local file with `sudo apt install ./acktier-desktop-v0.2.6-linux-amd64.deb`
-or `sudo dnf install ./acktier-desktop-v0.2.6-linux-amd64.rpm`. Open **AckTier**
+release checksums, then install the local file with `sudo apt install ./acktier-desktop-v0.2.7-linux-amd64.deb`
+or `sudo dnf install ./acktier-desktop-v0.2.7-linux-amd64.rpm`. Open **AckTier**
 from the applications menu or run `acktier-desktop` as your desktop user.
 
 Building from source requires **Go 1.27.4 or newer**. Run `go build -o bin/ ./cmd/...` from the module root to build both binaries (`acktier-server` and `acktierd`).
