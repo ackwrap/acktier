@@ -13,6 +13,7 @@ import 'src/services/node_backend.dart';
 import 'src/services/trusted_backend.dart';
 import 'src/services/transport_listeners.dart';
 import 'src/ui/cockpit_controls.dart';
+import 'src/ui/country_flags.dart';
 import 'src/ui/desktop_tray.dart';
 import 'src/ui/desktop_updates.dart';
 import 'src/ui/desktop_window_frame.dart';
@@ -48,6 +49,7 @@ Future<void> main() async {
         },
       );
       if (instance == null) exit(0);
+      await loadDesktopCountryFlags();
       settings = DesktopSettings();
     } on FileSystemException catch (error) {
       stderr.writeln('Could not start the AckTier desktop instance: $error');

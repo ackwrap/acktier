@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../l10n.dart';
 import '../services/center.dart';
 import '../services/node_backend.dart';
+import 'country_flags.dart';
 
 class InternetExitSelector extends StatefulWidget {
   const InternetExitSelector({
@@ -159,7 +160,10 @@ class InternetExitSelectorState extends State<InternetExitSelector> {
                   DropdownMenuItem(
                     value: e.key,
                     enabled: !unavailable.contains(e.key),
-                    child: Text(e.value, overflow: TextOverflow.ellipsis),
+                    child: Text.rich(
+                      countryFlagText(e.value),
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
               ],
               onChanged: widget.busy || applying

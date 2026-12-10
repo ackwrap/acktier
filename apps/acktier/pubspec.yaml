@@ -26,3 +26,6 @@ flutter:
   uses-material-design: true
   assets:
     - assets/acktier-mark.png
+    # Unmodified flag-only font and SIL OFL from googlefonts/noto-emoji v2.051.
+    - path: assets/fonts/
+      platforms: [linux, macos, windows]

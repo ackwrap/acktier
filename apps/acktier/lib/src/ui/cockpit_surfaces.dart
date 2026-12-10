@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../l10n.dart';
 import 'cockpit_widgets.dart';
+import 'country_flags.dart';
 import 'theme.dart';
 
 /// Card section wrapper with an optional header and tinted footer strip.
@@ -207,8 +208,8 @@ class CockpitMetaRow extends StatelessWidget {
       spacing: 6,
       children: [
         Flexible(
-          child: SelectableText(
-            display,
+          child: SelectableText.rich(
+            countryFlagText(display),
             textAlign: TextAlign.end,
             style: theme.textTheme.bodySmall?.copyWith(
               color: p.ink,
