@@ -85,6 +85,11 @@ func TestHighLatencyExitABBenchmark(t *testing.T) {
 			wanOneWay = time.Duration(v * 500 * float64(time.Microsecond))
 		}
 	}
+	twoHop := os.Getenv("ACKTIER_BENCH_TWO_HOP") == "1"
+	hop2OneWay := 7 * time.Millisecond // 14 ms RTT between cn2rak and ccs
+	if twoHop && os.Getenv("ACKTIER_WAN_MS") == "" {
+		wanOneWay = 68500 * time.Microsecond // 137 ms hop1 + 14 ms hop2 = 151 ms total RTT
+	}
 	wanBps := linkMbps * 1e6
 
 	// 1. Incompressible 32 MiB payload + TLS 1.3 HTTPS CDN server on 203.0.113.80:443.
@@ -147,7 +152,16 @@ func TestHighLatencyExitABBenchmark(t *testing.T) {
 	defer cancel()
 	tmpDir := t.TempDir()
 
-	// 3. Exit node cn2rak with real OS *net.TCPConn listeners exposed at WAN public IPs and L3 kernelGateway.
+	// 3. Exit node (cn2rak in 1-hop mode, or ccs behind relay cn2rak in 2-hop mode).
+	var (
+		relayTCPLn  *wanPublicListener
+		relayAnyLn  *wanPublicListener
+		hop2TCPWAN  *wanStreamProxy
+		hop2AnyWAN  *wanStreamProxy
+		relayEngine *Engine
+		targetName  = "cn2rak"
+	)
+
 	exitHub := transport.NewHub()
 	rawExitTCPLn, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -158,8 +172,13 @@ func TestHighLatencyExitABBenchmark(t *testing.T) {
 		_ = rawExitTCPLn.Close()
 		t.Fatal(err)
 	}
-	exitTCPLn := wrapWANPublicListener(rawExitTCPLn, "198.51.100.2", 41001)
-	exitAnyLn := wrapWANPublicListener(rawExitAnyLn, "198.51.100.2", 41002)
+	exitPublicIPStr := "198.51.100.2"
+	if twoHop {
+		exitPublicIPStr = "198.51.100.3"
+		targetName = "ccs"
+	}
+	exitTCPLn := wrapWANPublicListener(rawExitTCPLn, exitPublicIPStr, 41001)
+	exitAnyLn := wrapWANPublicListener(rawExitAnyLn, exitPublicIPStr, 41002)
 	exitHub.Register(transport.NewTCPDriver(exitTCPLn, nil, nil))
 	exitAnyDrv, err := transport.NewAnyTLSDriver(exitAnyLn, nil, nil)
 	if err != nil {
@@ -169,16 +188,95 @@ func TestHighLatencyExitABBenchmark(t *testing.T) {
 	}
 	exitHub.Register(exitAnyDrv)
 
-	tcpWAN := newWANStreamProxy(t, rawExitTCPLn.Addr().String(), wanOneWay, wanBps)
-	anyWAN := newWANStreamProxy(t, rawExitAnyLn.Addr().String(), wanOneWay, wanBps)
+	hop1TargetTCP := rawExitTCPLn.Addr().String()
+	hop1TargetAny := rawExitAnyLn.Addr().String()
+	if twoHop {
+		hop2TCPWAN = newWANStreamProxy(t, rawExitTCPLn.Addr().String(), hop2OneWay, 1000*1e6) // 1 Gbps US-West hop
+		hop2AnyWAN = newWANStreamProxy(t, rawExitAnyLn.Addr().String(), hop2OneWay, 1000*1e6)
 
-	exitState, err := state.LoadOrCreate(filepath.Join(tmpDir, "cn2rak.json"))
+		rawRelayTCPLn, rErr := net.Listen("tcp4", "127.0.0.1:0")
+		if rErr != nil {
+			t.Fatal(rErr)
+		}
+		rawRelayAnyLn, rErr := net.Listen("tcp4", "127.0.0.1:0")
+		if rErr != nil {
+			_ = rawRelayTCPLn.Close()
+			t.Fatal(rErr)
+		}
+		relayTCPLn = wrapWANPublicListener(rawRelayTCPLn, "198.51.100.2", 41001)
+		relayAnyLn = wrapWANPublicListener(rawRelayAnyLn, "198.51.100.2", 41002)
+		var relayBaseDial net.Dialer
+		relayDial := func(dCtx context.Context, network, addr string) (net.Conn, error) {
+			var pAddr string
+			var rem *net.TCPAddr
+			switch addr {
+			case exitTCPLn.Addr().String():
+				pAddr, rem = hop2TCPWAN.Addr(), exitTCPLn.publicAddr
+			case exitAnyLn.Addr().String():
+				pAddr, rem = hop2AnyWAN.Addr(), exitAnyLn.publicAddr
+			default:
+				return relayBaseDial.DialContext(dCtx, network, addr)
+			}
+			c, dErr := relayBaseDial.DialContext(dCtx, network, pAddr)
+			if dErr != nil {
+				return nil, dErr
+			}
+			if tc, ok := c.(*net.TCPConn); ok {
+				_ = tc.SetNoDelay(true)
+			}
+			_, portStr, _ := net.SplitHostPort(c.LocalAddr().String())
+			p, _ := strconv.Atoi(portStr)
+			return &wanPublicConn{
+				Conn:   c,
+				local:  &net.TCPAddr{IP: net.ParseIP("198.51.100.2").To4(), Port: p},
+				remote: rem,
+			}, nil
+		}
+		relayHub := transport.NewHub()
+		relayHub.Register(transport.NewTCPDriver(relayTCPLn, relayDial, nil))
+		relayAnyDrv, rErr := transport.NewAnyTLSDriver(relayAnyLn, relayDial, nil)
+		if rErr != nil {
+			t.Fatal(rErr)
+		}
+		relayHub.Register(relayAnyDrv)
+
+		relayState, rErr := state.LoadOrCreate(filepath.Join(tmpDir, "cn2rak-relay.json"))
+		if rErr != nil {
+			t.Fatal(rErr)
+		}
+		relayEngine, rErr = New(Options{
+			State:      relayState,
+			TUN:        tun.NewMemoryDevice("cn2rak-relay-tun", tun.DefaultMTU),
+			Hub:        relayHub,
+			DisableUDP: true,
+		})
+		if rErr != nil {
+			t.Fatal(rErr)
+		}
+		t.Cleanup(func() { _ = relayEngine.Close() })
+		if _, rErr := relayEngine.Up(ctx, UpRequest{
+			ServerURL: ctrlHTTP,
+			AuthKey:   pak.Key,
+			Hostname:  "cn2rak",
+			RelayMode: types.RelayModeOn,
+			CanRelay:  true,
+		}); rErr != nil {
+			t.Fatalf("Up(cn2rak relay): %v", rErr)
+		}
+		hop1TargetTCP = rawRelayTCPLn.Addr().String()
+		hop1TargetAny = rawRelayAnyLn.Addr().String()
+	}
+
+	tcpWAN := newWANStreamProxy(t, hop1TargetTCP, wanOneWay, wanBps)
+	anyWAN := newWANStreamProxy(t, hop1TargetAny, wanOneWay, wanBps)
+
+	exitState, err := state.LoadOrCreate(filepath.Join(tmpDir, targetName+".json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	exitEngine, err := New(Options{
 		State:          exitState,
-		TUN:            tun.NewMemoryDevice("cn2rak-tun", tun.DefaultMTU),
+		TUN:            tun.NewMemoryDevice(targetName+"-tun", tun.DefaultMTU),
 		Hub:            exitHub,
 		GatewayTCPDial: exitUplinkStack.dialTCP,
 		DisableUDP:     true,
@@ -197,30 +295,36 @@ func TestHighLatencyExitABBenchmark(t *testing.T) {
 	exitNM, err := exitEngine.Up(ctx, UpRequest{
 		ServerURL:        ctrlHTTP,
 		AuthKey:          pak.Key,
-		Hostname:         "cn2rak",
+		Hostname:         targetName,
 		RelayMode:        types.RelayModeOn,
 		CanRelay:         true,
 		AdvertisedRoutes: defaultRoute,
 	})
 	if err != nil {
-		t.Fatalf("Up(cn2rak): %v", err)
+		t.Fatalf("Up(%s): %v", targetName, err)
 	}
 	if _, err := stStore.SetApprovedRoutes(exitNM.Self.ID, defaultRoute); err != nil {
 		t.Fatalf("approve exit route: %v", err)
 	}
 
-	// 4. Client node debian-sh dialing cn2rak exclusively through the 157ms WAN proxies.
+	// 4. Client node debian-sh dialing hop 1 exclusively through the high-latency WAN proxies.
+	hop1PublicTCPLn := exitTCPLn
+	hop1PublicAnyLn := exitAnyLn
+	if twoHop {
+		hop1PublicTCPLn = relayTCPLn
+		hop1PublicAnyLn = relayAnyLn
+	}
 	var baseDialer net.Dialer
 	wanDial := func(dialCtx context.Context, network, addr string) (net.Conn, error) {
 		var proxyAddr string
 		var remote *net.TCPAddr
 		switch addr {
-		case exitTCPLn.Addr().String():
+		case hop1PublicTCPLn.Addr().String():
 			proxyAddr = tcpWAN.Addr()
-			remote = exitTCPLn.publicAddr
-		case exitAnyLn.Addr().String():
+			remote = hop1PublicTCPLn.publicAddr
+		case hop1PublicAnyLn.Addr().String():
 			proxyAddr = anyWAN.Addr()
-			remote = exitAnyLn.publicAddr
+			remote = hop1PublicAnyLn.publicAddr
 		default:
 			return baseDialer.DialContext(dialCtx, network, addr)
 		}
@@ -281,27 +385,49 @@ func TestHighLatencyExitABBenchmark(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Up(debian-sh): %v", err)
 	}
-	if err := clientEngine.SetExitNode("cn2rak"); err != nil {
-		t.Fatalf("SetExitNode: %v", err)
+	if twoHop {
+		waitPeers := time.Now().Add(8 * time.Second)
+		for time.Now().Before(waitPeers) {
+			if len(clientEngine.Status().Peers) >= 2 && len(relayEngine.Status().Peers) >= 2 {
+				break
+			}
+			time.Sleep(30 * time.Millisecond)
+		}
+	}
+	if err := clientEngine.SetExitNode(targetName); err != nil {
+		t.Fatalf("SetExitNode(%s): %v", targetName, err)
 	}
 
 	switchProto := func(proto types.TransportProto) {
 		t.Helper()
-		if err := clientEngine.SetPeerTransport("cn2rak", proto); err != nil {
-			t.Fatalf("SetPeerTransport(%s): %v", proto, err)
-		}
 		wantPath := "direct-" + string(proto)
+		if twoHop {
+			if err := clientEngine.SetPeerTransport("cn2rak", proto); err != nil {
+				t.Fatalf("SetPeerTransport(cn2rak, %s): %v", proto, err)
+			}
+			if err := clientEngine.SetPeerRelayPath("ccs", "cn2rak", []types.PeerRelayHopSpec{
+				{Peer: "cn2rak", Protocol: proto},
+				{Peer: "ccs", Protocol: proto},
+			}); err != nil {
+				t.Fatalf("SetPeerRelayPath(%s): %v", proto, err)
+			}
+			wantPath = "peer-relay"
+		} else {
+			if err := clientEngine.SetPeerTransport("cn2rak", proto); err != nil {
+				t.Fatalf("SetPeerTransport(%s): %v", proto, err)
+			}
+		}
 		deadline := time.Now().Add(10 * time.Second)
 		for time.Now().Before(deadline) {
 			pingCtx, stop := context.WithTimeout(ctx, 2*time.Second)
-			res, err := clientEngine.PingPeer(pingCtx, "cn2rak")
+			res, err := clientEngine.PingPeer(pingCtx, targetName)
 			stop()
 			if err == nil && res.Via == wantPath {
 				return
 			}
 			time.Sleep(40 * time.Millisecond)
 		}
-		t.Fatalf("timed out waiting for %s to cn2rak; status=%+v", wantPath, clientEngine.Status().Peers)
+		t.Fatalf("timed out waiting for %s to %s; status=%+v", wantPath, targetName, clientEngine.Status().Peers)
 	}
 
 	newHTTPSClient := func() (*http.Client, func()) {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/ackwrap/acktier/pkg/protocol"
@@ -12,10 +11,12 @@ import (
 )
 
 const (
-	relayPerHopFrameLimit  = 512 // Power of 2; absorbs 64x deeper UDP single-packet bursts than batch slots
-	relayGlobalFrameLimit  = 4096
-	relayWorkerIdleTimeout = 30 * time.Second
-	minCircuitSendMargin   = 50 * time.Millisecond
+	relayPerHopFrameLimit       = 512  // Initial ring capacity and cap for pure UDP hops
+	relayStreamHopFrameLimit    = 4096 // ~5 MiB BDP buffer for TCP/AnyTLS transit hops (e.g. 1 Gbps hop -> 150 ms WAN hop)
+	relayGlobalFrameLimit       = 16384
+	relayStreamBackpressureWait = 60 * time.Millisecond
+	relayWorkerIdleTimeout      = 30 * time.Second
+	minCircuitSendMargin        = 50 * time.Millisecond
 	// meshRelayHeadroom reserves enough leading space before frame.Inner so
 	// PacketMeshCircuitData (36B), PacketMeshBound (68B + source route), and PacketMeshFast
 	// (116B + source route + 16B tag) can all be written in place with zero payload copy.
@@ -49,214 +50,6 @@ func cloneRelayInnerOwned(inner []byte) ([]byte, *[outboundWireBufSize]byte) {
 	dst := buf[meshRelayHeadroom : meshRelayHeadroom+len(inner) : meshRelayHeadroom+len(inner)]
 	copy(dst, inner)
 	return dst, nil
-}
-
-type relayHopQueue struct {
-	ring     [relayPerHopFrameLimit]queuedRelayFrame
-	head     int
-	tail     int
-	count    int
-	notifyCh chan struct{}
-	stopCh   chan struct{}
-}
-
-// meshRelayQueues isolates async transit forwarding per next-hop peer using a
-// frame-counted ring queue (512 frames/hop, 4096 frames global). Single-packet
-// UDP bursts coalesce automatically into up-to-64-frame SendBatch calls on egress.
-type meshRelayQueues struct {
-	mu     sync.Mutex
-	closed bool
-	hops   map[types.PublicKey]*relayHopQueue
-	queued atomic.Int64
-	wg     sync.WaitGroup
-}
-
-func (m *meshRelayQueues) enqueueFrames(e *Engine, nextPeer types.PublicKey, items []queuedRelayFrame) {
-	if len(items) == 0 {
-		return
-	}
-	select {
-	case <-e.closedCh:
-		for i := range items {
-			items[i].release()
-		}
-		return
-	default:
-	}
-
-	// Perform global frame budget check, hop lookup/creation, and ring append
-	// under the same mutex as worker exit / removePeer / reset / close so a frame
-	// can never enter an already-drained hop ring and leak m.queued.
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		for i := range items {
-			items[i].release()
-		}
-		return
-	}
-	globalAvail := int(relayGlobalFrameLimit - m.queued.Load())
-	if globalAvail <= 0 {
-		m.mu.Unlock()
-		for i := range items {
-			items[i].release()
-		}
-		return
-	}
-	if m.hops == nil {
-		m.hops = make(map[types.PublicKey]*relayHopQueue)
-	}
-	hop := m.hops[nextPeer]
-	if hop == nil {
-		hop = &relayHopQueue{
-			notifyCh: make(chan struct{}, 1),
-			stopCh:   make(chan struct{}),
-		}
-		m.hops[nextPeer] = hop
-		m.wg.Add(1)
-		go m.runHopWorker(e, nextPeer, hop)
-	}
-	hopAvail := relayPerHopFrameLimit - hop.count
-	accept := min(len(items), min(hopAvail, globalAvail))
-	for i := range accept {
-		hop.ring[hop.tail] = items[i]
-		hop.tail = (hop.tail + 1) & (relayPerHopFrameLimit - 1)
-	}
-	if accept > 0 {
-		hop.count += accept
-		m.queued.Add(int64(accept))
-		select {
-		case hop.notifyCh <- struct{}{}:
-		default:
-		}
-	}
-	m.mu.Unlock()
-
-	for i := accept; i < len(items); i++ {
-		items[i].release()
-	}
-}
-
-func (m *meshRelayQueues) drainHop(hop *relayHopQueue) {
-	var dropped []queuedRelayFrame
-	m.mu.Lock()
-	if hop.count > 0 {
-		dropped = make([]queuedRelayFrame, hop.count)
-		for i := range dropped {
-			dropped[i] = hop.ring[hop.head]
-			hop.ring[hop.head] = queuedRelayFrame{}
-			hop.head = (hop.head + 1) & (relayPerHopFrameLimit - 1)
-		}
-		m.queued.Add(-int64(len(dropped)))
-		hop.count = 0
-	}
-	m.mu.Unlock()
-	for i := range dropped {
-		dropped[i].release()
-	}
-}
-
-func (m *meshRelayQueues) runHopWorker(e *Engine, nextPeer types.PublicKey, hop *relayHopQueue) {
-	defer m.wg.Done()
-	defer m.drainHop(hop)
-
-	var batch [maxOutboundBatch]queuedRelayFrame
-	var scratchBufs [maxOutboundBatch][outboundWireBufSize]byte
-	idle := time.NewTimer(relayWorkerIdleTimeout)
-	defer idle.Stop()
-
-	for {
-		// Drain up to 64 ready frames in one lock to maximize UDP GSO/USO and
-		// TCP WriteFrames coalescing even when upstream arrives 1 packet at a time.
-		// Check retirement under the same lock so a removed/closed hop never sends
-		// backlog frames after revocation or reset.
-		m.mu.Lock()
-		if m.closed || m.hops[nextPeer] != hop {
-			m.mu.Unlock()
-			return
-		}
-		n := min(hop.count, maxOutboundBatch)
-		for i := range n {
-			batch[i] = hop.ring[hop.head]
-			hop.ring[hop.head] = queuedRelayFrame{}
-			hop.head = (hop.head + 1) & (relayPerHopFrameLimit - 1)
-		}
-		if n > 0 {
-			hop.count -= n
-			m.queued.Add(-int64(n))
-		}
-		m.mu.Unlock()
-
-		if n > 0 {
-			e.flushQueuedRelayFrames(batch[:n], &scratchBufs)
-			for i := range n {
-				batch[i].release()
-			}
-			if !idle.Stop() {
-				select {
-				case <-idle.C:
-				default:
-				}
-			}
-			idle.Reset(relayWorkerIdleTimeout)
-			continue
-		}
-
-		select {
-		case <-hop.stopCh:
-			return
-		case <-e.closedCh:
-			// Atomically mark closed and detach hop under m.mu before defer drainHop
-			// runs so no concurrent enqueue can push into a drained ring.
-			m.mu.Lock()
-			m.closed = true
-			if m.hops[nextPeer] == hop {
-				delete(m.hops, nextPeer)
-			}
-			m.mu.Unlock()
-			return
-		case <-idle.C:
-			m.mu.Lock()
-			if hop.count == 0 && m.hops[nextPeer] == hop {
-				delete(m.hops, nextPeer)
-				close(hop.stopCh)
-				m.mu.Unlock()
-				return
-			}
-			m.mu.Unlock()
-			idle.Reset(relayWorkerIdleTimeout)
-		case <-hop.notifyCh:
-		}
-	}
-}
-
-func (m *meshRelayQueues) removePeer(peer types.PublicKey) {
-	m.mu.Lock()
-	if hop, ok := m.hops[peer]; ok {
-		delete(m.hops, peer)
-		close(hop.stopCh)
-	}
-	m.mu.Unlock()
-}
-
-func (m *meshRelayQueues) reset() {
-	m.mu.Lock()
-	for peer, hop := range m.hops {
-		delete(m.hops, peer)
-		close(hop.stopCh)
-	}
-	m.mu.Unlock()
-}
-
-func (m *meshRelayQueues) close() {
-	m.mu.Lock()
-	m.closed = true
-	for peer, hop := range m.hops {
-		delete(m.hops, peer)
-		close(hop.stopCh)
-	}
-	m.mu.Unlock()
-	m.wg.Wait()
 }
 
 func (e *Engine) isLeaseActive(lease *time.Time) bool {

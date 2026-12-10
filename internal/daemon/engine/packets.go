@@ -211,7 +211,7 @@ func (e *Engine) handleIncomingWirePacketWithReturn(pkt []byte, srcEp types.Endp
 		if localOK {
 			e.handleIncomingWirePacketWithReturn(localInner, types.Endpoint{}, sourcePeerRelay, localSrc, localRet, 0)
 		} else if relayOK {
-			e.relayQueues.enqueueFrames(e, item.nextPeer, []queuedRelayFrame{item})
+			e.relayQueues.enqueueFramesFrom(e, srcEp.Proto, item.nextPeer, []queuedRelayFrame{item})
 		}
 
 	case protocol.PacketMeshCircuitSetup:

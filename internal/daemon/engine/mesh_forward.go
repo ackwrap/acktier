@@ -447,7 +447,7 @@ func (e *Engine) handleSlowInboundBatch(pkts [][]byte, srcEp types.Endpoint, con
 		if relayCount == 0 {
 			return
 		}
-		e.relayQueues.enqueueFrames(e, relayNextPeer, relayItems[:relayCount])
+		e.relayQueues.enqueueFramesFrom(e, srcEp.Proto, relayNextPeer, relayItems[:relayCount])
 		clear(relayItems[:relayCount])
 		relayCount = 0
 	}

@@ -189,6 +189,12 @@ func (p *wanStreamProxy) pipeHalf(dst, src net.Conn, downstream bool) {
 				}
 				txEnd = txEnd.Add(time.Duration(float64(n*8) / p.bps * float64(time.Second)))
 				txFree = txEnd
+				// Cap simulated kernel SO_SNDBUF absorption to ~50 ms of link serialization
+				// (~625 KiB at 100 Mbps) so upstream senders (such as cn2rak relaying from
+				// a 1 Gbps hop onto a 100 Mbps trans-Pacific hop) feel real TCP backpressure.
+				if backlog := txFree.Sub(now) - 50*time.Millisecond; backlog > 0 {
+					time.Sleep(backlog)
+				}
 			}
 			deliverAt := txEnd.Add(p.oneWay)
 
