@@ -11,10 +11,12 @@ import (
 )
 
 const (
-	relayPrioFrameLimit  = 256
-	relayMaxBulkSojourn  = 30 * time.Millisecond
-	relayBulkWriters     = 256
-	relayPriorityWriters = 32
+	relayPrioFrameLimit           = 256
+	relayMaxBulkSojourn           = 30 * time.Millisecond
+	relayBulkWriters              = 256
+	relayPriorityWriters          = 32
+	relayReliableBackpressureWait = 250 * time.Millisecond
+	localReliableBackpressureWait = time.Second
 )
 
 type relayQueueKey struct {
@@ -88,7 +90,35 @@ type meshRelayQueues struct {
 
 type relayQueueWait struct {
 	peer    types.PublicKey
+	started time.Time
 	retired bool // under mu; reset/revocation also broadcasts space
+}
+
+func frameBackpressureWait(peer types.PublicKey, inProto types.TransportProto, f queuedRelayFrame, now time.Time) time.Duration {
+	if inProto == "" || inProto.UsesUDP() || f.lease == nil {
+		return 0
+	}
+	rem := f.lease.Sub(now)
+	if rem <= 0 {
+		return 0
+	}
+	if f.localPeer != nil {
+		if protocol.CarriesIPData(f.frame.Inner) {
+			// Local TUN and exit-gateway L3 IP loops share single-goroutine funnels
+			// across all peers, flow slots, and ICMP/DNS probes. Once a congested
+			// slot's ring is full, drop immediately for per-flow AQM instead of
+			// stalling healthy lanes, other peers, or fast-lane probes.
+			return 0
+		}
+		if streamQueueKey(peer, f).stream {
+			return min(localReliableBackpressureWait, rem)
+		}
+		return min(relayStreamBackpressureWait, rem)
+	}
+	if !protocol.CarriesIPData(f.frame.Inner) && streamQueueKey(peer, f).stream {
+		return min(relayReliableBackpressureWait, rem)
+	}
+	return min(relayStreamBackpressureWait, rem)
 }
 
 func (m *meshRelayQueues) enqueueFrames(e *Engine, peer types.PublicKey, items []queuedRelayFrame) {
@@ -107,7 +137,6 @@ func (m *meshRelayQueues) enqueueFramesFrom(e *Engine, inProto types.TransportPr
 	// or download behind another full ring in this batch.
 	var wait *relayQueueWait
 	var timer *time.Timer
-	var deadline <-chan time.Time
 	for len(items) > 0 {
 		m.mu.Lock()
 		if m.closed || wait != nil && wait.retired {
@@ -119,35 +148,49 @@ func (m *meshRelayQueues) enqueueFramesFrom(e *Engine, inProto types.TransportPr
 			m.peerQueued = make(map[types.PublicKey]int)
 		}
 		now := time.Now()
+		var maxWait time.Duration
 		remaining := items[:0]
 		for _, f := range items {
 			if !e.isLeaseActive(f.lease) {
 				f.release()
 				continue
 			}
-			if !m.admitLocked(e, peer, inProto, f, now) {
-				remaining = append(remaining, f)
+			if m.admitLocked(e, peer, inProto, f, now) {
+				continue
 			}
+			w := frameBackpressureWait(peer, inProto, f, now)
+			if wait != nil {
+				w -= now.Sub(wait.started)
+			}
+			if w <= 0 {
+				f.release()
+				continue
+			}
+			if w > maxWait {
+				maxWait = w
+			}
+			remaining = append(remaining, f)
 		}
 		items = remaining
-		if len(items) == 0 || inProto.UsesUDP() || inProto == "" {
+		if len(items) == 0 {
 			m.mu.Unlock()
 			break
 		}
 		if wait == nil {
-			wait = &relayQueueWait{peer: peer}
+			wait = &relayQueueWait{peer: peer, started: now}
 			if m.waiters == nil {
 				m.waiters = make(map[*relayQueueWait]struct{})
 			}
 			m.waiters[wait] = struct{}{}
-			duration := relayStreamBackpressureWait
-			if key := streamQueueKey(peer, items[0]); key.stream {
-				// Propagate pressure through a reliable hop (including transit)
-				// until credit, lease expiry, revocation, reset or shutdown.
-				duration = time.Until(*items[0].lease)
+			timer = time.NewTimer(maxWait)
+		} else {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
 			}
-			timer = time.NewTimer(duration)
-			deadline = timer.C
+			timer.Reset(maxWait)
 		}
 		if m.space == nil {
 			m.space = make(chan struct{})
@@ -157,7 +200,7 @@ func (m *meshRelayQueues) enqueueFramesFrom(e *Engine, inProto types.TransportPr
 		select {
 		case <-space:
 			continue
-		case <-deadline:
+		case <-timer.C:
 		case <-e.closedCh:
 		}
 		break

@@ -66,7 +66,11 @@ func classifyData(p []byte, hints *FlowHints, preferred uint8, sec int64) byte {
 		}
 	}
 	if len(p) >= 40 && p[0]>>4 == 6 && 40+int(binary.BigEndian.Uint16(p[4:6])) == len(p) {
-		return classifyIPFlow(p[6], p[8:24], p[24:40], p[40:], len(p), hints, preferred, sec)
+		nextHdr, l4, ok := skipIPv6ExtensionHeaders(p[6], p[40:])
+		if !ok {
+			return EncodeDataFlags(true, false, 0)
+		}
+		return classifyIPFlow(nextHdr, p[8:24], p[24:40], l4, len(p), hints, preferred, sec)
 	}
 	// Non-IP tunnel payloads keep dataFlagIP == 0 so QUIC/HY2 always uses reliable streams.
 	if len(p) >= 24 && p[0] == innerMarkerExitStrm && p[1] == 0x01 {
@@ -79,6 +83,43 @@ func classifyData(p []byte, hints *FlowHints, preferred uint8, sec int64) byte {
 		return EncodeDataFlags(false, true, 0)
 	}
 	return 0
+}
+
+func skipIPv6ExtensionHeaders(nextHdr byte, l4 []byte) (byte, []byte, bool) {
+	const maxExt = 4
+	for range maxExt {
+		switch nextHdr {
+		case 0, 60: // Hop-by-Hop, Destination Options
+			if len(l4) < 8 {
+				return 0, nil, false
+			}
+			hdrLen := (int(l4[1]) + 1) * 8
+			if len(l4) < hdrLen {
+				return 0, nil, false
+			}
+			nextHdr = l4[0]
+			l4 = l4[hdrLen:]
+		case 43: // Routing Header (only benign 0-segments-left)
+			if len(l4) < 8 || l4[3] != 0 {
+				return 0, nil, false
+			}
+			hdrLen := (int(l4[1]) + 1) * 8
+			if len(l4) < hdrLen {
+				return 0, nil, false
+			}
+			nextHdr = l4[0]
+			l4 = l4[hdrLen:]
+		case 44: // Fragment Header (8 bytes; only offset == 0 carries L4 header)
+			if len(l4) < 8 || binary.BigEndian.Uint16(l4[2:4])&0xfff8 != 0 {
+				return 0, nil, false
+			}
+			nextHdr = l4[0]
+			l4 = l4[8:]
+		default:
+			return nextHdr, l4, true
+		}
+	}
+	return nextHdr, l4, true
 }
 
 func classifyL4Flow(proto byte, srcIP, dstIP, l4 []byte, totalLen int) (priority bool, key uint64) {

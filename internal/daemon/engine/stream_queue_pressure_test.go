@@ -124,6 +124,39 @@ func TestAgedStreamRingAcceptsBurstAndBackpressures(t *testing.T) {
 	}
 }
 
+// Local TUN and exit-gateway IP loops are shared by every peer and probe. A
+// full slot must shed its own overflow immediately rather than stall them.
+func TestLocalIPOverflowNeverBlocksSharedProducer(t *testing.T) {
+	e := newRelayTestEngine(t, &scriptedRelayDriver{})
+	lease := time.Now().Add(time.Hour)
+	e.controlUntil.Store(&lease)
+	peer := mustGenKey(t)
+	ep := types.Endpoint{Proto: types.ProtoAnyTLS, Addr: "127.0.0.1:49746"}
+	m := &e.relayQueues
+	m.writers[0] = relayBulkWriters
+	items := make([]queuedRelayFrame, relayStreamHopFrameLimit/4+64)
+	for i := range items {
+		p := buildDummyInnerData(peer, uint64(i))
+		p[3] = protocol.EncodeDataFlags(true, false, 3)
+		items[i] = queuedRelayFrame{localPeer: &peerRuntime{nodeKey: peer}, ep: ep, lease: &lease, frame: protocol.MeshForward{Inner: p}}
+	}
+	done := make(chan struct{})
+	go func() { m.enqueueFramesFrom(e, ep.Proto, peer, items); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(relayStreamBackpressureWait):
+		t.Fatal("local IP overflow stalled the shared producer")
+	}
+	key := relayQueueKey{peer: peer, local: true, stream: true, slot: 3}
+	if got := m.hops[key].bulk.count; got != relayStreamHopFrameLimit/4 {
+		t.Fatalf("slot admitted %d frames, want %d", got, relayStreamHopFrameLimit/4)
+	}
+	m.reset()
+	if m.queued.Load() != 0 || len(m.waiters) != 0 {
+		t.Fatal("leaked credits or waiter")
+	}
+}
+
 func TestLocalStreamFIFOThroughFirstAuthentication(t *testing.T) {
 	e := newRelayTestEngine(t, &scriptedRelayDriver{})
 	peer := mustGenKey(t)
