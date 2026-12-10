@@ -44,10 +44,14 @@ func newDatagramQueue(hasData func(), logger utils.Logger) *datagramQueue {
 // Add queues a new DATAGRAM frame for sending.
 // Up to 32 DATAGRAM frames will be queued.
 // Once that limit is reached, Add blocks until the queue size has reduced.
-func (h *datagramQueue) Add(f *wire.DatagramFrame) error {
+func (h *datagramQueue) add(ctx context.Context, f *wire.DatagramFrame) error {
 	h.sendMx.Lock()
 
 	for {
+		if err := ctx.Err(); err != nil {
+			h.sendMx.Unlock()
+			return err
+		}
 		if h.sendQueue.Len() < maxDatagramSendQueueLen {
 			h.sendQueue.PushBack(f)
 			h.sendMx.Unlock()
@@ -62,6 +66,8 @@ func (h *datagramQueue) Add(f *wire.DatagramFrame) error {
 		select {
 		case <-h.closed:
 			return h.closeErr
+		case <-ctx.Done():
+			return ctx.Err()
 		case <-h.sent:
 		}
 		h.sendMx.Lock()

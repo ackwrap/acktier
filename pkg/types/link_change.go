@@ -34,7 +34,7 @@ func CompareReportedLinks(previous, current []PeerLink) LinkChange {
 		}
 		cost := prev.EffectiveCostMs()
 		diff := math.Abs(link.EffectiveCostMs() - cost)
-		if diff > 15 && diff > 0.35*cost {
+		if prev.DatagramBudget != link.DatagramBudget || diff > 15 && diff > 0.35*cost {
 			change = LinkMetricsChanged
 		}
 	}

@@ -22,15 +22,17 @@ const (
 	hy2AuthHeader    = "Hysteria-Auth"
 	hy2RxHeader      = "Hysteria-CC-RX"
 	hy2UDPHeader     = "Hysteria-UDP"
+	hy2DataHeader    = "Acktier-Data-Datagram"
 	hy2PaddingHeader = "Hysteria-Padding"
 )
 
-func openHY2PeerStream(ctx context.Context, conn *quic.Conn) (*quic.Stream, error) {
+func openHY2PeerStream(ctx context.Context, conn *quic.Conn) (*hy2StreamConn, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, hy2AuthURL, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set(hy2AuthHeader, peerCarrierAuth)
+	req.Header.Set(hy2DataHeader, "1")
 	req.Header.Set(hy2RxHeader, "0")
 	req.Header.Set(hy2PaddingHeader, string(appendHY2Padding(nil, 256, 2048)))
 	h3 := (&http3.Transport{MaxResponseHeaderBytes: 16 << 10}).NewClientConn(conn)
@@ -58,7 +60,9 @@ func openHY2PeerStream(ctx context.Context, conn *quic.Conn) (*quic.Stream, erro
 	if !stop() {
 		return nil, ctx.Err()
 	}
-	return stream, nil
+	s := newHY2ClientStreamConn(stream, conn)
+	s.datagrams = resp.Header.Get(hy2DataHeader) == "1" && conn.ConnectionState().SupportsDatagrams.Remote
+	return s, nil
 }
 
 func (d *HY2Driver) serveHY2(listener *quic.Listener) {
@@ -105,6 +109,7 @@ type hy2ServerSession struct {
 
 	configure     sync.Once
 	authenticated atomic.Bool
+	datagrams     atomic.Bool
 	claimed       atomic.Bool
 }
 
@@ -116,8 +121,12 @@ func (s *hy2ServerSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.configure.Do(func() {
 		useHY2BBR(s.conn)
+		s.datagrams.Store(r.Header.Get(hy2DataHeader) == "1" && s.conn.ConnectionState().SupportsDatagrams.Remote)
 		s.authenticated.Store(true)
 	})
+	if s.datagrams.Load() {
+		w.Header().Set(hy2DataHeader, "1")
+	}
 	w.Header().Set(hy2UDPHeader, "false")
 	w.Header().Set(hy2RxHeader, "auto")
 	w.Header().Set(hy2PaddingHeader, string(appendHY2Padding(nil, 256, 2048)))
@@ -174,7 +183,7 @@ func (s *hy2ServerSession) acceptPeerStream(stream *quic.Stream) error {
 
 	ekm, hasEKM := exportChannelBinding(s.conn.ConnectionState().TLS)
 	conn := &carrierStream{
-		Conn:         &hy2StreamConn{Stream: stream, conn: s.conn},
+		Conn:         &hy2StreamConn{Stream: stream, conn: s.conn, datagrams: s.datagrams.Load()},
 		ekm:          ekm,
 		hasEKM:       hasEKM,
 		closeSession: func() error { return closeHY2Session(s.conn) },

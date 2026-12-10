@@ -13,13 +13,14 @@ This guide describes the implemented capability matrix, the inner and outer prot
 | | Verified TLS and origin-scoped credentials | Available | Control and center relay use verified TLS outside loopback by default. Startup redacts credentials. Clients scope `NodeToken` to the center origin. |
 | | Live `NetMap` streaming | Available | A long-lived HTTP or HTTPS NDJSON stream distributes signed authorization and connection hints. |
 | **End-to-end security** | 1-RTT mutual authentication with forward secrecy | Available | The Noise-like handshake uses static and ephemeral X25519 ECDH with HKDF-SHA256. The pending handshake is consumed once in the same critical section to prevent concurrent ACK nonce reuse. |
-| | Authenticated encryption and replay protection | Available | `AES-256-GCM` can use AES-NI or ARMv8 acceleration. A 64-bit sliding window tracks replay state. |
+| | Authenticated encryption and replay protection | Available | The authenticated handshake selects AES-256-GCM when both peers have hardware acceleration, otherwise ChaCha20-Poly1305. FIPS mode requires AES. Unknown legacy peers can require a fresh handshake retry with the original AES proof. Both suites use the same counter and replay checks. |
 | | Authenticated probing and hole punching | Available | `Ping`, `Pong`, and `PunchCoord` carry 128-bit HMAC-SHA256 tags derived per peer and bound to `probeID`. |
 | | Exit source isolation and stateful return checks | Available | Default routes are separate from `AllowedIPs`. Subnet routes cannot overlap overlay ranges. Replies must come from the selected exit and match an established outbound flow. |
 | **Transports** | Native `UDP` | Available | Low-overhead direct datagrams for broadband and LANs. |
-| | `HY2` over QUIC/UDP | Available | The upstream Hysteria 2 client and server carry AckTier frames in a reusable bidirectional stream. |
-| | Multiplexed `TCP` | Available | A full-duplex connection pool multiplexes frames. An inbound connection can carry responses in the reverse direction when NAT limits incoming connections. |
+| | `HY2` over QUIC/UDP | Available | Peers negotiate RFC 9221 datagrams for marked IP frames. Control traffic, oversized frames and peers without this capability use the reliable stream on the same connection. Datagrams can be reordered or lost. |
+| | Multiplexed `TCP` | Available | A full-duplex pool reuses accepted streams for replies. On Linux, the native TCP and AnyTLS sockets request BBR per connection, keeping the kernel default if unavailable. |
 | | `AnyTLS` over TLS/TCP | Available | AckTier implements AnyTLS v2 framing and padding in-tree and reuses one stream per TLS session for peer frames in both directions. |
+| | Route-aware TCP MSS | Available | SYN and SYN-ACK MSS are lowered using the local TUN, the selected UDP or negotiated HY2 endpoint, and reported datagram budgets on the mesh path, allowing for hop headers. Missing reports use conservative sizing. This does not replace PMTUD for non-TCP traffic. |
 | **NAT traversal and discovery** | Dual-port STUN classification | Available | Detects `open-public`, `cone`, `symmetric` with `PortStep`, and `udp-blocked`. |
 | | Layer 2 LAN discovery | Available | UDP beacons on `41921` find peers on the same LAN and allow direct paths. |
 | | Router port mapping | Available | UPnP IGDv1/v2 and NAT-PMP automatically request and renew public UDP and TCP mappings. |
@@ -57,7 +58,7 @@ flowchart TD
     MagicDNS -->|"Yes"| LocalDNS["Respond with local MagicDNS (under 0.1 ms)"]
     MagicDNS -->|"No"| ACLCheck{"Check outbound ACL and record flow"}
     ACLCheck -->|"Deny"| Drop["Drop and increment ACLDroppedOut"]
-    ACLCheck -->|"Allow"| Seal["Seal using the peer's AES-256-GCM session key"]
+    ACLCheck -->|"Allow"| Seal["Seal using the negotiated peer session key"]
 
     Seal --> CheckDirect["Find the best live direct candidate and shortest mesh path"]
     CheckDirect --> DegradedCheck{"Mesh path available and direct absent or over 10 ms slower?"}

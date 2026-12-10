@@ -878,7 +878,7 @@ func (e *Engine) applyDecentralizedNetMapLocked(rt *decentralizedRuntime) error 
 			nm.Peers[i].MeshSourceRoute = hint.sourceRoute
 			for _, link := range hint.links {
 				if verified.Contains(link.Target) && link.Proto.Valid() {
-					nm.Peers[i].Links = append(nm.Peers[i].Links, types.PeerLink{Target: link.Target, Proto: link.Proto, RTTMillis: link.RTT})
+					nm.Peers[i].Links = append(nm.Peers[i].Links, types.PeerLink{Target: link.Target, Proto: link.Proto, RTTMillis: link.RTT, DatagramBudget: link.DatagramBudget})
 				}
 			}
 			if hint.natKind != nat.KindUnknown {

@@ -22,7 +22,7 @@
 - **所有权签名与零信任边界**：
   - 中心默认托管签名（Web 控制台直接编辑、签发与自动续期），也可切换为**可信节点模式**（由唯一在线可信节点掌握私钥，中心控制台仅只读观察与分发密文/策略）。
   - 每台节点都在本地固定 Owner 公钥（`trust.json`），独立验证签名、网络指纹、版本号与过期时间，拒绝回滚与未授权篡改。
-- **端到端强加密**：使用 1-RTT X25519 双向认证前向安全握手与 AES-256-GCM 认证加密（支持 AES-NI / ARMv8 硬件加速与 64 位防重放窗口），中继节点仅转发密文。
+- **端到端加密**：X25519 双向握手提供前向安全，并协商 AES-256-GCM 或 ChaCha20-Poly1305。旧端延用 AES-256-GCM，中继节点仅转发密文。
 - **四协议传输自适应**：同时支持原生 `UDP`、`HY2`（Hysteria 2 over QUIC/UDP）、多路复用 `TCP` 与 `AnyTLS`（TLS/TCP），周期探测并按得分平滑切换，绕过单协议限速或 UDP 封锁。
 - **高效 NAT 穿透**：内置双端口 STUN 类型识别（支持 `open-public` / `cone` / `symmetric` / `udp-blocked`）、L2 局域网广播发现、UPnP/NAT-PMP 端口映射与 `CallMeMaybe` 三轮协同打洞及对称 NAT 邻近端口预测。
 - **多跳智能路由与黑洞恢复**：基于最近 32 次探测计算丢包与抖动成本，通过最多 4 跳的有界 Dijkstra 算法自动选路；UDP 静默断流（黑洞）时 2.5 秒触发快速探测、4.5 秒自动回退中继，切换过程不中断上层 TCP 会话。
@@ -66,7 +66,7 @@ flowchart TB
         LocalAPI["鉴权环回 LocalAPI (127.0.0.1:41920)"]
         TUN["系统 TUN / 内存 TUN / acknet"]
         Filter["所有权验签与有状态 ACL"]
-        Mesh["AES-256-GCM 加密与多跳选路"]
+        Mesh["端到端加密与多跳选路"]
         Transports["UDP / TCP / HY2 / AnyTLS"]
 
         CLI --> LocalAPI

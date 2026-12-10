@@ -76,7 +76,12 @@ type UDPDriver struct {
 	batch   *nativeUDPBatch
 
 	addrMu    sync.RWMutex
-	addrCache map[string]*net.UDPAddr
+	addrCache map[string]udpDestination
+}
+
+type udpDestination struct {
+	addr *net.UDPAddr
+	ap   netip.AddrPort
 }
 
 func NewUDPDriver(conn net.PacketConn, onRecv PacketHandler) *UDPDriver {
@@ -103,7 +108,7 @@ func newUDPDriver(conn net.PacketConn, onRecv PacketHandler, onBatch BatchPacket
 		onBatch:   onBatch,
 		closed:    make(chan struct{}),
 		batch:     newNativeUDPBatch(conn),
-		addrCache: make(map[string]*net.UDPAddr, 64),
+		addrCache: make(map[string]udpDestination, 64),
 	}
 	go d.readLoop()
 	return d
@@ -118,45 +123,44 @@ func (d *UDPDriver) LocalAddr() string {
 	return d.conn.LocalAddr().String()
 }
 
-func (d *UDPDriver) resolveAddr(addr string) (*net.UDPAddr, error) {
+func (d *UDPDriver) resolveAddr(addr string) (udpDestination, error) {
 	d.addrMu.RLock()
-	uaddr := d.addrCache[addr]
+	dest, ok := d.addrCache[addr]
 	d.addrMu.RUnlock()
-	if uaddr != nil {
-		return uaddr, nil
+	if ok {
+		return dest, nil
 	}
 	if ap, err := netip.ParseAddrPort(addr); err == nil {
-		uaddr = net.UDPAddrFromAddrPort(netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()))
+		dest.ap = netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
+		dest.addr = net.UDPAddrFromAddrPort(dest.ap)
 	} else {
-		var rErr error
-		uaddr, rErr = net.ResolveUDPAddr("udp", addr)
-		if rErr != nil {
-			return nil, rErr
+		uaddr, err := net.ResolveUDPAddr("udp", addr)
+		if err != nil {
+			return dest, err
 		}
+		dest.addr = uaddr
+		ap := uaddr.AddrPort()
+		dest.ap = netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
 	}
 	d.addrMu.Lock()
 	if len(d.addrCache) >= 2048 {
 		clear(d.addrCache)
 	}
-	d.addrCache[addr] = uaddr
+	d.addrCache[addr] = dest
 	d.addrMu.Unlock()
-	return uaddr, nil
+	return dest, nil
 }
 
 func (d *UDPDriver) Send(_ context.Context, addr string, pkt []byte) error {
-	// Native sockets can send literal addresses without the address cache.
-	// Custom PacketConns still receive datagrams through their WriteTo method.
-	if conn, ok := d.conn.(*net.UDPConn); ok {
-		if ap, err := netip.ParseAddrPort(addr); err == nil {
-			_, err = conn.WriteToUDPAddrPort(pkt, netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()))
-			return err
-		}
-	}
-	uaddr, err := d.resolveAddr(addr)
+	dest, err := d.resolveAddr(addr)
 	if err != nil {
 		return err
 	}
-	_, err = d.conn.WriteTo(pkt, uaddr)
+	if conn, ok := d.conn.(*net.UDPConn); ok && dest.ap.IsValid() {
+		_, err = conn.WriteToUDPAddrPort(pkt, dest.ap)
+	} else {
+		_, err = d.conn.WriteTo(pkt, dest.addr)
+	}
 	return err
 }
 

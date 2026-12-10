@@ -67,6 +67,7 @@ type PeerRelayHopSpec struct {
 
 // PeerLink reports a verified direct L4/L7 link, smoothed RTT, jitter, and packet loss rate to a neighbor peer.
 type PeerLink struct {
+	DatagramBudget  DatagramBudget   `json:"datagramBudget,omitzero"` // AckTier wire bytes, before mesh encapsulation is deducted.
 	Target          PublicKey        `json:"target"`
 	RTTMillis       float64          `json:"rttMillis"`
 	JitterMillis    float64          `json:"jitterMillis,omitempty"`
@@ -77,6 +78,13 @@ type PeerLink struct {
 	ReverseDelivery PathDelivery     `json:"reversePathDelivery,omitzero"`
 	Load            PathLoad         `json:"pathLoad,omitzero"`
 	ReverseLoad     PathLoad         `json:"reversePathLoad,omitzero"`
+}
+
+// DatagramBudget describes the maximum AckTier frame payload of the
+// reporting node's selected endpoint in each datagram transport.
+type DatagramBudget struct {
+	UDP uint16 `json:"udp,omitempty"`
+	HY2 uint16 `json:"hy2,omitempty"`
 }
 
 // EffectiveCostMs computes the quality-adjusted link cost in ms (penalizing jitter and packet loss).

@@ -379,7 +379,11 @@ func TestExitTCPProxyPinnedTwoHopAnyTLSSymmetricReturnAndNoFallback(t *testing.T
 	}
 	resp, err := httpCli.Get("https://203.0.113.80:443/file")
 	if err != nil {
-		t.Fatalf("HTTPS GET over two-hop AnyTLS exitstream: %v", err)
+		clientSession := clientEng.cryptoMgr.HasActiveSession(exitEng.cryptoMgr.LocalPublicKey())
+		exitSession := exitEng.cryptoMgr.HasActiveSession(clientEng.cryptoMgr.LocalPublicKey())
+		t.Fatalf("HTTPS GET over two-hop AnyTLS exitstream: %v (sessions client=%t exit=%t, upstreamDials=%d, relayed=%d, hop1=%d hop2=%d)",
+			err, clientSession, exitSession, exitUpstreamDials.Load(), relayEng.Status().PeerRelayedBytes-relayBytesBefore,
+			relayAnyLn.tx.Load()+clientAnyLn.rx.Load()-hop1Before, exitAnyLn.tx.Load()+relayAnyLn.rx.Load()-hop2Before)
 	}
 	got, err := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()

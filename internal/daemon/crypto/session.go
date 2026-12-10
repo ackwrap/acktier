@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/fips140"
 	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
@@ -93,6 +94,8 @@ type activeCipher struct {
 }
 
 type pendingHandshake struct {
+	wire      []byte // immutable initiation, for simultaneous opens on asymmetric paths
+	modern    bool
 	ephPriv   types.PrivateKey
 	ephPub    types.PublicKey
 	createdAt time.Time
@@ -110,22 +113,23 @@ type meshGMACScratch struct {
 }
 
 type peerEntry struct {
-	hsMu           sync.Mutex   // Serializes handshake init/ack state transitions to eliminate race windows
-	mu             sync.RWMutex // Guards active cipher, pending handshake pointer, and queued packets
-	peerPub        types.PublicKey
-	controlMACs    sync.Pool   // keyed to this peer; a nil New means no control key
-	txGMAC         cipher.AEAD // directional local->peer AES-256-GMAC, replaced on reauthorization
-	txGMACSalt     [protocol.MeshBindSaltSize]byte
-	txGMACSeq      atomic.Uint64              // strictly monotonic counter for txGMAC (never wraps)
-	rxGMAC         atomic.Pointer[meshRxGMAC] // directional peer->local AES-256-GMAC keyed with peer's advertised salt
-	gmacScratch    sync.Pool                  // *meshGMACScratch for zero-alloc GMAC Seal/Open
-	lastInitTs     int64
-	lastCoordTs    int64
-	lastMeshBindTs int64
-	meshReplay     map[int64]*replayWindow
-	pending        *pendingHandshake
-	active         *activeCipher
-	pendingPkts    []QueuedPacket
+	negotiatedSuite bool         // authenticated a V2 proof during this authorization
+	hsMu            sync.Mutex   // Serializes handshake init/ack state transitions to eliminate race windows
+	mu              sync.RWMutex // Guards active cipher, pending handshake pointer, and queued packets
+	peerPub         types.PublicKey
+	controlMACs     sync.Pool   // keyed to this peer; a nil New means no control key
+	txGMAC          cipher.AEAD // directional local->peer AES-256-GMAC, replaced on reauthorization
+	txGMACSalt      [protocol.MeshBindSaltSize]byte
+	txGMACSeq       atomic.Uint64              // strictly monotonic counter for txGMAC (never wraps)
+	rxGMAC          atomic.Pointer[meshRxGMAC] // directional peer->local AES-256-GMAC keyed with peer's advertised salt
+	gmacScratch     sync.Pool                  // *meshGMACScratch for zero-alloc GMAC Seal/Open
+	lastInitTs      int64
+	lastCoordTs     int64
+	lastMeshBindTs  int64
+	meshReplay      map[int64]*replayWindow
+	pending         *pendingHandshake
+	active          *activeCipher
+	pendingPkts     []QueuedPacket
 }
 
 // QueuedPacket keeps the delivery choice made before a cipher was available.
@@ -135,11 +139,12 @@ type QueuedPacket struct {
 	SendSealed func([]byte)
 }
 
-// Manager manages Noise-style X25519 + HKDF-SHA256 + AES-256-GCM E2EE sessions
+// Manager manages Noise-style X25519 + HKDF-SHA256 + AEAD E2EE sessions
 // and static-key HMAC authentication for control/probe packets with all authorized peers.
 type Manager struct {
-	localPriv types.PrivateKey
-	localPub  types.PublicKey
+	preferChaCha bool
+	localPriv    types.PrivateKey
+	localPub     types.PublicKey
 
 	mu       sync.RWMutex
 	peers    map[types.PublicKey]*peerEntry
@@ -148,10 +153,11 @@ type Manager struct {
 
 func NewManager(localPriv types.PrivateKey) *Manager {
 	return &Manager{
-		localPriv: localPriv,
-		localPub:  localPriv.Public(),
-		peers:     make(map[types.PublicKey]*peerEntry),
-		byPrefix:  make(map[[8]byte]*peerEntry),
+		preferChaCha: !fastAESGCM(),
+		localPriv:    localPriv,
+		localPub:     localPriv.Public(),
+		peers:        make(map[types.PublicKey]*peerEntry),
+		byPrefix:     make(map[[8]byte]*peerEntry),
 	}
 }
 
@@ -349,20 +355,36 @@ func (m *Manager) initiateHandshake(peerPub types.PublicKey, missingOnly bool) (
 	}
 	var nonce [12]byte
 	aad := buildHandshakeAAD(m.localPub, ephPub, tsNano)
-	sealed := aead.Seal(nil, nonce[:], []byte(handshakeInitLabel), aad)
-
 	pe.mu.Lock()
+	// Unknown legacy peers discard V2. Permit a fresh V1 initiation on a
+	// retry; never reinterpret a bad V2 ACK as a V1 ACK.
+	modern := pe.negotiatedSuite || pe.pending == nil || !pe.pending.modern || time.Since(pe.pending.createdAt) > maxHandshakeAckAge
+	proof := handshakeInitLabel
+	if modern {
+		proof = offerAES
+		if fips140.Enabled() {
+			proof = offerAESOnly
+		} else if m.preferChaCha {
+			proof = offerChaCha
+		}
+	}
+	sealed := aead.Seal(nil, nonce[:], []byte(proof), aad)
+	wire := protocol.EncodeHandshakePacket(protocol.PacketHandshakeInit, m.localPub, ephPub, tsNano, sealed)
 	pe.pending = &pendingHandshake{
+		wire:      bytes.Clone(wire),
+		modern:    modern,
 		ephPriv:   ephPriv,
 		ephPub:    ephPub,
 		createdAt: time.Now(),
 	}
 	pe.mu.Unlock()
 
-	return protocol.EncodeHandshakePacket(protocol.PacketHandshakeInit, m.localPub, ephPub, tsNano, sealed), nil
+	return wire, nil
 }
 
-// HandleHandshakeInit validates an incoming HandshakeInit, installs responder session keys, and returns HandshakeAck + queued packets.
+// HandleHandshakeInit normally returns an ACK and queued packets. For an
+// authenticated simultaneous open it returns the winning local initiation
+// with ErrConcurrentHandshake, so it can travel over a verified return path.
 func (m *Manager) HandleHandshakeInit(pkt []byte) (peerPub types.PublicKey, ackPkt []byte, queuedPlain []QueuedPacket, err error) {
 	pType, initPub, initEphPub, tsNano, sealed, err := protocol.DecodeHandshakePacket(pkt)
 	if err != nil || pType != protocol.PacketHandshakeInit {
@@ -410,8 +432,12 @@ func (m *Manager) HandleHandshakeInit(pkt []byte) (peerPub types.PublicKey, ackP
 	var zeroNonce [12]byte
 	aad := buildHandshakeAAD(initPub, initEphPub, tsNano)
 	plain, err := initAEAD.Open(nil, zeroNonce[:], sealed, aad)
-	if err != nil || string(plain) != handshakeInitLabel {
+	if err != nil {
 		return peerPub, nil, nil, errors.New("crypto: handshake init authentication failed")
+	}
+	suite, err := chooseSessionSuite(string(plain), m.preferChaCha)
+	if err != nil {
+		return peerPub, nil, nil, err
 	}
 
 	// If both peers initiated, keep the attempt of the smaller public key.
@@ -421,8 +447,9 @@ func (m *Manager) HandleHandshakeInit(pkt []byte) (peerPub types.PublicKey, ackP
 	if pe.pending != nil && time.Since(pe.pending.createdAt) <= maxHandshakeAckAge &&
 		bytes.Compare(m.localPub[:], initPub[:]) < 0 {
 		pe.lastInitTs = tsNano
+		winner := bytes.Clone(pe.pending.wire)
 		pe.mu.Unlock()
-		return peerPub, nil, nil, ErrConcurrentHandshake
+		return initPub, winner, nil, ErrConcurrentHandshake
 	}
 	pe.mu.Unlock()
 
@@ -447,11 +474,11 @@ func (m *Manager) HandleHandshakeInit(pkt []byte) (peerPub types.PublicKey, ackP
 		return peerPub, nil, nil, err
 	}
 
-	txAEAD, err := newAESGCM(keyRespToInit)
+	txAEAD, err := sessionAEAD(keyRespToInit, suite)
 	if err != nil {
 		return peerPub, nil, nil, err
 	}
-	rxAEAD, err := newAESGCM(keyInitToResp)
+	rxAEAD, err := sessionAEAD(keyInitToResp, suite)
 	if err != nil {
 		return peerPub, nil, nil, err
 	}
@@ -462,7 +489,7 @@ func (m *Manager) HandleHandshakeInit(pkt []byte) (peerPub types.PublicKey, ackP
 
 	ackTs := time.Now().UnixNano()
 	ackAAD := buildHandshakeAAD(m.localPub, respEphPub, ackTs)
-	ackProof := ackAEAD.Seal(nil, zeroNonce[:], []byte(handshakeAckLabel), ackAAD)
+	ackProof := ackAEAD.Seal(nil, zeroNonce[:], []byte(suite), ackAAD)
 	ackPkt = protocol.EncodeHandshakePacket(protocol.PacketHandshakeAck, m.localPub, respEphPub, ackTs, ackProof)
 
 	pe.mu.Lock()
@@ -472,6 +499,7 @@ func (m *Manager) HandleHandshakeInit(pkt []byte) (peerPub types.PublicKey, ackP
 	}
 	pe.lastInitTs = tsNano
 	pe.pending = nil
+	pe.negotiatedSuite = suite != handshakeAckLabel
 	pe.active = &activeCipher{
 		txAEAD:      txAEAD,
 		rxAEAD:      rxAEAD,
@@ -544,15 +572,16 @@ func (m *Manager) HandleHandshakeAck(pkt []byte) (peerPub types.PublicKey, queue
 	var zeroNonce [12]byte
 	ackAAD := buildHandshakeAAD(respPub, respEphPub, ackTs)
 	plain, err := ackAEAD.Open(nil, zeroNonce[:], ackProof, ackAAD)
-	if err != nil || string(plain) != handshakeAckLabel {
+	suite := string(plain)
+	if err != nil || (pend.modern && suite != ackAES && (suite != ackChaCha || fips140.Enabled())) || (!pend.modern && suite != handshakeAckLabel) {
 		return peerPub, nil, errors.New("crypto: handshake ack authentication failed")
 	}
 
-	txAEAD, err := newAESGCM(keyInitToResp)
+	txAEAD, err := sessionAEAD(keyInitToResp, suite)
 	if err != nil {
 		return peerPub, nil, err
 	}
-	rxAEAD, err := newAESGCM(keyRespToInit)
+	rxAEAD, err := sessionAEAD(keyRespToInit, suite)
 	if err != nil {
 		return peerPub, nil, err
 	}
@@ -564,6 +593,7 @@ func (m *Manager) HandleHandshakeAck(pkt []byte) (peerPub types.PublicKey, queue
 		return peerPub, nil, ErrHandshakeReplay
 	}
 	pe.pending = nil
+	pe.negotiatedSuite = pend.modern
 	// The authenticated ACK is newer than any crossed initiation that the
 	// responder abandoned. Reject such an initiation if it arrives late.
 	pe.lastInitTs = max(pe.lastInitTs, ackTs)
@@ -624,7 +654,7 @@ func (m *Manager) sealPacket(dst []byte, peerPub types.PublicKey, plainIPPkt []b
 		dst = make([]byte, size)
 	}
 	out := dst[:protocol.DataHeaderSize]
-	protocol.WriteHeader(out, protocol.PacketData, 0)
+	protocol.WriteHeader(out, protocol.PacketData, protocol.IPDataFlags(plainIPPkt))
 	copy(out[4:12], m.localPub[:8])
 	binary.BigEndian.PutUint64(out[12:20], counter)
 
@@ -661,7 +691,7 @@ func (m *Manager) openPacket(wirePkt, dst []byte, inPlace bool) (senderPub types
 	if err != nil {
 		return senderPub, nil, err
 	}
-	if counter == 0 || len(ct) < 16 { // AES-GCM authentication tag.
+	if counter == 0 || len(ct) < 16 { // Both negotiated AEADs use a 16-byte tag.
 		return senderPub, nil, protocol.ErrShortPacket
 	}
 

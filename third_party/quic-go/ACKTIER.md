@@ -21,3 +21,6 @@ AckTier also adds zero-allocation hot-path optimizations for single-stream VPN
 workloads: an O(1) in-order fast path and direct frame release in `frameSorter`,
 reusable stream deadline timers, inline single-frame storage on pooled sent
 packets, and preserved ACK/loss info slices in `sentPacketHandler.ReceivedAck`.
+
+The HY2 carrier uses `MaxDatagramPayloadSize` for path sizing and
+`SendDatagramContext` to cancel waits on the bounded RFC 9221 send queue.

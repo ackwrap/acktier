@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/ackwrap/acktier/internal/daemon/pktutil"
 	"github.com/ackwrap/acktier/internal/daemon/tun"
 	"github.com/ackwrap/acktier/pkg/protocol"
 	"github.com/ackwrap/acktier/pkg/types"
@@ -39,6 +40,78 @@ func (e *Engine) effectivePeerMTU(pr *peerRuntime) int {
 	}
 	decision, bestEp, _, _ := e.peekPathDecision(pr, pr.nodeKey)
 	return e.pathMTUForDecision(pr, decision, bestEp, tunMTU)
+}
+
+// A reply can be pinned to an observed path even when automatic selection
+// would prefer a different one. Do not use that other path's verified MTU.
+func (e *Engine) returnPathMTU(pr *peerRuntime, route returnRoute) int {
+	mtu := e.tunDev.MTU()
+	if mtu <= 0 {
+		mtu = tun.MinPathMTU
+	}
+	if route.hasMesh() {
+		return min(mtu, tun.MinPathMTU)
+	}
+	if route.hasDirect() {
+		ep := e.returnEndpoint(pr, route.direct)
+		if ep.Proto == "" {
+			return min(mtu, tun.MinPathMTU)
+		}
+		return e.pathMTUForDecision(pr, pathDecisionDirect, ep, mtu)
+	}
+	return e.effectivePeerMTU(pr)
+}
+
+func (e *Engine) clampReturnMSS(pr *peerRuntime, route returnRoute, p pktutil.ParsedPacket, raw []byte) {
+	if p.Proto != pktutil.ProtoTCP || p.TCPFlags&pktutil.TCPFlagSYN == 0 {
+		return
+	}
+	limit := e.returnPathMTU(pr, route)
+	var ep types.Endpoint
+	first := pr
+	var path []types.PeerRouteHop
+	switch {
+	case route.hasDirect():
+		ep = e.returnEndpoint(pr, route.direct)
+	case route.hasMesh():
+		hop := route.meshHops[0]
+		ep, _ = e.meshHopEndpointWithProto(hop.Target, hop.Proto)
+		first = e.getPeerRuntime(hop.Target)
+		path = route.meshHops[:route.meshLen]
+	default:
+		mode, best, _, _ := e.peekPathDecision(pr, pr.nodeKey)
+		if mode == pathDecisionDirect {
+			ep = best
+		} else if mode == pathDecisionPeerMesh {
+			if plan, _, ok := e.resolveOutboundMeshPlan(pr.nodeKey); ok {
+				ep, first = plan.endpoint, e.getPeerRuntime(plan.nextHop)
+				path = make([]types.PeerRouteHop, len(plan.route.Hops))
+				for i, key := range plan.route.Hops {
+					path[i].Target = key
+					if i > 0 && i <= len(plan.remaining) {
+						path[i].Proto = plan.remaining[i-1].Proto
+					}
+				}
+			}
+		}
+	}
+	wireBudget := e.localDatagramBudget(first, ep)
+	for i := 1; i < len(path); i++ {
+		budget := e.remoteDatagramBudget(path[i-1], path[i])
+		if budget > 0 && (wireBudget <= 0 || budget < wireBudget) {
+			wireBudget = budget
+		}
+	}
+	if wireBudget > 0 {
+		carrierMTU := wireBudget - protocol.DataWireOverhead
+		if len(path) > 0 {
+			carrierMTU -= protocol.MeshDatagramOverhead(len(path))
+		}
+		if carrierMTU > 0 {
+			limit = min(limit, carrierMTU)
+		}
+	}
+	pktutil.ClampTCPMSS(raw, limit)
 }
 
 func (e *Engine) pathMTUForDecision(pr *peerRuntime, decision pathDecisionKind, bestEp types.Endpoint, tunMTU int) int {

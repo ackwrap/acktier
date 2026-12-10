@@ -234,7 +234,7 @@ func (e *Engine) publishDecentralizedBeacon(rt *decentralizedRuntime, kind rende
 	}
 	if kind == rendezvous.BeaconAnnounce {
 		for _, link := range e.collectLinks(true) {
-			b.Links = append(b.Links, rendezvous.LinkHint{Target: link.Target, Proto: link.Proto, RTT: link.RTTMillis})
+			b.Links = append(b.Links, rendezvous.LinkHint{Target: link.Target, Proto: link.Proto, RTT: link.RTTMillis, DatagramBudget: link.DatagramBudget})
 		}
 	}
 	pubCtx, cancel := context.WithTimeout(rt.ctx, 5*time.Second)

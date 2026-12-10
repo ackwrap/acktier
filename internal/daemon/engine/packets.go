@@ -44,7 +44,9 @@ func (e *Engine) sendPlainPacketToOverlay(plainPkt []byte) {
 	if !ok {
 		return
 	}
-	e.encryptAndDispatchToPeer(pr, plainPkt, e.returnPaths.outbound(pr, parsed))
+	reply := e.returnPaths.outbound(pr, parsed)
+	e.clampReturnMSS(pr, reply, parsed, plainPkt)
+	e.encryptAndDispatchToPeer(pr, plainPkt, reply)
 }
 
 func (e *Engine) encryptAndDispatchToPeer(pr *peerRuntime, pkt []byte, reply returnRoute) {
@@ -252,6 +254,9 @@ func (e *Engine) handleIncomingWirePacketWithReturn(pkt []byte, srcEp types.Endp
 		}
 		peerKey, ackPkt, queued, err := e.cryptoMgr.HandleHandshakeInit(pkt)
 		if err != nil {
+			if errors.Is(err, crypto.ErrConcurrentHandshake) && srcMode == sourcePeerRelay && meshRet.strict && meshRet.hasMesh() {
+				e.sendReplyOverMeshReturn(peerKey, ackPkt, srcMode, meshRet)
+			}
 			return
 		}
 		pr := e.getPeerRuntime(peerKey)

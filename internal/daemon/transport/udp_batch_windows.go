@@ -187,11 +187,14 @@ func (d *UDPDriver) SendBatch(ctx context.Context, addr string, packets [][]byte
 	if d.batch == nil || d.batch.unsupported.Load() || len(packets) < 2 {
 		return d.sendDatagrams(ctx, addr, packets)
 	}
-	dst, err := netip.ParseAddrPort(addr)
+	destination, err := d.resolveAddr(addr)
 	if err != nil {
+		return 0, err
+	}
+	dst := destination.ap
+	if !dst.IsValid() {
 		return d.sendDatagrams(ctx, addr, packets)
 	}
-	dst = netip.AddrPortFrom(dst.Addr().Unmap(), dst.Port())
 
 	sent := 0
 	var buffer *udpSegmentBuffer

@@ -13,7 +13,7 @@
 | | TLS 与隔离凭据 | 非回环默认验证 TLS；启动脱敏凭据；`NodeToken` 与中心源绑定 |
 | | 实时 `NetMap` 流 | 长连接 HTTP/HTTPS NDJSON 流实时分发签名快照与候选地址提示 |
 | **端到端安全** | 1-RTT 双向认证与前向安全 | X25519 静态+临时 ECDH 结合 HKDF-SHA256，防止并发握手重放 |
-| | 硬件加速加密与防重放 | AES-256-GCM（AES-NI / ARMv8 加速）与 64 位滑动防重放窗口 |
+| | 会话加密与防重放 | 双方有硬件加速时使用 AES-256-GCM，否则协商 ChaCha20-Poly1305；两种算法共用防重放窗口。FIPS 模式仅使用 AES。 |
 | | 认证探测与打洞包 | `Ping`、`Pong`、`PunchCoord` 携带每对端派生的 128 位 HMAC-SHA256 标签 |
 | | 出口隔离与有状态回包检查 | 默认路由独立于 `AllowedIPs`，验证出口回包归属已建立出站流 |
 | **四协议传输** | `UDP` / `HY2` / `TCP` / `AnyTLS` | 覆盖直连、QUIC 抗抖动、全双工复用 TCP（含反向入站）与 TLS 填充通道 |
@@ -35,7 +35,7 @@ flowchart TD
     MagicDNS -->|"是"| LocalDNS["本地 MagicDNS 直接响应 (< 0.1 ms)"]
     MagicDNS -->|"否"| ACLCheck{"检查出向 ACL 并记录连接状态"}
     ACLCheck -->|"拒绝"| Drop["丢弃并累计 ACLDroppedOut"]
-    ACLCheck -->|"允许"| Seal["使用对端 AES-256-GCM 会话密钥加密"]
+    ACLCheck -->|"允许"| Seal["使用协商的对端会话密钥加密"]
 
     Seal --> CheckDirect["检索最优存活直连候选与最短 Mesh 路径"]
     CheckDirect --> DegradedCheck{"存在 Mesh 路径且直连缺失或慢于 10 ms 以上?"}

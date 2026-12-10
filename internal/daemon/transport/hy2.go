@@ -18,8 +18,8 @@ import (
 	"github.com/ackwrap/acktier/third_party/quic-go/http3"
 )
 
-// HY2Driver carries length-prefixed AckTier frames on a Hysteria 2 peer
-// stream over QUIC/UDP.
+// HY2Driver carries peer control on a reliable QUIC stream and negotiated
+// data frames in QUIC datagrams when they fit the current path.
 type HY2Driver struct {
 	*TCPDriver
 	transport *quic.Transport
@@ -81,18 +81,15 @@ func hy2QUICConfig(server bool) *quic.Config {
 		MaxIdleTimeout:                 30 * time.Second,
 		DisablePathManager:             true,
 		DisablePathMTUDiscovery:        runtime.GOOS != "windows" && runtime.GOOS != "linux" && runtime.GOOS != "darwin",
-		// Match the legacy transport parameters. The HY2 auth response
-		// disables UDP relay, and no application datagrams are handled.
+		// This limit advertises receive capacity; PMTUD still bounds each send.
 		EnableDatagrams:      true,
-		MaxDatagramFrameSize: 1200,
+		MaxDatagramFrameSize: 65535,
 	}
 	if server {
 		cfg.MaxIncomingStreams = 8
-		cfg.AssumePeerMaxDatagramFrameSize = cfg.MaxDatagramFrameSize
 	} else {
 		cfg.MaxIncomingStreams = -1
 		cfg.KeepAlivePeriod = 10 * time.Second
-		cfg.OmitMaxDatagramFrameSize = true
 	}
 	return cfg
 }
@@ -129,7 +126,7 @@ func dialHY2(ctx context.Context, dial StreamDialFunc, addr string) (net.Conn, e
 	}
 	ekm, hasEKM := exportChannelBinding(conn.ConnectionState().TLS)
 	return &carrierStream{
-		Conn:   newHY2ClientStreamConn(stream, conn),
+		Conn:   stream,
 		ekm:    ekm,
 		hasEKM: hasEKM,
 		closeSession: func() error {
@@ -142,7 +139,8 @@ func dialHY2(ctx context.Context, dial StreamDialFunc, addr string) (net.Conn, e
 
 type hy2StreamConn struct {
 	*quic.Stream
-	conn *quic.Conn
+	conn      *quic.Conn
+	datagrams bool
 
 	// FastOpen client streams pipeline the first write behind TCPRequest, then
 	// wait for respDone before reporting the first write as succeeded so a peer

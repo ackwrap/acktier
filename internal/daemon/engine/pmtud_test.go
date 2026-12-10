@@ -34,6 +34,54 @@ func buildTestSYNPacket(src, dst netip.Addr, mss uint16) []byte {
 	return pkt
 }
 
+type limitedHY2 struct {
+	scriptedRelayDriver
+	limit int
+}
+
+func (*limitedHY2) Proto() types.TransportProto       { return types.ProtoHY2 }
+func (d *limitedHY2) DatagramPayloadLimit(string) int { return d.limit }
+
+func TestReturnMSSFollowsHY2DatagramLimit(t *testing.T) {
+	e := newRelayTestEngine(t, &scriptedRelayDriver{})
+	hy := &limitedHY2{}
+	e.hub.Register(hy)
+	ep := types.Endpoint{Proto: types.ProtoHY2, Addr: "192.0.2.1:8443"}
+	peer, relay := mustGenKey(t), mustGenKey(t)
+	e.selector.RecordRx(peer, ep, time.Millisecond)
+	e.selector.RecordRx(relay, ep, time.Millisecond)
+	pr := &peerRuntime{nodeKey: peer}
+	via := returnRoute{meshLen: 2, strict: true}
+	via.meshHops[0] = types.PeerRouteHop{Target: relay, Proto: types.ProtoHY2}
+	via.meshHops[1] = types.PeerRouteHop{Target: peer, Proto: types.ProtoHY2}
+	e.mu.Lock()
+	e.peersByKey[relay] = &peerRuntime{nodeKey: relay, meta: types.PeerNode{Links: []types.PeerLink{
+		{Target: peer, Proto: types.ProtoHY2, DatagramBudget: types.DatagramBudget{HY2: 1175}},
+	}}}
+	e.mu.Unlock()
+	for _, route := range []returnRoute{directReturnRoute(ep), via} {
+		for _, limit := range []int{1200, 1150} {
+			hy.limit = limit
+			want := limit - protocol.DataWireOverhead - 40
+			if route.hasMesh() {
+				want = min(limit, 1175) - protocol.DataWireOverhead - 40 - protocol.MeshDatagramOverhead(2)
+			}
+			for _, flags := range []byte{0x02, 0x12} {
+				p := buildTestSYNPacket(netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("100.64.0.2"), 1460)
+				p[33] = flags
+				parsed, err := pktutil.Parse(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				e.clampReturnMSS(pr, route, parsed, p)
+				if got := int(binary.BigEndian.Uint16(p[42:44])); got != want {
+					t.Fatalf("mesh=%t flags=%#x limit=%d got MSS=%d want=%d", route.hasMesh(), flags, limit, got, want)
+				}
+			}
+		}
+	}
+}
+
 func TestDynamicPMTUDUpgradeEndpointBindingAndPTB(t *testing.T) {
 	privA, err := types.GeneratePrivateKey()
 	if err != nil {

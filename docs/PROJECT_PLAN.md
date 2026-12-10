@@ -86,7 +86,7 @@ A compromised center can observe metadata, withhold updates, affect path selecti
 A shared frame transport interface serves networks where UDP is throttled or blocked.
 
 - **UDP.** Direct low-overhead datagrams for LAN and typical broadband paths.
-- **HY2.** The upstream Hysteria 2 implementation provides a QUIC/UDP path for AckTier streams.
+- **HY2.** IP frames can use negotiated QUIC datagrams. Control and oversized frames use the same session's reliable stream.
 - **TCP and AnyTLS.** Direct TCP framing or a TLS/TCP path using AckTier's implementation of the [AnyTLS wire protocol](https://github.com/anytls/anytls-go/blob/main/docs/protocol.md), restricted to the built-in peer stream.
 - **Probes and switching.** Authenticated probes score RTT, jitter, and loss. An established overlay session can move from a relay to a live direct transport.
 
@@ -122,7 +122,7 @@ sequenceDiagram
 
 ### 3.4 End-to-end encryption and data plane
 
-- **Handshake and sessions.** The design uses a Noise-like handshake with X25519 and forward secrecy. The deployed data plane uses authenticated AES-256-GCM. ChaCha20-Poly1305 and alternate Noise primitives were considered as part of the design.
+- **Handshake and sessions.** The Noise-like X25519 handshake provides forward secrecy and negotiates AES-256-GCM or ChaCha20-Poly1305 for data. The original AES-256-GCM handshake remains interoperable with older peers.
 - **System TUN.** Windows uses Wintun ring buffers, Linux uses `/dev/net/tun`, and macOS uses `utun`. Linux multiqueue is an optimization target.
 
 ### 3.5 Subnet routers, exit nodes, and userspace networking

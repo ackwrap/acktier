@@ -31,8 +31,8 @@ func TestConcurrentHandshakeKeepsOneBidirectionalSession(t *testing.T) {
 				t.Fatal(err)
 			}
 			if arrival == "init before ack" {
-				if _, _, _, err := a.HandleHandshakeInit(initB); !errors.Is(err, crypto.ErrConcurrentHandshake) {
-					t.Fatalf("smaller key should keep its initiation: %v", err)
+				if sender, winning, _, err := a.HandleHandshakeInit(initB); !errors.Is(err, crypto.ErrConcurrentHandshake) || sender != pubB || !bytes.Equal(winning, initA) {
+					t.Fatalf("smaller key should return the original initiation for the verified reply path: %v", err)
 				}
 			}
 			_, ack, _, err := b.HandleHandshakeInit(initA)

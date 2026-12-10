@@ -208,6 +208,7 @@ func (e *Engine) acceptDecryptedInboundDataWithReturn(peerKey types.PublicKey, p
 		return nil
 	}
 	e.wakeSleepingPeer(pr)
+	e.clampReturnMSS(pr, reply, parsedPkt, plainIP)
 
 	var isSelf bool
 	if cache != nil {
@@ -220,9 +221,6 @@ func (e *Engine) acceptDecryptedInboundDataWithReturn(peerKey types.PublicKey, p
 	}
 	if isSelf {
 		e.returnPaths.observe(pr, parsedPkt, reply)
-		if parsedPkt.Proto == pktutil.ProtoTCP && parsedPkt.TCPFlags&pktutil.TCPFlagSYN != 0 {
-			pktutil.ClampTCPMSS(plainIP, e.effectivePeerMTU(pr))
-		}
 		return plainIP
 	}
 	if cache != nil && cache.kernelPolicy != nil {

@@ -239,6 +239,9 @@ func (e *Engine) collectPeerLinks(report bool) (links, sleeping []types.PeerLink
 				Load:            q.Load,
 				ReverseLoad:     q.ReverseLoad,
 			}
+			if report && !idle {
+				link.DatagramBudget = e.reportDatagramBudget(peer, protos)
+			}
 			if wakeOnly {
 				sleeping = append(sleeping, link)
 			} else {

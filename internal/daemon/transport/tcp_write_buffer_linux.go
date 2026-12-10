@@ -41,14 +41,14 @@ func (b *tcpWriteBufferBudget) reserve(bytes int64) bool {
 // tcpWriteBuffer samples an active native TCP stream at most four times per
 // second. Mutable fields are protected by tcpPeerConn.writeMu.
 type tcpWriteBuffer struct {
-	conn       *net.TCPConn
-	budget     *tcpWriteBufferBudget
-	nextCheck  time.Time
-	lastCheck  time.Time
-	lastAcked  uint64
-	retrans    uint32
-	lossUntil  atomic.Int64
-	bulkUntil  atomic.Int64
+	conn        *net.TCPConn
+	budget      *tcpWriteBufferBudget
+	nextCheck   time.Time
+	lastCheck   time.Time
+	lastAcked   uint64
+	retrans     uint32
+	lossUntil   atomic.Int64
+	bulkUntil   atomic.Int64
 	stallSince  time.Time
 	stallUntil  atomic.Int64
 	reserved    int64
@@ -63,16 +63,20 @@ type tcpWriteBuffer struct {
 }
 
 func (b *tcpWriteBuffer) init(conn net.Conn, budget *tcpWriteBufferBudget) {
-	if tcpConn, ok := conn.(*net.TCPConn); ok {
-		b.conn = tcpConn
-		b.budget = budget
+	b.conn, _ = conn.(*net.TCPConn)
+	if wrapped, ok := conn.(interface{ underlyingTCPConn() *net.TCPConn }); ok {
+		b.conn = wrapped.underlyingTCPConn()
+	}
+	if b.conn == nil {
 		return
 	}
-	if wrapped, ok := conn.(interface{ underlyingTCPConn() *net.TCPConn }); ok {
-		if tcpConn := wrapped.underlyingTCPConn(); tcpConn != nil {
-			b.conn = tcpConn
-			b.budget = budget
-		}
+	b.budget = budget
+	// Per socket only. Kernels without BBR (or permission to use it) keep
+	// their configured default congestion controller.
+	if raw, err := b.conn.SyscallConn(); err == nil {
+		_ = raw.Control(func(fd uintptr) {
+			_ = unix.SetsockoptString(int(fd), unix.IPPROTO_TCP, unix.TCP_CONGESTION, "bbr")
+		})
 	}
 }
 

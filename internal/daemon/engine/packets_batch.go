@@ -403,9 +403,8 @@ func (e *Engine) routeOutboundPacketCached(pkt []byte, cache *outboundBatchCache
 	isSYN := parsed.Proto == pktutil.ProtoTCP && parsed.TCPFlags&pktutil.TCPFlagSYN != 0
 	if isSYN || len(pkt) > tun.MinPathMTU {
 		var effMTU int
-		if reply.hasDirect() {
-			ep := e.returnEndpoint(peer, reply.direct)
-			effMTU = e.pathMTUForDecision(peer, pathDecisionDirect, ep, e.tunDev.MTU())
+		if reply.active() {
+			effMTU = e.returnPathMTU(peer, reply)
 		} else if cache != nil && cache.lastMTUPeer == peer {
 			effMTU = cache.lastMTU
 		} else {
@@ -416,7 +415,7 @@ func (e *Engine) routeOutboundPacketCached(pkt []byte, cache *outboundBatchCache
 			}
 		}
 		if isSYN {
-			pktutil.ClampTCPMSS(pkt, effMTU)
+			e.clampReturnMSS(peer, reply, parsed, pkt)
 		}
 		if len(pkt) > effMTU {
 			if ptb := pktutil.BuildPacketTooBig(pkt, effMTU); len(ptb) > 0 {
@@ -492,6 +491,7 @@ func (e *Engine) sendPlainPacketBatchToOverlay(plainPkts [][]byte) {
 				continue
 			}
 			reply := e.returnPaths.outbound(pr, parsed)
+			e.clampReturnMSS(pr, reply, parsed, plainPkt)
 			flow := tcpFlowHash(parsed)
 			if count == 0 {
 				firstPeer = pr

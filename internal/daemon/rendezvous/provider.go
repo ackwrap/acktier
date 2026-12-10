@@ -26,9 +26,10 @@ type EndpointHint struct {
 
 // LinkHint advertises a measured edge, never a membership grant.
 type LinkHint struct {
-	Target types.PublicKey      `json:"k"`
-	Proto  types.TransportProto `json:"p"`
-	RTT    float64              `json:"ms"`
+	DatagramBudget types.DatagramBudget `json:"mtu,omitzero"`
+	Target         types.PublicKey      `json:"k"`
+	Proto          types.TransportProto `json:"p"`
+	RTT            float64              `json:"ms"`
 }
 
 // Beacon is the plaintext signaling payload sealed inside an encrypted rendezvous frame.

@@ -156,24 +156,29 @@ func (c *Conn) onStreamCompleted(id protocol.StreamID) {
 // In addition, a datagram may be dropped before being sent out if the available packet size suddenly decreases.
 // If the payload is too large to be sent at the current time, a DatagramTooLargeError is returned.
 func (c *Conn) SendDatagram(p []byte) error {
+	return c.SendDatagramContext(context.Background(), p)
+}
+
+// SendDatagramContext is SendDatagram with cancelable send-queue backpressure.
+func (c *Conn) SendDatagramContext(ctx context.Context, p []byte) error {
 	if !c.supportsDatagrams() {
 		return errors.New("datagram support disabled")
 	}
 
 	f := &wire.DatagramFrame{DataLenPresent: true}
-	maxDatagramFrameSize := c.peerMaxDatagramFrameSize()
-	// The payload size estimate is conservative.
-	// Under many circumstances we could send a few more bytes.
-	maxDataLen := min(
-		f.MaxDataLen(maxDatagramFrameSize, c.version),
-		protocol.ByteCount(c.maxPayloadSizeEstimate.Load()),
-	)
-	if protocol.ByteCount(len(p)) > maxDataLen {
-		return &DatagramTooLargeError{MaxDatagramPayloadSize: int64(maxDataLen)}
+	if limit := c.MaxDatagramPayloadSize(); int64(len(p)) > limit {
+		return &DatagramTooLargeError{MaxDatagramPayloadSize: limit}
 	}
 	f.Data = make([]byte, len(p))
 	copy(f.Data, p)
-	return c.datagramQueue.Add(f)
+	return c.datagramQueue.add(ctx, f)
+}
+
+// MaxDatagramPayloadSize is the current conservative send limit. PMTUD can
+// change it between a caller's sizing decision and SendDatagram.
+func (c *Conn) MaxDatagramPayloadSize() int64 {
+	f := wire.DatagramFrame{DataLenPresent: true}
+	return int64(min(f.MaxDataLen(c.peerMaxDatagramFrameSize(), c.version), protocol.ByteCount(c.maxPayloadSizeEstimate.Load())))
 }
 
 // ReceiveDatagram gets a message received in a QUIC datagram, as specified in RFC 9221.

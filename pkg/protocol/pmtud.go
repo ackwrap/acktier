@@ -11,7 +11,7 @@ const (
 	PacketMTUProbeAck PacketType = 0x1A // Compact authenticated Path MTU Discovery acknowledgement.
 
 	mtuProbeBaseBodySize = HeaderMinSize + types.KeySize + 8 + 2 + 8 // 54 bytes
-	// DataWireOverhead matches DataHeaderSize(20) + AES-GCM tag(16) so a padded
+	// DataWireOverhead matches DataHeaderSize(20) + AEAD tag(16) so a padded
 	// PacketMTUProbe for targetMTU has the exact same outer UDP size as a
 	// targetMTU-byte inner IP packet wrapped in PacketData.
 	DataWireOverhead = DataHeaderSize + 16

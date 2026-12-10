@@ -86,7 +86,7 @@ func (d *UDPDriver) writeNativeBatch(ctx context.Context, addr string, packets [
 			return sent, err
 		}
 		size := min(len(packets)-sent, udpTXBatchSize)
-		messages := batch.prepare(destination, packets[sent:sent+size], gso)
+		messages := batch.prepare(destination.addr, packets[sent:sent+size], gso)
 		n, err := d.batch.conn.WriteBatch(messages, 0)
 		n = max(n, 0)
 		sent += batch.ends[n]

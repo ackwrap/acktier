@@ -104,7 +104,7 @@ func sealPacketRange(ac *activeCipher, localPub types.PublicKey, baseCounter uin
 			dst = make([]byte, need)
 		}
 		hdr := dst[:protocol.DataHeaderSize]
-		protocol.WriteHeader(hdr, protocol.PacketData, 0)
+		protocol.WriteHeader(hdr, protocol.PacketData, protocol.IPDataFlags(plain))
 		copy(hdr[4:12], localPub[:8])
 		binary.BigEndian.PutUint64(hdr[12:20], counter)
 		binary.BigEndian.PutUint64(nonce[4:], counter)

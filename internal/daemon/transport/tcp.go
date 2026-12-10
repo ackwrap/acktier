@@ -40,6 +40,7 @@ type tcpPeerConn struct {
 	hasEKM            bool
 	writeMu           sync.Mutex
 	hy2WriteGate      chan struct{}
+	hy2Data           *hy2StreamConn
 	writer            *bufio.Writer
 	nextWriteDeadline time.Time
 	sendBuffer        tcpWriteBuffer
@@ -63,6 +64,11 @@ func (d *TCPDriver) newPeerConn(addr string, conn net.Conn, inbound bool) *tcpPe
 		tc.sendBuffer.init(conn, &d.writeBuffers)
 	} else if d.proto == types.ProtoHY2 {
 		tc.hy2WriteGate = make(chan struct{}, 1)
+		if carrier, ok := conn.(*carrierStream); ok {
+			if s, ok := carrier.Conn.(*hy2StreamConn); ok && s.datagrams {
+				tc.hy2Data = s
+			}
+		}
 	}
 	return tc
 }
@@ -124,7 +130,14 @@ func (tc *tcpPeerConn) sendBatch(ctx context.Context, pkts [][]byte) (int, error
 			defer unbind()
 		}
 	}
-	n, err := protocol.WriteFrames(tc.writer, pkts)
+	var n int
+	var err error
+	useDatagrams := tc.hy2Data != nil && tc.authenticated.Load() && (tc.hy2Data.respDone == nil || tc.hy2Data.writeConfirmed.Load())
+	if useDatagrams {
+		n, err = tc.hy2Data.writeDataBatch(ctx, tc.writer, pkts)
+	} else {
+		n, err = protocol.WriteFrames(tc.writer, pkts)
+	}
 	if n > 0 && tc.hy2WriteGate == nil {
 		totalBytes := 0
 		for _, p := range pkts[:n] {
@@ -132,7 +145,7 @@ func (tc *tcpPeerConn) sendBatch(ctx context.Context, pkts [][]byte) (int, error
 		}
 		tc.sendBuffer.sampleTx(now, totalBytes)
 	}
-	if err != nil && err != protocol.ErrFrameTooLarge {
+	if err != nil && err != protocol.ErrFrameTooLarge && (!useDatagrams || err != context.Canceled && err != context.DeadlineExceeded) {
 		_ = tc.conn.Close()
 	}
 	return n, err
@@ -415,10 +428,10 @@ func NewTCPDriver(ln net.Listener, dial StreamDialFunc, onRecv PacketHandler) *T
 
 func newStreamDriver(proto types.TransportProto, ln net.Listener, dial StreamDialFunc, onRecv PacketHandler) *TCPDriver {
 	td := &TCPDriver{
-		proto:  proto,
-		ln:     ln,
-		dial:   streamDialer(dial),
-		onRecv: onRecv,
+		proto:    proto,
+		ln:       ln,
+		dial:     streamDialer(dial),
+		onRecv:   onRecv,
 		conns:    make(map[string]*tcpPeerConn),
 		dials:    make(map[string]*peerStreamDial),
 		reserved: make(map[string]*inboundReservation),
@@ -704,6 +717,9 @@ func (d *TCPDriver) readConnLoop(tc *tcpPeerConn) {
 	first := true
 	var nextReadDeadline time.Time
 	ep := types.Endpoint{Proto: d.proto, Addr: tc.addr}
+	if tc.hy2Data != nil {
+		go d.readHY2Datagrams(tc, ep)
+	}
 	var batch [maxStreamRecvBatch][]byte
 	for {
 		authed := tc.authenticated.Load()
