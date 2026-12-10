@@ -9,6 +9,7 @@ Download the bundle that matches your platform and role from [AckTier Releases](
 | Role | Filename prefix | Contents |
 | --- | --- | --- |
 | Run a center and its admin console | `acktier-center-` | `acktier-server` and `acktierd` |
+| Manage a node with the desktop GUI | `acktier-desktop-` | Flutter app and matching `acktierd`. Linux x86-64: `.deb`, `.rpm`, or portable `.tar.gz`. |
 | Join a Windows or Linux device to the network | `acktier-client-` | `acktierd`. Windows bundles also include the matching `wintun.dll` and its license. |
 
 | Filename suffixes | Operating systems | Architecture |
@@ -20,6 +21,12 @@ Download the bundle that matches your platform and role from [AckTier Releases](
 On Windows, check **Settings > System > About** for the system type. On Linux, run `uname -m`. `x86_64` maps to `amd64`, `aarch64` to `arm64`, and `i386` through `i686` to `386`. The packages contain standalone executables and require no Go installation.
 
 The examples use `v1.2.3`, `amd64`, and `mesh.example.com`. Substitute your downloaded version, architecture, and center address as you run each command on its intended host.
+
+For the Linux desktop GUI, download the `.deb` on Debian/Ubuntu or the `.rpm` on
+Fedora-compatible systems (x86-64, glibc 2.38 or newer). Verify it against the
+release checksums, then install the local file with `sudo apt install ./acktier-desktop-v0.2.5-linux-amd64.deb`
+or `sudo dnf install ./acktier-desktop-v0.2.5-linux-amd64.rpm`. Open **AckTier**
+from the applications menu or run `acktier-desktop` as your desktop user.
 
 Building from source requires **Go 1.27.4 or newer**. Run `go build -o bin/ ./cmd/...` from the module root to build both binaries (`acktier-server` and `acktierd`).
 

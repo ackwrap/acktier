@@ -1,0 +1,40 @@
+name: acktier-desktop
+arch: amd64
+platform: linux
+version: ${PACKAGE_VERSION}
+release: 1
+maintainer: AckTier <ackwrap@users.noreply.github.com>
+description: AckTier desktop network manager with the bundled node daemon
+homepage: https://github.com/ackwrap/acktier
+section: net
+priority: optional
+contents:
+  - src: bundle
+    dst: /usr/lib/acktier-desktop
+    type: tree
+  - src: /usr/lib/acktier-desktop/acktier_app
+    dst: /usr/bin/acktier-desktop
+    type: symlink
+  - src: com.ackwrap.acktier_app.desktop
+    dst: /usr/share/applications/com.ackwrap.acktier_app.desktop
+  - src: bundle/data/flutter_assets/assets/acktier-mark.png
+    dst: /usr/share/icons/hicolor/128x128/apps/com.ackwrap.acktier_app.png
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.38)
+      - libstdc++6 (>= 11)
+      - libgtk-3-0t64 | libgtk-3-0
+      - libx11-6
+      - libxi6
+      - libayatana-appindicator3-1
+      - pkexec
+  rpm:
+    depends:
+      - libc.so.6(GLIBC_2.38)(64bit)
+      - libstdc++.so.6(GLIBCXX_3.4.29)(64bit)
+      - libgtk-3.so.0()(64bit)
+      - libX11.so.6()(64bit)
+      - libXi.so.6()(64bit)
+      - libayatana-appindicator3.so.1()(64bit)
+      - /usr/bin/pkexec

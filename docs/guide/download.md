@@ -4,6 +4,12 @@ AckTier 提供开箱即用的单文件预编译发布包（无需安装 Go 运�
 
 ## 预编译包选择
 
+Linux 桌面用户（x86-64，glibc 2.38 或更新版本）可以从发布页下载带界面的
+`acktier-desktop`。核对 `SHA256SUMS.txt` 后，Debian/Ubuntu 使用
+`sudo apt install ./acktier-desktop-v0.2.5-linux-amd64.deb`，Fedora 系使用
+`sudo dnf install ./acktier-desktop-v0.2.5-linux-amd64.rpm`。安装后从应用菜单
+打开 **AckTier**，也可以运行 `acktier-desktop`。免安装版仍提供 `.tar.gz`。
+
 前往 [GitHub Releases](https://github.com/ackwrap/acktier/releases) 下载与目标主机角色及架构对应的压缩包和同版本的 `SHA256SUMS.txt`：
 
 | 角色 | 文件名前缀 | 包含内容 |

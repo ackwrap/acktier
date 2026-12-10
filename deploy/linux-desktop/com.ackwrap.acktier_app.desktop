@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=AckTier
+Comment=Manage AckTier networks and the local node
+Exec=/usr/bin/acktier-desktop
+Icon=com.ackwrap.acktier_app
+Categories=Network;
+Terminal=false

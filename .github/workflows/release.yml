@@ -30,6 +30,8 @@ on:
       - ".github/actions/**"
       - ".github/release-notes/**"
       - "scripts/package_*.py"
+      - "scripts/package_*.sh"
+      - "deploy/linux-desktop/**"
       - "docs/INSTALL.md"
   push:
     tags: ["v*"]
@@ -275,12 +277,39 @@ jobs:
             "$stage/acktier-desktop-$VERSION-windows-$ARCH/acktierd.exe" -h
           fi
 
+      - name: Package and verify Linux desktop installers
+        if: matrix.target == 'linux'
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 https://github.com/goreleaser/nfpm/releases/download/v2.49.1/nfpm_2.49.1_Linux_x86_64.tar.gz -o "$RUNNER_TEMP/nfpm.tar.gz"
+          echo "381db5efc5b65219f14b91aae0493577191ac399d1108abd5d1387a6ff900dd6  $RUNNER_TEMP/nfpm.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/nfpm.tar.gz" -C "$RUNNER_TEMP" nfpm
+          PATH="$RUNNER_TEMP:$PATH" bash scripts/package_linux_desktop.sh "$VERSION" dist
+          sudo apt-get install -y rpm2cpio cpio desktop-file-utils
+          name="acktier-desktop-$VERSION-linux-$ARCH"
+          for format in deb rpm; do
+            root="$RUNNER_TEMP/verify-desktop-$format"
+            mkdir -p "$root"
+            if [[ "$format" == deb ]]; then
+              dpkg-deb -x "dist/$name.deb" "$root"
+            else
+              rpm2cpio "dist/$name.rpm" | (cd "$root" && cpio -idm --quiet)
+            fi
+            diff -qr "$RUNNER_TEMP/desktop-smoke/$name" "$root/usr/lib/acktier-desktop"
+            test "$(readlink "$root/usr/bin/acktier-desktop")" = /usr/lib/acktier-desktop/acktier_app
+            test -x "$root/usr/lib/acktier-desktop/acktier_app"
+            "$root/usr/lib/acktier-desktop/acktierd" -h
+            desktop-file-validate "$root/usr/share/applications/com.ackwrap.acktier_app.desktop"
+          done
+
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: acktier-desktop-${{ matrix.target }}-${{ matrix.arch }}
           path: |
             dist/acktier-desktop-*.tar.gz
             dist/acktier-desktop-*.zip
+            dist/acktier-desktop-*.deb
+            dist/acktier-desktop-*.rpm
           if-no-files-found: error
           compression-level: 0
           overwrite: true
@@ -427,6 +456,8 @@ jobs:
           for desktop in \
             "acktier-desktop-$VERSION-windows-amd64.zip" \
             "acktier-desktop-$VERSION-linux-amd64.tar.gz" \
+            "acktier-desktop-$VERSION-linux-amd64.deb" \
+            "acktier-desktop-$VERSION-linux-amd64.rpm" \
             "acktier-desktop-$VERSION-macos-arm64.zip" \
             "acktier-desktop-$VERSION-macos-amd64.zip"; do
             if [[ ! -s "$desktop" ]]; then
