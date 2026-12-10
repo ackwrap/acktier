@@ -27,15 +27,10 @@ import (
 
 type countingConn struct {
 	net.Conn
-	rx, tx  *atomic.Uint64
-	blocked *atomic.Bool
+	rx, tx *atomic.Uint64
 }
 
 func (c *countingConn) Read(p []byte) (int, error) {
-	if c.blocked != nil && c.blocked.Load() {
-		_ = c.Conn.Close()
-		return 0, net.ErrClosed
-	}
 	n, err := c.Conn.Read(p)
 	if n > 0 && c.rx != nil {
 		c.rx.Add(uint64(n))
@@ -44,10 +39,6 @@ func (c *countingConn) Read(p []byte) (int, error) {
 }
 
 func (c *countingConn) Write(p []byte) (int, error) {
-	if c.blocked != nil && c.blocked.Load() {
-		_ = c.Conn.Close()
-		return 0, net.ErrClosed
-	}
 	n, err := c.Conn.Write(p)
 	if n > 0 && c.tx != nil {
 		c.tx.Add(uint64(n))
@@ -73,15 +64,20 @@ func (l *countingListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	return l.track(&countingConn{Conn: c, rx: &l.rx, tx: &l.tx})
+}
+
+// Track both accepted and reverse-dialed sockets so severAll interrupts
+// reads that were already waiting at the instant the link was cut.
+func (l *countingListener) track(c net.Conn) (net.Conn, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	if l.blocked.Load() {
 		_ = c.Close()
 		return nil, net.ErrClosed
 	}
-	wrapped := &countingConn{Conn: c, rx: &l.rx, tx: &l.tx, blocked: &l.blocked}
-	l.mu.Lock()
-	l.conns = append(l.conns, wrapped)
-	l.mu.Unlock()
-	return wrapped, nil
+	l.conns = append(l.conns, c)
+	return c, nil
 }
 
 func (l *countingListener) severAll() {
@@ -190,23 +186,22 @@ func TestExitTCPProxyPinnedTwoHopAnyTLSSymmetricReturnAndNoFallback(t *testing.T
 		_ = rawExitTCP.Close()
 		t.Fatal(err)
 	}
-	var hop2AnyBlocked atomic.Bool
+	exitAnyLn := newCountingListener(rawExitAny)
 	exitDial := func(dCtx context.Context, network, addr string) (net.Conn, error) {
 		var d net.Dialer
 		if addr == relayAnyLn.Addr().String() {
-			if hop2AnyBlocked.Load() {
+			if exitAnyLn.blocked.Load() {
 				return nil, net.ErrClosed
 			}
 			c, dErr := d.DialContext(dCtx, network, addr)
 			if dErr != nil {
 				return nil, dErr
 			}
-			return &countingConn{Conn: c, blocked: &hop2AnyBlocked}, nil
+			return exitAnyLn.track(c)
 		}
 		return d.DialContext(dCtx, network, addr)
 	}
 	exitTCPLn := newCountingListener(rawExitTCP)
-	exitAnyLn := newCountingListener(rawExitAny)
 	exitHub := transport.NewHub()
 	exitHub.Register(transport.NewTCPDriver(exitTCPLn, exitDial, nil))
 	exitAnyDrv, err := transport.NewAnyTLSDriver(exitAnyLn, exitDial, nil)
@@ -415,7 +410,6 @@ func TestExitTCPProxyPinnedTwoHopAnyTLSSymmetricReturnAndNoFallback(t *testing.T
 	// 3. Sever hop-2 AnyTLS (cn2rak <-> ccs) in both dial directions while leaving TCP listeners alive on all nodes:
 	// pinned protocol/relay must NOT fall back to TCP or direct path.
 	dialsBeforeSever := exitUpstreamDials.Load()
-	hop2AnyBlocked.Store(true)
 	exitAnyLn.severAll()
 	failCli := &http.Client{
 		Transport: &http.Transport{
