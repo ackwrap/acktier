@@ -27,7 +27,7 @@ func TestRevalidateDuringAdmission(t *testing.T) {
 			<-resume
 			return true
 		},
-		DialUpstream: func(ctx context.Context, _ FlowMeta) (net.Conn, error) {
+		DialUpstream: func(ctx context.Context, _ types.PublicKey, _ FlowMeta) (net.Conn, error) {
 			<-ctx.Done()
 			return nil, ctx.Err()
 		},

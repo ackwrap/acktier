@@ -294,6 +294,16 @@ class LocalNodeClient extends LocalNodeBackend {
       await _call('GET', '/local/v1/exit-upstream') as Json;
 
   @override
+  Future<Json> internetExits(String target, {String? id, String? expected}) async =>
+      await _call('POST', '/local/v1/exit-choices', body: {
+        'target':target, 'id':?id, 'expected':?expected,
+      }) as Json;
+
+  @override
+  Future<Json> exitPublication([Json? config]) async =>
+      await _call(config == null ? 'GET' : 'PUT', '/local/v1/exit-publication', body:config) as Json;
+
+  @override
   Future<Json> setExitUpstream(Json body) async =>
       await _call('PUT', '/local/v1/exit-upstream', body: body) as Json;
 

@@ -104,7 +104,7 @@ func TestExitStreamZeroRTTHalfCloseAndBackpressure(t *testing.T) {
 		AllowFlow: func(peer types.PublicKey, meta FlowMeta) bool {
 			return peer == clientKey && allow.Load() && meta.SrcIP == netip.MustParseAddr("100.64.0.2")
 		},
-		DialUpstream: func(ctx context.Context, _ FlowMeta) (net.Conn, error) {
+		DialUpstream: func(ctx context.Context, _ types.PublicKey, _ FlowMeta) (net.Conn, error) {
 			var d net.Dialer
 			return d.DialContext(ctx, "tcp4", ln.Addr().String())
 		},
@@ -232,7 +232,7 @@ func TestExitStreamCancelRevalidateAndSACKLossRecovery(t *testing.T) {
 		AllowFlow: func(peer types.PublicKey, _ FlowMeta) bool {
 			return peer == clientKey && allow.Load()
 		},
-		DialUpstream: func(ctx context.Context, _ FlowMeta) (net.Conn, error) {
+		DialUpstream: func(ctx context.Context, _ types.PublicKey, _ FlowMeta) (net.Conn, error) {
 			var d net.Dialer
 			return d.DialContext(ctx, "tcp4", ln.Addr().String())
 		},

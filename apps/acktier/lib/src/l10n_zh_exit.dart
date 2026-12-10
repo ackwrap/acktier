@@ -1,6 +1,18 @@
 part of 'l10n.dart';
 
 const _zhExit = {
+  'Internet exit': '上网出口',
+  'Follow exit default': '跟随节点默认策略',
+  'Exit host direct': '出口节点本机直出',
+  'Auto group': '自动选优组',
+  'Custom SOCKS5': '自定义 SOCKS5',
+  'Selected exit unavailable': '所选出口不可用',
+  'Exit catalogue unavailable': '暂时无法读取出口列表',
+  'Exit selection was not confirmed': '出口未确认本次选择',
+  'Publish Internet exits': '发布可选上网出口',
+  'Allow clients to choose': '允许客户端选择上网出口',
+  'Allow host direct': '允许出口节点本机直出',
+  'Custom proxies (JSON)': '自定义 SOCKS5（JSON）',
   'Exit protection saved; system exit routes are inactive.': '出口保护已保存；系统出口路由尚未生效。',
   'Exit protection update could not be confirmed.': '无法确认出口保护的更新结果。',
   'Strict protection requires active system exit routes.': '严格保护需要已生效的系统出口路由。',

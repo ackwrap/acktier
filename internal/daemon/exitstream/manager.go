@@ -69,7 +69,7 @@ func (e *serverStreamEntry) closeHost() {
 type Options struct {
 	SendBatch    func(peer types.PublicKey, frames [][]byte)
 	AllowFlow    func(peer types.PublicKey, meta FlowMeta) bool
-	DialUpstream func(ctx context.Context, meta FlowMeta) (net.Conn, error)
+	DialUpstream func(ctx context.Context, peer types.PublicKey, meta FlowMeta) (net.Conn, error)
 	MaxWindow    uint32
 	MaxPerPeer   int
 	MaxTotal     int
@@ -81,7 +81,7 @@ type Options struct {
 type Manager struct {
 	sendBatch  func(types.PublicKey, [][]byte)
 	allowFlow  func(types.PublicKey, FlowMeta) bool
-	dialUp     func(context.Context, FlowMeta) (net.Conn, error)
+	dialUp     func(context.Context, types.PublicKey, FlowMeta) (net.Conn, error)
 	maxWindow  uint32
 	maxPerPeer int
 	maxTotal   int
@@ -324,7 +324,7 @@ func (s *Stream) sendOpenAck() {
 }
 
 func (m *Manager) acceptServerStream(ctx context.Context, key streamKey, entry *serverStreamEntry) {
-	host, err := m.dialUp(ctx, entry.meta)
+	host, err := m.dialUp(ctx, key.peer, entry.meta)
 	if err != nil {
 		entry.closeHost()
 		entry.stream.Abort(err)
@@ -408,6 +408,22 @@ func (m *Manager) RevalidateFlows() {
 	for _, entry := range abortList {
 		entry.closeHost()
 		entry.stream.Abort(errors.New("exitstream: flow revoked by policy"))
+	}
+}
+
+// ResetServerFlows cancels dials and established streams for the selected destinations.
+func (m *Manager) ResetServerFlows(peer types.PublicKey, matches func(netip.Addr) bool) {
+	var entries []*serverStreamEntry
+	m.mu.Lock()
+	for key, entry := range m.serverFlows {
+		if key.peer == peer && matches(entry.meta.DstIP) {
+			entries = append(entries, entry)
+		}
+	}
+	m.mu.Unlock()
+	for _, entry := range entries {
+		entry.closeHost()
+		entry.stream.Abort(net.ErrClosed)
 	}
 }
 

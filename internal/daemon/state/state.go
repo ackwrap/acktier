@@ -97,6 +97,8 @@ type ConfigState struct {
 	ExitBypassDomains  []string                        `json:"exitBypassDomains,omitempty"`
 	ExitBypassDNS      []string                        `json:"exitBypassDns,omitempty"`
 	ExitUpstream       *ExitUpstreamState              `json:"exitUpstream,omitempty"`
+	ExitPublication    types.ExitPublication           `json:"exitPublication,omitzero"`
+	ExitChoices        map[string]string               `json:"exitChoices,omitempty"` // authenticated client public key -> published ID
 	PeerTransport      types.TransportProto            `json:"peerTransport,omitempty"`
 	PeerTransports     map[string]types.TransportProto `json:"peerTransports,omitempty"`
 	PeerRelays         map[string]types.PublicKey      `json:"peerRelays,omitempty"`
@@ -208,6 +210,8 @@ func (m *Manager) cloneLocked() ConfigState {
 	cp.ExitBypassDomains = append([]string(nil), m.state.ExitBypassDomains...)
 	cp.ExitBypassDNS = append([]string(nil), m.state.ExitBypassDNS...)
 	cp.ExitUpstream = cp.ExitUpstream.Clone()
+	cp.ExitChoices = maps.Clone(cp.ExitChoices)
+	cp.ExitPublication.Custom = append([]types.NamedExitProxy(nil), cp.ExitPublication.Custom...)
 	cp.PeerTransports = maps.Clone(m.state.PeerTransports)
 	cp.PeerRelays = maps.Clone(m.state.PeerRelays)
 	if m.state.PeerRoutes != nil {

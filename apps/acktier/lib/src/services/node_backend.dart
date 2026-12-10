@@ -81,6 +81,10 @@ abstract class LocalNodeBackend {
   }) async => throw UnsupportedError('Exit protection');
   Future<Json> exitUpstreamStatus() async =>
       throw UnsupportedError('Exit upstream');
+  Future<Json> internetExits(String target, {String? id, String? expected}) async =>
+      throw UnsupportedError('Internet exits');
+  Future<Json> exitPublication([Json? config]) async =>
+      throw UnsupportedError('Exit publication');
   Future<Json> setExitUpstream(Json body) async =>
       throw UnsupportedError('Exit upstream');
   Future<Json> rotateExitUpstream() async =>

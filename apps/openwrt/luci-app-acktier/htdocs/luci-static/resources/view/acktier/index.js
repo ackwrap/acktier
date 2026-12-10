@@ -10,6 +10,10 @@
 
 const rpcCall = {
 	overview: rpc.declare({ object: 'acktier', method: 'overview' }),
+	exitChoices: rpc.declare({object:'acktier',method:'exit_choices',params:['target']}),
+	setExitChoice: rpc.declare({object:'acktier',method:'set_exit_choice',params:['target','expected','id']}),
+	exitPublication: rpc.declare({object:'acktier',method:'exit_publication'}),
+	setExitPublication: rpc.declare({object:'acktier',method:'set_exit_publication',params:['enabled','allowDirect','feed','custom']}),
 	netcheck: rpc.declare({ object: 'acktier', method: 'netcheck' }),
 	ping: rpc.declare({ object: 'acktier', method: 'ping', params: ['target', 'timeoutMs'] }),
 	dns: rpc.declare({ object: 'acktier', method: 'dns', params: ['name'] }),
@@ -174,6 +178,10 @@ return view.extend({
 				Boolean(req.allowInsecureHttp)
 			),
 			down: () => rpcCall.down(),
+			exitChoices: target => rpcCall.exitChoices(target),
+			setExitChoice: (target,expected,id) => rpcCall.setExitChoice(target,expected,id),
+			exitPublication: () => rpcCall.exitPublication(),
+			setExitPublication: cfg => rpcCall.setExitPublication(cfg.enabled,cfg.allowDirect,cfg.feed,cfg.custom),
 			deleteEnrollment: () => rpcCall.deleteEnrollment(true),
 			setExitNode: (exitNode, allowLanAccess, exitBypass, blockDirectBypass, exitNoFallback, exitBypassDomains, exitBypassDns) => {
 				const args = [

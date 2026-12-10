@@ -13,6 +13,7 @@ import OverviewKpiRow from './components/OverviewKpiRow.vue';
 import OverviewAnalyticsRow from './components/OverviewAnalyticsRow.vue';
 import MeshTopologyCanvas from './components/MeshTopologyCanvas.vue';
 import ExitProtectionDialog from './components/ExitProtectionDialog.vue';
+import InternetExitSelector from './components/InternetExitSelector.vue';
 import SelfExitConflictDialog from './components/SelfExitConflictDialog.vue';
 import NodeSetupDialogs from './components/NodeSetupDialogs.vue';
 
@@ -669,6 +670,10 @@ onBeforeUnmount(() => {
                     {{ p.name }} ({{ p.ipv4 }}) · {{ formatPeerRtt(p) }}
                   </option>
                 </select>
+                <InternetExitSelector
+                  v-if="status?.exitNodePublicKey && status.exitNode === selectedExit && supports('exitChoices')"
+                  :key="status.exitNodePublicKey" :target="status.exitNodePublicKey" :bridge="bridge"
+                  :busy="busyAction || savingConfig" :t="t" />
                 <label v-if="supports('setExitProtection')" class="cmd-protection">
                   <span class="cmd-label">{{ t.exitProtectionLabel }}</span>
                   <select

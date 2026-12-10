@@ -11,6 +11,7 @@ import (
 	"github.com/ackwrap/acktier/internal/daemon/ctrlproxy"
 	"github.com/ackwrap/acktier/internal/daemon/dns"
 	"github.com/ackwrap/acktier/internal/daemon/exitstream"
+	"github.com/ackwrap/acktier/internal/daemon/exitupstream"
 	"github.com/ackwrap/acktier/internal/daemon/netstack"
 	"github.com/ackwrap/acktier/internal/daemon/pktutil"
 	"github.com/ackwrap/acktier/internal/daemon/tun"
@@ -179,7 +180,7 @@ func (e *Engine) handleExitDNSFrame(pr *peerRuntime, peer types.PublicKey, raw [
 		defer e.releaseDNSWorker()
 		ctx, cancel := context.WithTimeout(context.Background(), dns.QueryTimeout)
 		defer cancel()
-		reply, err := e.resolveOnExit(ctx, frame.Data)
+		reply, err := e.resolvePeerExitDNS(ctx, peer, frame.Data)
 		if err != nil || len(reply) > 65535 || !dns.ValidResponse(frame.Data, reply) ||
 			!e.allowExitDNS(pr, dns.DNSResponse, false) {
 			return
@@ -196,9 +197,27 @@ func (e *Engine) handleExitDNSFrame(pr *peerRuntime, peer types.PublicKey, raw [
 }
 
 func (e *Engine) resolveOnExit(ctx context.Context, query []byte) ([]byte, error) {
-	if e.exitUpstreamEnabled() {
+	if e.exitUpstream != nil && e.exitUpstream.Enabled() {
 		return e.exitUpstream.ExchangeDNS(ctx, query)
 	}
+	return e.resolveDirectOnExit(ctx, query)
+}
+
+func (e *Engine) resolvePeerExitDNS(ctx context.Context, peer types.PublicKey, query []byte) ([]byte, error) {
+	id, spec, err := e.selectedChoice(peer)
+	if err != nil {
+		return nil, err
+	}
+	if id == "" {
+		return e.resolveOnExit(ctx, query)
+	}
+	if id == directChoice {
+		return e.resolveDirectOnExit(ctx, query)
+	}
+	return exitupstream.ExchangeDNS(ctx, e.gatewayBaseDial, spec, query, nil)
+}
+
+func (e *Engine) resolveDirectOnExit(ctx context.Context, query []byte) ([]byte, error) {
 	if e.exitDNSQuery != nil {
 		return e.exitDNSQuery(ctx, query)
 	}
@@ -271,6 +290,9 @@ func (e *Engine) allowExitDNS(pr *peerRuntime, kind byte, inbound bool) bool {
 }
 
 func (e *Engine) allowQueuedPacket(pr *peerRuntime, raw []byte) bool {
+	if isChoiceFrame(raw) {
+		return e.choiceAllowed(pr, raw[1] == 'r')
+	}
 	if ctrlproxy.IsFrame(raw) {
 		return true
 	}

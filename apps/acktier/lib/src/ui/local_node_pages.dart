@@ -11,6 +11,7 @@ import '../services/node_backend.dart';
 import '../services/transport_listeners.dart';
 import 'cockpit_widgets.dart';
 import 'exit_upstream_card.dart';
+import 'exit_publication_editor.dart';
 import 'local_node_config_dialogs.dart';
 import 'local_node_enrollment.dart';
 import 'p2p_mesh_card.dart';
@@ -66,6 +67,7 @@ class LocalNodeConfigTab extends StatefulWidget {
     this.onP2pChanged,
     this.onSetExitUpstream,
     this.onRotateExitUpstream,
+    this.exitBackend,
   });
 
   final String apiUrl;
@@ -107,6 +109,7 @@ class LocalNodeConfigTab extends StatefulWidget {
   final VoidCallback? onP2pChanged;
   final Future<Json?> Function(Json body)? onSetExitUpstream;
   final Future<Json?> Function()? onRotateExitUpstream;
+  final LocalNodeBackend? exitBackend;
 
   String get joinUrl => centerUrl ?? trustedIdentity?.centerUrl ?? '';
 
@@ -827,6 +830,7 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
             onApply: setExitUpstream,
             onRotate: widget.onRotateExitUpstream,
           ),
+        if(widget.exitBackend case final backend?) ExitPublicationEditor(backend:backend),
       ],
     );
   }

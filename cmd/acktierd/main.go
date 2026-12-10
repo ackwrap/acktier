@@ -126,6 +126,7 @@ Usage:
     acktierd dns <hostname>
     acktierd exit-node [--allow-lan-access[=true|false]] [--exit-bypass <ip-or-cidr,...>] [--exit-bypass-domains <rule,...>] [--exit-bypass-dns <ip,...>] <peer-name-or-none>
     acktierd exit-upstream [status|set|rotate|clear] [flags]
+    acktierd exit-upstream publish [config.json] | list <exit> | select <exit> <id|default>
   acktierd transport [<peer> <udp|tcp|hy2|anytls>]
   acktierd peer-relay <peer> <auto | relay[@proto] [hop[@proto] ...]>
     acktierd ping <peer-name-or-ip> [-c <count>]

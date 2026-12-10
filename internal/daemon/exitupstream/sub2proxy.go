@@ -31,6 +31,8 @@ type sub2ProxyDocument struct {
 }
 
 type sub2ProxyEntry struct {
+	NodeUID   string `json:"node_uid"`
+	BindType  string `json:"bind_type"`
 	Socks5URL string `json:"socks5_url"`
 	NodeName  string `json:"node_name"`
 	PoolName  string `json:"pool_name"`
@@ -231,6 +233,9 @@ func parseSub2ProxyEntries(entries []sub2ProxyEntry) ([]ProxySpec, error) {
 			return nil, fmt.Errorf("invalid socks5_url in sub2proxy entry: %w", err)
 		}
 		spec.NodeName = strings.TrimSpace(entry.NodeName)
+		spec.NodeUID = strings.TrimSpace(entry.NodeUID)
+		spec.BindType = entry.BindType
+		spec.Status = entry.Status
 		spec.PoolName = strings.TrimSpace(entry.PoolName)
 		spec.GroupName = strings.TrimSpace(entry.GroupName)
 		spec.ExitIP = strings.TrimSpace(entry.ExitIP)

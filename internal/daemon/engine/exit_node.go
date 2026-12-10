@@ -267,6 +267,13 @@ func containsApprovedRoute(routes []netip.Prefix, dst netip.Addr) bool {
 }
 
 func (e *Engine) gatewayAllowsFlow(src netip.Addr, srcPort uint16, dst netip.Addr, dstPort uint16, proto uint8) bool {
+	if e.directory.userspace.Load() && proto != pktutil.ProtoTCP && proto != pktutil.ProtoUDP &&
+		!e.isApprovedSubnetAddress(netip.AddrPortFrom(dst, dstPort).String()) {
+		id, _, err := e.choiceForSource(src)
+		if err != nil || (id != "" && id != directChoice) {
+			return false
+		}
+	}
 	e.mu.RLock()
 	_, validPeer := e.peersByIP[src]
 	e.mu.RUnlock()

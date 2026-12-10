@@ -224,6 +224,10 @@ json_list_methods() {
 	"p2p_recovery_export": { "passphrase": "str" },
 	"p2p_recovery_import": { "recovery": {}, "passphrase": "str", "hostname": "str", "autoIpv6": true, "relays": [], "minVersion": 0 },
 	"exit_upstream_status": {},
+	"exit_choices": { "target": "str" },
+	"set_exit_choice": { "target": "str", "expected": "str", "id": "str" },
+	"exit_publication": {},
+	"set_exit_publication": { "enabled": false, "allowDirect": false, "feed": "str", "custom": [] },
 	"set_exit_upstream": { "proxies": [], "sub2proxy": "str", "mode": "str", "dnsServers": [] },
 	"rotate_exit_upstream": {}
 }
@@ -829,6 +833,16 @@ case "$1" in
 		esac
 		case "$2" in
 			overview) handle_overview ;;
+			exit_choices)
+				json_load "$input" || { rpc_error "invalid target"; exit 0; }
+				json_get_var target target
+				json_init
+				json_add_string target "$target"
+				localapi_call POST /local/v1/exit-choices "$(json_dump)"
+				;;
+			set_exit_choice) localapi_call POST /local/v1/exit-choices "$input" ;;
+			exit_publication) localapi_call GET /local/v1/exit-publication ;;
+			set_exit_publication) localapi_call PUT /local/v1/exit-publication "$input" ;;
 			status) localapi_call GET /local/v1/status ;;
 			mesh) localapi_call GET /local/v1/mesh ;;
 			netcheck) localapi_call GET /local/v1/netcheck ;;

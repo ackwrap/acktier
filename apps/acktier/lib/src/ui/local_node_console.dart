@@ -18,6 +18,7 @@ import '../services/node_backend.dart';
 import 'desktop_pages.dart';
 import 'exit_protection.dart';
 import 'exit_upstream_card.dart';
+import 'exit_publication_editor.dart';
 import 'local_node_config_dialogs.dart'
     show
         showActiveExitDisruptionDialog,
@@ -694,6 +695,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
                     ? _status
                     : null,
                 onRefresh: () => unawaited(_refresh()),
+                exitBackend: _has(NodeCapability.exitNode) ? _client : null,
                 onApplyExitNode: !_has(NodeCapability.exitNode)
                     ? null
                     : (
@@ -847,6 +849,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
           _status,
           p2pBackend: _has(NodeCapability.decentralized) ? _client : null,
           busy: _busy,
+          exitBackend: _has(NodeCapability.exitNode) && _status!=null ? _client : null,
           onP2pChanged: _refreshLocalState,
           onSetExitUpstream: _has(NodeCapability.exitNode) && _status != null
               ? _setExitUpstream

@@ -37,6 +37,7 @@ async function checkView(source) {
     let trafficPolls = 0;
     let direct = true;
     let exitNode = '';
+    let internetExit = '';
     let allowLanAccess = true;
     let exitBypass = [];
     let exitBypassDomains = [];
@@ -54,6 +55,18 @@ async function checkView(source) {
     const exitWrites = result.exitWrites = [];
     let upstream = { enabled: true, poolSize: 1, mode: 'random', activeExitIp: '192.0.2.42' };
     const rpc = { declare: ({ method, params }) => async (...args) => {
+      if (method === 'exit_choices') return {
+        enabled: true, selected: internetExit, choices: [
+          {id:'direct',name:'Direct',kind:'direct'},
+          {id:'feed:01',name:'Tokyo 01',port:'20011',kind:'node'},
+          {id:'custom:office',name:'Office',kind:'custom'},
+        ],
+      };
+      if (method === 'set_exit_choice') {
+        result.internetExitWrite = args;
+        internetExit = args[2];
+        return {selected: internetExit};
+      }
       if (method === 'exit_upstream_status') return upstream || { enabled: false };
       if (method === 'set_exit_protection') {
         exitWrites.push(args);
@@ -266,6 +279,12 @@ async function checkView(source) {
     select.dispatchEvent(new Event('change', { bubbles: true }));
     await waitFor(() => root.querySelector('.toast-item.err')?.textContent.includes('system routes'));
     result.prematureExitSuccess = [...root.querySelectorAll('.toast-item')].some(el => el.textContent.includes('Exit node updated'));
+    const internet = await waitFor(() => root.querySelector('.cmd-internet-exit select'));
+    if (!internet.textContent.includes('Tokyo 01')) throw new Error('Feed node name missing');
+    internet.value = 'custom:office';
+    internet.dispatchEvent(new Event('change',{bubbles:true}));
+    (await waitFor(() => root.querySelector('.apply-internet-exit'))).click();
+    await waitFor(() => internetExit === 'custom:office' && !root.querySelector('.apply-internet-exit'));
     exitNode = '100.64.0.2'; // Label changes between the click and the refreshed status.
     root.querySelector('.cmd-check input').click();
     await waitFor(() => !select.disabled && select.value === exitNode && !allowLanAccess
@@ -609,6 +628,7 @@ try {
   assert.equal(result.bypassButtonCountWithDomains, true);
   assert.equal(result.reopenedCollapsedWithBadge, true);
   assert.equal(result.prematureExitSuccess, false);
+  assert.deepEqual(result.internetExitWrite,['nodekey:center','','custom:office']);
   assert.equal(result.runtimeSavedInactive, true);
   assert.deepEqual(result.legacyCombinations, [
     [true, false, 'runtime'],

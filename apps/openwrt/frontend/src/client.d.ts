@@ -305,12 +305,22 @@ export interface AckTierBridge {
     relays?: string[];
     minVersion?: number;
   }): Awaitable<DecentralizedStatus | ErrorResult>;
-  exitUpstreamStatus?(): Awaitable<ExitUpstreamStatus | ErrorResult>;
+    exitUpstreamStatus?(): Awaitable<ExitUpstreamStatus | ErrorResult>;
+    exitChoices?(target: string): Awaitable<{enabled:boolean; selected?:string; choices?: {id:string; kind:string; name:string; port?:string; status?:string; tcpVerified?:boolean; udpVerified?:boolean}[]}|ErrorResult>;
+    setExitChoice?(target:string,expected:string,id:string): Awaitable<{selected:string}|ErrorResult>;
+    exitPublication?(): Awaitable<ExitPublication|ErrorResult>;
+    setExitPublication?(config:ExitPublication): Awaitable<ExitPublication|ErrorResult>;
   setExitUpstream?(req: ExitUpstreamRequest): Awaitable<ExitUpstreamStatus | ErrorResult>;
   rotateExitUpstream?(): Awaitable<ExitUpstreamStatus | ErrorResult>;
 }
 
 export type Messages = Readonly<Record<string, string | Readonly<Record<string, string>>>>;
+export interface ExitPublication {
+  enabled:boolean;
+  allowDirect:boolean;
+  feed?:string;
+  custom?:{id:string; name:string; url:string}[];
+}
 export const messages: Readonly<Record<Locale, Messages>>;
 
 export interface PolicySlotProps {

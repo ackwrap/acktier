@@ -351,6 +351,19 @@ func TestExitTCPProxyPinnedTwoHopAnyTLSSymmetricReturnAndNoFallback(t *testing.T
 		t.Fatalf("two-hop AnyTLS ping to ccs did not converge; status=%+v", clientEng.Status().Peers)
 	}
 
+	// The catalogue and acknowledgement must work through the same pinned
+	// two-hop route as the subsequent download, without a center extension.
+	if err := exitEng.SetExitPublication(types.ExitPublication{Enabled: true, AllowDirect: true}); err != nil {
+		t.Fatal(err)
+	}
+	choices, err := clientEng.InternetExits(ctx, "ccs")
+	if err != nil || !choices.Enabled || len(choices.Choices) != 1 || choices.Choices[0].ID != directChoice {
+		t.Fatalf("exit catalogue via cn2rak: %+v, %v", choices, err)
+	}
+	if err := clientEng.SelectInternetExit(ctx, "ccs", choices.Selected, directChoice); err != nil {
+		t.Fatal(err)
+	}
+
 	// Reset byte counters right before the download so we isolate data-plane traffic.
 	clientTCPLn.rx.Store(0)
 	clientTCPLn.tx.Store(0)

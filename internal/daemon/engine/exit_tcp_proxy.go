@@ -36,8 +36,8 @@ func (e *Engine) allowExitStreamFlow(peerKey types.PublicKey, meta exitstream.Fl
 	return e.gatewayAllowsFlow(meta.SrcIP, meta.SrcPort, meta.DstIP, meta.DstPort, pktutil.ProtoTCP)
 }
 
-func (e *Engine) dialExitStreamUpstream(ctx context.Context, meta exitstream.FlowMeta) (net.Conn, error) {
-	return e.dialGatewayTCP(ctx, "tcp", netip.AddrPortFrom(meta.DstIP.Unmap(), meta.DstPort).String())
+func (e *Engine) dialExitStreamUpstream(ctx context.Context, peer types.PublicKey, meta exitstream.FlowMeta) (net.Conn, error) {
+	return e.dialPeerFlow(ctx, "tcp", peer, netip.AddrPortFrom(meta.DstIP.Unmap(), meta.DstPort))
 }
 
 func (e *Engine) allowQueuedExitStreamFrame(pr *peerRuntime, raw []byte) bool {

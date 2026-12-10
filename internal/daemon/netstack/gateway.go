@@ -44,6 +44,7 @@ type GatewayOptions struct {
 	DialTCP       DialStreamFunc
 	DialTCPFlow   DialTCPFlowFunc
 	DialUDP       DialPacketFunc
+	DialUDPFlow   DialTCPFlowFunc
 	Underlay      *underlay.Network
 	HostProtected func(netip.Addr) bool
 	IsOverlayAddr func(netip.Addr) bool
@@ -306,6 +307,22 @@ func (g *Gateway) allows(key flowTuple) bool {
 
 func (g *Gateway) ResetFlows() {
 	g.reset(false)
+}
+
+// ResetMatchingFlows cancels established and pending dials for just the
+// affected sources and destinations, leaving the rest of the stack up.
+func (g *Gateway) ResetMatchingFlows(matches func(src, dst netip.Addr) bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.current == nil {
+		return
+	}
+	for k, f := range g.current.flows {
+		if matches(k.src, k.dst) {
+			f.stop(false)
+			delete(g.current.flows, k)
+		}
+	}
 }
 
 func (g *Gateway) Close() error {

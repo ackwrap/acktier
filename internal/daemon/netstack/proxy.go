@@ -220,7 +220,14 @@ func (g *Gateway) forwardUDP(s *gatewayStack, id stack.TransportEndpointID, p *s
 func (g *Gateway) proxyUDP(s *gatewayStack, key flowTuple, flow *proxyFlow, overlay *gonet.UDPConn) {
 	defer g.finishFlow(s, key, flow, false)
 	ctx, cancel := context.WithTimeout(flow.ctx, 3*time.Second)
-	host, err := g.opts.DialUDP(ctx, "udp", netip.AddrPortFrom(key.dst.Unmap(), key.dstPort).String())
+	dst := netip.AddrPortFrom(key.dst.Unmap(), key.dstPort)
+	var host net.Conn
+	var err error
+	if g.opts.DialUDPFlow != nil {
+		host, err = g.opts.DialUDPFlow(ctx, netip.AddrPortFrom(key.src.Unmap(), key.srcPort), dst)
+	} else {
+		host, err = g.opts.DialUDP(ctx, "udp", dst.String())
+	}
 	cancel()
 	if err != nil || !flow.setHost(host) {
 		return

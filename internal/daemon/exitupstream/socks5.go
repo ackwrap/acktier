@@ -48,6 +48,9 @@ type ProxySpec struct {
 	Username  string
 	Password  string
 	NodeName  string // optional metadata from sub2proxy
+	NodeUID   string
+	BindType  string
+	Status    string
 	PoolName  string
 	GroupName string
 	ExitIP    string

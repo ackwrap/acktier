@@ -5,6 +5,7 @@ import { useDialogClose } from '../utils/useDialog.js';
 import TransportListenersPanel from './TransportListenersPanel.vue';
 import DecentralizedStudio from './DecentralizedStudio.vue';
 import ExitUpstreamStudio from './ExitUpstreamStudio.vue';
+import ExitPublication from './ExitPublication.vue';
 
 const props = defineProps({
   bridge: { type: Object, default: null },
@@ -217,6 +218,7 @@ async function importConfig(event) {
       @refresh="emit('refresh')"
     />
 
+    <ExitPublication v-if="daemonRunning && bridge?.setExitPublication" :bridge="bridge" :t="t" />
     <ExitUpstreamStudio
       v-if="showExitUpstream"
       :bridge="bridge"

@@ -148,6 +148,8 @@ type Engine struct {
 	exitTCPProxyGw                      *netstack.Gateway
 	exitTCPProxyPeer                    atomic.Pointer[types.PublicKey]
 	exitUpstream                        *exitupstream.Manager
+	directory                           exitDirectory
+	feedWake                            chan struct{}
 	kernelGateway           kernelforward.Forwarder
 	kernelPolicy            atomic.Pointer[kernelIngressPolicy]
 	forwardingMode          kernelforward.Mode
@@ -439,12 +441,17 @@ func New(opts Options) (*Engine, error) {
 		return nil, err
 	}
 	e.forwardingMode = fwMode
+	if err := e.initExitDirectory(st); err != nil {
+		_ = e.exitUpstream.Close()
+		return nil, err
+	}
 	if err := e.initExitUpstream(opts.ExitUpstream, st.ExitUpstream, fwMode); err != nil {
 		_ = e.exitUpstream.Close()
 		return nil, err
 	}
 	e.gateway = netstack.NewGateway(netstack.GatewayOptions{
 		MTU: opts.TUN.MTU(), DialTCP: e.dialGatewayTCP, DialUDP: e.dialGatewayUDP, Underlay: physical,
+		DialTCPFlow: e.dialChoiceTCP, DialUDPFlow: e.dialChoiceUDP,
 		HostProtected: e.isHostManagementOrLocalIP, IsOverlayAddr: e.isOverlayAddr,
 		AllowFlow: e.gatewayAllowsFlow, SendBack: e.sendPlainPacketToOverlay, SendBackBatch: e.sendPlainPacketBatchToOverlay,
 	})
@@ -483,6 +490,8 @@ func New(opts Options) (*Engine, error) {
 			go e.tunWriteLoop(writer)
 		}
 	}
+	e.feedWake = make(chan struct{}, 1)
+	go e.watchExitFeed()
 	go e.tunReadLoop()
 	return e, nil
 }

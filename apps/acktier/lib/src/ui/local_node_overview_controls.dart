@@ -4,6 +4,7 @@ class _ExitOrStartCard {
   const _ExitOrStartCard({
     required this.apiUrl,
     required this.selectedExit,
+    this.internetSelector,
     required this.candidates,
     required this.allowLan,
     this.exitProtection = ExitProtectionLevel.off,
@@ -29,6 +30,7 @@ class _ExitOrStartCard {
 
   final String apiUrl;
   final String selectedExit;
+  final Widget? internetSelector;
   final List<({String value, String label})> candidates;
   final bool allowLan;
   final ExitProtectionLevel exitProtection;
@@ -408,6 +410,7 @@ class _ExitOrStartCard {
                 _protectionSelector(context),
               ],
               if (onApplyExit != null && !recoveryOnly) ...[
+                ?internetSelector,
                 _bypassField(context),
                 Wrap(
                   alignment: WrapAlignment.spaceBetween,

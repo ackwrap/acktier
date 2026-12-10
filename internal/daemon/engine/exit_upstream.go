@@ -73,7 +73,7 @@ func (e *Engine) initExitUpstream(explicit *exitupstream.Config, persisted *stat
 }
 
 func (e *Engine) exitUpstreamEnabled() bool {
-	return e != nil && e.exitUpstream != nil && e.exitUpstream.Enabled()
+	return e != nil && (e.directory.userspace.Load() || (e.exitUpstream != nil && e.exitUpstream.Enabled()))
 }
 
 // Explicit subnet advertisements take precedence over an exit default route.

@@ -167,6 +167,9 @@ func (e *Engine) acceptDecryptedInboundDataWithReturn(peerKey types.PublicKey, p
 	if e.handleExitDNSFrame(pr, peerKey, plainIP, reply) {
 		return nil
 	}
+	if e.handleChoiceFrame(pr, plainIP, reply) {
+		return nil
+	}
 	if e.handleInboundExitStreamFrame(pr, peerKey, plainIP, reply) {
 		return nil
 	}

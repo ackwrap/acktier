@@ -14,6 +14,7 @@ AppDestination _transportConfigDestination(
   TransportListenerConfiguration? configuration,
   Json? status, {
   LocalNodeBackend? p2pBackend,
+  LocalNodeBackend? exitBackend,
   bool busy = false,
   VoidCallback? onP2pChanged,
   Future<Json?> Function(Json body)? onSetExitUpstream,
@@ -40,6 +41,7 @@ AppDestination _transportConfigDestination(
           onApply: onSetExitUpstream,
           onRotate: onRotateExitUpstream,
         ),
+      if(exitBackend!=null) ExitPublicationEditor(backend:exitBackend),
     ],
   ),
 );
@@ -126,6 +128,7 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
         p2pBackend: _has(NodeCapability.decentralized) ? _client : null,
         onP2pChanged: _refreshLocalState,
         onSetExitUpstream: canConfigureExitUpstream ? _setExitUpstream : null,
+        exitBackend: canConfigureExitUpstream ? _client : null,
         onRotateExitUpstream: canConfigureExitUpstream
             ? _rotateExitUpstream
             : null,

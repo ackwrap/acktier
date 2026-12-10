@@ -48,6 +48,8 @@ func runExitUpstreamTo(w io.Writer, apiBase string, args []string) error {
 	}
 
 	switch sub {
+	case "list", "select", "publish":
+		return runInternetExit(w, apiBase, args)
 	case "status":
 		fs := flag.NewFlagSet("exit-upstream status", flag.ContinueOnError)
 		fs.SetOutput(io.Discard)
@@ -143,7 +145,7 @@ func runExitUpstreamTo(w io.Writer, apiBase string, args []string) error {
 		return renderExitUpstreamStatus(w, st, *asJSON)
 
 	default:
-		return fmt.Errorf("unknown exit-upstream action %q (expected status, set, rotate, or clear)", sub)
+		return fmt.Errorf("unknown exit-upstream action %q (expected status, set, rotate, clear, publish, list, or select)", sub)
 	}
 }
 

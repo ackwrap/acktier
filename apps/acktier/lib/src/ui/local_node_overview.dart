@@ -6,6 +6,8 @@ import 'package:material_ui/material_ui.dart';
 import '../l10n.dart';
 import '../services/center.dart';
 import '../services/local_node.dart';
+import '../services/node_backend.dart' show LocalNodeBackend;
+import 'internet_exit_selector.dart';
 import 'cockpit_charts.dart';
 import 'cockpit_widgets.dart';
 import 'exit_bypass_dialog.dart';
@@ -39,6 +41,7 @@ class LocalNodeOverview extends StatefulWidget {
     required this.apiUrl,
     required this.onRefresh,
     this.onApplyExitNode,
+    this.exitBackend,
     this.onChangeExitProtection,
     this.onStartDaemon,
     this.requiresServiceInstall = false,
@@ -58,6 +61,7 @@ class LocalNodeOverview extends StatefulWidget {
   });
 
   final Json? status;
+  final LocalNodeBackend? exitBackend;
   final bool recoveringExit;
   final List<double> rxSeries;
   final List<double> txSeries;
@@ -101,6 +105,7 @@ class LocalNodeOverview extends StatefulWidget {
 }
 
 class _LocalNodeOverviewState extends State<LocalNodeOverview> {
+  final _internetSelector = GlobalKey<InternetExitSelectorState>();
   ExitBypassSettings _bypassSettings = const ExitBypassSettings();
   String _selectedExit = '';
   bool _allowLan = true;
@@ -320,6 +325,11 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
     ];
 
     final controlCard = _ExitOrStartCard(
+      internetSelector: widget.exitBackend == null || _selectedExit.isEmpty ||
+          _selectedExit != widget.status?['exitNode'] ||
+          '${widget.status?['exitNodePublicKey'] ?? ''}'.isEmpty
+          ? null : InternetExitSelector(key:_internetSelector,backend:widget.exitBackend!,
+              target:'${widget.status!['exitNodePublicKey']}',busy:widget.busy),
       apiUrl: widget.apiUrl,
       selectedExit: _selectedExit,
       candidates: exitCandidates,
@@ -339,7 +349,13 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
           : (level) => unawaited(_handleExitProtectionChanged(level)),
       onApplyExit: widget.onApplyExitNode == null
           ? null
-          : () => _applyExitChange(submitBypass: true),
+          : () async {
+              final selector = _internetSelector.currentState;
+              if (selector != null && selector.hasChanges) {
+                if (!await selector.apply() || !_hasPendingBypassChanges) return;
+              }
+              if (mounted) _applyExitChange(submitBypass: true);
+            },
       onManageBypass: widget.onApplyExitNode == null ? null : _openBypassDialog,
       onStartDaemon: widget.onStartDaemon,
       requiresServiceInstall: widget.requiresServiceInstall,

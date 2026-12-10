@@ -49,6 +49,36 @@ acktierd exit-node none
 
 也可在 `acktierd up` 时附带 `--exit-node <网关节点名>`。不传 `--allow-lan-access` 会沿用已保存的设置。
 
+### 同一个出口节点，按客户端选直出或 SOCKS5
+
+在**出口节点**的配置页打开「发布可选上网出口」，按需允许本机直出、填写 `sub2proxy` Feed（`auto` 表示本机默认 Feed）或登记具名 SOCKS5。发布不会改变该节点原有默认上游。要求用户态转发或 `auto`；强制 `kernel` 模式会拒绝开启。Feed 服务需在出口本机可访问，无需将 Feed 或代理端口开放给客户端。
+
+也可以把下面的 JSON 保存为仅管理员可读的文件，然后运行 `acktierd exit-upstream publish publication.json`。不带文件名可读回脱敏配置。自定义 `id` 在更名或更新口令时保持不变，不要将已删除的 ID 分配给另一个代理。
+
+```json
+{
+  "enabled": true,
+  "allowDirect": true,
+  "feed": "auto",
+  "custom": [
+    {"id": "office", "name": "公司代理", "url": "socks5://127.0.0.1:1080"}
+  ]
+}
+```
+
+在**客户端**选定全局出口节点后，在「上网出口」选择并点「应用」。`跟随节点默认策略` 沿用原配置，`出口节点本机直出` 明确使用出口主机网络。对应 CLI：
+
+```sh
+acktierd exit-node ccs
+acktierd exit-upstream list ccs
+acktierd exit-upstream select ccs custom:office
+# direct 表示允许的本机直出；default 恢复跟随默认。Feed 使用 list 返回的完整 ID。
+```
+
+选择请求经现有加密链路发给出口，按已认证的客户端公钥保存。中心和中继无须升级；客户端、出口守护进程及对应客户端界面需要支持此功能。旧出口仍可按原方式使用。SOCKS5 用于公网 TCP、UDP 和出口 DNS；固定代理不支持 UDP 或停止服务时不会改走直连，公网 ICMP 不经该代理转发。已批准子网和客户端配置的直连例外仍遵循原路由。
+
+Feed 每 30 秒刷新。列表显示节点名或自动选优组名；TCP / UDP 勾选分别表示曾成功建立 CONNECT 或实际收到 UDP 回包，不是实时健康检查。节点身份按 Feed 中的节点标识识别，不按端口识别；Feed 更新后不会把原选择绑定到同端口的新节点。代理池成员或端口在两次 Feed 刷新之间变化时，目录反映的是上次快照。关闭发布或删除条目会使相应的固定选择不可用，用户可显式恢复跟随默认。
+
 ## 3. 路由接管与防泄漏保护机制
 
 当出口节点启用时，AckTier 采取**「故障闭环（Fail-Closed）」**策略防止流量意外明文泄漏：

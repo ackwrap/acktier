@@ -1,5 +1,9 @@
 export const exitBypassMessages = {
   zh: {
+    internetExit: '上网出口', choiceDefault: '跟随节点默认策略', choiceDirect: '出口节点本机直出',
+    choiceCustom: '自定义 SOCKS5', choiceGroup: '自动选优组', choiceUnavailable: '出口不可用',
+    choiceNotConfirmed: '出口未确认本次选择', choiceApply: '应用',
+    choicePublish: '发布可选上网出口', choiceEnable: '允许客户端选择上网出口',
     exitBypass: '直连例外',
     exitBypassDialogHint: '以下目标将绕过全局出口直连本地网络，切换出口或重启后自动保留。',
     exitBypassIpLabel: 'IP / CIDR 网段',
@@ -23,6 +27,10 @@ export const exitBypassMessages = {
     exitProtectionDlgBypassLabel: '直连例外（IP / 域名）',
   },
   en: {
+    internetExit: 'Internet exit', choiceDefault: 'Follow exit default', choiceDirect: 'Exit host direct',
+    choiceCustom: 'Custom SOCKS5', choiceGroup: 'Auto group', choiceUnavailable: 'Exit unavailable',
+    choiceNotConfirmed: 'Exit selection was not confirmed', choiceApply: 'Apply',
+    choicePublish: 'Publish Internet exits', choiceEnable: 'Allow clients to choose',
     exitBypass: 'Direct exceptions',
     exitBypassDialogHint: 'Matched destinations bypass the global exit node via local WAN and persist across exit switches and restarts.',
     exitBypassIpLabel: 'IP / CIDR networks',
