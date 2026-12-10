@@ -47,7 +47,11 @@ type laneReadyNotifier interface {
 }
 
 type multiLanePeerDriver interface {
-	RegisterPeerStream(addr string, connID uint64, peer types.PublicKey, dialAddr string)
+	BeginLaneProbe(addr string, connID uint64, peer types.PublicKey) uint64
+	LaneProbeRole(addr string, id uint64) bool
+	AcceptLaneChallenge(addr string, id uint64, peer types.PublicKey, fast bool) bool
+	ConfirmLaneProbe(addr string, connID uint64, peer types.PublicKey, nonce uint64) bool
+	HasPeerLane(addr string, peer types.PublicKey, exceptID uint64) bool
 	StreamConnInfoForID(addr string, connID uint64) (uint64, [32]byte, bool)
 	IsConnTxBound(addr string, connID uint64, peer types.PublicKey) bool
 	SelectPeerConn(peer types.PublicKey, dialAddr string, priority bool, flowSlot uint8) (connID uint64, connAddr string, bound bool)
@@ -169,11 +173,31 @@ func (h *Hub) SetLaneReadyHandler(fn func(peer types.PublicKey, ep types.Endpoin
 	}
 }
 
-// RegisterPeerStream associates an authenticated inbound or outbound stream instance with peer.
-func (h *Hub) RegisterPeerStream(ep types.Endpoint, connID uint64, peer types.PublicKey, dialAddr string) {
+func (h *Hub) BeginLaneProbe(ep types.Endpoint, connID uint64, peer types.PublicKey) uint64 {
 	if m, ok := h.Driver(ep.Proto).(multiLanePeerDriver); ok {
-		m.RegisterPeerStream(ep.Addr, connID, peer, dialAddr)
+		return m.BeginLaneProbe(ep.Addr, connID, peer)
 	}
+	return 0
+}
+
+func (h *Hub) ConfirmLaneProbe(ep types.Endpoint, connID uint64, peer types.PublicKey, nonce uint64) bool {
+	m, ok := h.Driver(ep.Proto).(multiLanePeerDriver)
+	return ok && m.ConfirmLaneProbe(ep.Addr, connID, peer, nonce)
+}
+
+func (h *Hub) LaneProbeRole(ep types.Endpoint, id uint64) bool {
+	m, ok := h.Driver(ep.Proto).(multiLanePeerDriver)
+	return ok && m.LaneProbeRole(ep.Addr, id)
+}
+
+func (h *Hub) AcceptLaneChallenge(ep types.Endpoint, id uint64, peer types.PublicKey, fast bool) bool {
+	m, ok := h.Driver(ep.Proto).(multiLanePeerDriver)
+	return ok && m.AcceptLaneChallenge(ep.Addr, id, peer, fast)
+}
+
+func (h *Hub) HasPeerLane(ep types.Endpoint, peer types.PublicKey, exceptID uint64) bool {
+	m, ok := h.Driver(ep.Proto).(multiLanePeerDriver)
+	return ok && m.HasPeerLane(ep.Addr, peer, exceptID)
 }
 
 // StreamConnInfoForID returns exact connID's unique instance ID and TLS EKM channel binding.
@@ -209,6 +233,9 @@ func (h *Hub) SelectPeerConn(ep types.Endpoint, peer types.PublicKey, priority b
 func (h *Hub) SendConnPacket(ctx context.Context, ep types.Endpoint, connID uint64, pkt []byte) error {
 	if m, ok := h.Driver(ep.Proto).(multiLanePeerDriver); ok && connID != 0 {
 		return m.SendConnPacket(ctx, ep.Addr, connID, pkt)
+	}
+	if connID != 0 {
+		return net.ErrClosed
 	}
 	return h.Send(ctx, ep, pkt)
 }

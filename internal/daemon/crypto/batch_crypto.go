@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"runtime"
 	"sync"
+	"time"
 
 	"github.com/ackwrap/acktier/pkg/protocol"
 	"github.com/ackwrap/acktier/pkg/types"
@@ -93,6 +94,7 @@ func initCryptoWorkers() {
 }
 
 func sealPacketRange(ac *activeCipher, localPub types.PublicKey, baseCounter uint64, plainPkts, dsts, out [][]byte, start, end int) {
+	sec := time.Now().Unix()
 	nonce := borrowDataNonce(0)
 	defer dataNonces.Put(nonce)
 	for i := start; i < end; i++ {
@@ -104,7 +106,7 @@ func sealPacketRange(ac *activeCipher, localPub types.PublicKey, baseCounter uin
 			dst = make([]byte, need)
 		}
 		hdr := dst[:protocol.DataHeaderSize]
-		protocol.WriteHeader(hdr, protocol.PacketData, protocol.IPDataFlags(plain))
+		protocol.WriteHeader(hdr, protocol.PacketData, ac.flowHints.FlagsAt(plain, sec))
 		copy(hdr[4:12], localPub[:8])
 		binary.BigEndian.PutUint64(hdr[12:20], counter)
 		binary.BigEndian.PutUint64(nonce[4:], counter)
@@ -309,6 +311,7 @@ func (m *Manager) OpenPacketBatchInto(wirePkts [][]byte, dsts [][]byte, outPeers
 
 	// Ordered anti-replay pass on caller goroutine: zero replay-window contention
 	// and guaranteed detection of duplicate counters within the same batch.
+	sec := time.Now().Unix()
 	meta := st.metaUsed
 	for i := range count {
 		if outErrs[i] != nil || meta[i].ac == nil {
@@ -318,6 +321,8 @@ func (m *Manager) OpenPacketBatchInto(wirePkts [][]byte, dsts [][]byte, outPeers
 			outPeers[i] = types.PublicKey{}
 			outPlain[i] = nil
 			outErrs[i] = ErrReplayPacket
+		} else {
+			meta[i].ac.flowHints.ObserveAt(outPlain[i][len(dsts[i]):], wirePkts[i][3], sec)
 		}
 	}
 

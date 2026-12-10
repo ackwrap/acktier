@@ -141,6 +141,7 @@ type hy2StreamConn struct {
 	*quic.Stream
 	conn      *quic.Conn
 	datagrams bool
+	flowHints bool
 
 	// FastOpen client streams pipeline the first write behind TCPRequest, then
 	// wait for respDone before reporting the first write as succeeded so a peer

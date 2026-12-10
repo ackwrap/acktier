@@ -93,10 +93,6 @@ func (e *Engine) flushQueuedRelayFrames(items []queuedRelayFrame, scratchBufs *[
 		// endpoint/lane switches never reorder frames within a flow.
 		for j := i; j < len(items); j++ {
 			if items[j].frame.Inner == nil {
-				if len(g) == 0 {
-					end = j + 1
-					continue
-				}
 				break
 			}
 			if items[j].ep != ep || items[j].nextPeer != nextPeer || items[j].lease != lease {
@@ -108,9 +104,8 @@ func (e *Engine) flushQueuedRelayFrames(items []queuedRelayFrame, scratchBufs *[
 			}
 			wire, laneEP, connID, circuitExp, err := e.encodeRelayItemZeroCopy(items[j], scratchBufs[j][:], true, &cache)
 			if err != nil {
-				end = j + 1
 				if len(g) == 0 {
-					continue
+					end = j + 1
 				}
 				break
 			}
@@ -154,9 +149,8 @@ func (e *Engine) flushQueuedRelayFrames(items []queuedRelayFrame, scratchBufs *[
 				}
 				wire, laneEP, connID, _, encErr := e.encodeRelayItemZeroCopy(items[k], scratchBufs[k][:], false, &freshCache)
 				if encErr != nil {
-					newEnd = k + 1
 					if len(g) == 0 {
-						continue
+						newEnd = k + 1
 					}
 					break
 				}
@@ -239,7 +233,7 @@ func (e *Engine) flushQueuedRelayFrames(items []queuedRelayFrame, scratchBufs *[
 			if groupConnID != 0 {
 				sent, err = e.sendBoundPeerBatch(retryCtx, groupEP, groupConnID, nextPeer, g)
 			} else {
-				sent, err = e.sendSanitizedPeerBatchFor(ctx, nextPeer, groupEP, g)
+				sent, err = e.sendSanitizedPeerBatchFor(retryCtx, nextPeer, groupEP, g)
 			}
 			retryCancel()
 		}
@@ -251,11 +245,14 @@ func (e *Engine) flushQueuedRelayFrames(items []queuedRelayFrame, scratchBufs *[
 			e.peerRelayedFrames.Add(uint64(sent))
 			e.peerRelayedBytes.Add(totalBytes)
 		}
-		if err != nil && sent < len(g) && groupEP != ep {
+		if err != nil && sent < len(g) && (groupEP != ep || e.hub.HasPeerLane(ep, nextPeer, groupConnID)) {
 			// A secondary lane closed; retry remaining frames across remaining peer lanes
 			// before invalidating the primary endpoint.
 			remStart := runStart + sent
 			if reencodeWithoutCircuit(remStart) {
+				if reselectIfUnavailable() {
+					continue
+				}
 				retryCtx, retryCancel := context.WithTimeout(context.Background(), 5*time.Second)
 				var rSent int
 				if groupConnID != 0 {
@@ -276,7 +273,7 @@ func (e *Engine) flushQueuedRelayFrames(items []queuedRelayFrame, scratchBufs *[
 			}
 		}
 		if err != nil && sent < len(g) {
-			if groupEP == ep {
+			if groupEP == ep && !e.hub.HasPeerLane(ep, nextPeer, groupConnID) {
 				e.recordPeerSendFailure(nextPeer, ep)
 			}
 			for k := sent; k < len(g); k++ {
@@ -533,15 +530,14 @@ func (e *Engine) encodeMeshCircuitOnConnCached(
 func (e *Engine) encodeMeshHopCached(
 	dst []byte, next types.PublicKey, ep types.Endpoint, frame protocol.MeshForward,
 	lease *time.Time, allowCircuit bool, cache *meshRelayBatchCache,
-) ([]byte, uint64, time.Time, error) {
+) ([]byte, types.Endpoint, uint64, time.Time, error) {
 	prio, slot := protocol.ClassifyWireFrame(frame.Inner)
 	laneConnID, laneAddr, isBound := e.hub.SelectPeerConn(ep, next, prio, slot)
 	laneEP := ep
 	if laneAddr != "" {
 		laneEP.Addr = laneAddr
 	}
-	wire, _, connID, exp, err := e.encodeMeshHopLaneCached(dst, next, laneEP, laneConnID, isBound, frame, lease, allowCircuit, cache)
-	return wire, connID, exp, err
+	return e.encodeMeshHopLaneCached(dst, next, laneEP, laneConnID, isBound, frame, lease, allowCircuit, cache)
 }
 
 func (e *Engine) encodeMeshHopLaneCached(

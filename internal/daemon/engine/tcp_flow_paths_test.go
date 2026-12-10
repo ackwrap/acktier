@@ -161,6 +161,10 @@ type observedTCPPaths struct {
 	sends atomic.Uint64
 }
 
+// Exercise the two-candidate fallback used when a peer does not complete
+// a lane challenge. New peers use their authenticated per-hop pool instead.
+func (d *observedTCPPaths) BeginLaneProbe(string, uint64, types.PublicKey) uint64 { return 0 }
+
 func (d *observedTCPPaths) CanReuseTCPPaths(paths [2]transport.TCPPath, _ time.Time) bool {
 	// This test exercises flow routing and failure recovery, not platform
 	// congestion telemetry. Both real connections must still be present.

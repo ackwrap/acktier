@@ -399,9 +399,6 @@ func (e *Engine) handleMeshCircuitSetup(pkt []byte, ep types.Endpoint, connID ui
 	if err != nil {
 		return
 	}
-	if connID != 0 {
-		e.authenticateInboundStream(ep, connID, setup.Sender)
-	}
 	ep.IsLAN = false
 	key := meshCircuitKey{peer: setup.Sender, route: setup.MeshCircuitRoute, ep: ep, connID: connID}
 	now := time.Now()
@@ -446,6 +443,9 @@ func (e *Engine) handleMeshCircuitSetup(pkt []byte, ep types.Endpoint, connID ui
 	phase, id := e.meshCircuits.accept(in, setup, now)
 	e.mu.RUnlock()
 	if id != (protocol.MeshCircuitID{}) {
+		if phase == protocol.MeshCircuitReady {
+			e.authenticateInboundStream(ep, connID, setup.Sender)
+		}
 		setup.Phase, setup.ID, setup.Sender = phase, id, local
 		e.sendMeshCircuitSetup(key, setup)
 	}

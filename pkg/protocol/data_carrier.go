@@ -9,32 +9,38 @@ import (
 const (
 	dataFlagIP       byte = 1 << 0
 	DataFlagPriority byte = 1 << 1
-	dataFlowSlotMask byte = 0x3F // 6 bits -> 0 (unassigned/fast) or 1..63 (bulk flow slot)
-	DataFlowSlotMax       = 63
+	DataFlowSlotMax       = 64
 
 	innerMarkerExitDNS   byte = 0xa1
 	innerMarkerCtrlProxy byte = 0xa2
 	innerMarkerExitStrm  byte = 0xa3
 )
 
-// EncodeDataFlags packs L3 carrier hint, priority bit, and flow slot (0..63) into PacketData's flags byte.
+// Priority frames carry no slot. One unused priority/slot combination encodes
+// bulk slot 64, leaving the legacy unclassified IP flag (0x01) unchanged.
 func EncodeDataFlags(isIP, priority bool, flowSlot uint8) byte {
 	var f byte
 	if isIP {
 		f |= dataFlagIP
 	}
 	if priority {
-		f |= DataFlagPriority
+		return f | DataFlagPriority
 	}
 	if flowSlot > DataFlowSlotMax {
-		flowSlot = uint8(1 + int(flowSlot)%DataFlowSlotMax)
+		flowSlot = 1 + flowSlot%DataFlowSlotMax
+	}
+	if flowSlot == DataFlowSlotMax {
+		return f | DataFlagPriority | 1<<2
 	}
 	return f | (flowSlot << 2)
 }
 
 // DecodeDataFlags unpacks PacketData's flags byte.
 func DecodeDataFlags(flags byte) (isIP, priority bool, flowSlot uint8) {
-	return flags&dataFlagIP != 0, flags&DataFlagPriority != 0, (flags >> 2) & dataFlowSlotMask
+	if flags&^dataFlagIP == DataFlagPriority|1<<2 {
+		return flags&dataFlagIP != 0, false, DataFlowSlotMax
+	}
+	return flags&dataFlagIP != 0, flags&DataFlagPriority != 0, flags >> 2
 }
 
 // MeshDatagramOverhead budgets for the full authenticated hop header even
@@ -44,32 +50,29 @@ func MeshDatagramOverhead(hops int) int {
 	return meshForwardHeaderSize + ControlAuthTagSize + 2*list
 }
 
-// IPDataFlags computes a zero-overhead transport hint for PacketData's header flags byte:
-//   - Bit 0 (dataFlagIP): set for valid L3 IPv4/IPv6 packets (unreliable QUIC datagram eligible);
-//   - Bit 1 (DataFlagPriority): set for ICMP, DNS/NTP, small interactive UDP, and inner control RPCs;
-//   - Bits 2..7 (1..63): canonical bidirectional flow slot so forward and return legs of an
-//     application TCP/UDP stream or exitstream share a consistent lane hint without decrypting at relays.
+// IPDataFlags classifies a payload when no peer-specific state is available.
 func IPDataFlags(p []byte) byte {
+	return classifyData(p, nil, 0, 0)
+}
+
+func classifyData(p []byte, hints *FlowHints, preferred uint8, sec int64) byte {
 	if len(p) >= 20 && p[0]>>4 == 4 && p[0]&15 >= 5 {
 		ihl := int(p[0]&15) * 4
 		if ihl <= len(p) && int(binary.BigEndian.Uint16(p[2:4])) == len(p) {
-			prio, slot := classifyL4Flow(p[9], p[12:16], p[16:20], p[ihl:], len(p))
-			return EncodeDataFlags(true, prio, slot)
+			if binary.BigEndian.Uint16(p[6:8])&0x3fff != 0 {
+				return dataFlagIP // fragments need not contain a transport header
+			}
+			return classifyIPFlow(p[9], p[12:16], p[16:20], p[ihl:], len(p), hints, preferred, sec)
 		}
 	}
 	if len(p) >= 40 && p[0]>>4 == 6 && 40+int(binary.BigEndian.Uint16(p[4:6])) == len(p) {
-		prio, slot := classifyL4Flow(p[6], p[8:24], p[24:40], p[40:], len(p))
-		return EncodeDataFlags(true, prio, slot)
+		return classifyIPFlow(p[6], p[8:24], p[24:40], p[40:], len(p), hints, preferred, sec)
 	}
 	// Non-IP tunnel payloads keep dataFlagIP == 0 so QUIC/HY2 always uses reliable streams.
 	if len(p) >= 24 && p[0] == innerMarkerExitStrm && p[1] == 0x01 {
-		kind := p[2]
-		switch kind {
-		case 1, 2, 4, 6: // KindOpen, KindOpenAck, KindAck, KindRst
-			return EncodeDataFlags(false, true, 0)
-		case 3, 5: // KindData, KindFin
+		if p[2] >= 1 && p[2] <= 6 {
 			streamID := binary.BigEndian.Uint64(p[4:12])
-			return EncodeDataFlags(false, false, slotFromHash64(mixFlow64(streamID)))
+			return EncodeDataFlags(false, false, hints.slot(max(mixFlow64(streamID), 1), preferred, sec, p[2] == 1, p[2] == 5 || p[2] == 6))
 		}
 	}
 	if (len(p) >= 10 && p[0] == innerMarkerExitDNS) || (len(p) >= 12 && p[0] == innerMarkerCtrlProxy) {
@@ -78,7 +81,7 @@ func IPDataFlags(p []byte) byte {
 	return 0
 }
 
-func classifyL4Flow(proto byte, srcIP, dstIP, l4 []byte, totalLen int) (priority bool, slot uint8) {
+func classifyL4Flow(proto byte, srcIP, dstIP, l4 []byte, totalLen int) (priority bool, key uint64) {
 	switch proto {
 	case 1, 58: // ICMPv4, ICMPv6 (Echo ping, PMTUD PTB, etc.)
 		return true, 0
@@ -91,7 +94,7 @@ func classifyL4Flow(proto byte, srcIP, dstIP, l4 []byte, totalLen int) (priority
 		if srcPort == 53 || dstPort == 53 {
 			return true, 0
 		}
-		return false, symmetricTupleSlot(proto, srcIP, dstIP, srcPort, dstPort)
+		return false, symmetricTupleHash(proto, srcIP, dstIP, srcPort, dstPort)
 	case 17: // UDP
 		if len(l4) < 8 {
 			return false, 0
@@ -101,13 +104,23 @@ func classifyL4Flow(proto byte, srcIP, dstIP, l4 []byte, totalLen int) (priority
 		if srcPort == 53 || dstPort == 53 || srcPort == 123 || dstPort == 123 || totalLen <= 160 {
 			return true, 0
 		}
-		return false, symmetricTupleSlot(proto, srcIP, dstIP, srcPort, dstPort)
+		return false, symmetricTupleHash(proto, srcIP, dstIP, srcPort, dstPort)
 	default:
 		return false, 0
 	}
 }
 
-func symmetricTupleSlot(proto byte, ipA, ipB []byte, portA, portB uint16) uint8 {
+func classifyIPFlow(proto byte, src, dst, l4 []byte, size int, h *FlowHints, preferred uint8, sec int64) byte {
+	prio, key := classifyL4Flow(proto, src, dst, l4, size)
+	var opening, closing bool
+	if proto == 6 && len(l4) >= 20 {
+		opening = l4[13]&0x12 == 0x02 // initial SYN
+		closing = l4[13]&0x05 != 0    // FIN or RST
+	}
+	return EncodeDataFlags(true, prio, h.slot(key, preferred, sec, opening, closing))
+}
+
+func symmetricTupleHash(proto byte, ipA, ipB []byte, portA, portB uint16) uint64 {
 	swap := false
 	for i := 0; i < len(ipA) && i < len(ipB); i++ {
 		if ipA[i] != ipB[i] {
@@ -147,7 +160,7 @@ func symmetricTupleSlot(proto byte, ipA, ipB []byte, portA, portB uint16) uint8 
 	h = (h ^ uint64(portA&0xff)) * prime64
 	h = (h ^ uint64(portB>>8)) * prime64
 	h = (h ^ uint64(portB&0xff)) * prime64
-	return slotFromHash64(mixFlow64(h))
+	return max(mixFlow64(h), 1)
 }
 
 func mixFlow64(x uint64) uint64 {
@@ -209,20 +222,35 @@ func unwrapMeshInnerHeader(pkt []byte) (PacketType, byte, int, bool) {
 // CarriesIPData classifies a frame for unreliable transport. It does not
 // authenticate the envelope; receivers must still run their normal decoders.
 func CarriesIPData(pkt []byte) bool {
+	return datagramEligible(pkt, true)
+}
+
+// LegacyDatagramEligible reports whether a peer predating flow hints accepts
+// this exact wire frame as a datagram. Never rewrite a signed mesh envelope.
+func LegacyDatagramEligible(pkt []byte) bool {
+	return datagramEligible(pkt, false)
+}
+
+func datagramEligible(pkt []byte, flowHints bool) bool {
 	kind, flags, _, err := ParseHeader(pkt)
 	if err != nil {
 		return false
 	}
-	if kind == PacketData {
-		return flags&dataFlagIP != 0 && len(pkt) >= DataWireOverhead
+	size := len(pkt)
+	if kind != PacketData {
+		var ok bool
+		kind, flags, size, ok = unwrapMeshInnerHeader(pkt)
+		if !ok {
+			return false
+		}
 	}
-	inner, hint, innerLen, ok := unwrapMeshInnerHeader(pkt)
-	return ok && inner == PacketData && hint&dataFlagIP != 0 && innerLen >= DataWireOverhead
+	return kind == PacketData && size >= DataWireOverhead &&
+		(flags == dataFlagIP || flowHints && flags&dataFlagIP != 0)
 }
 
 // ClassifyWireFrame inspects an outer or mesh-wrapped wire frame in O(1) without
 // decryption and returns whether it belongs on the low-latency fast lane (priority)
-// or a deterministic bulk flow slot (1..63).
+// or an opaque bulk flow slot (1..64).
 func ClassifyWireFrame(pkt []byte) (priority bool, flowSlot uint8) {
 	kind, flags, _, err := ParseHeader(pkt)
 	if err != nil {

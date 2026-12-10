@@ -30,9 +30,13 @@ func (s *hy2StreamConn) writeDataBatch(ctx context.Context, writer *bufio.Writer
 		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 	}
+	eligible := protocol.CarriesIPData
+	if !s.flowHints {
+		eligible = protocol.LegacyDatagramEligible
+	}
 	for i := 0; i < len(packets); {
 		start := i
-		for i < len(packets) && (len(packets[i]) > limit || !protocol.CarriesIPData(packets[i])) {
+		for i < len(packets) && (len(packets[i]) > limit || !eligible(packets[i])) {
 			i++
 		}
 		if start < i {

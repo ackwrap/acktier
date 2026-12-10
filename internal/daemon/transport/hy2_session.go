@@ -23,6 +23,7 @@ const (
 	hy2RxHeader      = "Hysteria-CC-RX"
 	hy2UDPHeader     = "Hysteria-UDP"
 	hy2DataHeader    = "Acktier-Data-Datagram"
+	hy2FlowHeader    = "Acktier-Flow-Hints"
 	hy2PaddingHeader = "Hysteria-Padding"
 )
 
@@ -33,6 +34,7 @@ func openHY2PeerStream(ctx context.Context, conn *quic.Conn) (*hy2StreamConn, er
 	}
 	req.Header.Set(hy2AuthHeader, peerCarrierAuth)
 	req.Header.Set(hy2DataHeader, "1")
+	req.Header.Set(hy2FlowHeader, "1")
 	req.Header.Set(hy2RxHeader, "0")
 	req.Header.Set(hy2PaddingHeader, string(appendHY2Padding(nil, 256, 2048)))
 	h3 := (&http3.Transport{MaxResponseHeaderBytes: 16 << 10}).NewClientConn(conn)
@@ -62,6 +64,7 @@ func openHY2PeerStream(ctx context.Context, conn *quic.Conn) (*hy2StreamConn, er
 	}
 	s := newHY2ClientStreamConn(stream, conn)
 	s.datagrams = resp.Header.Get(hy2DataHeader) == "1" && conn.ConnectionState().SupportsDatagrams.Remote
+	s.flowHints = resp.Header.Get(hy2FlowHeader) == "1"
 	return s, nil
 }
 
@@ -110,6 +113,7 @@ type hy2ServerSession struct {
 	configure     sync.Once
 	authenticated atomic.Bool
 	datagrams     atomic.Bool
+	flowHints     atomic.Bool
 	claimed       atomic.Bool
 }
 
@@ -122,10 +126,14 @@ func (s *hy2ServerSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.configure.Do(func() {
 		useHY2BBR(s.conn)
 		s.datagrams.Store(r.Header.Get(hy2DataHeader) == "1" && s.conn.ConnectionState().SupportsDatagrams.Remote)
+		s.flowHints.Store(r.Header.Get(hy2FlowHeader) == "1")
 		s.authenticated.Store(true)
 	})
 	if s.datagrams.Load() {
 		w.Header().Set(hy2DataHeader, "1")
+		if s.flowHints.Load() {
+			w.Header().Set(hy2FlowHeader, "1")
+		}
 	}
 	w.Header().Set(hy2UDPHeader, "false")
 	w.Header().Set(hy2RxHeader, "auto")
@@ -183,7 +191,7 @@ func (s *hy2ServerSession) acceptPeerStream(stream *quic.Stream) error {
 
 	ekm, hasEKM := exportChannelBinding(s.conn.ConnectionState().TLS)
 	conn := &carrierStream{
-		Conn:         &hy2StreamConn{Stream: stream, conn: s.conn, datagrams: s.datagrams.Load()},
+		Conn:         &hy2StreamConn{Stream: stream, conn: s.conn, datagrams: s.datagrams.Load(), flowHints: s.flowHints.Load()},
 		ekm:          ekm,
 		hasEKM:       hasEKM,
 		closeSession: func() error { return closeHY2Session(s.conn) },

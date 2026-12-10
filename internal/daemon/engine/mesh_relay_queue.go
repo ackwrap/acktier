@@ -28,6 +28,25 @@ type relayHopQueue struct {
 	stopCh    chan struct{}
 }
 
+type relayQueueKey struct {
+	peer   types.PublicKey
+	stream bool
+	slot   uint8
+	local  bool
+}
+
+func streamQueueKey(peer types.PublicKey, item queuedRelayFrame) relayQueueKey {
+	key := relayQueueKey{peer: peer, local: item.localPeer != nil}
+	key.stream = item.ep.Proto == types.ProtoTCP || item.ep.Proto == types.ProtoAnyTLS
+	if key.stream {
+		key.slot = item.flowSlot
+		if item.priority {
+			key.slot = protocol.DataFlowSlotMax + 1
+		}
+	}
+	return key
+}
+
 func (hop *relayHopQueue) growToLocked(newCap int) {
 	oldCap := len(hop.ring)
 	if newCap <= oldCap {
@@ -49,11 +68,12 @@ func (hop *relayHopQueue) growToLocked(newCap int) {
 // 4096 frames for high-BDP TCP/AnyTLS hops, 16384 frames global). Single-packet
 // bursts coalesce automatically into up-to-64-frame SendBatch calls on egress.
 type meshRelayQueues struct {
-	mu     sync.Mutex
-	closed bool
-	hops   map[types.PublicKey]*relayHopQueue
-	queued atomic.Int64
-	wg     sync.WaitGroup
+	mu         sync.Mutex
+	closed     bool
+	hops       map[relayQueueKey]*relayHopQueue
+	peerQueued map[types.PublicKey]int
+	queued     atomic.Int64
+	wg         sync.WaitGroup
 }
 
 func (m *meshRelayQueues) enqueueFrames(e *Engine, nextPeer types.PublicKey, items []queuedRelayFrame) {
@@ -73,13 +93,6 @@ func (m *meshRelayQueues) enqueueFramesFrom(e *Engine, inProto types.TransportPr
 	default:
 	}
 
-	streamIngress := inProto != "" && !inProto.UsesUDP()
-	streamHop := streamIngress || (items[0].ep.Proto != "" && !items[0].ep.Proto.UsesUDP())
-	hopCapLimit := relayPerHopFrameLimit
-	if streamHop {
-		hopCapLimit = relayStreamHopFrameLimit
-	}
-
 	nowInit := time.Now().UnixNano()
 	for i := range items {
 		prio, slot := protocol.ClassifyWireFrame(items[i].frame.Inner)
@@ -87,7 +100,23 @@ func (m *meshRelayQueues) enqueueFramesFrom(e *Engine, inProto types.TransportPr
 		items[i].flowSlot = slot
 		items[i].enqueuedNano = nowInit
 	}
+	for len(items) > 0 {
+		key := streamQueueKey(nextPeer, items[0])
+		n := 1
+		for n < len(items) && streamQueueKey(nextPeer, items[n]) == key {
+			n++
+		}
+		m.enqueueRun(e, key, inProto, items[:n])
+		items = items[n:]
+	}
+}
 
+func (m *meshRelayQueues) enqueueRun(e *Engine, key relayQueueKey, inProto types.TransportProto, items []queuedRelayFrame) {
+	streamIngress := inProto != "" && !inProto.UsesUDP()
+	hopCapLimit := relayPerHopFrameLimit
+	if streamIngress || items[0].ep.Proto != "" && !items[0].ep.Proto.UsesUDP() {
+		hopCapLimit = relayStreamHopFrameLimit
+	}
 	var deadline time.Time
 	var timer *time.Timer
 	pushed := 0
@@ -98,20 +127,32 @@ func (m *meshRelayQueues) enqueueFramesFrom(e *Engine, inProto types.TransportPr
 			break
 		}
 		if m.hops == nil {
-			m.hops = make(map[types.PublicKey]*relayHopQueue)
+			m.hops = make(map[relayQueueKey]*relayHopQueue)
+			m.peerQueued = make(map[types.PublicKey]int)
 		}
-		hop := m.hops[nextPeer]
+		hop := m.hops[key]
 		if hop == nil {
+			if len(m.hops) >= 1024 {
+				m.mu.Unlock()
+				break
+			}
+			initial, prio := relayPerHopFrameLimit, relayPrioFrameLimit
+			if key.stream {
+				initial = 16
+				if !items[0].priority {
+					prio = 0
+				}
+			}
 			hop = &relayHopQueue{
-				prioRing: make([]queuedRelayFrame, relayPrioFrameLimit),
-				ring:     make([]queuedRelayFrame, relayPerHopFrameLimit),
+				prioRing: make([]queuedRelayFrame, prio),
+				ring:     make([]queuedRelayFrame, initial),
 				notifyCh: make(chan struct{}, 1),
 				spaceCh:  make(chan struct{}, 1),
 				stopCh:   make(chan struct{}),
 			}
-			m.hops[nextPeer] = hop
+			m.hops[key] = hop
 			m.wg.Add(1)
-			go m.runHopWorker(e, nextPeer, hop)
+			go m.runHopWorker(e, key, hop)
 		}
 
 		nowNano := time.Now().UnixNano()
@@ -129,6 +170,10 @@ func (m *meshRelayQueues) enqueueFramesFrom(e *Engine, inProto types.TransportPr
 		// once standing queue exceeds 30ms so upstream TCP feels backpressure instead
 		// of piling up 5+ MiB of bufferbloat.
 		effBulkCap := hopCapLimit
+		if key.stream {
+			// A single stalled slot must leave bulk room for the other sockets.
+			effBulkCap = hopCapLimit / 4
+		}
 		if headSojourn >= relayMaxBulkSojourn {
 			effBulkCap = max(128, min(len(hop.ring), hop.count))
 		} else {
@@ -139,9 +184,9 @@ func (m *meshRelayQueues) enqueueFramesFrom(e *Engine, inProto types.TransportPr
 				}
 			}
 			needCap := hop.count + remBulk
-			if needCap > len(hop.ring) && len(hop.ring) < hopCapLimit {
+			if needCap > len(hop.ring) && len(hop.ring) < effBulkCap {
 				newCap := len(hop.ring)
-				for newCap < needCap && newCap < hopCapLimit {
+				for newCap < needCap && newCap < effBulkCap {
 					newCap <<= 1
 				}
 				hop.growToLocked(newCap)
@@ -152,7 +197,12 @@ func (m *meshRelayQueues) enqueueFramesFrom(e *Engine, inProto types.TransportPr
 		prioMask := len(hop.prioRing) - 1
 		bulkMask := len(hop.ring) - 1
 		for _, item := range items[pushed:] {
-			if int(m.queued.Load())+accept >= relayGlobalFrameLimit {
+			globalLimit, peerLimit := relayGlobalFrameLimit, hopCapLimit
+			if key.stream && !item.priority {
+				globalLimit -= relayPrioFrameLimit
+				peerLimit -= relayPrioFrameLimit
+			}
+			if int(m.queued.Load())+accept >= globalLimit || m.peerQueued[key.peer]+accept >= peerLimit {
 				break
 			}
 			item.enqueuedNano = nowNano
@@ -173,13 +223,14 @@ func (m *meshRelayQueues) enqueueFramesFrom(e *Engine, inProto types.TransportPr
 		}
 		if accept > 0 {
 			m.queued.Add(int64(accept))
+			m.peerQueued[key.peer] += accept
 			pushed += accept
 			select {
 			case hop.notifyCh <- struct{}{}:
 			default:
 			}
 		}
-		if pushed >= len(items) || !streamIngress {
+		if pushed >= len(items) || !streamIngress || key.stream {
 			m.mu.Unlock()
 			break
 		}
@@ -243,7 +294,7 @@ func (m *meshRelayQueues) enqueueFramesFrom(e *Engine, inProto types.TransportPr
 	}
 }
 
-func (m *meshRelayQueues) drainHop(hop *relayHopQueue) {
+func (m *meshRelayQueues) drainHop(key relayQueueKey, hop *relayHopQueue) {
 	var dropped []queuedRelayFrame
 	m.mu.Lock()
 	total := hop.prioCount + hop.count
@@ -268,6 +319,10 @@ func (m *meshRelayQueues) drainHop(hop *relayHopQueue) {
 			hop.count = 0
 		}
 		m.queued.Add(-int64(len(dropped)))
+		m.peerQueued[key.peer] -= len(dropped)
+	}
+	if m.peerQueued[key.peer] == 0 {
+		delete(m.peerQueued, key.peer)
 	}
 	m.mu.Unlock()
 	for i := range dropped {
@@ -275,12 +330,11 @@ func (m *meshRelayQueues) drainHop(hop *relayHopQueue) {
 	}
 }
 
-func (m *meshRelayQueues) runHopWorker(e *Engine, nextPeer types.PublicKey, hop *relayHopQueue) {
+func (m *meshRelayQueues) runHopWorker(e *Engine, key relayQueueKey, hop *relayHopQueue) {
 	defer m.wg.Done()
-	defer m.drainHop(hop)
+	defer m.drainHop(key, hop)
 
 	var batch [maxOutboundBatch]queuedRelayFrame
-	var scratchBufs [maxOutboundBatch][outboundWireBufSize]byte
 	idle := time.NewTimer(relayWorkerIdleTimeout)
 	defer idle.Stop()
 
@@ -290,7 +344,7 @@ func (m *meshRelayQueues) runHopWorker(e *Engine, nextPeer types.PublicKey, hop 
 		// Check retirement under the same lock so a removed/closed hop never sends
 		// backlog frames after revocation or reset.
 		m.mu.Lock()
-		if m.closed || m.hops[nextPeer] != hop {
+		if m.closed || m.hops[key] != hop {
 			m.mu.Unlock()
 			return
 		}
@@ -323,11 +377,18 @@ func (m *meshRelayQueues) runHopWorker(e *Engine, nextPeer types.PublicKey, hop 
 		}
 		if n > 0 {
 			m.queued.Add(-int64(n))
+			m.peerQueued[key.peer] -= n
 		}
 		m.mu.Unlock()
 
 		if n > 0 {
-			e.flushQueuedRelayFrames(batch[:n], &scratchBufs)
+			if key.local {
+				e.flushLocalStreamFrames(batch[:n])
+			} else {
+				scratch := relayBatchBufPool.Get().(*[maxOutboundBatch][outboundWireBufSize]byte)
+				e.flushQueuedRelayFrames(batch[:n], scratch)
+				relayBatchBufPool.Put(scratch)
+			}
 			for i := range n {
 				batch[i].release()
 			}
@@ -349,15 +410,15 @@ func (m *meshRelayQueues) runHopWorker(e *Engine, nextPeer types.PublicKey, hop 
 			// runs so no concurrent enqueue can push into a drained ring.
 			m.mu.Lock()
 			m.closed = true
-			if m.hops[nextPeer] == hop {
-				delete(m.hops, nextPeer)
+			if m.hops[key] == hop {
+				delete(m.hops, key)
 			}
 			m.mu.Unlock()
 			return
 		case <-idle.C:
 			m.mu.Lock()
-			if hop.prioCount == 0 && hop.count == 0 && m.hops[nextPeer] == hop {
-				delete(m.hops, nextPeer)
+			if hop.prioCount == 0 && hop.count == 0 && m.hops[key] == hop {
+				delete(m.hops, key)
 				close(hop.stopCh)
 				m.mu.Unlock()
 				return
@@ -371,9 +432,11 @@ func (m *meshRelayQueues) runHopWorker(e *Engine, nextPeer types.PublicKey, hop 
 
 func (m *meshRelayQueues) removePeer(peer types.PublicKey) {
 	m.mu.Lock()
-	if hop, ok := m.hops[peer]; ok {
-		delete(m.hops, peer)
-		close(hop.stopCh)
+	for key, hop := range m.hops {
+		if key.peer == peer {
+			delete(m.hops, key)
+			close(hop.stopCh)
+		}
 	}
 	m.mu.Unlock()
 }

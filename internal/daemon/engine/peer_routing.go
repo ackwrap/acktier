@@ -72,7 +72,7 @@ type peerRuntime struct {
 	lastCenterRelayRTTUs atomic.Int64
 	meshFastTxReady      atomic.Bool
 	lastMeshBindNano     atomic.Int64
-	tcpFlows             tcpFlowTable // Owned by the TUN read loop.
+	tcpFlows             tcpFlowTable // Legacy two-candidate TCP affinity.
 	pathMTU              atomic.Pointer[probedPathMTU]
 	lastMTUProbeNano     atomic.Int64
 	mtuProbeMu           sync.Mutex
@@ -485,7 +485,8 @@ func (e *Engine) sendWireBatch(pr *peerRuntime, wirePkts [][]byte, flows []uint6
 			decision, bestEp, _, _ = e.selectPathDecision(pr, peerKey)
 		}
 	}
-	if decision == pathDecisionDirect && bestEp.Proto == types.ProtoTCP && len(flows) != 0 {
+	if decision == pathDecisionDirect && bestEp.Proto == types.ProtoTCP && len(flows) != 0 &&
+		!e.hub.HasPeerLane(bestEp, peerKey, 0) {
 		now := time.Now()
 		concurrent := pr.tcpFlows.observe(flows, now)
 		if e.sendTCPFlowBatch(pr, bestEp, wirePkts, flows, now, concurrent) {
@@ -537,7 +538,9 @@ func (e *Engine) sendWireBatchOnPath(ctx context.Context, pr *peerRuntime, wireP
 			wirePkts = remaining
 		}
 		if err != nil {
-			e.recordPeerSendFailure(peerKey, bestEp)
+			if !e.hub.HasPeerLane(bestEp, peerKey, 0) {
+				e.recordPeerSendFailure(peerKey, bestEp)
+			}
 			if len(wirePkts) == 0 {
 				return
 			}
@@ -629,6 +632,9 @@ func (e *Engine) sendMeshHopAt(ctx context.Context, next types.PublicKey, ep typ
 	}
 	if boundConnID != 0 {
 		_, err := e.sendBoundPeerBatch(ctx, laneEP, boundConnID, next, [][]byte{signed})
+		if err != nil && ctx.Err() == nil && laneEP == ep && !e.hub.HasPeerLane(ep, next, boundConnID) {
+			e.recordPeerSendFailure(next, ep)
+		}
 		return true, err
 	}
 	_, err = e.sendSanitizedPeerBatchFor(ctx, next, laneEP, [][]byte{signed})
@@ -642,7 +648,6 @@ func (e *Engine) sendMeshHopWithRetry(ctx context.Context, next types.PublicKey,
 	}
 	// The bound connection changed or closed. Try another verified endpoint,
 	// keeping the requested protocol; a retried Ping cannot identify a sample.
-	e.recordPeerSendFailure(next, ep)
 	nextEP, ok := e.meshHopEndpointWithProto(next, proto)
 	if !ok {
 		return err

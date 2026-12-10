@@ -64,6 +64,15 @@ func (e *Engine) handleIncomingMeshBind(pkt []byte, srcEp types.Endpoint, srcMod
 	if pr == nil {
 		return
 	}
+	if bind.HasEKM {
+		id, ekm, ok := e.hub.StreamConnInfoForID(srcEp, srcConnID)
+		if !ok || srcConnID == 0 || id != srcConnID || bind.EKMProof != protocol.HashMeshBindEKM(ekm) {
+			return
+		}
+	}
+	if !e.cryptoMgr.AcceptMeshHop(bind.Sender, time.Unix(0, bind.SentAt).Unix(), bind.Sequence) {
+		return
+	}
 	ok, rotated := e.cryptoMgr.AcceptMeshBind(bind.Sender, bind.SentAt, bind.TxSalt)
 	if !ok {
 		return
@@ -77,16 +86,10 @@ func (e *Engine) handleIncomingMeshBind(pkt []byte, srcEp types.Endpoint, srcMod
 
 	txAlreadyBound := false
 	if bind.HasEKM {
-		if connID, ekm, ok := e.hub.StreamConnInfoForID(srcEp, srcConnID); ok && (srcConnID == 0 || connID == srcConnID) && bind.EKMProof == protocol.HashMeshBindEKM(ekm) {
-			if e.hub.BindStreamRx(srcEp, connID, bind.Sender) && bind.IsAck {
-				e.hub.BindStreamTx(srcEp, connID, bind.Sender)
-			}
-			_, _, txAlreadyBound = e.hub.SelectPeerConn(srcEp, bind.Sender, true, 0)
-			if connID != 0 {
-				// Check whether this exact connID already completed outbound TX EKM confirmation.
-				txAlreadyBound = e.isConnTxBound(srcEp, connID, bind.Sender)
-			}
+		if e.hub.BindStreamRx(srcEp, srcConnID, bind.Sender) && bind.IsAck {
+			e.hub.BindStreamTx(srcEp, srcConnID, bind.Sender)
 		}
+		txAlreadyBound = e.hub.IsStreamConnTxBound(srcEp, srcConnID, bind.Sender)
 	}
 	if bind.IsAck {
 		pr.meshFastTxReady.Store(true)
@@ -287,7 +290,7 @@ func (e *Engine) sendViaPeerMeshPlan(dstPeer types.PublicKey, plan outboundMeshP
 		}
 		totalSent += sent
 		if err != nil {
-			if batchEP == ep {
+			if batchEP == ep && !e.hub.HasPeerLane(ep, nextHop, batchConnID) {
 				e.recordPeerSendFailure(nextHop, ep)
 			}
 			continue
@@ -301,6 +304,9 @@ func (e *Engine) sendViaPeerMeshPlan(dstPeer types.PublicKey, plan outboundMeshP
 }
 
 type queuedRelayFrame struct {
+	localPeer    *peerRuntime
+	localReply   *returnRoute
+	localFlow    uint64
 	nextPeer     types.PublicKey
 	ep           types.Endpoint
 	forcedProto  types.TransportProto
@@ -691,12 +697,12 @@ func (e *Engine) retryRelayFrameFallback(item *queuedRelayFrame, lease *time.Tim
 	}
 	frame.Route = remRoute
 	frame.Return = e.appendMeshReturnTrail(frame.Source, frame.Previous, item.inProto, frame.Return, nextPeer, nil)
-	wire, connID, circuitExp, err := e.encodeMeshHopCached(nil, nextPeer, ep, frame, lease, true, nil)
+	wire, laneEP, connID, circuitExp, err := e.encodeMeshHopCached(nil, nextPeer, ep, frame, lease, true, nil)
 	if err != nil || !e.isLeaseActive(lease) {
 		return
 	}
 	if !circuitExp.IsZero() && time.Until(circuitExp) < minCircuitSendMargin {
-		wire, connID, circuitExp, err = e.encodeMeshHopCached(nil, nextPeer, ep, frame, lease, false, nil)
+		wire, laneEP, connID, circuitExp, err = e.encodeMeshHopCached(nil, nextPeer, ep, frame, lease, false, nil)
 		if err != nil || !e.isLeaseActive(lease) {
 			return
 		}
@@ -720,12 +726,9 @@ func (e *Engine) retryRelayFrameFallback(item *queuedRelayFrame, lease *time.Tim
 	}
 	sendOnce := func(sendCtx context.Context, cID uint64, w []byte) (int, error) {
 		if cID != 0 {
-			return e.sendBoundPeerBatch(sendCtx, ep, cID, nextPeer, [][]byte{w})
+			return e.sendBoundPeerBatch(sendCtx, laneEP, cID, nextPeer, [][]byte{w})
 		}
-		if sErr := e.sendPeerPacket(sendCtx, ep, w); sErr != nil {
-			return 0, sErr
-		}
-		return 1, nil
+		return e.sendSanitizedPeerBatchFor(sendCtx, nextPeer, laneEP, [][]byte{w})
 	}
 	if !e.isLeaseActive(lease) || !e.relayEndpointUsable(nextPeer, ep, forcedProto) {
 		if cancel != nil {
@@ -741,7 +744,7 @@ func (e *Engine) retryRelayFrameFallback(item *queuedRelayFrame, lease *time.Tim
 		if !e.isLeaseActive(lease) {
 			return
 		}
-		wire, connID, _, err = e.encodeMeshHopCached(nil, nextPeer, ep, frame, lease, false, nil)
+		wire, laneEP, connID, _, err = e.encodeMeshHopCached(nil, nextPeer, ep, frame, lease, false, nil)
 		if err != nil || !e.isLeaseActive(lease) || !e.relayEndpointUsable(nextPeer, ep, forcedProto) {
 			return
 		}
@@ -750,7 +753,9 @@ func (e *Engine) retryRelayFrameFallback(item *queuedRelayFrame, lease *time.Tim
 		retryCancel()
 	}
 	if err != nil || sent == 0 {
-		e.recordPeerSendFailure(nextPeer, ep)
+		if laneEP == ep && !e.hub.HasPeerLane(ep, nextPeer, connID) {
+			e.recordPeerSendFailure(nextPeer, ep)
+		}
 		return
 	}
 	e.peerRelayedFrames.Add(1)

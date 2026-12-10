@@ -9,23 +9,19 @@ import (
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
-func (e *Engine) isConnTxBound(ep types.Endpoint, connID uint64, peer types.PublicKey) bool {
-	return e.hub.IsStreamConnTxBound(ep, connID, peer)
-}
+const streamLaneProbe = "acktier-lane/1"
+const streamFastLaneProbe = "acktier-lane/1/fast"
 
 func (e *Engine) authenticateInboundStream(srcEp types.Endpoint, connID uint64, peer types.PublicKey) {
 	if connID == 0 || srcEp.Addr == "" {
 		return
 	}
 	e.hub.MarkStreamAuthenticated(srcEp, connID)
-	if !peer.IsZero() {
-		e.hub.RegisterPeerStream(srcEp, connID, peer, "")
-	}
+	e.onStreamLaneReady(peer, srcEp, connID)
 }
 
-// onStreamLaneReady immediately authenticates and channel-binds any newly
-// dialed secondary TCP/AnyTLS stream lane so the remote peer (e.g. a transit
-// relay or exit node) registers it into its return-path lane pool in 1 RTT.
+// Challenge this socket before admitting it to the authenticated return pool.
+// Each side proves possession of the peer key on its own connection instance.
 func (e *Engine) onStreamLaneReady(peer types.PublicKey, ep types.Endpoint, connID uint64) {
 	if peer.IsZero() || connID == 0 || !e.isRunning() {
 		return
@@ -34,7 +30,25 @@ func (e *Engine) onStreamLaneReady(peer types.PublicKey, ep types.Endpoint, conn
 	if !ok || (e.disableUDP && cleanEP.Proto.UsesUDP()) {
 		return
 	}
-	e.sendMeshBindOnConn(peer, cleanEP, connID, false)
+	nonce := e.hub.BeginLaneProbe(cleanEP, connID, peer)
+	if nonce == 0 {
+		return
+	}
+	role := streamLaneProbe
+	if e.hub.LaneProbeRole(cleanEP, connID) {
+		role = streamFastLaneProbe
+	}
+	pkt, err := e.buildAuthProbe(protocol.PacketPing, peer, nonce, time.Now().UnixNano(), role)
+	if err == nil {
+		go func() {
+			if !e.isRunning() || e.getPeerRuntime(peer) == nil {
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = e.hub.SendConnPacket(ctx, cleanEP, connID, pkt)
+		}()
+	}
 }
 
 func (e *Engine) sendMeshBindOnConn(peer types.PublicKey, ep types.Endpoint, connID uint64, isAck bool) {

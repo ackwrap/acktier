@@ -577,13 +577,13 @@ func (e *Engine) PingPeer(ctx context.Context, target string) (*PingResult, erro
 				continue
 			}
 			if ep.Proto == types.ProtoUDP {
-				e.sendPeerProbe(ctx, pr, ep, probeID, pkt, false, nil)
+				e.sendPeerProbe(ctx, pr, ep, probeID, pkt, peerDiagnosticRequest, nil)
 				continue
 			}
 			go func(targetEp types.Endpoint) {
 				sCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 				defer cancel()
-				e.sendPeerProbe(sCtx, pr, targetEp, probeID, pkt, false, nil)
+				e.sendPeerProbe(sCtx, pr, targetEp, probeID, pkt, peerDiagnosticRequest, nil)
 			}(ep)
 		}
 	}

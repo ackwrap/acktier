@@ -171,7 +171,7 @@ func (p *sharedBottleneckWANProxy) pipeHalf(dst, src net.Conn, downstream bool, 
 //  1. Concurrent HTTPS downloads automatically scale multiple underlying AnyTLS
 //     connections on both hops AND split return download traffic across lanes;
 //  2. Concurrent PingPeer("ccs") probes take the dedicated Fast Lane + relay
-//     prioRing and keep median RTT tight (< 225 ms) instead of spiking to 360+ ms.
+//     priority queue without timeouts and keep median RTT at or below 235 ms.
 func TestTwoHopAnyTLSMultiLaneDownloadKeepsPingLow(t *testing.T) {
 	const (
 		hop1OneWay   = 68500 * time.Microsecond // 137 ms RTT sh <-> cn2rak
@@ -498,9 +498,13 @@ func TestTwoHopAnyTLSMultiLaneDownloadKeepsPingLow(t *testing.T) {
 			pCtx, stop := context.WithTimeout(ctx, 2*time.Second)
 			res, pErr := clientEngine.PingPeer(pCtx, "ccs")
 			stop()
-			if pErr == nil && res.Via == "peer-relay" {
-				loadedRTTs = append(loadedRTTs, res.RTTMillis)
+			if pErr != nil {
+				t.Fatalf("Ping during concurrent downloads: %v", pErr)
 			}
+			if res.Via != "peer-relay" {
+				t.Fatalf("loaded Ping left the fixed route: %s", res.Via)
+			}
+			loadedRTTs = append(loadedRTTs, res.RTTMillis)
 		case <-ctx.Done():
 			t.Fatal("timed out waiting for concurrent 2-hop downloads")
 		}
@@ -511,11 +515,11 @@ func TestTwoHopAnyTLSMultiLaneDownloadKeepsPingLow(t *testing.T) {
 	t.Logf("2-hop AnyTLS 48.5 Mbps loaded summary: idleRTT=%.1fms samples=%d hop1Conns=%d(bulk=%d) hop2Conns=%d(bulk=%d)",
 		idleRTT, len(loadedRTTs), hop1Total, hop1BulkConns, hop2Total, hop2BulkConns)
 
-	if hop1Total < 3 || hop1BulkConns < 2 {
+	if hop1Total < transport.DefaultPeerStreamLanes || hop1Total > 8 || hop1BulkConns < 2 {
 		t.Fatalf("expected sh<->cn2rak to scale multiple AnyTLS lanes and split return downloads (even behind NAT), got total=%d bulk=%d",
 			hop1Total, hop1BulkConns)
 	}
-	if hop2Total < 3 || hop2BulkConns < 2 {
+	if hop2Total < transport.DefaultPeerStreamLanes || hop2Total > 8 || hop2BulkConns < 2 {
 		t.Fatalf("expected cn2rak<->ccs to scale multiple AnyTLS lanes and split return downloads, got total=%d bulk=%d",
 			hop2Total, hop2BulkConns)
 	}

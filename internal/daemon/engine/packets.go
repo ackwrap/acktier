@@ -366,13 +366,29 @@ func (e *Engine) handleIncomingWirePacketWithReturn(pkt []byte, srcEp types.Endp
 			return
 		}
 		pr := e.getPeerRuntime(sender)
-		if pr == nil || !e.allowInboundPeerPing(pr) {
+		if pr == nil {
 			return
 		}
 		if !e.allowInboundPeerRoute(sender, srcMode, meshRet) {
 			return
 		}
 		if request == peerDiagnosticRequest && !e.allowPeerTransport(sender, srcEp, srcMode) {
+			return
+		}
+		if request == streamLaneProbe || request == streamFastLaneProbe {
+			if srcMode != sourceDirect || connID == 0 || (srcEp.Proto != types.ProtoTCP && srcEp.Proto != types.ProtoAnyTLS) ||
+				!e.allowPeerTransport(sender, srcEp, srcMode) {
+				return
+			}
+			if ep, ok := e.selector.SanitizeEndpoint(srcEp); ok && e.hub.AcceptLaneChallenge(ep, connID, sender, request == streamFastLaneProbe) {
+				if pong, err := e.buildAuthProbe(protocol.PacketPong, sender, probeID, txNano, request); err == nil {
+					_ = e.hub.SendConnPacket(context.Background(), ep, connID, pong)
+					e.onStreamLaneReady(sender, ep, connID)
+				}
+			}
+			return
+		}
+		if !e.allowInboundPeerPing(pr) {
 			return
 		}
 		if request == pathLoadRequest {
@@ -399,7 +415,11 @@ func (e *Engine) handleIncomingWirePacketWithReturn(pkt []byte, srcEp types.Endp
 			return
 		}
 		if srcMode == sourceDirect && srcEp.Addr != "" {
-			_ = e.sendPeerPacket(context.Background(), srcEp, pong)
+			if request == peerDiagnosticRequest && e.hub.HasPeerLane(srcEp, sender, 0) {
+				_, _ = e.sendSanitizedPeerBatchFor(context.Background(), sender, srcEp, [][]byte{pong})
+			} else {
+				_ = e.sendPeerPacket(context.Background(), srcEp, pong)
+			}
 			e.maybeSendMeshBind(pr, sender, srcEp)
 		} else if !relaySrc.IsZero() {
 			e.sendReplyOverMeshReturn(sender, pong, srcMode, meshRet)
@@ -431,6 +451,16 @@ func (e *Engine) handleIncomingWirePacketWithReturn(pkt []byte, srcEp types.Endp
 
 		rtt := time.Since(time.Unix(0, txNano))
 		if rtt < 0 || rtt > peerProbeReplyTTL {
+			return
+		}
+		if observation == streamLaneProbe || observation == streamFastLaneProbe {
+			if srcMode == sourceDirect && e.allowPeerTransport(sender, srcEp, srcMode) &&
+				e.hub.ConfirmLaneProbe(srcEp, connID, sender, probeID) {
+				e.hub.MarkStreamAuthenticated(srcEp, connID)
+				if srcEp.Proto == types.ProtoAnyTLS {
+					e.sendMeshBindOnConn(sender, srcEp, connID, false)
+				}
+			}
 			return
 		}
 

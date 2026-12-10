@@ -86,6 +86,7 @@ func (rw *replayWindow) checkAndAccept(counter uint64) bool {
 }
 
 type activeCipher struct {
+	flowHints   *protocol.FlowHints
 	txAEAD      cipher.AEAD
 	rxAEAD      cipher.AEAD
 	txCounter   atomic.Uint64
@@ -113,6 +114,7 @@ type meshGMACScratch struct {
 }
 
 type peerEntry struct {
+	flowHints       protocol.FlowHints
 	negotiatedSuite bool         // authenticated a V2 proof during this authorization
 	hsMu            sync.Mutex   // Serializes handshake init/ack state transitions to eliminate race windows
 	mu              sync.RWMutex // Guards active cipher, pending handshake pointer, and queued packets
@@ -501,6 +503,7 @@ func (m *Manager) HandleHandshakeInit(pkt []byte) (peerPub types.PublicKey, ackP
 	pe.pending = nil
 	pe.negotiatedSuite = suite != handshakeAckLabel
 	pe.active = &activeCipher{
+		flowHints:   &pe.flowHints,
 		txAEAD:      txAEAD,
 		rxAEAD:      rxAEAD,
 		established: time.Now(),
@@ -598,6 +601,7 @@ func (m *Manager) HandleHandshakeAck(pkt []byte) (peerPub types.PublicKey, queue
 	// responder abandoned. Reject such an initiation if it arrives late.
 	pe.lastInitTs = max(pe.lastInitTs, ackTs)
 	pe.active = &activeCipher{
+		flowHints:   &pe.flowHints,
 		txAEAD:      txAEAD,
 		rxAEAD:      rxAEAD,
 		established: time.Now(),
@@ -654,7 +658,7 @@ func (m *Manager) sealPacket(dst []byte, peerPub types.PublicKey, plainIPPkt []b
 		dst = make([]byte, size)
 	}
 	out := dst[:protocol.DataHeaderSize]
-	protocol.WriteHeader(out, protocol.PacketData, protocol.IPDataFlags(plainIPPkt))
+	protocol.WriteHeader(out, protocol.PacketData, ac.flowHints.Flags(plainIPPkt))
 	copy(out[4:12], m.localPub[:8])
 	binary.BigEndian.PutUint64(out[12:20], counter)
 
@@ -721,6 +725,7 @@ func (m *Manager) openPacket(wirePkt, dst []byte, inPlace bool) (senderPub types
 	if !ac.replay.checkAndAccept(counter) {
 		return senderPub, nil, ErrReplayPacket
 	}
+	ac.flowHints.Observe(plain[len(dst):], wirePkt[3])
 	return pe.peerPub, plain, nil
 }
 

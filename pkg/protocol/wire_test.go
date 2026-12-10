@@ -15,14 +15,15 @@ import (
 
 type countedFrameWriter struct {
 	bytes.Buffer
-	writes int
-	failAt int
+	writes  int
+	failAt  int
+	partial int
 }
 
 func (w *countedFrameWriter) Write(p []byte) (int, error) {
 	w.writes++
 	if w.writes == w.failAt {
-		n, _ := w.Buffer.Write(p[:1])
+		n, _ := w.Buffer.Write(p[:max(1, w.partial)])
 		return n, io.ErrClosedPipe
 	}
 	return w.Buffer.Write(p)
@@ -45,6 +46,13 @@ func TestWriteFrames(t *testing.T) {
 	n, err = protocol.WriteFrames(bufio.NewWriterSize(out, 15), frames)
 	if err != io.ErrClosedPipe || n != 2 || out.writes != 2 {
 		t.Fatalf("partial batch: wrote %d frames in %d calls, err=%v", n, out.writes, err)
+	}
+	for _, bufSize := range []int{15, 64} {
+		out = &countedFrameWriter{failAt: 1, partial: 9} // first frame plus second frame's length prefix
+		n, err = protocol.WriteFrames(bufio.NewWriterSize(out, bufSize), frames)
+		if err != io.ErrClosedPipe || n != 1 {
+			t.Fatalf("partial flush with buffer %d: sent=%d err=%v, want one complete frame", bufSize, n, err)
+		}
 	}
 }
 

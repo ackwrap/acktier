@@ -79,7 +79,7 @@ func (e *Engine) sendNewPeerProbe(ctx context.Context, pr *peerRuntime, ep types
 	}
 	pkt, err := e.buildAuthProbe(protocol.PacketPing, pr.nodeKey, probeID, time.Now().UnixNano(), request)
 	if err == nil {
-		e.sendPeerProbe(ctx, pr, ep, probeID, pkt, measure, punch)
+		e.sendPeerProbe(ctx, pr, ep, probeID, pkt, request, punch)
 	}
 }
 
@@ -130,7 +130,8 @@ func decodePathDeliveryReport(observation string) transport.PathDeliveryReport {
 	return report
 }
 
-func (e *Engine) sendPeerProbe(ctx context.Context, pr *peerRuntime, rawEp types.Endpoint, probeID uint64, pkt []byte, measure bool, punch *udpPunchAttempt) {
+func (e *Engine) sendPeerProbe(ctx context.Context, pr *peerRuntime, rawEp types.Endpoint, probeID uint64, pkt []byte, request string, punch *udpPunchAttempt) {
+	measure := request == pathDeliveryRequest
 	if ctx.Err() != nil || !e.isRunning() || !e.pinnedPeerRelay(pr.nodeKey).IsZero() {
 		return
 	}
@@ -161,7 +162,12 @@ func (e *Engine) sendPeerProbe(ctx context.Context, pr *peerRuntime, rawEp types
 		pr.trackUDPPunchProbe(punch, probeID, true)
 	}
 	start := time.Now()
-	err := e.sendPeerPacket(ctx, ep, pkt)
+	var err error
+	if request == peerDiagnosticRequest && e.hub.HasPeerLane(ep, pr.nodeKey, 0) {
+		_, err = e.sendSanitizedPeerBatchFor(ctx, pr.nodeKey, ep, [][]byte{pkt})
+	} else {
+		err = e.sendPeerPacket(ctx, ep, pkt)
+	}
 	e.selector.FinishProbe(pr.nodeKey, ep, probeID, err == nil)
 	if trackPunch && err != nil {
 		pr.trackUDPPunchProbe(punch, probeID, false)

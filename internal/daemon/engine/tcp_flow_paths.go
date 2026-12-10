@@ -4,6 +4,7 @@ import (
 	"context"
 	"hash/maphash"
 	"net/netip"
+	"sync"
 	"time"
 
 	"github.com/ackwrap/acktier/internal/daemon/pktutil"
@@ -37,12 +38,15 @@ type tcpFlowPath struct {
 }
 
 type tcpFlowTable struct {
+	mu        sync.Mutex
 	active    map[uint64]tcpFlowPath
 	nextSweep time.Time
 }
 
 // observe tracks concurrent inner TCP flows even before a second path qualifies.
 func (t *tcpFlowTable) observe(hashes []uint64, now time.Time) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	if !now.Before(t.nextSweep) {
 		for hash, path := range t.active {
 			if now.Sub(path.lastUsed) >= tcpFlowIdle {
@@ -73,6 +77,8 @@ func (t *tcpFlowTable) observe(hashes []uint64, now time.Time) bool {
 }
 
 func (t *tcpFlowTable) rememberPrimary(primaryID uint64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	if len(t.active) == 1 {
 		for hash, path := range t.active {
 			path.connID = primaryID
@@ -82,6 +88,8 @@ func (t *tcpFlowTable) rememberPrimary(primaryID uint64) {
 }
 
 func (t *tcpFlowTable) lane(hash uint64, paths [2]transport.TCPPath, primary int) int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	pinned, tracked := t.active[hash]
 	if !tracked {
 		// Keep existing affinities intact when the table is full.

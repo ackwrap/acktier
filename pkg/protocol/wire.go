@@ -884,8 +884,8 @@ func WriteFrame(w io.Writer, payload []byte) error {
 }
 
 // WriteFrames writes whole length-prefixed frames through a dedicated writer.
-// It flushes when full and at the end. On error, the returned prefix counts
-// only frames in successful flushes; the caller must discard the broken stream.
+// It flushes when full and at the end. On error, count complete frames even
+// in a partially written flush; the caller must discard the broken stream.
 func WriteFrames(w *bufio.Writer, frames [][]byte) (int, error) {
 	for _, frame := range frames {
 		if len(frame) > MaxFrameSize {
@@ -894,11 +894,19 @@ func WriteFrames(w *bufio.Writer, frames [][]byte) (int, error) {
 	}
 
 	sent := 0
+	flushed := func(end int) int {
+		// bufio retains exactly the unwritten suffix after a failed Flush.
+		for left := w.Buffered(); left > 0 && end > sent; {
+			end--
+			left -= 2 + len(frames[end])
+		}
+		return end
+	}
 	for i, frame := range frames {
 		size := 2 + len(frame)
 		if size > w.Available() {
 			if err := w.Flush(); err != nil {
-				return sent, err
+				return flushed(i), err
 			}
 			sent = i
 		}
@@ -919,7 +927,7 @@ func WriteFrames(w *bufio.Writer, frames [][]byte) (int, error) {
 		}
 	}
 	if err := w.Flush(); err != nil {
-		return sent, err
+		return flushed(len(frames)), err
 	}
 	return len(frames), nil
 }

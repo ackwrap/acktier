@@ -251,6 +251,13 @@ func (e *Engine) resolveReturnMeshPlan(dstPeer types.PublicKey, reply returnRout
 }
 
 func (e *Engine) sendDataBatch(pr *peerRuntime, wire [][]byte, flows []uint64, reply returnRoute) {
+	if e.enqueueLocalStreamFrames(pr, wire, flows, reply) {
+		return
+	}
+	e.sendDataBatchNow(pr, wire, flows, reply)
+}
+
+func (e *Engine) sendDataBatchNow(pr *peerRuntime, wire [][]byte, flows []uint64, reply returnRoute) {
 	if reply.hasMesh() && reply.strict && !e.hasLocalOutboundOverride(pr.nodeKey) {
 		if plan, ok := e.resolveReturnMeshPlan(pr.nodeKey, reply); ok {
 			if _, err := e.sendViaPeerMeshPlan(pr.nodeKey, plan, wire); err == nil {
