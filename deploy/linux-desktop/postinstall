@@ -1,0 +1,34 @@
+#!/bin/sh
+set -eu
+
+# Debian configuration and RPM post-install both run after replacing the binary.
+case "${1:-}" in
+    configure|[0-9]*) ;;
+    *) exit 0 ;;
+esac
+
+restart_packaged_service() {
+    command -v systemctl >/dev/null 2>&1 || return 0
+    unit=acktierd.service
+    systemctl is-active --quiet "$unit" || return 0
+    pid=$(systemctl show "$unit" --property=MainPID --value)
+    case "$pid" in
+        ''|0|*[!0-9]*) return 0 ;;
+    esac
+
+    # A systemd unit may use a standalone binary instead of this package.
+    binary=/usr/lib/acktier-desktop/acktierd
+    running=$(readlink "/proc/$pid/exe") || return 0
+    case "$running" in
+        "$binary"|"$binary (deleted)") ;;
+        *) return 0 ;;
+    esac
+    if [ "/proc/$pid/exe" -ef "$binary" ]; then
+        return 0
+    fi
+    systemctl try-restart "$unit"
+}
+
+restart_packaged_service
+# A running desktop can now relaunch as its own user after service activation.
+touch /usr/lib/acktier-desktop/.install-complete

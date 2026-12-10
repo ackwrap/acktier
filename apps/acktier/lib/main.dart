@@ -35,7 +35,7 @@ final _mobileListeners = TransportListenerConfiguration(
   },
 );
 
-Future<void> main() async {
+Future<void> main(List<String> arguments) async {
   DesktopInstance? instance;
   DesktopSettings? settings;
   var windowsWindowReady = false;
@@ -49,6 +49,7 @@ Future<void> main() async {
         },
       );
       if (instance == null) exit(0);
+      instance.watchLinuxPackageUpgrade(arguments);
       await loadDesktopCountryFlags();
       settings = DesktopSettings();
     } on FileSystemException catch (error) {

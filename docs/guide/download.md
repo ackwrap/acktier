@@ -9,6 +9,7 @@ macOS 下载对应架构的桌面版 `.pkg`（Apple 芯片选 `arm64`，Intel �
 确认管理员授权后，从「应用程序」打开 **AckTier**。两种安装器都将 `acktierd`
 注册为开机启动的系统服务。桌面以当前用户运行，通过本机 IPC 连接服务；加入组网仍需在桌面中操作。
 覆盖安装保留已有系统服务的设置和注册状态，免安装版的用户配置不会自动迁移。
+Windows 安装器先关闭桌面再替换文件，服务启动后可直接打开新版；macOS 安装器会关闭正在运行的已安装桌面，并在服务启动后为原登录用户重新打开。
 Windows 可在「已安装的应用」卸载；macOS 请先运行
 `sudo /Library/AckTier/acktierd service uninstall`，再移除应用和 `/Library/AckTier`。
 两者均保留节点状态。Windows 和 macOS 仍提供免安装 `.zip`。
@@ -18,6 +19,7 @@ Linux 桌面用户（x86-64，glibc 2.38 或更新版本）可以从发布页下
 `sudo apt install ./acktier-desktop-v0.2.7-linux-amd64.deb`，Fedora 系使用
 `sudo dnf install ./acktier-desktop-v0.2.7-linux-amd64.rpm`。安装后从应用菜单
 打开 **AckTier**，也可以运行 `acktier-desktop`。免安装版仍提供 `.tar.gz`。
+`apt` 或 `dpkg -i` 安装完成时，会重启仍在使用该包旧二进制的运行中服务。支持自动切换的 Linux 桌面会以当前用户重新打开新版；从不具备此能力的旧版首次升级时，需退出旧桌面后再打开一次。
 
 前往 [GitHub Releases](https://github.com/ackwrap/acktier/releases) 下载与目标主机角色及架构对应的压缩包和同版本的 `SHA256SUMS.txt`：
 

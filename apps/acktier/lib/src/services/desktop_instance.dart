@@ -24,6 +24,36 @@ final class DesktopInstance {
   final File _activation;
   final void Function() _show;
   late final StreamSubscription<FileSystemEvent> _watch;
+  Timer? _installedUpdateCheck;
+
+  /// A package manager cannot relaunch a desktop in the correct user session.
+  /// The running app hands over its instance lock after installation completes.
+  void watchLinuxPackageUpgrade(List<String> arguments) {
+    const executable = '/usr/lib/acktier-desktop/acktier_app';
+    if (!Platform.isLinux || Platform.resolvedExecutable != executable) return;
+    const marker = '/usr/lib/acktier-desktop/.install-complete';
+    _installedUpdateCheck = Timer.periodic(const Duration(seconds: 3), (timer) async {
+      try {
+        if (Link('/proc/self/exe').targetSync() != '$executable (deleted)') return;
+        final binary = FileStat.statSync(executable);
+        final installed = FileStat.statSync(marker);
+        if (binary.type != FileSystemEntityType.file ||
+            installed.type != FileSystemEntityType.file ||
+            installed.modified.isBefore(binary.changed)) {
+          return;
+        }
+        timer.cancel();
+        await close();
+        await Process.start(executable, arguments, mode: ProcessStartMode.detached);
+        exit(0);
+      } on FileSystemException catch (error) {
+        stderr.writeln('Could not check the installed AckTier desktop: $error');
+      } on ProcessException catch (error) {
+        stderr.writeln('Could not reopen the installed AckTier desktop: $error');
+        exit(1);
+      }
+    });
+  }
 
   /// Returns null after asking the existing instance to show its window.
   static Future<DesktopInstance?> acquire(
@@ -62,6 +92,7 @@ final class DesktopInstance {
   }
 
   Future<void> close() async {
+    _installedUpdateCheck?.cancel();
     try {
       await _watch.cancel();
     } finally {

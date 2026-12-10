@@ -83,11 +83,13 @@ class StandaloneLocalNodeRuntime
   }
 
   @override
-  Future<void> change(DaemonAction action) => changeLocalDaemon(
+  Future<void> change(DaemonAction action, {bool applySettings = false}) => changeLocalDaemon(
     _client,
     _executable,
     action,
-    nodeConfig: _savedNodeConfig,
+    nodeConfig: action != DaemonAction.restart || applySettings
+        ? _savedNodeConfig
+        : null,
   );
 
   @override

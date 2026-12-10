@@ -29,7 +29,10 @@ installers register and start `acktierd` at boot (Windows SCM or macOS launchd).
 The desktop app uses the service's local IPC as your normal user; no LocalAPI TCP
 port is added by a fresh install. Open the app to enroll with your center.
 
-Upgrades retain existing system-service settings and enrollment. A profile used
+Upgrades retain existing system-service settings and enrollment. Windows Setup
+closes the desktop before updating it and offers to open the new version once
+the service starts. macOS Installer closes the installed app before updating
+it and reopens it for the same console user if it was running. A profile used
 only by a portable desktop app is separate and is not imported automatically.
 On Windows, uninstall from **Settings > Apps > Installed apps**. On macOS,
 run `sudo /Library/AckTier/acktierd service uninstall` before removing
@@ -42,6 +45,11 @@ Fedora-compatible systems (x86-64, glibc 2.38 or newer). Verify it against the
 release checksums, then install the local file with `sudo apt install ./acktier-desktop-v0.2.7-linux-amd64.deb`
 or `sudo dnf install ./acktier-desktop-v0.2.7-linux-amd64.rpm`. Open **AckTier**
 from the applications menu or run `acktier-desktop` as your desktop user.
+`apt` and `dpkg -i` run the same package post-install script. It restarts an
+active `acktierd.service` if it is still running the binary replaced by the
+package. An already-running Linux desktop that supports package-upgrade
+handoff reopens itself as the same user; close and reopen older desktop builds
+once after upgrading to a version with this support.
 
 Building from source requires **Go 1.27.4 or newer**. Run `go build -o bin/ ./cmd/...` from the module root to build both binaries (`acktier-server` and `acktierd`).
 

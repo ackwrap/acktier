@@ -382,6 +382,25 @@ Future<void> changeLocalDaemon(
   if (action == DaemonAction.restart) {
     if (liveStatus == null) throw const AppFailure('daemon_unreachable');
     if (instance == null) throw const AppFailure('daemon_restart_unsupported');
+    if (useService && nodeConfig == null) {
+      await controlDaemonService(
+        executable,
+        'restart',
+        requestAdministrator: Platform.isLinux,
+        extraArgs: ['--expected-pid=${instance.pid}'],
+      );
+      await _waitForDaemon(action, () async {
+        final current = await queryDaemonServiceStatus(executable);
+        if (current?.running != true ||
+            current?.pid == instance.pid ||
+            !await _daemonReachable(client)) {
+          return false;
+        }
+        final next = await client.daemonInstance();
+        return next?.systemService == true && next?.pid == current?.pid;
+      });
+      return;
+    }
     final authorized = hasCenterAuthorization(liveStatus);
     if (!useService && (!authorized || nodeConfig != null)) {
       final enrollment = await querySavedEnrollment(

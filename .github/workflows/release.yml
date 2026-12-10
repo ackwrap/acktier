@@ -190,7 +190,7 @@ jobs:
       - run: echo 'Ready to package.'
 
   package-core:
-    if: needs.validate.outputs.desktop_only != 'true'
+    if: ${{ !cancelled() && needs.validate.result == 'success' && needs.validate.outputs.desktop_only != 'true' }}
     name: Core ${{ matrix.os }}/${{ matrix.arch }}
     needs: validate
     runs-on: ubuntu-24.04
@@ -255,7 +255,7 @@ jobs:
 
   package-desktop:
     name: Desktop ${{ matrix.target }}/${{ matrix.arch }}
-    if: needs.validate.outputs.build_desktop == 'true' || needs.validate.outputs.desktop_only == 'true'
+    if: ${{ !cancelled() && needs.validate.result == 'success' && (needs.validate.outputs.build_desktop == 'true' || needs.validate.outputs.desktop_only == 'true') }}
     needs: validate
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
@@ -348,7 +348,7 @@ jobs:
           echo "381db5efc5b65219f14b91aae0493577191ac399d1108abd5d1387a6ff900dd6  $RUNNER_TEMP/nfpm.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/nfpm.tar.gz" -C "$RUNNER_TEMP" nfpm
           PATH="$RUNNER_TEMP:$PATH" bash scripts/package_linux_desktop.sh "$VERSION" dist
-          sudo apt-get install -y rpm2cpio cpio desktop-file-utils
+          sudo apt-get install -y rpm2cpio cpio desktop-file-utils pkexec
           name="acktier-desktop-$VERSION-linux-$ARCH"
           for format in deb rpm; do
             root="$RUNNER_TEMP/verify-desktop-$format"
@@ -364,6 +364,18 @@ jobs:
             "$root/usr/lib/acktier-desktop/acktierd" -h
             desktop-file-validate "$root/usr/share/applications/com.ackwrap.acktier_app.desktop"
           done
+          sudo dpkg -i "dist/$name.deb"
+          daemon=/usr/lib/acktier-desktop/acktierd
+          sudo "$daemon" service install --state "$RUNNER_TEMP/linux-upgrade/state.json" --tun memory -- -udp= -tcp= -hy2= -anytls=
+          trap 'sudo "$daemon" service uninstall' EXIT
+          old_pid=$(systemctl show acktierd.service --property=MainPID --value)
+          sudo dpkg -i "dist/$name.deb"
+          new_pid=$(systemctl show acktierd.service --property=MainPID --value)
+          test "$new_pid" -gt 0 && test "$new_pid" != "$old_pid"
+          sudo cmp "/proc/$new_pid/exe" "$daemon"
+          sudo systemctl stop acktierd.service
+          sudo dpkg -i "dist/$name.deb"
+          test "$(systemctl show acktierd.service --property=MainPID --value)" = 0
 
       - name: Verify macOS installer and desktop IPC
         if: matrix.target == 'macos'
@@ -387,9 +399,14 @@ jobs:
           state="$RUNNER_TEMP/acktier-upgrade/state.json"
           socket="unix:///var/run/acktier/upgrade.sock"
           sudo /Library/AckTier/acktierd service install --state "$state" --ipc "$socket"
+          old_pid=$("$daemon" service status --json | jq -er '.pid')
           sudo installer -pkg "$GITHUB_WORKSPACE/$pkg" -target /
-          "$daemon" service status --json | jq -e --arg state "$state" --arg socket "$socket" \
-            '.statePath == $state and .ipcAddr == $socket'
+          for attempt in {1..20}; do
+            if "$daemon" service status --json | jq -e --arg state "$state" --arg socket "$socket" --argjson old "$old_pid" \
+              '.running and .pid != $old and .statePath == $state and .ipcAddr == $socket'; then break; fi
+            if [[ "$attempt" == 20 ]]; then exit 1; fi
+            sleep 1
+          done
           flutter test --no-pub test/ipc_wire_test.dart --plain-name 'installed desktop connects'
 
       - name: Verify Windows installer, desktop IPC and uninstall
@@ -417,11 +434,13 @@ jobs:
             $pipe = 'pipe://\\.\pipe\acktier-upgrade-test'
             & $daemon service install --state $state --ipc $pipe
             if ($LASTEXITCODE -ne 0) { throw 'Could not set up service upgrade test' }
+            $oldService = & $daemon service status --json | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or !$oldService.running) { throw 'Upgrade test service is not running' }
             $upgrade = Start-Process $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$log`"" -Wait -PassThru
             if ($upgrade.ExitCode -ne 0) { Get-Content $log; throw "Upgrade exited with $($upgrade.ExitCode)" }
             $status = & $daemon service status --json | ConvertFrom-Json
-            if ($LASTEXITCODE -ne 0 -or $status.statePath -ne $state -or $status.ipcAddr -ne $pipe) {
-              throw 'Upgrade did not preserve service configuration'
+            if ($LASTEXITCODE -ne 0 -or !$status.running -or $status.pid -eq $oldService.pid -or $status.statePath -ne $state -or $status.ipcAddr -ne $pipe) {
+              throw 'Upgrade did not replace the service process and preserve its configuration'
             }
             Push-Location apps/acktier
             try {
@@ -453,7 +472,7 @@ jobs:
 
   package-openwrt:
     name: OpenWrt IPK (x86_64 & aarch64)
-    if: needs.validate.outputs.build_openwrt == 'true' && needs.validate.outputs.desktop_only != 'true'
+    if: ${{ !cancelled() && needs.validate.result == 'success' && needs.validate.outputs.build_openwrt == 'true' && needs.validate.outputs.desktop_only != 'true' }}
     needs: validate
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -513,7 +532,7 @@ jobs:
           overwrite: true
 
   package-toolkit:
-    if: needs.validate.outputs.desktop_only != 'true'
+    if: ${{ !cancelled() && needs.validate.result == 'success' && needs.validate.outputs.desktop_only != 'true' }}
     name: Flutter embeddable toolkit
     needs: validate
     runs-on: ubuntu-24.04
@@ -537,7 +556,7 @@ jobs:
   images:
     name: Publish container images
     needs: validate
-    if: needs.validate.outputs.publish == 'true'
+    if: ${{ !cancelled() && needs.validate.result == 'success' && needs.validate.outputs.publish == 'true' }}
     uses: ./.github/workflows/docker.yml
     with:
       version: ${{ needs.validate.outputs.version }}
@@ -547,7 +566,7 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    if: needs.validate.outputs.publish == 'true'
+    if: ${{ !cancelled() && needs.validate.result == 'success' && needs.validate.outputs.publish == 'true' && needs.package-core.result == 'success' && needs.package-desktop.result == 'success' && needs.package-openwrt.result == 'success' && needs.package-toolkit.result == 'success' && needs.images.result == 'success' }}
     needs: [validate, package-core, package-desktop, package-openwrt, package-toolkit, images]
     runs-on: ubuntu-24.04
     timeout-minutes: 10

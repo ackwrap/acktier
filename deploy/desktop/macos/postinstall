@@ -3,3 +3,16 @@ set -eu
 
 daemon=/Library/AckTier/acktierd
 "$daemon" service install --preserve-config
+
+reopen="$(dirname "$0")/reopen-desktop"
+if [ -f "$reopen" ]; then
+    uid=$(cat "$reopen")
+    case "$uid" in
+        ''|0|*[!0-9]*) exit 0 ;;
+    esac
+    if [ "$uid" = "$(/usr/bin/stat -f %u /dev/console)" ]; then
+        /bin/launchctl asuser "$uid" /usr/bin/sudo -u "#$uid" \
+            /usr/bin/open -a /Applications/AckTier.app ||
+            echo 'AckTier is installed; open it from Applications.' >&2
+    fi
+fi

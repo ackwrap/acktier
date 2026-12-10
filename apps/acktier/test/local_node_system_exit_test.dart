@@ -470,7 +470,7 @@ class _RoutingRuntime
   }
 
   @override
-  Future<void> change(DaemonAction action) async {
+  Future<void> change(DaemonAction action, {bool applySettings = false}) async {
     if (action == DaemonAction.start) {
       events.add('start-user');
       client.online = true;

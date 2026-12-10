@@ -187,8 +187,7 @@ func runServiceCmd(args []string) {
 		fmt.Println("AckTier OS service stopped.")
 
 	case "restart":
-		prepareServiceStart("restart", rest)
-		if err := service.Restart(); err != nil {
+		if err := restartSystemService(rest); err != nil {
 			fatalf("%v", err)
 		}
 		fmt.Println("AckTier OS service restarted.")
@@ -255,6 +254,41 @@ func prepareServiceStart(action string, args []string) {
 	}
 }
 
+func restartSystemService(args []string) error {
+	fs := flag.NewFlagSet("service restart", flag.ContinueOnError)
+	requireJoined := fs.Bool("require-joined", false, "Require the service to have verified center enrollment")
+	options := fs.String("desktop-options", "", "Desktop daemon options JSON")
+	expectedPID := fs.Uint("expected-pid", 0, "Require this running system service process")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("unexpected service restart arguments")
+	}
+	if *expectedPID != 0 {
+		current, err := service.QueryStatus()
+		if err != nil {
+			return fmt.Errorf("query installed service: %w", err)
+		}
+		if !current.Running || uint(current.PID) != *expectedPID {
+			return fmt.Errorf("system service process changed before restart")
+		}
+	}
+	if *options == "" && !*requireJoined {
+		return service.Restart()
+	}
+	st := installedServiceProfile()
+	if *requireJoined {
+		if err := requireSavedEnrollment(st.StatePath); err != nil {
+			failEnrollment(err)
+		}
+	}
+	if err := writeDesktopOptions(st.StatePath, *options); err != nil {
+		return fmt.Errorf("save desktop options: %w", err)
+	}
+	return service.Restart()
+}
+
 func installedServiceProfile() service.StatusInfo {
 	st, err := service.QueryStatus()
 	if err != nil {
@@ -307,6 +341,6 @@ func printServiceUsage() {
   acktierd service forget-enrollment --expected-state <path>
   acktierd service start [--require-joined]
   acktierd service stop
-  acktierd service restart [--require-joined]
+  acktierd service restart [--require-joined] [--expected-pid <pid>]
   acktierd service status [--json]`)
 }

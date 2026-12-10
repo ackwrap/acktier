@@ -22,7 +22,7 @@ mkdir bundle
 tar -xzf "$dist/$name.tar.gz" -C bundle --strip-components=1
 test -x bundle/acktier_app
 test -x bundle/acktierd
-cp "$config"/*.desktop "$config/nfpm.yaml" .
+cp "$config"/*.desktop "$config/nfpm.yaml" "$config/postinstall" .
 for format in deb rpm; do
   nfpm package --config nfpm.yaml --packager "$format" --target "$name.$format"
 done

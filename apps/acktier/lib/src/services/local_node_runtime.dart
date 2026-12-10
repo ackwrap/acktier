@@ -20,7 +20,7 @@ abstract interface class LocalNodeRuntime {
   bool get targetsLocalDaemon;
   Future<LocalNodeRuntimeStatus> inspect();
   bool matchesService(DaemonServiceStatus? status);
-  Future<void> change(DaemonAction action);
+  Future<void> change(DaemonAction action, {bool applySettings = false});
   Future<void> controlService(String action);
   Future<void> join(Json request);
   Future<void> finishTrustedSetup(TrustedNodeIdentity identity);

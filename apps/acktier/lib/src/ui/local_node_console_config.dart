@@ -460,17 +460,17 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
         canRestartDaemon &&
         cfg.requiresDaemonRestart(_appliedStartupConfig);
     if (!needsRestart) return false;
-    final restarted = await _restartDaemonWithExitGuard();
+    final restarted = await _restartDaemonWithExitGuard(applySettings: true);
     return restarted ? true : null;
   }
 
-  Future<bool> _restartDaemonWithExitGuard() async {
+  Future<bool> _restartDaemonWithExitGuard({bool applySettings = false}) async {
     final activeExit = '${_status?['exitNode'] ?? ''}'.trim();
     if (activeExit.isNotEmpty) {
       final confirmed = await showActiveExitRestartDialog(context, activeExit);
       if (!confirmed || !mounted) return false;
     }
-    return _changeDaemon(DaemonAction.restart);
+    return _changeDaemon(DaemonAction.restart, applySettings: applySettings);
   }
 
   Future<bool> _stopDaemonWithExitGuard() async {

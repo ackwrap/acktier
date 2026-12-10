@@ -8,6 +8,8 @@ description: AckTier desktop network manager with the bundled node daemon
 homepage: https://github.com/ackwrap/acktier
 section: net
 priority: optional
+scripts:
+  postinstall: postinstall
 contents:
   - src: bundle
     dst: /usr/lib/acktier-desktop

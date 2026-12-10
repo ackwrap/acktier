@@ -19,8 +19,8 @@ SetupIconFile=..\..\..\apps\acktier\windows\runner\resources\app_icon.ico
 UninstallDisplayIcon={app}\acktier_app.exe
 LicenseFile={#InstallNotice}
 WizardStyle=modern
-CloseApplications=yes
-CloseApplicationsFilter=acktier_app.exe
+CloseApplications=force
+CloseApplicationsFilter=acktier_app.exe,*.dll
 RestartApplications=no
 Compression=lzma2
 SolidCompression=yes
@@ -32,9 +32,17 @@ Source: "{#Bundle}\acktierd.exe"; Flags: dontcopy
 [Icons]
 Name: "{commonprograms}\AckTier"; Filename: "{app}\acktier_app.exe"
 
+[Run]
+Filename: "{app}\acktier_app.exe"; WorkingDir: "{app}"; Description: "Open AckTier"; Flags: postinstall nowait skipifsilent runasoriginaluser; Check: ServiceReady
+
 [Code]
 var
   ServiceStopped, ServiceInstalled, ServiceInstallFailed: Boolean;
+
+function ServiceReady: Boolean;
+begin
+  Result := ServiceInstalled;
+end;
 
 function RunChecked(const Exe, Args: String): Boolean;
 var
@@ -66,6 +74,7 @@ begin
   end;
   if Status = 0 then begin
     ExtractTemporaryFile('acktierd.exe');
+    { Wait for SCM to report Stopped before Setup touches any installed files. }
     ServiceStopped := RunChecked(ExpandConstant('{tmp}\acktierd.exe'), 'service stop');
     if not ServiceStopped then Result := 'Could not stop the AckTier system service.';
   end;

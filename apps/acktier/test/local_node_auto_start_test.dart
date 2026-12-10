@@ -96,7 +96,7 @@ class _ApprovedEnrollmentRuntime
   bool matchesService(DaemonServiceStatus? status) => false;
 
   @override
-  Future<void> change(DaemonAction action) async {
+  Future<void> change(DaemonAction action, {bool applySettings = false}) async {
     expect(action, DaemonAction.start);
     starts++;
     client.currentStatus = const {

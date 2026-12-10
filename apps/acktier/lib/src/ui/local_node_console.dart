@@ -513,14 +513,14 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
     await _startDaemon();
   }
 
-  Future<bool> _changeDaemon(DaemonAction action) => _runAction(
+  Future<bool> _changeDaemon(DaemonAction action, {bool applySettings = false}) => _runAction(
     () async {
       _stopLiveWatch();
       try {
         final runtime = _runtime;
         if (runtime == null) throw const AppFailure('daemon_local_only');
-        await runtime.change(action);
-        if (action != DaemonAction.stop) {
+        await runtime.change(action, applySettings: applySettings);
+        if (action == DaemonAction.start || applySettings) {
           _appliedStartupConfig = _nodeConfig;
         }
         if (mounted) setState(_clearDaemonStatus);
