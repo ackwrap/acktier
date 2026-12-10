@@ -4,6 +4,15 @@ AckTier 提供开箱即用的单文件预编译发布包（无需安装 Go 运�
 
 ## 预编译包选择
 
+Windows x64 下载桌面版 `.exe` 安装程序并确认 UAC，安装后从开始菜单打开 **AckTier**。
+macOS 下载对应架构的桌面版 `.pkg`（Apple 芯片选 `arm64`，Intel 选 `amd64`），
+确认管理员授权后，从「应用程序」打开 **AckTier**。两种安装器都将 `acktierd`
+注册为开机启动的系统服务。桌面以当前用户运行，通过本机 IPC 连接服务；加入组网仍需在桌面中操作。
+覆盖安装保留已有系统服务的设置和注册状态，免安装版的用户配置不会自动迁移。
+Windows 可在「已安装的应用」卸载；macOS 请先运行
+`sudo /Library/AckTier/acktierd service uninstall`，再移除应用和 `/Library/AckTier`。
+两者均保留节点状态。Windows 和 macOS 仍提供免安装 `.zip`。
+
 Linux 桌面用户（x86-64，glibc 2.38 或更新版本）可以从发布页下载带界面的
 `acktier-desktop`。核对 `SHA256SUMS.txt` 后，Debian/Ubuntu 使用
 `sudo apt install ./acktier-desktop-v0.2.7-linux-amd64.deb`，Fedora 系使用

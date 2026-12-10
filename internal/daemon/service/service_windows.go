@@ -96,41 +96,47 @@ func Install(opts InstallOptions) error {
 	cfg := mgr.Config{
 		DisplayName:      "AckTier Mesh Network Daemon",
 		Description:      "AckTier zero-trust encrypted overlay mesh networking engine and local IPC service.",
+		ServiceType:      windows.SERVICE_WIN32_OWN_PROCESS,
+		ErrorControl:     windows.SERVICE_ERROR_NORMAL,
 		StartType:        mgr.StartAutomatic,
 		ServiceStartName: "LocalSystem",
 	}
 
 	s, openErr := m.OpenService(WindowsServiceName)
+	var previousCommand string
 	if openErr == nil {
 		defer s.Close()
-		_ = stopAndWait(s, 10*time.Second)
-		if err := s.UpdateConfig(cfg); err != nil {
-			// Fall back to recreating if binary path + args need full replacement.
-			_ = s.Delete()
-			_ = s.Close()
-			s, err = m.CreateService(WindowsServiceName, norm.ExePath, cfg, args...)
+		if norm.PreserveConfig {
+			cfg, err = s.Config()
 			if err != nil {
-				return fmt.Errorf("recreate Windows service %s: %w", WindowsServiceName, err)
+				return fmt.Errorf("read Windows service configuration: %w", err)
 			}
-			defer s.Close()
+			oldArgs, err := windows.DecomposeCommandLine(cfg.BinaryPathName)
+			if err != nil || len(oldArgs) < 2 || oldArgs[1] != "daemon" {
+				return fmt.Errorf("cannot preserve an unrecognized AckTier service command line")
+			}
+			args = oldArgs[1:]
+			if cfg.StartType == mgr.StartDisabled {
+				return fmt.Errorf("AckTier service is disabled; enable it before upgrading")
+			}
+			previousCommand = cfg.BinaryPathName
+		}
+		if err := stopAndWait(s, 20*time.Second); err != nil {
+			return fmt.Errorf("stop Windows service: %w", err)
+		}
+		cfg.BinaryPathName = windows.ComposeCommandLine(append([]string{norm.ExePath}, args...))
+		if norm.PreserveConfig {
+			err = updateServiceCommand(s, cfg.BinaryPathName)
 		} else {
-			// Delete and recreate when command-line args must match norm.ExePath + args cleanly.
-			if err := s.Delete(); err == nil {
-				_ = s.Close()
-				for i := 0; i < 20; i++ {
-					s, err = m.CreateService(WindowsServiceName, norm.ExePath, cfg, args...)
-					if err == nil {
-						defer s.Close()
-						break
-					}
-					time.Sleep(100 * time.Millisecond)
-				}
-				if err != nil {
-					return fmt.Errorf("update Windows service %s: %w", WindowsServiceName, err)
-				}
-			}
+			err = s.UpdateConfig(cfg)
+		}
+		if err != nil {
+			return fmt.Errorf("update Windows service %s: %w", WindowsServiceName, err)
 		}
 	} else {
+		if !errors.Is(openErr, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+			return fmt.Errorf("open Windows service: %w", openErr)
+		}
 		s, err = m.CreateService(WindowsServiceName, norm.ExePath, cfg, args...)
 		if err != nil {
 			return fmt.Errorf("create Windows service %s: %w", WindowsServiceName, err)
@@ -138,16 +144,36 @@ func Install(opts InstallOptions) error {
 		defer s.Close()
 	}
 
-	_ = s.SetRecoveryActions([]mgr.RecoveryAction{
-		{Type: mgr.ServiceRestart, Delay: 5 * time.Second},
-		{Type: mgr.ServiceRestart, Delay: 15 * time.Second},
-		{Type: mgr.ServiceRestart, Delay: 30 * time.Second},
-	}, 86400)
+	if previousCommand == "" {
+		_ = s.SetRecoveryActions([]mgr.RecoveryAction{
+			{Type: mgr.ServiceRestart, Delay: 5 * time.Second},
+			{Type: mgr.ServiceRestart, Delay: 15 * time.Second},
+			{Type: mgr.ServiceRestart, Delay: 30 * time.Second},
+		}, 86400)
+	}
 
-	if err := s.Start(); err != nil {
+	err = s.Start()
+	if err == nil {
+		err = waitForState(s, svc.Running, 10*time.Second)
+	}
+	if err != nil {
+		if previousCommand != "" {
+			err = errors.Join(err, updateServiceCommand(s, previousCommand))
+		} else if norm.PreserveConfig && openErr != nil {
+			err = errors.Join(err, s.Delete())
+		}
 		return fmt.Errorf("start Windows service %s: %w", WindowsServiceName, err)
 	}
-	return waitForState(s, svc.Running, 10*time.Second)
+	return nil
+}
+
+func updateServiceCommand(s *mgr.Service, command string) error {
+	path, err := windows.UTF16PtrFromString(command)
+	if err != nil {
+		return err
+	}
+	return windows.ChangeServiceConfig(s.Handle, windows.SERVICE_NO_CHANGE, windows.SERVICE_NO_CHANGE,
+		windows.SERVICE_NO_CHANGE, path, nil, nil, nil, nil, nil, nil)
 }
 
 // Uninstall stops and deletes AckTierService from Windows SCM (requires Administrator privileges).
@@ -167,7 +193,9 @@ func Uninstall() error {
 	}
 	defer s.Close()
 
-	_ = stopAndWait(s, 10*time.Second)
+	if err := stopAndWait(s, 20*time.Second); err != nil {
+		return fmt.Errorf("stop Windows service before uninstall: %w", err)
+	}
 	if err := s.Delete(); err != nil && !errors.Is(err, windows.ERROR_SERVICE_MARKED_FOR_DELETE) {
 		return fmt.Errorf("delete Windows service %s: %w", WindowsServiceName, err)
 	}

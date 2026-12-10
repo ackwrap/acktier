@@ -9,7 +9,7 @@ Download the bundle that matches your platform and role from [AckTier Releases](
 | Role | Filename prefix | Contents |
 | --- | --- | --- |
 | Run a center and its admin console | `acktier-center-` | `acktier-server` and `acktierd` |
-| Manage a node with the desktop GUI | `acktier-desktop-` | Flutter app and matching `acktierd`. Linux x86-64: `.deb`, `.rpm`, or portable `.tar.gz`. |
+| Manage a node with the desktop GUI | `acktier-desktop-` | Flutter app and matching `acktierd`. Windows x64: `.exe`; macOS Intel or Apple Silicon: `.pkg`; Linux x64: `.deb` or `.rpm`. Portable archives are also available. |
 | Join a Windows or Linux device to the network | `acktier-client-` | `acktierd`. Windows bundles also include the matching `wintun.dll` and its license. |
 
 | Filename suffixes | Operating systems | Architecture |
@@ -21,6 +21,21 @@ Download the bundle that matches your platform and role from [AckTier Releases](
 On Windows, check **Settings > System > About** for the system type. On Linux, run `uname -m`. `x86_64` maps to `amd64`, `aarch64` to `arm64`, and `i386` through `i686` to `386`. The packages contain standalone executables and require no Go installation.
 
 The examples use `v1.2.3`, `amd64`, and `mesh.example.com`. Substitute your downloaded version, architecture, and center address as you run each command on its intended host.
+
+For Windows x64, run the desktop `.exe` setup and approve UAC. Launch AckTier
+from Start. For macOS, open `macos-arm64.pkg` (Apple Silicon) or `macos-amd64.pkg`
+(Intel), authorize the installation, then open **AckTier** in Applications. The
+installers register and start `acktierd` at boot (Windows SCM or macOS launchd).
+The desktop app uses the service's local IPC as your normal user; no LocalAPI TCP
+port is added by a fresh install. Open the app to enroll with your center.
+
+Upgrades retain existing system-service settings and enrollment. A profile used
+only by a portable desktop app is separate and is not imported automatically.
+On Windows, uninstall from **Settings > Apps > Installed apps**. On macOS,
+run `sudo /Library/AckTier/acktierd service uninstall` before removing
+`/Applications/AckTier.app` and `/Library/AckTier`. Both leave node data intact.
+See `THIRD-PARTY-NOTICES.txt` in the Windows install folder or the macOS app's
+`Contents/Resources`; Windows also includes `WINTUN-LICENSE.txt`.
 
 For the Linux desktop GUI, download the `.deb` on Debian/Ubuntu or the `.rpm` on
 Fedora-compatible systems (x86-64, glibc 2.38 or newer). Verify it against the

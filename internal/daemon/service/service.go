@@ -24,6 +24,8 @@ type InstallOptions struct {
 	StatePath string
 	IPCAddr   string
 	ExtraArgs []string
+	// PreserveConfig changes only the executable when upgrading an existing service.
+	PreserveConfig bool
 	// VerifyNewUnit is used during a Linux desktop handoff. The unit must be
 	// absent; if startup or verification fails, undo this installation.
 	VerifyNewUnit func() error

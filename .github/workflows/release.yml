@@ -23,6 +23,11 @@ on:
         required: false
         default: true
         type: boolean
+      desktop_only:
+        description: "Build and exercise desktop packages only (preview; never publish)"
+        required: false
+        default: false
+        type: boolean
   pull_request:
     branches: ["main"]
     paths:
@@ -32,6 +37,9 @@ on:
       - "scripts/package_*.py"
       - "scripts/package_*.sh"
       - "deploy/linux-desktop/**"
+      - "deploy/desktop/**"
+      - "apps/acktier/windows/**"
+      - "apps/acktier/macos/**"
       - "docs/INSTALL.md"
   push:
     tags: ["v*"]
@@ -64,6 +72,7 @@ jobs:
       build_desktop: ${{ steps.version.outputs.build_desktop }}
       build_openwrt: ${{ steps.version.outputs.build_openwrt }}
       run_checks: ${{ steps.ci.outputs.run_checks }}
+      desktop_only: ${{ inputs.desktop_only || 'false' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -77,6 +86,7 @@ jobs:
           INPUT_PUBLISH: ${{ inputs.publish }}
           INPUT_BUILD_DESKTOP: ${{ inputs.build_desktop }}
           INPUT_BUILD_OPENWRT: ${{ inputs.build_openwrt }}
+          INPUT_DESKTOP_ONLY: ${{ inputs.desktop_only }}
         run: |
           set -euo pipefail
           publish="false"
@@ -95,6 +105,10 @@ jobs:
           fi
 
           if [[ "$publish" == "true" ]]; then
+            if [[ "$INPUT_DESKTOP_ONLY" == "true" ]]; then
+              echo '::error::A desktop-only run is a preview and cannot publish.'
+              exit 1
+            fi
             if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" != refs/heads/main ]]; then
               echo '::error::Dispatch a public release from main.'
               exit 1
@@ -171,10 +185,12 @@ jobs:
       publish: ${{ needs.prepare.outputs.publish }}
       build_desktop: ${{ needs.prepare.outputs.build_desktop }}
       build_openwrt: ${{ needs.prepare.outputs.build_openwrt }}
+      desktop_only: ${{ needs.prepare.outputs.desktop_only }}
     steps:
       - run: echo 'Ready to package.'
 
   package-core:
+    if: needs.validate.outputs.desktop_only != 'true'
     name: Core ${{ matrix.os }}/${{ matrix.arch }}
     needs: validate
     runs-on: ubuntu-24.04
@@ -239,7 +255,7 @@ jobs:
 
   package-desktop:
     name: Desktop ${{ matrix.target }}/${{ matrix.arch }}
-    if: needs.validate.outputs.build_desktop == 'true'
+    if: needs.validate.outputs.build_desktop == 'true' || needs.validate.outputs.desktop_only == 'true'
     needs: validate
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
@@ -275,6 +291,7 @@ jobs:
           key: acktier-wintun-0.14.1
 
       - name: Build and package desktop bundle
+        if: matrix.target != 'windows'
         run: |
           set -euo pipefail
           python_bin=python3
@@ -282,6 +299,23 @@ jobs:
             python_bin=python
           fi
           "$python_bin" scripts/package_desktop.py "$VERSION" "$TARGET" "$ARCH" --no-pub
+
+      - name: Build Windows desktop installer and bundle
+        if: matrix.target == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tool = Join-Path $env:RUNNER_TEMP 'acktier-inno'
+          $download = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.1.exe'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_1/innosetup-6.7.1.exe' -OutFile $download
+          if ((Get-FileHash $download -Algorithm SHA256).Hash -ne '4d11e8050b6185e0d49bd9e8cc661a7a59f44959a621d31d11033124c4e8a7b0') {
+            throw 'Inno Setup download failed checksum verification'
+          }
+          $setup = Start-Process $download -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /DIR=`"$tool`"" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Inno Setup installer exited with $($setup.ExitCode)" }
+          $env:PATH = "$tool;$env:PATH"
+          python scripts/package_desktop.py $env:VERSION $env:TARGET $env:ARCH --no-pub
+          exit $LASTEXITCODE
 
       - name: Smoke-test packaged desktop daemon
         run: |
@@ -331,12 +365,86 @@ jobs:
             desktop-file-validate "$root/usr/share/applications/com.ackwrap.acktier_app.desktop"
           done
 
+      - name: Verify macOS installer and desktop IPC
+        if: matrix.target == 'macos'
+        run: |
+          set -euo pipefail
+          pkg="dist/acktier-desktop-$VERSION-macos-$ARCH.pkg"
+          daemon=/Applications/AckTier.app/Contents/MacOS/acktierd
+          sudo installer -pkg "$pkg" -target /
+          trap 'sudo /Library/AckTier/acktierd service uninstall' EXIT
+          test -s /Applications/AckTier.app/Contents/Resources/THIRD-PARTY-NOTICES.txt
+          codesign --verify --deep --strict /Applications/AckTier.app
+          cmp "$daemon" /Library/AckTier/acktierd
+          export ACKTIER_TEST_INSTALLED_DAEMON="$daemon"
+          cd apps/acktier
+          for attempt in {1..20}; do
+            "$daemon" status --api unix:///var/run/acktier/acktierd.sock >/dev/null && break
+            sleep 1
+          done
+          flutter test --no-pub test/ipc_wire_test.dart --plain-name 'installed desktop connects'
+          # Exercise an existing service with a nondefault socket and state path.
+          state="$RUNNER_TEMP/acktier-upgrade/state.json"
+          socket="unix:///var/run/acktier/upgrade.sock"
+          sudo /Library/AckTier/acktierd service install --state "$state" --ipc "$socket"
+          sudo installer -pkg "$GITHUB_WORKSPACE/$pkg" -target /
+          "$daemon" service status --json | jq -e --arg state "$state" --arg socket "$socket" \
+            '.statePath == $state and .ipcAddr == $socket'
+          flutter test --no-pub test/ipc_wire_test.dart --plain-name 'installed desktop connects'
+
+      - name: Verify Windows installer, desktop IPC and uninstall
+        if: matrix.target == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Resolve-Path "dist/acktier-desktop-$env:VERSION-windows-$env:ARCH.exe"
+          $app = Join-Path $env:ProgramFiles 'AckTier'
+          $daemon = Join-Path $app 'acktierd.exe'
+          $log = Join-Path $env:RUNNER_TEMP 'acktier-setup.log'
+          $env:ACKTIER_TEST_INSTALLED_DAEMON = $daemon
+          try {
+            $install = Start-Process $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$log`"" -Wait -PassThru
+            if ($install.ExitCode -ne 0) { Get-Content $log; throw "Setup exited with $($install.ExitCode)" }
+            foreach ($file in 'THIRD-PARTY-NOTICES.txt', 'WINTUN-LICENSE.txt', 'acktier_app.exe') {
+              if ((Get-Item (Join-Path $app $file)).Length -le 0) { throw "Missing or empty $file" }
+            }
+            Push-Location apps/acktier
+            try {
+              flutter test --no-pub test/ipc_wire_test.dart --plain-name 'installed desktop connects'
+              if ($LASTEXITCODE -ne 0) { throw 'Desktop IPC verification failed' }
+            } finally { Pop-Location }
+            $state = Join-Path $env:ProgramData 'AckTier\upgrade-test-state.json'
+            $pipe = 'pipe://\\.\pipe\acktier-upgrade-test'
+            & $daemon service install --state $state --ipc $pipe
+            if ($LASTEXITCODE -ne 0) { throw 'Could not set up service upgrade test' }
+            $upgrade = Start-Process $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$log`"" -Wait -PassThru
+            if ($upgrade.ExitCode -ne 0) { Get-Content $log; throw "Upgrade exited with $($upgrade.ExitCode)" }
+            $status = & $daemon service status --json | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or $status.statePath -ne $state -or $status.ipcAddr -ne $pipe) {
+              throw 'Upgrade did not preserve service configuration'
+            }
+            Push-Location apps/acktier
+            try {
+              flutter test --no-pub test/ipc_wire_test.dart --plain-name 'installed desktop connects'
+              if ($LASTEXITCODE -ne 0) { throw 'Desktop IPC verification after upgrade failed' }
+            } finally { Pop-Location }
+          } finally {
+            $uninstaller = Join-Path $app 'unins000.exe'
+            if (Test-Path $uninstaller) {
+              $uninstall = Start-Process $uninstaller -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+              if ($uninstall.ExitCode -ne 0) { throw "Uninstall exited with $($uninstall.ExitCode)" }
+              if (Get-Service AckTierService -ErrorAction SilentlyContinue) { throw 'AckTier service is still registered' }
+            }
+          }
+
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: acktier-desktop-${{ matrix.target }}-${{ matrix.arch }}
           path: |
             dist/acktier-desktop-*.tar.gz
             dist/acktier-desktop-*.zip
+            dist/acktier-desktop-*.exe
+            dist/acktier-desktop-*.pkg
             dist/acktier-desktop-*.deb
             dist/acktier-desktop-*.rpm
           if-no-files-found: error
@@ -345,7 +453,7 @@ jobs:
 
   package-openwrt:
     name: OpenWrt IPK (x86_64 & aarch64)
-    if: needs.validate.outputs.build_openwrt == 'true'
+    if: needs.validate.outputs.build_openwrt == 'true' && needs.validate.outputs.desktop_only != 'true'
     needs: validate
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -405,6 +513,7 @@ jobs:
           overwrite: true
 
   package-toolkit:
+    if: needs.validate.outputs.desktop_only != 'true'
     name: Flutter embeddable toolkit
     needs: validate
     runs-on: ubuntu-24.04
@@ -493,12 +602,15 @@ jobs:
               assets+=("$asset")
             done
           done
-          for desktop in \
+           for desktop in \
+            "acktier-desktop-$VERSION-windows-amd64.exe" \
             "acktier-desktop-$VERSION-windows-amd64.zip" \
             "acktier-desktop-$VERSION-linux-amd64.tar.gz" \
             "acktier-desktop-$VERSION-linux-amd64.deb" \
             "acktier-desktop-$VERSION-linux-amd64.rpm" \
             "acktier-desktop-$VERSION-macos-arm64.zip" \
+            "acktier-desktop-$VERSION-macos-arm64.pkg" \
+            "acktier-desktop-$VERSION-macos-amd64.pkg" \
             "acktier-desktop-$VERSION-macos-amd64.zip"; do
             if [[ ! -s "$desktop" ]]; then
               echo "::error::Missing release asset $desktop"

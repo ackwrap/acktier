@@ -52,9 +52,9 @@ class DesktopRelease {
         'linux-amd64.rpm',
         'linux-amd64.tar.gz',
       ],
-      Abi.windowsX64 => ['windows-amd64.zip'],
-      Abi.macosArm64 => ['macos-arm64.zip'],
-      Abi.macosX64 => ['macos-amd64.zip'],
+      Abi.windowsX64 => ['windows-amd64.exe', 'windows-amd64.zip'],
+      Abi.macosArm64 => ['macos-arm64.pkg', 'macos-arm64.zip'],
+      Abi.macosX64 => ['macos-amd64.pkg', 'macos-amd64.zip'],
       _ => <String>[],
     };
     return {

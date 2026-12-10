@@ -594,21 +594,8 @@ Future<void> _waitForDaemon(
 
 /// Queries `acktierd service status --json` without requiring administrator privileges.
 Future<DaemonServiceStatus?> queryDaemonServiceStatus(String executable) async {
-  try {
-    final res = await Process.run(executable.trim(), const [
-      'service',
-      'status',
-      '--json',
-    ], runInShell: false).timeout(const Duration(seconds: 4));
-    if (res.exitCode != 0) return null;
-    final decoded = jsonDecode('${res.stdout}'.trim());
-    if (decoded is Json) {
-      return DaemonServiceStatus.fromJson(decoded);
-    }
-    return null;
-  } on Object {
-    return null;
-  }
+  final status = await readDaemonServiceStatus(executable);
+  return status == null ? null : DaemonServiceStatus.fromJson(status);
 }
 
 /// Executes an `acktierd service` command,

@@ -13,6 +13,7 @@ import 'transport_listeners.dart';
 const String defaultLocalApiUrl = 'http://127.0.0.1:41920';
 
 typedef DaemonInstance = ({String id, int pid, bool systemService});
+typedef _ServiceIPC = ({ParsedLocalEndpoint endpoint, int? pid});
 
 bool hasCenterAuthorization(Json? status) =>
     status?['state'] == 'Running' && status?['networkAuthorized'] == true;
@@ -138,6 +139,42 @@ class LocalNodeClient extends LocalNodeBackend {
   late final bool _autoMode;
   late ParsedLocalEndpoint _resolvedEndpoint;
   final _http = HttpClient();
+  Future<_ServiceIPC?>? _serviceEndpoint;
+  DateTime? _serviceEndpointCheckedAt;
+  int? _resolvedServicePid;
+
+  Future<_ServiceIPC?> _installedServiceEndpoint() {
+    final executable = _daemonExecutable;
+    if (!(Platform.isWindows || Platform.isMacOS) ||
+        executable == null ||
+        executable.isEmpty) {
+      return Future.value();
+    }
+    final now = DateTime.now();
+    final checkedAt = _serviceEndpointCheckedAt;
+    if (checkedAt == null ||
+        now.difference(checkedAt) >= const Duration(seconds: 5)) {
+      _serviceEndpointCheckedAt = now;
+      _serviceEndpoint = readDaemonServiceStatus(executable).then((status) {
+        final address = status?['ipcAddr'];
+        final pid = status?['pid'];
+        if (status?['installed'] != true) return null;
+        final running = status?['running'] == true;
+        if (address is! String || (running && (pid is! int || pid <= 0))) {
+          throw const AppFailure('invalid_response');
+        }
+        final endpoint = parseLocalEndpoint(address);
+        final expected = Platform.isWindows
+            ? LocalEndpointKind.pipe
+            : LocalEndpointKind.unix;
+        if (endpoint.kind != expected || endpoint.target.isEmpty) {
+          throw const AppFailure('invalid_response');
+        }
+        return (endpoint: endpoint, pid: running ? pid as int : null);
+      });
+    }
+    return _serviceEndpoint!;
+  }
 
   /// Configured endpoint input (`auto` defaults to the platform Kernel IPC URI).
   String get baseUrl => _resolvedEndpoint.displayUri;
@@ -248,7 +285,12 @@ class LocalNodeClient extends LocalNodeBackend {
   Future<Object?> _callLocalDaemon(String method, String path) async {
     if (!targetsLocalDaemon) throw const AppFailure('daemon_local_only');
     // Keep lifecycle operations on the endpoint that returned status.
-    return _callEndpoint(_resolvedEndpoint, method, path);
+    return _callEndpoint(
+      _resolvedEndpoint,
+      method,
+      path,
+      servicePid: _resolvedServicePid,
+    );
   }
 
   @override
@@ -399,10 +441,25 @@ class LocalNodeClient extends LocalNodeBackend {
       return;
     }
 
+    final service = await _installedServiceEndpoint();
+    if (service != null) {
+      if (service.pid == null) throw const AppFailure('daemon_unreachable');
+      await for (final event in _watchEndpoint(
+        service.endpoint,
+        servicePid: service.pid,
+      )) {
+        _resolvedEndpoint = service.endpoint;
+        _resolvedServicePid = service.pid;
+        yield event;
+      }
+      return;
+    }
+
     for (final ipc in defaultDesktopIpcCandidates()) {
       try {
         await for (final ev in _watchEndpoint(ipc)) {
           _resolvedEndpoint = ipc;
+          _resolvedServicePid = null;
           yield ev;
         }
         return;
@@ -414,16 +471,21 @@ class LocalNodeClient extends LocalNodeBackend {
     final fallbackHttp = parseLocalEndpoint(defaultLocalApiUrl);
     await for (final ev in _watchEndpoint(fallbackHttp)) {
       _resolvedEndpoint = fallbackHttp;
+      _resolvedServicePid = null;
       yield ev;
     }
   }
 
-  Stream<Json> _watchEndpoint(ParsedLocalEndpoint ep) async* {
+  Stream<Json> _watchEndpoint(
+    ParsedLocalEndpoint ep, {
+    int? servicePid,
+  }) async* {
     if (ep.isKernelIpc) {
       try {
         await for (final line in watchKernelIpcNdjson(
           ep,
           daemonExecutable: _daemonExecutable,
+          servicePid: servicePid,
         )) {
           final decoded = jsonDecode(line);
           if (decoded is Json) yield decoded;
@@ -437,8 +499,10 @@ class LocalNodeClient extends LocalNodeBackend {
         }
         throw AppFailure('local_api_error', e.toString());
       } on UnverifiedPipeServer {
+        _serviceEndpointCheckedAt = null;
         throw const AppFailure('daemon_ipc_unverified');
       } on SocketException catch (e) {
+        if (servicePid != null) _serviceEndpointCheckedAt = null;
         throw AppFailure('daemon_unreachable', e.message);
       } on FormatException {
         throw const AppFailure('invalid_response');
@@ -513,6 +577,22 @@ class LocalNodeClient extends LocalNodeBackend {
       );
     }
 
+    final service = await _installedServiceEndpoint();
+    if (service != null) {
+      if (service.pid == null) throw const AppFailure('daemon_unreachable');
+      final result = await _callEndpoint(
+        service.endpoint,
+        method,
+        path,
+        body: body,
+        query: query,
+        servicePid: service.pid,
+      );
+      _resolvedEndpoint = service.endpoint;
+      _resolvedServicePid = service.pid;
+      return result;
+    }
+
     Object? lastUnreachable;
     for (final ipc in defaultDesktopIpcCandidates()) {
       try {
@@ -524,6 +604,7 @@ class LocalNodeClient extends LocalNodeBackend {
           query: query,
         );
         _resolvedEndpoint = ipc;
+        _resolvedServicePid = null;
         return res;
       } on AppFailure catch (e) {
         if (e.code != 'daemon_unreachable') rethrow;
@@ -541,12 +622,14 @@ class LocalNodeClient extends LocalNodeBackend {
         query: query,
       );
       _resolvedEndpoint = fallbackHttp;
+      _resolvedServicePid = null;
       return res;
     } on AppFailure catch (e) {
       if (e.code == 'daemon_unreachable') {
         final candidates = defaultDesktopIpcCandidates();
         if (candidates.isNotEmpty) {
           _resolvedEndpoint = candidates.first;
+          _resolvedServicePid = null;
         }
         throw lastUnreachable ?? e;
       }
@@ -560,6 +643,7 @@ class LocalNodeClient extends LocalNodeBackend {
     String path, {
     Json? body,
     Map<String, String>? query,
+    int? servicePid,
   }) async {
     if (ep.isKernelIpc) {
       var pathAndQuery = path;
@@ -581,11 +665,14 @@ class LocalNodeClient extends LocalNodeBackend {
           headers: headers,
           bodyBytes: bodyBytes,
           daemonExecutable: _daemonExecutable,
+          servicePid: servicePid,
         );
         return _decodeResponse(resp.statusCode, resp.bodyText.trim());
       } on UnverifiedPipeServer {
+        _serviceEndpointCheckedAt = null;
         throw const AppFailure('daemon_ipc_unverified');
       } on SocketException catch (e) {
+        if (servicePid != null) _serviceEndpointCheckedAt = null;
         throw AppFailure('daemon_unreachable', e.message);
       } on TimeoutException {
         throw const AppFailure('timeout');
@@ -661,6 +748,21 @@ class LocalNodeClient extends LocalNodeBackend {
       );
     }
     return text.isEmpty ? null : jsonDecode(text);
+  }
+}
+
+Future<Json?> readDaemonServiceStatus(String executable) async {
+  try {
+    final result = await Process.run(executable.trim(), const [
+      'service',
+      'status',
+      '--json',
+    ], stdoutEncoding: utf8).timeout(const Duration(seconds: 4));
+    if (result.exitCode != 0) return null;
+    final decoded = jsonDecode('${result.stdout}');
+    return decoded is Json ? decoded : null;
+  } on Object {
+    return null;
   }
 }
 

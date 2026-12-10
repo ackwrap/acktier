@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+
+daemon=/Library/AckTier/acktierd
+"$daemon" service install --preserve-config

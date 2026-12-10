@@ -18,6 +18,8 @@ Map<String, dynamic> releaseJson(String tag) => {
       'linux-amd64.deb',
       'linux-amd64.rpm',
       'macos-arm64.zip',
+      'macos-arm64.pkg',
+      'windows-amd64.exe',
       'windows-amd64.zip',
     ])
       {
@@ -37,6 +39,8 @@ void main() {
     expect(release.newerThan('1.0.0'), isFalse);
     expect(release.downloads(Abi.linuxX64).keys, ['DEB', 'RPM']);
     expect(release.downloads(Abi.macosX64), isEmpty);
+    expect(release.downloads(Abi.macosArm64).keys, ['PKG', 'ZIP']);
+    expect(release.downloads(Abi.windowsX64).keys, ['EXE', 'ZIP']);
     expect(
       release.downloads(Abi.macosArm64)['ZIP'].toString(),
       endsWith('macos-arm64.zip'),

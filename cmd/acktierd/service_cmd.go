@@ -37,7 +37,16 @@ func runServiceCmd(args []string) {
 		desktopEndpoint := fs.String("desktop-endpoint", "", "Shut down the matching desktop daemon before importing its enrollment")
 		desktopInstance := fs.String("desktop-instance", "", "Instance ID of the desktop daemon being handed off")
 		desktopOptions := fs.String("desktop-options", "", "Desktop daemon options JSON")
+		preserveConfig := fs.Bool("preserve-config", false, "Replace the installed executable without replacing existing service settings")
 		_ = fs.Parse(rest)
+		if *preserveConfig {
+			if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+				fatalf("--preserve-config is supported on Windows and macOS")
+			}
+			if fs.NFlag() != 1 || fs.NArg() != 0 {
+				fatalf("--preserve-config cannot be combined with service configuration arguments")
+			}
+		}
 
 		var extra []string
 		var verifyNewUnit func() error
@@ -109,12 +118,16 @@ func runServiceCmd(args []string) {
 			StatePath:      *statePath,
 			IPCAddr:        *ipcAddr,
 			ExtraArgs:      extra,
+			PreserveConfig: *preserveConfig,
 			VerifyNewUnit:  verifyNewUnit,
 			IPCOperatorUID: operatorUID,
 		}); err != nil {
 			fatalf("%v", err)
 		}
 		st, _ := service.QueryStatus()
+		if *preserveConfig {
+			*ipcAddr, *statePath = st.IPCAddr, st.StatePath
+		}
 		fmt.Printf("Installed and started %s (%s)\n  IPC Endpoint : %s\n  State File   : %s\n",
 			st.ServiceName, st.Backend, *ipcAddr, *statePath)
 
@@ -288,6 +301,7 @@ func joinInstalledService(args []string) {
 func printServiceUsage() {
 	fmt.Fprintln(os.Stderr, `Usage:
   acktierd service install [--state <path>] [--ipc <endpoint>] [--server <url>] [--auth-key <key>] [--hostname <name>] [--insecure-http] [--trusted-dir <dir>] [--require-joined] [--import-enrollment <path>] [--desktop-endpoint <endpoint> --desktop-instance <id>]
+  acktierd service install --preserve-config  (Windows/macOS installer upgrade)
   acktierd service uninstall
   acktierd service join [--request-file <path>]
   acktierd service forget-enrollment --expected-state <path>

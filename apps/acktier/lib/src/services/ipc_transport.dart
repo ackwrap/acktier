@@ -76,6 +76,7 @@ Future<IpcHttpResponse> sendKernelIpcRequest({
   Map<String, String>? headers,
   List<int>? bodyBytes,
   String? daemonExecutable,
+  int? servicePid,
   Duration timeout = const Duration(seconds: 15),
 }) async {
   final reqBytes = encodeIpcHttpRequest(
@@ -91,6 +92,7 @@ Future<IpcHttpResponse> sendKernelIpcRequest({
       pipePath: endpoint.target,
       requestBytes: reqBytes,
       daemonExecutable: daemonExecutable,
+      servicePid: servicePid,
       timeout: timeout,
     );
   }
@@ -117,6 +119,7 @@ Future<IpcHttpResponse> sendKernelIpcRequest({
 Stream<String> watchKernelIpcNdjson(
   ParsedLocalEndpoint endpoint, {
   String? daemonExecutable,
+  int? servicePid,
 }) {
   final reqBytes = encodeIpcHttpRequest(
     method: 'GET',
@@ -130,6 +133,7 @@ Stream<String> watchKernelIpcNdjson(
       pipePath: endpoint.target,
       requestBytes: reqBytes,
       daemonExecutable: daemonExecutable,
+      servicePid: servicePid,
     );
   }
 

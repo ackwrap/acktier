@@ -13,6 +13,7 @@ import tempfile
 import zipfile
 
 from package_release import prepare_wintun
+from package_desktop_installers import package_macos_installer, package_windows_installer, write_notices
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,7 +61,7 @@ def build_daemon(target_os, arch, work):
     )
     if target_os != "windows":
         daemon.chmod(0o755)
-    return daemon
+    return daemon, env
 
 
 def build_flutter(target_os, no_pub):
@@ -103,10 +104,11 @@ def write_tar_tree(archive_path, root_name, source_dir, executable_names):
                     tf.addfile(info, fh)
 
 
-def package_windows(version, arch, output, work, daemon):
+def package_windows(version, arch, output, work, daemon, env):
     release = APP / "build" / "windows" / "x64" / "runner" / "Release"
     for required in ("acktier_app.exe", "flutter_windows.dll", "data/app.so",
-                     "file_selector_windows_plugin.dll", "url_launcher_windows_plugin.dll"):
+                     "file_selector_windows_plugin.dll", "url_launcher_windows_plugin.dll",
+                     "msvcp140.dll", "vcruntime140.dll"):
         if not (release / required).is_file():
             raise SystemExit(f"Flutter Windows Release missing {required}: {release}")
     wintun = prepare_wintun(arch, work)
@@ -115,12 +117,13 @@ def package_windows(version, arch, output, work, daemon):
     shutil.copy2(daemon, staged / "acktierd.exe")
     for name, src in wintun.items():
         shutil.copy2(src, staged / name)
+    write_notices(staged / "THIRD-PARTY-NOTICES.txt", staged / "data/flutter_assets/NOTICES.Z", env)
     shutil.copy2(ROOT / "docs" / "INSTALL.md", staged / "INSTALL.md")
     bundle_name = f"acktier-desktop-{version}-windows-{arch}"
     archive = work / f"{bundle_name}.zip"
     write_zip_tree(archive, bundle_name, staged)
-    result = archive.replace(output / archive.name)
-    return result
+    installer = package_windows_installer(version, bundle_name, staged, work)
+    return [archive.replace(output / archive.name), installer.replace(output / installer.name)]
 
 
 def package_linux(version, arch, output, work, daemon):
@@ -142,7 +145,7 @@ def package_linux(version, arch, output, work, daemon):
     return result
 
 
-def package_macos(version, arch, output, work, daemon):
+def package_macos(version, arch, output, work, daemon, env):
     products = APP / "build" / "macos" / "Build" / "Products" / "Release"
     apps = sorted(products.glob("*.app"))
     if not apps:
@@ -151,26 +154,27 @@ def package_macos(version, arch, output, work, daemon):
     bundle_name = f"acktier-desktop-{version}-macos-{arch}"
     staged_root = work / bundle_name
     staged_root.mkdir(parents=True)
-    staged_app = staged_root / app_bundle.name
+    staged_app = staged_root / "AckTier.app"
     shutil.copytree(app_bundle, staged_app, symlinks=True)
     bundled_daemon = staged_app / "Contents" / "MacOS" / "acktierd"
     shutil.copy2(daemon, bundled_daemon)
     bundled_daemon.chmod(0o755)
+    resources = staged_app / "Contents" / "Resources"
+    resources.mkdir(exist_ok=True)
+    flutter_assets = staged_app / "Contents/Frameworks/App.framework/Resources/flutter_assets"
+    write_notices(resources / "THIRD-PARTY-NOTICES.txt", flutter_assets / "NOTICES.Z", env)
     shutil.copy2(ROOT / "docs" / "INSTALL.md", staged_root / "INSTALL.md")
     # Re-apply ad-hoc signature after embedding acktierd inside the .app bundle.
-    if shutil.which("codesign"):
-        subprocess.run(
-            ["codesign", "--force", "--deep", "--sign", "-", str(staged_app)],
-            check=True,
-        )
+    subprocess.run([require_tool("codesign"), "--force", "--deep", "--sign", "-", staged_app], check=True)
+    subprocess.run(["codesign", "--verify", "--deep", "--strict", staged_app], check=True)
     archive = work / f"{bundle_name}.zip"
     ditto = require_tool("ditto")
     subprocess.run(
         [ditto, "-c", "-k", "--sequesterRsrc", "--keepParent", str(staged_root), str(archive)],
         check=True,
     )
-    result = archive.replace(output / archive.name)
-    return result
+    installer = package_macos_installer(version, arch, bundle_name, staged_app, work)
+    return [archive.replace(output / archive.name), installer.replace(output / installer.name)]
 
 
 def main():
@@ -189,15 +193,16 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="acktier-desktop-pkg-", dir=args.output) as tmp:
         work = Path(tmp).resolve()
-        daemon = build_daemon(args.target, args.arch, work)
+        daemon, env = build_daemon(args.target, args.arch, work)
         build_flutter(args.target, no_pub=args.no_pub)
         if args.target == "windows":
-            result = package_windows(args.version, args.arch, args.output, work, daemon)
+            results = package_windows(args.version, args.arch, args.output, work, daemon, env)
         elif args.target == "linux":
-            result = package_linux(args.version, args.arch, args.output, work, daemon)
+            results = [package_linux(args.version, args.arch, args.output, work, daemon)]
         else:
-            result = package_macos(args.version, args.arch, args.output, work, daemon)
-    print(result.resolve())
+            results = package_macos(args.version, args.arch, args.output, work, daemon, env)
+    for result in results:
+        print(result.resolve())
 
 
 if __name__ == "__main__":

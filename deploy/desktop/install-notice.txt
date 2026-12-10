@@ -1,0 +1,13 @@
+AckTier desktop installation
+
+This installer places AckTier on this computer and registers acktierd as a
+system service that starts at boot. Administrator authorization is required.
+The desktop app itself runs as your normal user. Installation does not enroll
+the computer with a center. Existing system service settings and enrollment
+are preserved when upgrading. Removing the app and service leaves node data
+in place so it can be recovered by reinstalling.
+
+Copyright (c) 2026 AckTier contributors. All rights reserved where applicable.
+Third-party components retain their own licenses. Their license texts are
+included in the installed THIRD-PARTY-NOTICES.txt. On Windows the original
+Wintun license also follows below and is installed alongside its DLL.

@@ -10,6 +10,38 @@ import 'package:acktier_app/src/services/local_node.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  final installedDaemon = Platform.environment['ACKTIER_TEST_INSTALLED_DAEMON'];
+  test(
+    'installed desktop connects to the OS service over kernel IPC',
+    () async {
+      final executable = installedDaemon!;
+      final service = await readDaemonServiceStatus(executable);
+      expect(service?['running'], isTrue, reason: '$service');
+      final client = LocalNodeClient(
+        baseUrl: 'auto',
+        daemonExecutable: executable,
+      );
+      addTearDown(client.close);
+
+      final status = await client.status().timeout(const Duration(seconds: 15));
+      expect(
+        status['state'],
+        'Stopped',
+        reason: 'installation must not enroll the node',
+      );
+      expect(client.isKernelIpc, isTrue);
+      expect(client.activeEndpoint, service!['ipcAddr']);
+      final instance = await client.daemonInstance();
+      expect(instance?.systemService, isTrue);
+      expect(instance?.pid, service['pid']);
+      final snapshot = await client.watch().first.timeout(
+        const Duration(seconds: 15),
+      );
+      expect(snapshot['type'], 'snapshot');
+    },
+    skip: installedDaemon == null,
+  );
+
   test('parseLocalEndpoint classifies Named Pipe, Unix socket, and HTTP', () {
     final win1 = parseLocalEndpoint(r'pipe://\\.\pipe\acktier-daemon');
     expect(win1.kind, LocalEndpointKind.pipe);

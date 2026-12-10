@@ -201,7 +201,11 @@ class _Kernel32 {
     return ptr;
   }
 
-  int openPipeClient(String pipePath, String? daemonExecutable) {
+  int openPipeClient(
+    String pipePath,
+    String? daemonExecutable,
+    int? servicePid,
+  ) {
     final pathPtr = allocUtf16(pipePath);
     try {
       for (var attempt = 0; attempt < 6; attempt++) {
@@ -216,7 +220,7 @@ class _Kernel32 {
         );
         if (handle != _invalidHandleValue) {
           try {
-            _verifyPipeServer(handle, daemonExecutable);
+            _verifyPipeServer(handle, daemonExecutable, servicePid);
             return handle;
           } catch (_) {
             closeHandle(handle);
@@ -236,11 +240,18 @@ class _Kernel32 {
     }
   }
 
-  void _verifyPipeServer(int handle, String? daemonExecutable) {
+  void _verifyPipeServer(
+    int handle,
+    String? daemonExecutable,
+    int? servicePid,
+  ) {
     final pid = localAlloc(_lptrZeroInit, sizeOf<Uint32>()).cast<Uint32>();
     if (pid == nullptr) throw const UnverifiedPipeServer();
     try {
       if (_getNamedPipeServerProcessId(handle, pid) == 0) {
+        throw const UnverifiedPipeServer();
+      }
+      if (servicePid != null && pid.value != servicePid) {
         throw const UnverifiedPipeServer();
       }
       final actual = _processExecutableName(pid.value);
@@ -322,11 +333,12 @@ Future<IpcHttpResponse> sendWindowsPipeRequest({
   required String pipePath,
   required Uint8List requestBytes,
   String? daemonExecutable,
+  int? servicePid,
   Duration timeout = const Duration(seconds: 15),
 }) async {
   final rawResponse = await Isolate.run<Uint8List>(() {
     final k32 = _Kernel32();
-    final handle = k32.openPipeClient(pipePath, daemonExecutable);
+    final handle = k32.openPipeClient(pipePath, daemonExecutable, servicePid);
     const chunkCap = 32 * 1024;
     final readBuf = k32.localAlloc(_lptrZeroInit, chunkCap).cast<Uint8>();
     final readCount = k32.localAlloc(_lptrZeroInit, 4).cast<Uint32>();
@@ -367,6 +379,7 @@ Stream<String> watchWindowsPipeNdjson({
   required String pipePath,
   required Uint8List requestBytes,
   String? daemonExecutable,
+  int? servicePid,
 }) {
   late final StreamController<String> controller;
   ReceivePort? receivePort;
@@ -430,7 +443,13 @@ Stream<String> watchWindowsPipeNdjson({
       try {
         workerIsolate = await Isolate.spawn<_PipeWatchArgs>(
           _pipeWatchWorker,
-          _PipeWatchArgs(rp.sendPort, pipePath, requestBytes, daemonExecutable),
+          _PipeWatchArgs(
+            rp.sendPort,
+            pipePath,
+            requestBytes,
+            daemonExecutable,
+            servicePid,
+          ),
         );
       } catch (e, st) {
         if (!controller.isClosed) controller.addError(e, st);
@@ -450,11 +469,13 @@ class _PipeWatchArgs {
     this.pipePath,
     this.requestBytes,
     this.daemonExecutable,
+    this.servicePid,
   );
   final SendPort replyPort;
   final String pipePath;
   final Uint8List requestBytes;
   final String? daemonExecutable;
+  final int? servicePid;
 }
 
 Future<void> _pipeWatchWorker(_PipeWatchArgs args) async {
@@ -477,7 +498,11 @@ Future<void> _pipeWatchWorker(_PipeWatchArgs args) async {
   final readPtr = k32.localAlloc(_lptrZeroInit, 4).cast<Uint32>();
 
   try {
-    handle = k32.openPipeClient(args.pipePath, args.daemonExecutable);
+    handle = k32.openPipeClient(
+      args.pipePath,
+      args.daemonExecutable,
+      args.servicePid,
+    );
     k32.writeAll(handle, args.requestBytes);
 
     while (!cancelled) {

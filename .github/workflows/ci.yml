@@ -47,6 +47,7 @@ jobs:
           python3 -m py_compile \
             scripts/package_release.py \
             scripts/package_desktop.py \
+            scripts/package_desktop_installers.py \
             scripts/package_openwrt.py \
             scripts/package_flutter_toolkit.py
 

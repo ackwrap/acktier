@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -84,12 +85,69 @@ func Install(opts InstallOptions) error {
 		return fmt.Errorf("prepare socket directory: %w", err)
 	}
 	plist := RenderLaunchdPlist(norm)
+	if norm.PreserveConfig {
+		return installPackagedLaunchd(norm.ExePath, []byte(plist))
+	}
 	if err := os.WriteFile(launchdPlistPath, []byte(plist), 0o644); err != nil {
 		return fmt.Errorf("write %s (run with sudo): %w", launchdPlistPath, err)
 	}
 	_ = exec.Command("launchctl", "bootout", "system/"+DarwinLabel).Run()
 	if out, err := exec.Command("launchctl", "bootstrap", "system", launchdPlistPath).CombinedOutput(); err != nil {
 		return fmt.Errorf("launchctl bootstrap: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func installPackagedLaunchd(exePath string, defaults []byte) error {
+	old, err := os.ReadFile(launchdPlistPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	stage, err := os.MkdirTemp(filepath.Dir(launchdPlistPath), ".acktier-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	staged := filepath.Join(stage, filepath.Base(launchdPlistPath))
+	data := defaults
+	if old != nil {
+		data = old
+	}
+	if err := os.WriteFile(staged, data, 0o644); err != nil {
+		return err
+	}
+	if old != nil {
+		// Keep the rest of the property list, including custom state, IPC and flags.
+		for _, command := range []string{"Print :ProgramArguments:1", "Set :ProgramArguments:0 " + exePath} {
+			out, err := exec.Command("/usr/libexec/PlistBuddy", "-c", command, staged).CombinedOutput()
+			if err != nil || (strings.HasPrefix(command, "Print") && strings.TrimSpace(string(out)) != "daemon") {
+				return fmt.Errorf("cannot update existing LaunchDaemon: %s", strings.TrimSpace(string(out)))
+			}
+		}
+	}
+	wasLoaded := exec.Command("/bin/launchctl", "print", "system/"+DarwinLabel).Run() == nil
+	if wasLoaded {
+		if err := Stop(); err != nil {
+			return err
+		}
+	}
+	if err := os.Rename(staged, launchdPlistPath); err != nil {
+		if wasLoaded {
+			err = errors.Join(err, Start())
+		}
+		return err
+	}
+	if out, err := exec.Command("/bin/launchctl", "bootstrap", "system", launchdPlistPath).CombinedOutput(); err != nil {
+		var restoreErr error
+		if old != nil {
+			restoreErr = os.WriteFile(launchdPlistPath, old, 0o644)
+			if restoreErr == nil && wasLoaded {
+				restoreErr = Start()
+			}
+		} else {
+			restoreErr = os.Remove(launchdPlistPath)
+		}
+		return errors.Join(fmt.Errorf("launchctl bootstrap: %w (%s)", err, strings.TrimSpace(string(out))), restoreErr)
 	}
 	return nil
 }
