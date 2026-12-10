@@ -51,6 +51,45 @@ func TestLocalIPCacheInvalidationDuringRefresh(t *testing.T) {
 	}
 }
 
+func TestAutoRelayUsesLocalIPCache(t *testing.T) {
+	e := newRelayTestEngine(t, &scriptedRelayDriver{})
+	setMode := func(mode types.RelayMode) {
+		t.Helper()
+		if err := e.stateMgr.Update(func(st *state.ConfigState) { st.RelayMode = mode }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setMode(types.RelayModeAuto)
+	e.localHostIPs.load(func() ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("192.0.2.10")}, nil
+	})
+	if !e.effectiveCanRelay() {
+		t.Fatal("auto relay ignored a cached public address")
+	}
+	setMode(types.RelayModeOff)
+	if e.effectiveCanRelay() {
+		t.Fatal("a cached public address overrode relay mode off")
+	}
+	setMode(types.RelayModeAuto)
+
+	e.NotifyNetworkChange()
+	e.localHostIPs.load(func() ([]netip.Addr, error) { return nil, errors.New("interface scan failed") })
+	if e.effectiveCanRelay() {
+		t.Fatal("auto relay trusted an address retained after a failed refresh")
+	}
+	e.NotifyNetworkChange()
+	e.localHostIPs.load(func() ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("10.0.0.10")}, nil
+	})
+	if e.effectiveCanRelay() {
+		t.Fatal("auto relay remained enabled on a private network")
+	}
+	setMode(types.RelayModeOn)
+	if !e.effectiveCanRelay() {
+		t.Fatal("a private address overrode relay mode on")
+	}
+}
+
 func TestGatewayReplyBatchPreservesMixedPacketSizes(t *testing.T) {
 	st, err := state.LoadOrCreate("")
 	if err != nil {

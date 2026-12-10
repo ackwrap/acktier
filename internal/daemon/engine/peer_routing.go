@@ -755,7 +755,12 @@ func (e *Engine) effectiveCanRelay() bool {
 		}
 	}
 	if len(e.hub.LocalPorts()) > 0 {
-		for _, ip := range localInterfaceIPs() {
+		snapshot := e.localHostIPs.load(enumerateLocalInterfaceIPs)
+		if !snapshot.complete {
+			// A failed refresh may retain public addresses from the previous network.
+			return false
+		}
+		for _, ip := range snapshot.addrs {
 			if isPublicRoutableIP(ip) && !e.isOverlayAddr(ip) {
 				return true
 			}
