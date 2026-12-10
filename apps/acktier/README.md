@@ -14,6 +14,11 @@ The macOS runner targets direct distribution so it can invoke the installed Go C
 
 Launching the desktop app again restores the existing window, including when it is hidden in the tray.
 
+The standalone desktop app checks GitHub for a stable release after startup and
+once a day while running. In **Config → Interface preferences**, turn off automatic
+checks or check immediately. **View update** shows the packages available for this
+computer and the release notes. Installing an update is a separate user action.
+
 ## Embed in an existing Flutter app
 
 Use the [Flutter toolkit](EMBEDDING.md) to mount the workbenches or individual

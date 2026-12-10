@@ -18,6 +18,19 @@ class DesktopSettings {
 
   final File _file;
 
+  bool get automaticUpdates => _read()['automaticUpdateChecks'] != false;
+
+  void saveAutomaticUpdates(bool enabled) =>
+      _write({..._read(), 'automaticUpdateChecks': enabled});
+
+  Json? get lastReleaseCheck => switch (_read()['lastReleaseCheck']) {
+    final Json value => value,
+    _ => null,
+  };
+
+  void saveReleaseCheck(Json result) =>
+      _write({..._read(), 'lastReleaseCheck': result});
+
   String? get language => switch (_read()['language']) {
     'en' => 'en',
     'zh' => 'zh',

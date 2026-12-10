@@ -21,6 +21,19 @@ class AppAppearance extends InheritedWidget {
   bool updateShouldNotify(AppAppearance oldWidget) => false;
 }
 
+/// Only the standalone desktop host supplies update controls.
+class AppUpdatePreferences extends InheritedWidget {
+  const AppUpdatePreferences({super.key, required this.controls, required super.child});
+
+  final Widget controls;
+
+  static Widget? of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<AppUpdatePreferences>()?.controls;
+
+  @override
+  bool updateShouldNotify(AppUpdatePreferences oldWidget) => controls != oldWidget.controls;
+}
+
 class CockpitChoice<T> extends StatelessWidget {
   const CockpitChoice({
     super.key,

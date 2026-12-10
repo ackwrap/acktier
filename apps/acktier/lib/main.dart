@@ -14,6 +14,7 @@ import 'src/services/trusted_backend.dart';
 import 'src/services/transport_listeners.dart';
 import 'src/ui/cockpit_controls.dart';
 import 'src/ui/desktop_tray.dart';
+import 'src/ui/desktop_updates.dart';
 import 'src/ui/desktop_window_frame.dart';
 import 'src/ui/mobile_node.dart';
 import 'src/ui/standalone_local_node_console.dart';
@@ -208,10 +209,18 @@ class _AckTierAppState extends State<AckTierApp> {
             showAppPreferences: true,
             showCenterAdministration: true,
           ),
-          _ => StandaloneLocalNodeConsole(
-            enableTray: widget.enableDesktopTray,
-            settings: widget.desktopSettings,
-          ),
+          _ => _desktopHome(),
         },
   );
+
+  Widget _desktopHome() {
+    final home = StandaloneLocalNodeConsole(
+      enableTray: widget.enableDesktopTray,
+      settings: widget.desktopSettings,
+    );
+    final settings = widget.desktopSettings;
+    return widget.desktopInstance != null && settings != null
+        ? DesktopUpdates(settings: settings, child: home)
+        : home;
+  }
 }

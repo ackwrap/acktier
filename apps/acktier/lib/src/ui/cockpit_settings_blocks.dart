@@ -80,6 +80,7 @@ class CockpitPreferencesSection extends StatelessWidget {
               ),
             ],
           ),
+        ?AppUpdatePreferences.of(context),
       ],
     );
   }

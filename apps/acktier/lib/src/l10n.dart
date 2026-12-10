@@ -6,10 +6,11 @@ part 'l10n_zh.dart';
 part 'l10n_zh_exit.dart';
 part 'l10n_zh_p2p.dart';
 part 'l10n_zh_tenant.dart';
+part 'l10n_zh_updates.dart';
 
 String tr(BuildContext context, String text) =>
     Localizations.localeOf(context).languageCode == 'zh'
-    ? (_zh[text] ?? _zhExit[text] ?? _zhP2p[text] ?? _zhTenant[text] ?? text)
+    ? (_zh[text] ?? _zhExit[text] ?? _zhP2p[text] ?? _zhTenant[text] ?? _zhUpdates[text] ?? text)
     : text;
 
 String describeFailure(BuildContext context, Object error) {

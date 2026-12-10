@@ -106,7 +106,7 @@ def write_tar_tree(archive_path, root_name, source_dir, executable_names):
 def package_windows(version, arch, output, work, daemon):
     release = APP / "build" / "windows" / "x64" / "runner" / "Release"
     for required in ("acktier_app.exe", "flutter_windows.dll", "data/app.so",
-                     "file_selector_windows_plugin.dll"):
+                     "file_selector_windows_plugin.dll", "url_launcher_windows_plugin.dll"):
         if not (release / required).is_file():
             raise SystemExit(f"Flutter Windows Release missing {required}: {release}")
     wintun = prepare_wintun(arch, work)
@@ -126,7 +126,7 @@ def package_windows(version, arch, output, work, daemon):
 def package_linux(version, arch, output, work, daemon):
     release = APP / "build" / "linux" / "x64" / "release" / "bundle"
     for required in ("acktier_app", "lib/libapp.so", "lib/libflutter_linux_gtk.so",
-                     "lib/libfile_selector_linux_plugin.so"):
+                     "lib/libfile_selector_linux_plugin.so", "lib/liburl_launcher_linux_plugin.so"):
         if not (release / required).is_file():
             raise SystemExit(f"Flutter Linux Release missing {required}: {release}")
     staged = work / "bundle"
