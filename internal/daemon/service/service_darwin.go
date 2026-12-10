@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/ackwrap/acktier/internal/daemon/localapi"
 )
@@ -84,21 +85,10 @@ func Install(opts InstallOptions) error {
 	if err := os.MkdirAll("/var/run/acktier", 0o755); err != nil {
 		return fmt.Errorf("prepare socket directory: %w", err)
 	}
-	plist := RenderLaunchdPlist(norm)
-	if norm.PreserveConfig {
-		return installPackagedLaunchd(norm.ExePath, []byte(plist))
-	}
-	if err := os.WriteFile(launchdPlistPath, []byte(plist), 0o644); err != nil {
-		return fmt.Errorf("write %s (run with sudo): %w", launchdPlistPath, err)
-	}
-	_ = exec.Command("launchctl", "bootout", "system/"+DarwinLabel).Run()
-	if out, err := exec.Command("launchctl", "bootstrap", "system", launchdPlistPath).CombinedOutput(); err != nil {
-		return fmt.Errorf("launchctl bootstrap: %w (%s)", err, strings.TrimSpace(string(out)))
-	}
-	return nil
+	return installLaunchd(norm, []byte(RenderLaunchdPlist(norm)))
 }
 
-func installPackagedLaunchd(exePath string, defaults []byte) error {
+func installLaunchd(opts InstallOptions, defaults []byte) error {
 	old, err := os.ReadFile(launchdPlistPath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -110,15 +100,15 @@ func installPackagedLaunchd(exePath string, defaults []byte) error {
 	defer os.RemoveAll(stage)
 	staged := filepath.Join(stage, filepath.Base(launchdPlistPath))
 	data := defaults
-	if old != nil {
+	if opts.PreserveConfig && old != nil {
 		data = old
 	}
 	if err := os.WriteFile(staged, data, 0o644); err != nil {
 		return err
 	}
-	if old != nil {
+	if opts.PreserveConfig && old != nil {
 		// Keep the rest of the property list, including custom state, IPC and flags.
-		for _, command := range []string{"Print :ProgramArguments:1", "Set :ProgramArguments:0 " + exePath} {
+		for _, command := range []string{"Print :ProgramArguments:1", "Set :ProgramArguments:0 " + opts.ExePath} {
 			out, err := exec.Command("/usr/libexec/PlistBuddy", "-c", command, staged).CombinedOutput()
 			if err != nil || (strings.HasPrefix(command, "Print") && strings.TrimSpace(string(out)) != "daemon") {
 				return fmt.Errorf("cannot update existing LaunchDaemon: %s", strings.TrimSpace(string(out)))
@@ -176,11 +166,20 @@ func Start() error {
 
 // Stop unloads io.acktier.daemon from launchd without deleting its plist.
 func Stop() error {
-	if out, err := exec.Command("launchctl", "bootout", "system/"+DarwinLabel).CombinedOutput(); err != nil {
+	target := "system/" + DarwinLabel
+	if out, err := exec.Command("/bin/launchctl", "bootout", target).CombinedOutput(); err != nil {
 		msg := strings.TrimSpace(string(out))
 		if !strings.Contains(strings.ToLower(msg), "could not find service") {
 			return fmt.Errorf("launchctl bootout %s: %w (%s)", DarwinLabel, err, msg)
 		}
+	}
+	// launchd may still be shutting down the old job after bootout returns.
+	deadline := time.Now().Add(15 * time.Second)
+	for exec.Command("/bin/launchctl", "print", target).Run() == nil {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("timed out waiting for LaunchDaemon %s to unload", DarwinLabel)
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
 	return nil
 }

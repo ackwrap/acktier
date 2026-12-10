@@ -47,6 +47,26 @@ runs:
         fi
         printf 'PUB_CACHE=%s\n' "$pub_cache" >> "$GITHUB_ENV"
 
+    - name: Provide unzip on Windows runners without it
+      if: runner.os == 'Windows'
+      shell: bash
+      run: |
+        set -euo pipefail
+        if command -v unzip >/dev/null 2>&1; then exit 0; fi
+        seven_zip="$PROGRAMFILES/7-Zip/7z.exe"
+        test -x "$seven_zip"
+        bin="$(cygpath -u "$RUNNER_TEMP")/acktier-runner-bin"
+        mkdir -p "$bin"
+        cat > "$bin/unzip" <<'EOF'
+        #!/usr/bin/env bash
+        set -euo pipefail
+        # flutter-action calls unzip -q -o ARCHIVE -d DESTINATION.
+        [[ $# == 5 && $1 == -q && $2 == -o && $4 == -d ]]
+        exec "$PROGRAMFILES/7-Zip/7z.exe" x -y -bso0 -bsp0 "-o$(cygpath -w "$5")" "$(cygpath -w "$3")"
+        EOF
+        chmod +x "$bin/unzip"
+        cygpath -w "$bin" >> "$GITHUB_PATH"
+
     - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
       with:
         flutter-version: ${{ inputs.flutter-version }}
