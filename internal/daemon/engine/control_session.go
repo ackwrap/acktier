@@ -138,6 +138,7 @@ func (e *Engine) clearAuthorizationLocked() {
 	e.routeTable = nil
 	e.exitNodePeer = nil
 	e.selfApprovedRoutes = nil
+	e.kernelPolicy.Store(nil)
 	e.netMap = types.NetMap{}
 	e.meshCircuits.reset()
 	e.relayQueues.reset()

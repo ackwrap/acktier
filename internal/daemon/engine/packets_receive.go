@@ -3,6 +3,7 @@ package engine
 import (
 	"errors"
 	"net/netip"
+	"time"
 
 	"github.com/ackwrap/acktier/internal/daemon/crypto"
 	"github.com/ackwrap/acktier/internal/daemon/kernelforward"
@@ -14,18 +15,21 @@ import (
 // inboundBatchCache amortizes per-packet RLock lookups, selector refreshes, and
 // rxBytes atomic updates across a single OnTransportPacketBatch burst.
 type inboundBatchCache struct {
-	hasSelf     bool
-	selfV4      netip.Addr
-	selfV6      netip.Addr
-	lastPeerKey types.PublicKey
-	lastPeer    *peerRuntime
-	lastRxBytes uint64
-	directBytes uint64
-	directEP    types.Endpoint
-	selector    *transport.Selector
-	refreshed   bool
-	peerV4      netip.Addr
-	peerV6      netip.Addr
+	kernelLease  *time.Time
+	kernelPolicy *kernelIngressPolicy
+	kernelBatch  *tunWriteBatch
+	hasSelf      bool
+	selfV4       netip.Addr
+	selfV6       netip.Addr
+	lastPeerKey  types.PublicKey
+	lastPeer     *peerRuntime
+	lastRxBytes  uint64
+	directBytes  uint64
+	directEP     types.Endpoint
+	selector     *transport.Selector
+	refreshed    bool
+	peerV4       netip.Addr
+	peerV6       netip.Addr
 }
 
 func (c *inboundBatchCache) flush() {
@@ -81,6 +85,10 @@ func (e *Engine) acceptInboundData(pkt []byte, srcEp types.Endpoint, srcMode inc
 }
 
 func (e *Engine) acceptInboundDataWithReturn(pkt []byte, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey, meshRet returnRoute) []byte {
+	return e.acceptInboundDataWithReturnCached(pkt, srcEp, srcMode, relaySrc, meshRet, nil)
+}
+
+func (e *Engine) acceptInboundDataWithReturnCached(pkt []byte, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey, meshRet returnRoute, cache *inboundBatchCache) []byte {
 	var (
 		peerKey types.PublicKey
 		plainIP []byte
@@ -91,31 +99,21 @@ func (e *Engine) acceptInboundDataWithReturn(pkt []byte, srcEp types.Endpoint, s
 	} else {
 		peerKey, plainIP, err = e.cryptoMgr.OpenPacket(pkt)
 	}
-	return e.acceptDecryptedInboundDataWithReturn(peerKey, plainIP, err, srcEp, srcMode, relaySrc, meshRet, nil)
+	return e.acceptDecryptedInboundDataWithReturn(peerKey, plainIP, err, srcEp, srcMode, relaySrc, meshRet, cache)
 }
 
 func (e *Engine) acceptInboundDataCached(pkt []byte, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey, cache *inboundBatchCache) []byte {
-	var (
-		peerKey types.PublicKey
-		plainIP []byte
-		err     error
-	)
-	if e.acceptsBorrowed {
-		peerKey, plainIP, err = e.cryptoMgr.OpenPacketInPlace(pkt)
-	} else {
-		peerKey, plainIP, err = e.cryptoMgr.OpenPacket(pkt)
-	}
-	return e.acceptDecryptedInboundDataCached(peerKey, plainIP, err, srcEp, srcMode, relaySrc, cache)
+	return e.acceptInboundDataWithReturnCached(pkt, srcEp, srcMode, relaySrc, returnRoute{}, cache)
 }
 
 // acceptInboundDataInto decrypts one independently authenticated frame directly into dst.
 func (e *Engine) acceptInboundDataInto(dst, pkt []byte, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey) []byte {
-	return e.acceptInboundDataIntoWithReturn(dst, pkt, srcEp, srcMode, relaySrc, returnRoute{})
+	return e.acceptInboundDataIntoWithReturn(dst, pkt, srcEp, srcMode, relaySrc, returnRoute{}, nil)
 }
 
-func (e *Engine) acceptInboundDataIntoWithReturn(dst, pkt []byte, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey, meshRet returnRoute) []byte {
+func (e *Engine) acceptInboundDataIntoWithReturn(dst, pkt []byte, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey, meshRet returnRoute, cache *inboundBatchCache) []byte {
 	peerKey, plainIP, err := e.cryptoMgr.OpenPacketInto(dst, pkt)
-	return e.acceptDecryptedInboundDataWithReturn(peerKey, plainIP, err, srcEp, srcMode, relaySrc, meshRet, nil)
+	return e.acceptDecryptedInboundDataWithReturn(peerKey, plainIP, err, srcEp, srcMode, relaySrc, meshRet, cache)
 }
 
 func (e *Engine) acceptInboundDataIntoCached(dst, pkt []byte, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey, cache *inboundBatchCache) []byte {
@@ -180,7 +178,7 @@ func (e *Engine) acceptDecryptedInboundDataWithReturn(peerKey types.PublicKey, p
 	if cache != nil {
 		if pkt, parseErr := pktutil.Parse(plainIP); parseErr == nil && pkt.SrcIP.IsValid() && pkt.DstIP.IsValid() {
 			srcIP := pkt.SrcIP.Unmap()
-			if (srcIP == cache.peerV4 || srcIP == cache.peerV6) && !e.isMagicDNS(srcIP) && !types.IsSpecialNonRoutableAddr(srcIP) {
+			if (srcIP == cache.peerV4 || srcIP == cache.peerV6) && e.isOverlayAddr(srcIP) && !e.isMagicDNS(srcIP) && !types.IsSpecialNonRoutableAddr(srcIP) {
 				parsedPkt, okSrc = pkt, true
 			} else {
 				parsedPkt, okSrc = e.validateInboundPeerSource(pr, plainIP)
@@ -226,6 +224,16 @@ func (e *Engine) acceptDecryptedInboundDataWithReturn(peerKey types.PublicKey, p
 			pktutil.ClampTCPMSS(plainIP, e.effectivePeerMTU(pr))
 		}
 		return plainIP
+	}
+	if cache != nil && cache.kernelPolicy != nil {
+		dst := parsedPkt.DstIP
+		if cache.kernelPolicy.peers[parsedPkt.SrcIP] == pr && !e.isOverlayAddr(dst) &&
+			!types.IsSpecialNonRoutableAddr(dst) && containsApprovedRoute(cache.kernelPolicy.routes, dst) &&
+			!e.gateway.IsForbiddenDestination(dst) {
+			e.returnPaths.observe(pr, parsedPkt, reply)
+			cache.queueKernelPacket(e, plainIP)
+		}
+		return nil
 	}
 	if e.isSelfApprovedDestination(parsedPkt.DstIP) {
 		if e.kernelGateway != nil && e.kernelGateway.Active() && !e.exitUpstreamEnabled() {

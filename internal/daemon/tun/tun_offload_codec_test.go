@@ -189,6 +189,26 @@ func TestCoalesceVirtioGROInterleaved16Flows(t *testing.T) {
 	}
 }
 
+func TestCoalesceVirtioGROControlAfterData(t *testing.T) {
+	for _, flags := range []byte{0x10, 0x11, 0x14} {
+		var batch [][]byte
+		makePacket := func(seq uint32, flags byte, payload []byte) []byte {
+			p := buildTestIPv4TCP([4]byte{192, 0, 2, 1}, [4]byte{192, 0, 2, 2}, 2345, 443, seq, 9, flags, payload)
+			return append(make([]byte, virtioNetHdrLen), p...)
+		}
+		batch = append(batch, makePacket(1, 0x10, []byte("abc")), makePacket(4, 0x10, []byte("def")), makePacket(7, flags, nil))
+		var writes [][]byte
+		err := coalesceVirtioGROVec(batch, virtioNetHdrLen, func(vecs [][]byte) error {
+			writes = append(writes, flattenVecs(vecs))
+			return nil
+		})
+		if err != nil || len(writes) != 2 || decodeVirtioNetHdr(writes[0]).gsoSize != 3 ||
+			!bytes.Equal(writes[0][virtioNetHdrLen+40:], []byte("abcdef")) || writes[1][virtioNetHdrLen+33] != flags {
+			t.Fatalf("control flags %#x: got %d writes, err=%v", flags, len(writes), err)
+		}
+	}
+}
+
 func BenchmarkVirtioGRO16Flows(b *testing.B) {
 	const offset = 20
 	src := [4]byte{100, 64, 0, 1}

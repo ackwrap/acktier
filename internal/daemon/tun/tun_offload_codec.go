@@ -484,6 +484,13 @@ func coalesceVirtioGROVec(packets [][]byte, offset int, writeVec func(vecs [][]b
 		pkt := raw[offset:]
 		p := parseTCPForGRO(pkt)
 		if !p.ok {
+			// A pure ACK, FIN or RST can belong to a buffered data flow.
+			// Emit pending data before passing the unmergeable packet through.
+			for i := range used {
+				if err := slots[i].flush(writeVec); err != nil {
+					return err
+				}
+			}
 			if err := emitSingle(raw); err != nil {
 				return err
 			}

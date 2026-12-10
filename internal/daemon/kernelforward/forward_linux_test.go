@@ -154,11 +154,16 @@ func TestLinuxKernelGatewayNATAndRevocation(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	if !f.HandlePacket(pktutil.BuildUDPPacket(src, dst, 30123, 4242, []byte("request"))) {
-		t.Fatal("could not inject overlay UDP into forwarding TUN")
+	const offset = 20
+	requests := []string{"first", "second"}
+	var packets [][]byte
+	for _, request := range requests {
+		pkt := pktutil.BuildUDPPacket(src, dst, 30123, 4242, []byte(request))
+		packets = append(packets, append(make([]byte, offset), pkt...))
 	}
+	f.HandlePacketBatch(packets, offset)
 	var natPort uint16
-	for {
+	for received := 0; received < len(requests); {
 		var buf [2048]byte
 		n, _, err := unix.Recvfrom(fd, buf[:], 0)
 		if err != nil {
@@ -173,11 +178,11 @@ func TestLinuxKernelGatewayNATAndRevocation(t *testing.T) {
 		}
 		p, err := pktutil.Parse(buf[:n])
 		if err == nil && p.DstIP == dst && p.DstPort == 4242 {
-			if p.SrcIP != public || string(p.Payload) != "request" {
+			if p.SrcIP != public || string(p.Payload) != requests[received] {
 				t.Fatalf("unexpected outbound NAT packet: %+v", p)
 			}
 			natPort = p.SrcPort
-			break
+			received++
 		}
 	}
 	reply := pktutil.BuildUDPPacket(dst, public, 4242, natPort, []byte("response"))

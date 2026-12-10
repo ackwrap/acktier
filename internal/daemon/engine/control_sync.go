@@ -155,6 +155,9 @@ func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) error {
 	if e.ownerTrust == nil {
 		nm.Overlay = types.Overlay{}
 	}
+	// Queued kernel writes must not survive any part of a policy replacement,
+	// including updates that do not renew the control lease.
+	e.kernelPolicy.Store(nil)
 	e.setOverlay(nm.Overlay)
 	authKeys := make([]types.PublicKey, 0, len(nm.Peers))
 	for _, p := range nm.Peers {
@@ -245,6 +248,7 @@ func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) error {
 	e.routeTable = newRoutes
 	e.exitNodePeer = selectedExit
 	e.selfApprovedRoutes = append([]netip.Prefix(nil), nm.Self.ApprovedRoutes...)
+	e.kernelPolicy.Store(&kernelIngressPolicy{routes: e.selfApprovedRoutes, peers: newByIP})
 	if refreshLease {
 		e.renewControlLeaseLocked(time.Now())
 	}

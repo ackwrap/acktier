@@ -149,6 +149,7 @@ type Engine struct {
 	exitTCPProxyPeer                    atomic.Pointer[types.PublicKey]
 	exitUpstream                        *exitupstream.Manager
 	kernelGateway           kernelforward.Forwarder
+	kernelPolicy            atomic.Pointer[kernelIngressPolicy]
 	forwardingMode          kernelforward.Mode
 	exitFlows               exitFlowTracker
 	returnPaths             returnPathTable
@@ -169,7 +170,7 @@ type Engine struct {
 	bootstrapActive         atomic.Bool
 	rootCAs                 *x509.CertPool
 	allowInsecureHTTP       bool
-	localAPIAddr            string
+	localAPIIP              netip.Addr
 	localHostIPs            localIPCache
 	cryptoMgr               *crypto.Manager
 	relayCli                *RelayClient
@@ -211,6 +212,7 @@ type Engine struct {
 	controlUntil       atomic.Pointer[time.Time] // Published under sessionMu; nil means the data plane is stopped.
 	ownerExpiresAt     time.Time
 	activeControlHost  string
+	activeControlIP    atomic.Pointer[netip.Addr]
 	activeControlAddr  string
 	netMap             types.NetMap
 	peersByKey         map[types.PublicKey]*peerRuntime
@@ -356,7 +358,7 @@ func New(opts Options) (*Engine, error) {
 		customRelayDial:    opts.RelayDial != nil,
 		rootCAs:            rootPool,
 		allowInsecureHTTP:  opts.AllowInsecureHTTP,
-		localAPIAddr:       opts.LocalAPIAddr,
+		localAPIIP:         localAPIHostIP(opts.LocalAPIAddr),
 		cryptoMgr:          crypto.NewManager(st.NodeKey),
 		disableUDP:         opts.DisableUDP,
 		enableLANDiscovery:  opts.EnableLANDiscovery,
@@ -768,7 +770,7 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 	e.mu.Lock()
 	e.running = true
 	e.runCancel = cancel
-	e.activeControlHost = parsedURL.Hostname()
+	e.setActiveControlHostLocked(parsedURL.Hostname())
 	e.activeControlAddr = controlHostPort(parsedURL)
 	e.mu.Unlock()
 	e.clearControlBootstrap()
@@ -851,7 +853,7 @@ func (e *Engine) stopSessionLocked() {
 	e.runCancel = nil
 	e.mapStreamCancel = nil
 	e.running = false
-	e.activeControlHost = ""
+	e.setActiveControlHostLocked("")
 	e.activeControlAddr = ""
 	e.exitConflictCleared = ""
 	e.exitConflictPending = ""

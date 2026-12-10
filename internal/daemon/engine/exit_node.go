@@ -179,6 +179,22 @@ func (e *Engine) invalidateLocalInterfaceIPs() {
 	e.localHostIPs.invalidate()
 }
 
+func localAPIHostIP(addr string) netip.Addr {
+	host, _, _ := net.SplitHostPort(addr)
+	ip, _ := netip.ParseAddr(host)
+	return ip.Unmap()
+}
+
+func (e *Engine) setActiveControlHostLocked(host string) {
+	e.activeControlHost = host // Also used for DNS and underlay routing.
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ip = ip.Unmap()
+		e.activeControlIP.Store(&ip)
+	} else {
+		e.activeControlIP.Store(nil)
+	}
+}
+
 func (e *Engine) isHostManagementOrLocalIP(dstIP netip.Addr) bool {
 	ip := dstIP.Unmap()
 	snapshot := e.localHostIPs.load(enumerateLocalInterfaceIPs)
@@ -190,22 +206,11 @@ func (e *Engine) isHostManagementOrLocalIP(dstIP netip.Addr) bool {
 			return true
 		}
 	}
-	if e.localAPIAddr != "" {
-		if h, _, err := net.SplitHostPort(e.localAPIAddr); err == nil {
-			if apiIP, pErr := netip.ParseAddr(h); pErr == nil && apiIP.Unmap() == ip {
-				return true
-			}
-		}
+	if e.localAPIIP.IsValid() && e.localAPIIP == ip {
+		return true
 	}
-	e.mu.RLock()
-	ctrlHost := e.activeControlHost
-	e.mu.RUnlock()
-	if ctrlHost != "" {
-		if ctrlIP, pErr := netip.ParseAddr(ctrlHost); pErr == nil && ctrlIP.Unmap() == ip {
-			return true
-		}
-	}
-	return false
+	ctrlIP := e.activeControlIP.Load()
+	return ctrlIP != nil && *ctrlIP == ip
 }
 
 func (e *Engine) watchExitReachability(runCtx context.Context) {
@@ -249,7 +254,11 @@ func (e *Engine) isSelfApprovedDestination(dst netip.Addr) bool {
 	}
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	for _, pfx := range e.selfApprovedRoutes {
+	return containsApprovedRoute(e.selfApprovedRoutes, dst)
+}
+
+func containsApprovedRoute(routes []netip.Prefix, dst netip.Addr) bool {
+	for _, pfx := range routes {
 		if pfx.Contains(dst) {
 			return true
 		}

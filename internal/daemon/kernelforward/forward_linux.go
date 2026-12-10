@@ -510,9 +510,13 @@ func command(input, program string, args ...string) error {
 	return nil
 }
 
-func (f *forwarder) HandlePacket(raw []byte) bool {
+func validKernelPacket(raw []byte) bool {
 	// Never hand IPv4 source-routing options to the host kernel.
-	if len(raw) < 20 || raw[0]>>4 == 4 && raw[0]&15 != 5 {
+	return len(raw) >= 20 && (raw[0]>>4 != 4 || raw[0]&15 == 5)
+}
+
+func (f *forwarder) HandlePacket(raw []byte) bool {
+	if !validKernelPacket(raw) {
 		return false
 	}
 	f.mu.RLock()
@@ -522,6 +526,34 @@ func (f *forwarder) HandlePacket(raw []byte) bool {
 	}
 	f.packets.Add(1)
 	return true
+}
+
+func (f *forwarder) HandlePacketBatch(packets [][]byte, offset int) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	if !f.active || offset < 0 {
+		return
+	}
+	valid := packets[:0]
+	for _, p := range packets {
+		if len(p) >= offset && validKernelPacket(p[offset:]) {
+			valid = append(valid, p)
+		}
+	}
+	if len(valid) == 0 {
+		return
+	}
+	if writer, ok := f.dev.(tun.PacketBatchWriter); ok {
+		if err := writer.WritePacketBatch(valid, offset); err == nil {
+			f.packets.Add(uint64(len(valid)))
+		}
+		return // A failed batch may already have written a prefix.
+	}
+	for _, p := range valid {
+		if f.dev.WritePacket(p[offset:]) == nil {
+			f.packets.Add(1)
+		}
+	}
 }
 
 func (f *forwarder) readReplies(dev tun.Device) {

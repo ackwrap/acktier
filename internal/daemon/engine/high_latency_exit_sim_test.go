@@ -643,6 +643,12 @@ func (f *simKernelForwarder) HandlePacket(raw []byte) bool {
 	return true
 }
 
+func (f *simKernelForwarder) HandlePacketBatch(packets [][]byte, offset int) {
+	for _, pkt := range packets {
+		f.HandlePacket(pkt[offset:])
+	}
+}
+
 func (f *simKernelForwarder) Active() bool                         { return f.active.Load() }
 func (f *simKernelForwarder) OwnsReturnRoute(underlay.Route) bool { return false }
 func (f *simKernelForwarder) Stats() uint64                        { return f.pkts.Load() }

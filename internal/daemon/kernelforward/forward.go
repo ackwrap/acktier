@@ -43,6 +43,9 @@ func ParseMode(raw string) (Mode, error) {
 type Forwarder interface {
 	Sync(routes []netip.Prefix, rules []types.FilterRule, protected netip.Addr, overlay types.Overlay) error
 	HandlePacket([]byte) bool
+	// HandlePacketBatch consumes the IP packets synchronously. Each packet
+	// starts at offset, with writable TUN header space before it.
+	HandlePacketBatch(packets [][]byte, offset int)
 	Active() bool
 	OwnsReturnRoute(underlay.Route) bool
 	Stats() uint64

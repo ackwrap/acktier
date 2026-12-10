@@ -56,6 +56,17 @@ var tunWriteBatchPool = sync.Pool{
 	New: func() any { return new(tunWriteBatch) },
 }
 
+func (b *tunWriteBatch) appendOwned(plain []byte) {
+	size := protocol.DataHeaderSize + len(plain)
+	buf := b.bufs[b.count][:]
+	if size > len(buf) {
+		buf = make([]byte, size)
+	}
+	copy(buf[protocol.DataHeaderSize:], plain)
+	b.packets[b.count] = buf[:size:size]
+	b.count++
+}
+
 func (e *Engine) tunWriteLoop(writer tun.PacketBatchWriter) {
 	defer close(e.tunWriteDone)
 	for {
@@ -83,16 +94,7 @@ func (e *Engine) writeLocalIPPacket(plainIP []byte, lease *time.Time) {
 		return
 	}
 	b := tunWriteBatchPool.Get().(*tunWriteBatch)
-	if len(plainIP) <= outboundWireBufSize-protocol.DataHeaderSize {
-		end := protocol.DataHeaderSize + len(plainIP)
-		copy(b.bufs[0][protocol.DataHeaderSize:end], plainIP)
-		b.packets[0] = b.bufs[0][:end:end]
-	} else {
-		owned := make([]byte, protocol.DataHeaderSize+len(plainIP))
-		copy(owned[protocol.DataHeaderSize:], plainIP)
-		b.packets[0] = owned
-	}
-	b.count = 1
+	b.appendOwned(plainIP)
 	b.lease = lease
 	select {
 	case e.tunWriteCh <- b:
@@ -121,18 +123,9 @@ func (e *Engine) writeLocalIPPacketBatch(plainPkts [][]byte, lease *time.Time) {
 				}
 				plainPkts = plainPkts[len(chunk):]
 				b := tunWriteBatchPool.Get().(*tunWriteBatch)
-				for i, plainIP := range chunk {
-					if len(plainIP) <= outboundWireBufSize-protocol.DataHeaderSize {
-						end := protocol.DataHeaderSize + len(plainIP)
-						copy(b.bufs[i][protocol.DataHeaderSize:end], plainIP)
-						b.packets[i] = b.bufs[i][:end:end]
-					} else {
-						owned := make([]byte, protocol.DataHeaderSize+len(plainIP))
-						copy(owned[protocol.DataHeaderSize:], plainIP)
-						b.packets[i] = owned
-					}
+				for _, plainIP := range chunk {
+					b.appendOwned(plainIP)
 				}
-				b.count = len(chunk)
 				if e.controlUntil.Load() == lease && time.Now().Before(*lease) {
 					_ = writer.WritePacketBatch(b.packets[:b.count], protocol.DataHeaderSize)
 				}
@@ -154,18 +147,9 @@ func (e *Engine) writeLocalIPPacketBatch(plainPkts [][]byte, lease *time.Time) {
 		}
 		plainPkts = plainPkts[len(chunk):]
 		b := tunWriteBatchPool.Get().(*tunWriteBatch)
-		for i, plainIP := range chunk {
-			if len(plainIP) <= outboundWireBufSize-protocol.DataHeaderSize {
-				end := protocol.DataHeaderSize + len(plainIP)
-				copy(b.bufs[i][protocol.DataHeaderSize:end], plainIP)
-				b.packets[i] = b.bufs[i][:end:end]
-			} else {
-				owned := make([]byte, protocol.DataHeaderSize+len(plainIP))
-				copy(owned[protocol.DataHeaderSize:], plainIP)
-				b.packets[i] = owned
-			}
+		for _, plainIP := range chunk {
+			b.appendOwned(plainIP)
 		}
-		b.count = len(chunk)
 		b.lease = lease
 		select {
 		case e.tunWriteCh <- b:

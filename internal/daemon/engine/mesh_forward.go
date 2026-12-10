@@ -362,6 +362,10 @@ func (e *Engine) OnTransportPacketBatch(pkts [][]byte, srcEp types.Endpoint, con
 	}
 
 	var rxCache inboundBatchCache
+	if e.kernelGateway != nil {
+		rxCache.beginKernel(e, lease)
+		defer rxCache.flushKernel(e)
+	}
 	defer rxCache.flush()
 
 	writer, _ := e.tunDev.(tun.PacketBatchWriter)
@@ -503,10 +507,19 @@ func (e *Engine) handleSlowInboundBatch(pkts [][]byte, srcEp types.Endpoint, con
 		if err != nil {
 			continue
 		}
-		if pType == protocol.PacketData && writer != nil {
+		if pType == protocol.PacketData && (writer != nil || rxCache.kernelLease != nil) {
 			flushMeshLocal()
 			if !e.isRunning() {
 				return
+			}
+			if writer == nil {
+				if plain := e.acceptInboundDataCached(pkt, srcEp, sourceDirect, types.PublicKey{}, rxCache); plain != nil {
+					if connID != 0 {
+						e.hub.MarkStreamAuthenticated(srcEp, connID)
+					}
+					e.writeLocalIPPacket(plain, lease)
+				}
+				continue
 			}
 			if asyncWrite && len(pkt) <= outboundWireBufSize {
 				if rxBatch == nil {
@@ -552,6 +565,7 @@ func (e *Engine) handleSlowInboundBatch(pkts [][]byte, srcEp types.Endpoint, con
 			}
 			continue
 		}
+		rxCache.flushKernel(e)
 		flushTUN()
 		switch pType {
 		case protocol.PacketMeshCircuitData, protocol.PacketMeshBound, protocol.PacketMeshFast, protocol.PacketMeshForward:
@@ -584,6 +598,8 @@ func (e *Engine) handleSlowInboundBatch(pkts [][]byte, srcEp types.Endpoint, con
 			flushRelay()
 			rxCache.flush()
 			e.handleIncomingWirePacket(pkt, srcEp, sourceDirect, types.PublicKey{}, connID)
+			*rxCache = inboundBatchCache{}
+			rxCache.beginKernel(e, lease)
 		}
 	}
 	flushTUN()
