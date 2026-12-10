@@ -16,10 +16,26 @@ const (
 	relayBulkWriters              = 256
 	relayPriorityWriters          = 32
 	relayReliableBackpressureWait = 250 * time.Millisecond
-	// Local exitstream frames are already bounded by exitstream's per-peer
-	// in-flight budget (<= 16 MiB, ~14k frames). This is only a safety net.
+	// Local exitstream frames are already bounded by exitstream's per-destination
+	// in-flight budget (<= 16 MiB, ~14k frames). Isolate this safety net per
+	// (destination, next hop, slot) so neither multiple destinations sharing one
+	// relay nor a stalled slot can ever drop frames on healthy slots.
 	localReliableFrameLimit = 32768
 )
+
+type localReliableKey struct {
+	dst  types.PublicKey
+	hop  types.PublicKey
+	slot uint8
+}
+
+func frameLocalReliableKey(key relayQueueKey, f queuedRelayFrame) localReliableKey {
+	var dst types.PublicKey
+	if f.localPeer != nil {
+		dst = f.localPeer.nodeKey
+	}
+	return localReliableKey{dst: dst, hop: key.peer, slot: key.slot}
+}
 
 type relayQueueKey struct {
 	peer   types.PublicKey
@@ -88,8 +104,8 @@ type meshRelayQueues struct {
 	wg         sync.WaitGroup
 	space      chan struct{} // lazy broadcast, including cross-shard budget releases
 	waiters    map[*relayQueueWait]struct{}
-	// Unmetered local exitstream frames per next hop; never charged to relay budgets.
-	localReliable map[types.PublicKey]int
+	// Unmetered local exitstream frames per (destination, next hop, slot); never charged to relay budgets.
+	localReliable map[localReliableKey]int
 }
 
 func isLocalReliable(key relayQueueKey, f queuedRelayFrame) bool {
@@ -238,18 +254,20 @@ func (m *meshRelayQueues) admitLocked(e *Engine, peer types.PublicKey, inProto t
 	}
 	f.enqueuedNano = now.UnixNano()
 	if isLocalReliable(key, f) {
-		// Never block exitstream's per-peer drainer or drop a reliable frame:
-		// a full slot only delays its own stream, others keep progressing.
-		if m.localReliable[peer] >= localReliableFrameLimit {
+		// Never block exitstream's per-peer drainer or let one slow slot/peer
+		// consume another destination's or healthy slot's reliable quota.
+		rk := frameLocalReliableKey(key, f)
+		if m.localReliable[rk] >= localReliableFrameLimit {
 			return false
 		}
 		if m.localReliable == nil {
-			m.localReliable = make(map[types.PublicKey]int)
+			m.localReliable = make(map[localReliableKey]int)
 		}
 		f.unmetered = true
-		m.localReliable[peer]++
-		m.hopLocked(key).bulk.push(f)
-		m.scheduleLocked(e, m.hops[key], -1)
+		m.localReliable[rk]++
+		h := m.hopLocked(key)
+		h.bulk.push(f)
+		m.scheduleLocked(e, h, -1)
 		return true
 	}
 	if m.queued.Load() >= int64(globalLimit) || m.peerQueued[peer] >= peerLimit {
@@ -319,7 +337,7 @@ func (m *meshRelayQueues) runWriter(e *Engine, class int) {
 				n++
 			}
 		}
-		m.releaseFramesLocked(h.key.peer, batch[:n])
+		m.releaseFramesLocked(h.key, batch[:n])
 		m.mu.Unlock()
 		if h.key.local {
 			e.flushLocalStreamFrames(batch[:n])
@@ -355,19 +373,20 @@ func (m *meshRelayQueues) hopLocked(key relayQueueKey) *relayHopQueue {
 	return h
 }
 
-func (m *meshRelayQueues) releaseFramesLocked(peer types.PublicKey, frames []queuedRelayFrame) {
+func (m *meshRelayQueues) releaseFramesLocked(key relayQueueKey, frames []queuedRelayFrame) {
 	local := 0
 	for i := range frames {
 		if frames[i].unmetered {
 			local++
+			rk := frameLocalReliableKey(key, frames[i])
+			if m.localReliable[rk]--; m.localReliable[rk] <= 0 {
+				delete(m.localReliable, rk)
+			}
 		}
 	}
-	if local != 0 {
-		if m.localReliable[peer] -= local; m.localReliable[peer] <= 0 {
-			delete(m.localReliable, peer)
-		}
+	if metered := len(frames) - local; metered > 0 {
+		m.releaseBudgetLocked(key.peer, metered)
 	}
-	m.releaseBudgetLocked(peer, len(frames)-local)
 }
 
 func (m *meshRelayQueues) releaseBudgetLocked(peer types.PublicKey, n int) {
@@ -382,9 +401,44 @@ func (m *meshRelayQueues) releaseBudgetLocked(peer types.PublicKey, n int) {
 	}
 }
 
+func (m *meshRelayQueues) dropLocalDestRingLocked(key relayQueueKey, r *relayFrameRing, dst types.PublicKey) {
+	n := r.count
+	if n == 0 {
+		return
+	}
+	var dropped []queuedRelayFrame
+	for range n {
+		f := r.pop()
+		if f.localPeer != nil && f.localPeer.nodeKey == dst {
+			dropped = append(dropped, f)
+			continue
+		}
+		r.push(f)
+	}
+	if len(dropped) > 0 {
+		m.releaseFramesLocked(key, dropped)
+		for i := range dropped {
+			dropped[i].release()
+		}
+	}
+}
+
 func (m *meshRelayQueues) retireLocked(peer types.PublicKey, all bool) {
 	for key, h := range m.hops {
 		if !all && key.peer != peer {
+			if key.local {
+				m.dropLocalDestRingLocked(key, &h.priority, peer)
+				m.dropLocalDestRingLocked(key, &h.bulk, peer)
+				if h.priority.count+h.bulk.count == 0 {
+					if h.ready != nil {
+						m.ready[h.class].Remove(h.ready)
+						h.ready = nil
+					}
+					if !h.writing {
+						delete(m.hops, key)
+					}
+				}
+			}
 			continue
 		}
 		delete(m.hops, key)
@@ -397,7 +451,7 @@ func (m *meshRelayQueues) retireLocked(peer types.PublicKey, all bool) {
 			for r.count > 0 {
 				frames = append(frames, r.pop())
 			}
-			m.releaseFramesLocked(key.peer, frames)
+			m.releaseFramesLocked(key, frames)
 			for i := range frames {
 				frames[i].release()
 			}

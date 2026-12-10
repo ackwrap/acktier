@@ -199,7 +199,7 @@ func TestLocalReliableSlowSlotNeverBlocksOrDrops(t *testing.T) {
 	for h := m.hops[slowKey]; h.bulk.count > 0; {
 		frames = append(frames, h.bulk.pop())
 	}
-	m.releaseFramesLocked(peer, frames)
+	m.releaseFramesLocked(slowKey, frames)
 	m.mu.Unlock()
 	for i, f := range frames {
 		if seq := binary.BigEndian.Uint64(f.frame.Inner[12:20]); seq != uint64(i) {
@@ -207,12 +207,94 @@ func TestLocalReliableSlowSlotNeverBlocksOrDrops(t *testing.T) {
 		}
 		f.release()
 	}
-	if m.localReliable[peer] != 4 {
-		t.Fatalf("local credits after drain = %d, want 4", m.localReliable[peer])
+	fastQuotaKey := localReliableKey{dst: peer, hop: peer, slot: 2}
+	if m.localReliable[fastQuotaKey] != 4 {
+		t.Fatalf("local credits after drain = %d, want 4", m.localReliable[fastQuotaKey])
 	}
 	m.reset()
 	if len(m.localReliable) != 0 || m.queued.Load() != 0 {
 		t.Fatal("leaked local credits")
+	}
+}
+
+// Hitting localReliableFrameLimit on one stalled stream must never drop frames
+// on healthy slots or on other destinations sharing the same next-hop relay.
+func TestLocalReliableCapIsolatesDestinationsAndHealthySlots(t *testing.T) {
+	e := newRelayTestEngine(t, &scriptedRelayDriver{})
+	lease := time.Now().Add(time.Hour)
+	e.controlUntil.Store(&lease)
+	relay := mustGenKey(t)
+	dst1 := mustGenKey(t)
+	dst2 := mustGenKey(t)
+	ep := types.Endpoint{Proto: types.ProtoAnyTLS, Addr: "127.0.0.1:49749"}
+	m := &e.relayQueues
+	m.writers[0] = relayBulkWriters // keep rings queued without draining
+	pr1 := &peerRuntime{nodeKey: dst1}
+	pr2 := &peerRuntime{nodeKey: dst2}
+
+	batch := func(local *peerRuntime, slot uint8, start, n int) []queuedRelayFrame {
+		items := make([]queuedRelayFrame, n)
+		for i := range items {
+			p := buildDummyInnerData(local.nodeKey, uint64(start+i))
+			p[3] = protocol.EncodeDataFlags(false, false, slot)
+			items[i] = queuedRelayFrame{localPeer: local, ep: ep, lease: &lease, frame: protocol.MeshForward{Inner: p}}
+		}
+		return items
+	}
+
+	// Push dst1 slot 1 past localReliableFrameLimit (32,768).
+	const overflow = 512
+	begin := time.Now()
+	for i := 0; i < localReliableFrameLimit+overflow; i += maxOutboundBatch {
+		m.enqueueFramesFrom(e, ep.Proto, relay, batch(pr1, 1, i, maxOutboundBatch))
+	}
+	// Healthy slot on dst1, plus both healthy slot 2 and shared slot 1 on dst2 via the same relay.
+	m.enqueueFramesFrom(e, ep.Proto, relay, batch(pr1, 2, 0, 64))
+	m.enqueueFramesFrom(e, ep.Proto, relay, batch(pr2, 2, 100, 64))
+	m.enqueueFramesFrom(e, ep.Proto, relay, batch(pr2, 1, 200, 64))
+	if d := time.Since(begin); d > 500*time.Millisecond {
+		t.Fatalf("local reliable saturation stalled producer for %v", d)
+	}
+
+	if got := m.localReliable[localReliableKey{dst: dst1, hop: relay, slot: 1}]; got != localReliableFrameLimit {
+		t.Fatalf("stalled (dst1, slot1) count = %d, want %d", got, localReliableFrameLimit)
+	}
+	if got := m.localReliable[localReliableKey{dst: dst1, hop: relay, slot: 2}]; got != 64 {
+		t.Fatalf("healthy (dst1, slot2) dropped frames: got %d, want 64", got)
+	}
+	if got := m.localReliable[localReliableKey{dst: dst2, hop: relay, slot: 2}]; got != 64 {
+		t.Fatalf("healthy (dst2, slot2) via shared relay dropped frames: got %d, want 64", got)
+	}
+	if got := m.localReliable[localReliableKey{dst: dst2, hop: relay, slot: 1}]; got != 64 {
+		t.Fatalf("healthy (dst2, slot1) via shared relay dropped frames: got %d, want 64", got)
+	}
+
+	// Removing dst1 while relay remains online must reclaim dst1's frames and quota
+	// without disturbing dst2's queued frames in FIFO order.
+	m.removePeer(dst1)
+	if _, ok := m.localReliable[localReliableKey{dst: dst1, hop: relay, slot: 1}]; ok {
+		t.Fatal("removed destination leaked slot 1 quota")
+	}
+	if _, ok := m.localReliable[localReliableKey{dst: dst1, hop: relay, slot: 2}]; ok {
+		t.Fatal("removed destination leaked slot 2 quota")
+	}
+	slot1 := m.hops[relayQueueKey{peer: relay, local: true, stream: true, slot: 1}]
+	slot2 := m.hops[relayQueueKey{peer: relay, local: true, stream: true, slot: 2}]
+	if slot1 == nil || slot1.bulk.count != 64 || slot2 == nil || slot2.bulk.count != 64 {
+		t.Fatalf("unexpected remaining counts on shared relay after dst1 removal: slot1=%v slot2=%v", slot1, slot2)
+	}
+	for i := range 64 {
+		f := slot1.bulk.pop()
+		if f.localPeer != pr2 || binary.BigEndian.Uint64(f.frame.Inner[12:20]) != uint64(200+i) {
+			t.Fatalf("dst2 slot1 frame %d corrupted after dst1 removal", i)
+		}
+		m.releaseFramesLocked(slot1.key, []queuedRelayFrame{f})
+		f.release()
+	}
+
+	m.reset()
+	if len(m.localReliable) != 0 || len(m.hops) != 0 || m.queued.Load() != 0 {
+		t.Fatal("leaked local reliable state after reset")
 	}
 }
 
