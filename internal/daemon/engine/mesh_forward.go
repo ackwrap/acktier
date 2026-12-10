@@ -313,6 +313,7 @@ type queuedRelayFrame struct {
 	inProto      types.TransportProto // Incoming hop's transport, used to rebuild the return trail on retry.
 	connID       uint64
 	priority     bool
+	unmetered    bool // local exitstream frame, bounded by its sender's in-flight budget
 	flowSlot     uint8
 	enqueuedNano int64
 	wire         []byte

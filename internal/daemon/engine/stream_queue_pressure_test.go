@@ -70,12 +70,12 @@ func TestAgedStreamRingAcceptsBurstAndBackpressures(t *testing.T) {
 			for i := range items {
 				p := buildDummyInnerData(peer, uint64(start+i))
 				p[3] = protocol.EncodeDataFlags(false, false, 2)
-				items[i] = queuedRelayFrame{localPeer: &peerRuntime{nodeKey: peer}, ep: ep, lease: &lease, frame: protocol.MeshForward{Inner: p}}
+				items[i] = queuedRelayFrame{ep: ep, lease: &lease, frame: protocol.MeshForward{Inner: p}}
 			}
 			return items
 		}
 		m.enqueueFramesFrom(e, ep.Proto, peer, makeBatch(0, 1))
-		key := relayQueueKey{peer: peer, local: true, stream: true, slot: 2}
+		key := relayQueueKey{peer: peer, stream: true, slot: 2}
 		h := m.hops[key]
 		h.bulk.frames[h.bulk.head].enqueuedNano = time.Now().Add(-time.Second).UnixNano()
 		m.enqueueFramesFrom(e, ep.Proto, peer, makeBatch(1, 64))
@@ -155,6 +155,122 @@ func TestLocalIPOverflowNeverBlocksSharedProducer(t *testing.T) {
 	if m.queued.Load() != 0 || len(m.waiters) != 0 {
 		t.Fatal("leaked credits or waiter")
 	}
+}
+
+// A slow slot must not stall exitstream's per-peer drainer, however long it
+// lasts. Its frames stay queued in order, exactly once, outside relay budgets.
+func TestLocalReliableSlowSlotNeverBlocksOrDrops(t *testing.T) {
+	e := newRelayTestEngine(t, &scriptedRelayDriver{})
+	lease := time.Now().Add(time.Hour)
+	e.controlUntil.Store(&lease)
+	peer := mustGenKey(t)
+	ep := types.Endpoint{Proto: types.ProtoAnyTLS, Addr: "127.0.0.1:49747"}
+	m := &e.relayQueues
+	m.writers[0] = relayBulkWriters // the slow slot's writer never drains
+	local := &peerRuntime{nodeKey: peer}
+	batch := func(slot uint8, start, n int) []queuedRelayFrame {
+		items := make([]queuedRelayFrame, n)
+		for i := range items {
+			p := buildDummyInnerData(peer, uint64(start+i))
+			p[3] = protocol.EncodeDataFlags(false, false, slot)
+			items[i] = queuedRelayFrame{localPeer: local, ep: ep, lease: &lease, frame: protocol.MeshForward{Inner: p}}
+		}
+		return items
+	}
+	const slow = 3 * relayStreamHopFrameLimit / 4
+	begin := time.Now()
+	for i := 0; i < slow; i += maxOutboundBatch {
+		m.enqueueFramesFrom(e, ep.Proto, peer, batch(1, i, maxOutboundBatch))
+	}
+	m.enqueueFramesFrom(e, ep.Proto, peer, batch(2, 0, 4))
+	if d := time.Since(begin); d > relayStreamBackpressureWait {
+		t.Fatalf("slow slot stalled the exitstream producer for %v", d)
+	}
+	slowKey := relayQueueKey{peer: peer, local: true, stream: true, slot: 1}
+	fastKey := relayQueueKey{peer: peer, local: true, stream: true, slot: 2}
+	if m.hops[slowKey].bulk.count != slow || m.hops[fastKey].bulk.count != 4 {
+		t.Fatalf("queued slow=%d fast=%d", m.hops[slowKey].bulk.count, m.hops[fastKey].bulk.count)
+	}
+	if m.queued.Load() != 0 || len(m.peerQueued) != 0 {
+		t.Fatal("local reliable frames consumed relay budget")
+	}
+	m.mu.Lock()
+	frames := make([]queuedRelayFrame, 0, slow)
+	for h := m.hops[slowKey]; h.bulk.count > 0; {
+		frames = append(frames, h.bulk.pop())
+	}
+	m.releaseFramesLocked(peer, frames)
+	m.mu.Unlock()
+	for i, f := range frames {
+		if seq := binary.BigEndian.Uint64(f.frame.Inner[12:20]); seq != uint64(i) {
+			t.Fatalf("frame %d carried sequence %d", i, seq)
+		}
+		f.release()
+	}
+	if m.localReliable[peer] != 4 {
+		t.Fatalf("local credits after drain = %d, want 4", m.localReliable[peer])
+	}
+	m.reset()
+	if len(m.localReliable) != 0 || m.queued.Load() != 0 {
+		t.Fatal("leaked local credits")
+	}
+}
+
+// A spurious wakeup from another shard must not charge the elapsed wait twice
+// when the lease, not the class cap, bounds the deadline.
+func TestRelayWaitUsesSingleAbsoluteDeadline(t *testing.T) {
+	e := newRelayTestEngine(t, &scriptedRelayDriver{})
+	lease := time.Now().Add(240 * time.Millisecond)
+	e.controlUntil.Store(&lease)
+	peer := mustGenKey(t)
+	ep := types.Endpoint{Proto: types.ProtoAnyTLS, Addr: "127.0.0.1:49748"}
+	m := &e.relayQueues
+	m.writers[0] = relayBulkWriters
+	batch := func(start, n int) []queuedRelayFrame {
+		items := make([]queuedRelayFrame, n)
+		for i := range items {
+			p := buildDummyInnerData(peer, uint64(start+i))
+			p[3] = protocol.EncodeDataFlags(false, false, 5)
+			items[i] = queuedRelayFrame{ep: ep, lease: &lease, frame: protocol.MeshForward{Inner: p}}
+		}
+		return items
+	}
+	full := relayStreamHopFrameLimit / 4
+	for i := 0; i < full; i += maxOutboundBatch {
+		m.enqueueFramesFrom(e, ep.Proto, peer, batch(i, maxOutboundBatch))
+	}
+	done := make(chan struct{})
+	go func() { m.enqueueFramesFrom(e, ep.Proto, peer, batch(full, 1)); close(done) }()
+	time.Sleep(130 * time.Millisecond)
+	m.mu.Lock()
+	close(m.space) // another shard released credit; this slot is still full
+	m.space = nil
+	m.mu.Unlock()
+	time.Sleep(30 * time.Millisecond)
+	select {
+	case <-done:
+		t.Fatal("frame dropped while its lease was still active")
+	default:
+	}
+	// An aged ring admits again only once drained below its AQM floor.
+	key := relayQueueKey{peer: peer, stream: true, slot: 5}
+	const keep = 100
+	m.mu.Lock()
+	for m.hops[key].bulk.count > keep {
+		f := m.hops[key].bulk.pop()
+		f.release()
+	}
+	m.releaseBudgetLocked(peer, full-keep)
+	m.mu.Unlock()
+	select {
+	case <-done:
+	case <-time.After(40 * time.Millisecond):
+		t.Fatal("producer did not resume")
+	}
+	if got := m.hops[key].bulk.count; got != keep+1 {
+		t.Fatalf("slot holds %d frames, want %d", got, keep+1)
+	}
+	m.reset()
 }
 
 func TestLocalStreamFIFOThroughFirstAuthentication(t *testing.T) {

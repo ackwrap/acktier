@@ -16,7 +16,9 @@ const (
 	relayBulkWriters              = 256
 	relayPriorityWriters          = 32
 	relayReliableBackpressureWait = 250 * time.Millisecond
-	localReliableBackpressureWait = time.Second
+	// Local exitstream frames are already bounded by exitstream's per-peer
+	// in-flight budget (<= 16 MiB, ~14k frames). This is only a safety net.
+	localReliableFrameLimit = 32768
 )
 
 type relayQueueKey struct {
@@ -86,6 +88,12 @@ type meshRelayQueues struct {
 	wg         sync.WaitGroup
 	space      chan struct{} // lazy broadcast, including cross-shard budget releases
 	waiters    map[*relayQueueWait]struct{}
+	// Unmetered local exitstream frames per next hop; never charged to relay budgets.
+	localReliable map[types.PublicKey]int
+}
+
+func isLocalReliable(key relayQueueKey, f queuedRelayFrame) bool {
+	return key.local && key.stream && !f.priority && !protocol.CarriesIPData(f.frame.Inner)
 }
 
 type relayQueueWait struct {
@@ -94,31 +102,18 @@ type relayQueueWait struct {
 	retired bool // under mu; reset/revocation also broadcasts space
 }
 
-func frameBackpressureWait(peer types.PublicKey, inProto types.TransportProto, f queuedRelayFrame, now time.Time) time.Duration {
-	if inProto == "" || inProto.UsesUDP() || f.lease == nil {
+// frameWaitCap bounds how long a producer may wait for an unadmitted frame.
+// Local producers never wait: TUN and exit-gateway loops are shared by every
+// peer, slot and ICMP/DNS probe, so a full slot drops its own IP overflow
+// (per-flow AQM). Local exitstream frames are always admitted instead.
+func frameWaitCap(inProto types.TransportProto, key relayQueueKey, f queuedRelayFrame) time.Duration {
+	if f.localPeer != nil || inProto == "" || inProto.UsesUDP() || f.lease == nil {
 		return 0
 	}
-	rem := f.lease.Sub(now)
-	if rem <= 0 {
-		return 0
+	if key.stream && !protocol.CarriesIPData(f.frame.Inner) {
+		return relayReliableBackpressureWait
 	}
-	if f.localPeer != nil {
-		if protocol.CarriesIPData(f.frame.Inner) {
-			// Local TUN and exit-gateway L3 IP loops share single-goroutine funnels
-			// across all peers, flow slots, and ICMP/DNS probes. Once a congested
-			// slot's ring is full, drop immediately for per-flow AQM instead of
-			// stalling healthy lanes, other peers, or fast-lane probes.
-			return 0
-		}
-		if streamQueueKey(peer, f).stream {
-			return min(localReliableBackpressureWait, rem)
-		}
-		return min(relayStreamBackpressureWait, rem)
-	}
-	if !protocol.CarriesIPData(f.frame.Inner) && streamQueueKey(peer, f).stream {
-		return min(relayReliableBackpressureWait, rem)
-	}
-	return min(relayStreamBackpressureWait, rem)
+	return relayStreamBackpressureWait
 }
 
 func (m *meshRelayQueues) enqueueFrames(e *Engine, peer types.PublicKey, items []queuedRelayFrame) {
@@ -158,10 +153,16 @@ func (m *meshRelayQueues) enqueueFramesFrom(e *Engine, inProto types.TransportPr
 			if m.admitLocked(e, peer, inProto, f, now) {
 				continue
 			}
-			w := frameBackpressureWait(peer, inProto, f, now)
+			started := now
 			if wait != nil {
-				w -= now.Sub(wait.started)
+				started = wait.started
 			}
+			// One absolute deadline per frame: min(first wait + class cap, lease).
+			deadline := started.Add(frameWaitCap(inProto, streamQueueKey(peer, f), f))
+			if f.lease.Before(deadline) {
+				deadline = *f.lease
+			}
+			w := deadline.Sub(now)
 			if w <= 0 {
 				f.release()
 				continue
@@ -235,15 +236,26 @@ func (m *meshRelayQueues) admitLocked(e *Engine, peer types.PublicKey, inProto t
 	} else if !key.stream {
 		peerLimit += relayPrioFrameLimit
 	}
+	f.enqueuedNano = now.UnixNano()
+	if isLocalReliable(key, f) {
+		// Never block exitstream's per-peer drainer or drop a reliable frame:
+		// a full slot only delays its own stream, others keep progressing.
+		if m.localReliable[peer] >= localReliableFrameLimit {
+			return false
+		}
+		if m.localReliable == nil {
+			m.localReliable = make(map[types.PublicKey]int)
+		}
+		f.unmetered = true
+		m.localReliable[peer]++
+		m.hopLocked(key).bulk.push(f)
+		m.scheduleLocked(e, m.hops[key], -1)
+		return true
+	}
 	if m.queued.Load() >= int64(globalLimit) || m.peerQueued[peer] >= peerLimit {
 		return false
 	}
-	h := m.hops[key]
-	if h == nil {
-		h = &relayHopQueue{key: key}
-		m.hops[key] = h
-	}
-	f.enqueuedNano = now.UnixNano()
+	h := m.hopLocked(key)
 	if f.priority {
 		if h.priority.count >= relayPrioFrameLimit {
 			return false
@@ -307,7 +319,7 @@ func (m *meshRelayQueues) runWriter(e *Engine, class int) {
 				n++
 			}
 		}
-		m.releaseBudgetLocked(h.key.peer, n)
+		m.releaseFramesLocked(h.key.peer, batch[:n])
 		m.mu.Unlock()
 		if h.key.local {
 			e.flushLocalStreamFrames(batch[:n])
@@ -334,6 +346,30 @@ func (m *meshRelayQueues) runWriter(e *Engine, class int) {
 	m.mu.Unlock()
 }
 
+func (m *meshRelayQueues) hopLocked(key relayQueueKey) *relayHopQueue {
+	h := m.hops[key]
+	if h == nil {
+		h = &relayHopQueue{key: key}
+		m.hops[key] = h
+	}
+	return h
+}
+
+func (m *meshRelayQueues) releaseFramesLocked(peer types.PublicKey, frames []queuedRelayFrame) {
+	local := 0
+	for i := range frames {
+		if frames[i].unmetered {
+			local++
+		}
+	}
+	if local != 0 {
+		if m.localReliable[peer] -= local; m.localReliable[peer] <= 0 {
+			delete(m.localReliable, peer)
+		}
+	}
+	m.releaseBudgetLocked(peer, len(frames)-local)
+}
+
 func (m *meshRelayQueues) releaseBudgetLocked(peer types.PublicKey, n int) {
 	m.queued.Add(-int64(n))
 	m.peerQueued[peer] -= n
@@ -356,11 +392,14 @@ func (m *meshRelayQueues) retireLocked(peer types.PublicKey, all bool) {
 			m.ready[h.class].Remove(h.ready)
 			h.ready = nil
 		}
-		m.releaseBudgetLocked(key.peer, h.priority.count+h.bulk.count)
 		for _, r := range []*relayFrameRing{&h.priority, &h.bulk} {
+			frames := make([]queuedRelayFrame, 0, r.count)
 			for r.count > 0 {
-				f := r.pop()
-				f.release()
+				frames = append(frames, r.pop())
+			}
+			m.releaseFramesLocked(key.peer, frames)
+			for i := range frames {
+				frames[i].release()
 			}
 		}
 	}

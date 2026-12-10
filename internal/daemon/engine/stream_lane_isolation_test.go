@@ -41,7 +41,7 @@ func pipeLaneDriver(e *Engine, beforeWrite func([]byte)) *transport.TCPDriver {
 }
 
 func TestBlockedSocketIsolatesOtherStreamAndPriority(t *testing.T) {
-	for _, origin := range []string{"exit-return", "relay"} {
+	for _, origin := range []string{"exit-return", "exitstream", "relay"} {
 		t.Run(origin, func(t *testing.T) {
 			e := newRelayTestEngine(t, &scriptedRelayDriver{})
 			ep := types.Endpoint{Proto: types.ProtoTCP, Addr: "127.0.0.1:49410"}
@@ -97,10 +97,10 @@ func TestBlockedSocketIsolatesOtherStreamAndPriority(t *testing.T) {
 				var packets [][]byte
 				for _, slot := range slots {
 					pkt := buildDummyInnerData(src, uint64(slot)+1)
-					pkt[3] = protocol.EncodeDataFlags(true, slot == 0, slot)
+					pkt[3] = protocol.EncodeDataFlags(origin != "exitstream", slot == 0, slot)
 					packets = append(packets, pkt)
 				}
-				if origin == "exit-return" {
+				if origin == "exit-return" || origin == "exitstream" {
 					e.sendDataBatch(pr, packets, nil, directReturnRoute(ep))
 					return
 				}
@@ -118,7 +118,21 @@ func TestBlockedSocketIsolatesOtherStreamAndPriority(t *testing.T) {
 			case <-time.After(time.Second):
 				t.Fatal("bulk write did not reach gate")
 			}
-			send(1, 2, 0)
+			if origin == "exitstream" {
+				// Overfill the blocked slot past its ring limit. Reliable frames
+				// must neither stall the shared producer nor be discarded.
+				burst := make([]uint8, relayStreamHopFrameLimit/4+256)
+				for i := range burst {
+					burst[i] = 1
+				}
+				begin := time.Now()
+				send(append(burst, 2, 0)...)
+				if d := time.Since(begin); d > 200*time.Millisecond {
+					t.Fatalf("blocked slot stalled the exitstream producer for %v", d)
+				}
+			} else {
+				send(1, 2, 0)
+			}
 			seen := map[uint8]bool{}
 			timeout := time.After(time.Second)
 			for !seen[0] || !seen[2] {
