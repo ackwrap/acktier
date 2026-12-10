@@ -36,7 +36,7 @@ var (
 )
 
 const (
-	replayWindowBlocks = 64 // power of two; 63 full blocks = 4,032 packets (~5 MiB at 1280 MTU)
+	replayWindowBlocks = 512 // power of two; 511 full blocks = 32,704 packets (~42 MiB skew headroom across up to 64 parallel stream lanes)
 	replayBlockMask    = replayWindowBlocks - 1
 	replayWindowSize   = (replayWindowBlocks - 1) * 64
 )

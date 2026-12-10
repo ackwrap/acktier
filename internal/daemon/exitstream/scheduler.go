@@ -10,7 +10,8 @@ const (
 	schedulerStreamQuantum = 8  // ~9.3 KiB per stream turn so concurrent flows never HoL-block each other
 	schedulerMaxBatch      = 48 // ~56 KiB coalesced batch -> parallel AEAD seal + aligned AnyTLS/TCP flush
 
-	basePeerInFlightBudget = 3200 << 10 // 3.125 MiB (~1.6x BDP @ 100 Mbps / 157 ms RTT, absorbs 1-RTT outer loss recovery without stalling)
+	minPeerInFlightBudget  = 512 << 10  // 512 KiB floor so sub-50 Mbps links avoid multi-MiB standing queues
+	basePeerInFlightBudget = 2048 << 10 // 2 MiB startup window before measured BDP settles
 	maxPeerInFlightBudget  = 16 << 20   // 16 MiB auto-scaled ceiling for multi-hundred-Mbps links
 	minStreamShareBytes    = 32 << 10   // Always allow at least 32 KiB per stream so handshakes never stall
 )
@@ -188,10 +189,16 @@ func (ps *peerScheduler) releaseInFlight(streamID uint64, bytes int, rttSample t
 	}
 	ps.rateWinAcked += int64(bytes)
 	if elapsed := now.Sub(ps.rateWinStart); elapsed >= 250*time.Millisecond {
-		if ps.minRTT >= 5*time.Millisecond {
-			// BDP * 1.35 headroom so higher-bandwidth links (>100 Mbps) auto-scale cleanly.
-			estBDP := int64(float64(ps.rateWinAcked) / elapsed.Seconds() * ps.minRTT.Seconds() * 1.35)
-			ps.budget = min(max(estBDP, basePeerInFlightBudget), maxPeerInFlightBudget)
+		if ps.minRTT >= 5*time.Millisecond && ps.rateWinAcked >= 64<<10 {
+			// BDP * 1.4 headroom: scale up immediately on high-BDP links (>100 Mbps)
+			// and decay smoothly down toward true BDP on lower-bandwidth bottlenecks.
+			estBDP := int64(float64(ps.rateWinAcked) / elapsed.Seconds() * ps.minRTT.Seconds() * 1.4)
+			target := min(max(estBDP, minPeerInFlightBudget), maxPeerInFlightBudget)
+			if target >= ps.budget {
+				ps.budget = target
+			} else {
+				ps.budget = max(target, (ps.budget*3+target)/4)
+			}
 		}
 		ps.rateWinStart = now
 		ps.rateWinAcked = 0

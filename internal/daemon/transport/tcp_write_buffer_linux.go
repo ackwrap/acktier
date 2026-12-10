@@ -15,6 +15,7 @@ import (
 const (
 	tcpWriteBufferTarget    = 16 << 20
 	tcpWriteBufferNodeLimit = 64 << 20
+	tcpWriteNotsentLowat    = 128 << 10 // Cap unsent kernel backlog above cwnd while letting cwnd fill high-BDP pipes
 	tcpWriteCheckInterval   = 250 * time.Millisecond
 	tcpWriteCheckMinBytes   = 512 << 10
 	tcpReuseLossHold        = 3 * time.Second
@@ -76,6 +77,7 @@ func (b *tcpWriteBuffer) init(conn net.Conn, budget *tcpWriteBufferBudget) {
 	if raw, err := b.conn.SyscallConn(); err == nil {
 		_ = raw.Control(func(fd uintptr) {
 			_ = unix.SetsockoptString(int(fd), unix.IPPROTO_TCP, unix.TCP_CONGESTION, "bbr")
+			_ = unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_NOTSENT_LOWAT, tcpWriteNotsentLowat)
 		})
 	}
 }

@@ -84,12 +84,13 @@ func (e *Engine) flushQueuedRelayFrames(items []queuedRelayFrame, scratchBufs *[
 		var cache meshRelayBatchCache
 		g := group[:0]
 		var groupConnID uint64
+		groupEP := ep
 		var minCircuitExp time.Time
 		hasCircuit := false
 		end := i
 
-		// Only coalesce a contiguous head prefix so endpoint switches (A -> B -> A)
-		// never reorder frames across paths.
+		// Only coalesce a contiguous head prefix sharing the same target lane so
+		// endpoint/lane switches never reorder frames within a flow.
 		for j := i; j < len(items); j++ {
 			if items[j].frame.Inner == nil {
 				if len(g) == 0 {
@@ -105,7 +106,7 @@ func (e *Engine) flushQueuedRelayFrames(items []queuedRelayFrame, scratchBufs *[
 				clear(g)
 				return
 			}
-			wire, connID, circuitExp, err := e.encodeRelayItemZeroCopy(items[j], scratchBufs[j][:], true, &cache)
+			wire, laneEP, connID, circuitExp, err := e.encodeRelayItemZeroCopy(items[j], scratchBufs[j][:], true, &cache)
 			if err != nil {
 				end = j + 1
 				if len(g) == 0 {
@@ -113,11 +114,12 @@ func (e *Engine) flushQueuedRelayFrames(items []queuedRelayFrame, scratchBufs *[
 				}
 				break
 			}
-			if len(g) > 0 && connID != groupConnID {
+			if len(g) > 0 && (connID != groupConnID || laneEP != groupEP) {
 				break
 			}
 			if len(g) == 0 {
 				groupConnID = connID
+				groupEP = laneEP
 			}
 			if !circuitExp.IsZero() {
 				if !hasCircuit || circuitExp.Before(minCircuitExp) {
@@ -137,19 +139,20 @@ func (e *Engine) flushQueuedRelayFrames(items []queuedRelayFrame, scratchBufs *[
 			clear(g)
 			return
 		}
-		reencodeWithoutCircuit := func() bool {
+		reencodeWithoutCircuit := func(startIdx int) bool {
 			g = g[:0]
 			groupConnID = 0
+			groupEP = ep
 			hasCircuit = false
 			minCircuitExp = time.Time{}
 			var freshCache meshRelayBatchCache
-			newEnd := runStart
-			for k := runStart; k < end; k++ {
+			newEnd := startIdx
+			for k := startIdx; k < end; k++ {
 				if !e.isLeaseActive(lease) {
 					clear(g)
 					return false
 				}
-				wire, connID, _, encErr := e.encodeRelayItemZeroCopy(items[k], scratchBufs[k][:], false, &freshCache)
+				wire, laneEP, connID, _, encErr := e.encodeRelayItemZeroCopy(items[k], scratchBufs[k][:], false, &freshCache)
 				if encErr != nil {
 					newEnd = k + 1
 					if len(g) == 0 {
@@ -157,20 +160,22 @@ func (e *Engine) flushQueuedRelayFrames(items []queuedRelayFrame, scratchBufs *[
 					}
 					break
 				}
-				if len(g) > 0 && connID != groupConnID {
+				if len(g) > 0 && (connID != groupConnID || laneEP != groupEP) {
 					break
 				}
 				if len(g) == 0 {
 					groupConnID = connID
+					groupEP = laneEP
 				}
 				g = append(g, wire)
 				newEnd = k + 1
 			}
+			runStart = startIdx
 			i = newEnd
 			return len(g) > 0 && e.isLeaseActive(lease)
 		}
 		if hasCircuit && time.Until(minCircuitExp) < minCircuitSendMargin {
-			if !reencodeWithoutCircuit() {
+			if !reencodeWithoutCircuit(runStart) {
 				clear(g)
 				continue
 			}
@@ -194,7 +199,7 @@ func (e *Engine) flushQueuedRelayFrames(items []queuedRelayFrame, scratchBufs *[
 		ctx := context.Background()
 		var cancel context.CancelFunc
 		circuitBounded := false
-		if ep.Proto != types.ProtoUDP {
+		if groupEP.Proto != types.ProtoUDP {
 			timeout := 5 * time.Second
 			if hasCircuit {
 				rem := time.Until(minCircuitExp)
@@ -212,9 +217,9 @@ func (e *Engine) flushQueuedRelayFrames(items []queuedRelayFrame, scratchBufs *[
 		var sent int
 		var err error
 		if groupConnID != 0 {
-			sent, err = e.sendBoundPeerBatch(ctx, ep, groupConnID, nextPeer, g)
+			sent, err = e.sendBoundPeerBatch(ctx, groupEP, groupConnID, nextPeer, g)
 		} else {
-			sent, err = e.sendSanitizedPeerBatch(ctx, ep, g)
+			sent, err = e.sendSanitizedPeerBatchFor(ctx, nextPeer, groupEP, g)
 		}
 		if cancel != nil {
 			cancel()
@@ -223,7 +228,7 @@ func (e *Engine) flushQueuedRelayFrames(items []queuedRelayFrame, scratchBufs *[
 		// waiting on TCP writeMu), keep this endpoint healthy and retry once on
 		// the same endpoint using GMAC/HMAC/Bound framing under a normal 5s deadline.
 		if err != nil && sent == 0 && circuitBounded && errors.Is(err, context.DeadlineExceeded) {
-			if !reencodeWithoutCircuit() {
+			if !reencodeWithoutCircuit(runStart) {
 				clear(g)
 				continue
 			}
@@ -232,9 +237,9 @@ func (e *Engine) flushQueuedRelayFrames(items []queuedRelayFrame, scratchBufs *[
 			}
 			retryCtx, retryCancel := context.WithTimeout(context.Background(), 5*time.Second)
 			if groupConnID != 0 {
-				sent, err = e.sendBoundPeerBatch(retryCtx, ep, groupConnID, nextPeer, g)
+				sent, err = e.sendBoundPeerBatch(retryCtx, groupEP, groupConnID, nextPeer, g)
 			} else {
-				sent, err = e.sendSanitizedPeerBatch(retryCtx, ep, g)
+				sent, err = e.sendSanitizedPeerBatchFor(ctx, nextPeer, groupEP, g)
 			}
 			retryCancel()
 		}
@@ -246,8 +251,34 @@ func (e *Engine) flushQueuedRelayFrames(items []queuedRelayFrame, scratchBufs *[
 			e.peerRelayedFrames.Add(uint64(sent))
 			e.peerRelayedBytes.Add(totalBytes)
 		}
+		if err != nil && sent < len(g) && groupEP != ep {
+			// A secondary lane closed; retry remaining frames across remaining peer lanes
+			// before invalidating the primary endpoint.
+			remStart := runStart + sent
+			if reencodeWithoutCircuit(remStart) {
+				retryCtx, retryCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				var rSent int
+				if groupConnID != 0 {
+					rSent, err = e.sendBoundPeerBatch(retryCtx, groupEP, groupConnID, nextPeer, g)
+				} else {
+					rSent, err = e.sendSanitizedPeerBatchFor(retryCtx, nextPeer, groupEP, g)
+				}
+				retryCancel()
+				if rSent > 0 {
+					var extraBytes uint64
+					for k := range rSent {
+						extraBytes += uint64(len(g[k]))
+					}
+					e.peerRelayedFrames.Add(uint64(rSent))
+					e.peerRelayedBytes.Add(extraBytes)
+				}
+				sent = rSent
+			}
+		}
 		if err != nil && sent < len(g) {
-			e.recordPeerSendFailure(nextPeer, ep)
+			if groupEP == ep {
+				e.recordPeerSendFailure(nextPeer, ep)
+			}
 			for k := sent; k < len(g); k++ {
 				if !e.isLeaseActive(lease) {
 					clear(g)
@@ -264,37 +295,46 @@ func (e *Engine) flushQueuedRelayFrames(items []queuedRelayFrame, scratchBufs *[
 // with zero payload copy whenever possible, falling back to scratch when needed.
 func (e *Engine) encodeRelayItemZeroCopy(
 	item queuedRelayFrame, scratch []byte, allowCircuit bool, cache *meshRelayBatchCache,
-) ([]byte, uint64, time.Time, error) {
+) ([]byte, types.Endpoint, uint64, time.Time, error) {
+	prio, slot := item.priority, item.flowSlot
+	if !prio && slot == 0 {
+		prio, slot = protocol.ClassifyWireFrame(item.frame.Inner)
+	}
+	laneConnID, laneAddr, isBound := e.hub.SelectPeerConn(item.ep, item.nextPeer, prio, slot)
+	laneEP := item.ep
+	if laneAddr != "" {
+		laneEP.Addr = laneAddr
+	}
 	if item.poolBuf == nil {
-		return e.encodeMeshHopCached(scratch, item.nextPeer, item.ep, item.frame, item.lease, allowCircuit, cache)
+		return e.encodeMeshHopLaneCached(scratch, item.nextPeer, laneEP, laneConnID, isBound, item.frame, item.lease, allowCircuit, cache)
 	}
 	pb := item.poolBuf
 	if allowCircuit {
 		dst := pb[meshRelayHeadroom-protocol.MeshCircuitHeaderSize:]
-		if wire, connID, exp, err := e.encodeMeshCircuitCached(dst, item.nextPeer, item.ep, item.frame, item.lease, cache); wire != nil || err != nil {
-			return wire, connID, exp, err
+		if wire, connID, exp, err := e.encodeMeshCircuitOnConnCached(dst, item.nextPeer, laneEP, laneConnID, item.frame, item.lease, cache); wire != nil || err != nil {
+			return wire, laneEP, connID, exp, err
 		}
 	}
 	if item.lease != nil && !e.isLeaseActive(item.lease) {
-		return nil, 0, time.Time{}, context.Canceled
+		return nil, laneEP, 0, time.Time{}, context.Canceled
 	}
 	routeLen, err := protocol.MeshSourceRouteWireSize(item.frame.Route, item.frame.Target)
 	if err != nil {
-		return nil, 0, time.Time{}, err
+		return nil, laneEP, 0, time.Time{}, err
 	}
 	retLen, err := protocol.MeshSourceRouteWireSize(item.frame.Return, item.frame.Source)
 	if err != nil {
-		return nil, 0, time.Time{}, err
+		return nil, laneEP, 0, time.Time{}, err
 	}
 	extLen := routeLen + retLen
-	if connID, ok := e.hub.BoundStreamTxConnID(item.ep, item.nextPeer); ok {
+	if isBound && laneConnID != 0 {
 		boundHdr := protocol.MeshBoundHeaderSize + extLen
 		dst := scratch
 		if boundHdr <= meshRelayHeadroom {
 			dst = pb[meshRelayHeadroom-boundHdr:]
 		}
 		wire, encErr := protocol.EncodeMeshBoundInto(dst, item.frame)
-		return wire, connID, time.Time{}, encErr
+		return wire, laneEP, laneConnID, time.Time{}, encErr
 	}
 	enc := item.frame
 	enc.Previous = e.cryptoMgr.LocalPublicKey()
@@ -316,12 +356,12 @@ func (e *Engine) encodeRelayItemZeroCopy(
 			dst = pb[meshRelayHeadroom-fastHdr:]
 		}
 		if wire, encErr := e.cryptoMgr.EncodeMeshFast(dst, item.nextPeer, enc, false); wire != nil || encErr != nil {
-			return wire, 0, time.Time{}, encErr
+			return wire, laneEP, 0, time.Time{}, encErr
 		}
 	}
 	enc.Sequence = e.meshSeq.Add(1)
 	wire, err := protocol.EncodeMeshForwardWithSigner(enc, item.nextPeer, e.cryptoMgr.SignMeshHop)
-	return wire, 0, time.Time{}, err
+	return wire, laneEP, 0, time.Time{}, err
 }
 
 // meshRelayBatchCache lives on the stack for a single batch call and eliminates
@@ -417,6 +457,13 @@ func (e *Engine) encodeMeshCircuitCached(
 	dst []byte, next types.PublicKey, ep types.Endpoint, frame protocol.MeshForward,
 	lease *time.Time, cache *meshRelayBatchCache,
 ) ([]byte, uint64, time.Time, error) {
+	return e.encodeMeshCircuitOnConnCached(dst, next, ep, 0, frame, lease, cache)
+}
+
+func (e *Engine) encodeMeshCircuitOnConnCached(
+	dst []byte, next types.PublicKey, ep types.Endpoint, connID uint64, frame protocol.MeshForward,
+	lease *time.Time, cache *meshRelayBatchCache,
+) ([]byte, uint64, time.Time, error) {
 	if !isPlainMeshTransport(ep.Proto) || !meshCircuitCarriesData(frame.Inner, frame.Source) {
 		return nil, 0, time.Time{}, nil
 	}
@@ -429,9 +476,15 @@ func (e *Engine) encodeMeshCircuitCached(
 	if pr == nil {
 		return nil, 0, time.Time{}, nil
 	}
-	connID := e.hub.TCPConnectionID(ep)
-	if ep.Proto == types.ProtoTCP && connID == 0 {
-		return nil, 0, time.Time{}, nil
+	if ep.Proto == types.ProtoTCP {
+		if connID == 0 {
+			connID = e.hub.TCPConnectionID(ep)
+		}
+		if connID == 0 {
+			return nil, 0, time.Time{}, nil
+		}
+	} else {
+		connID = 0
 	}
 	ep.IsLAN = false
 	circuitRoute := protocol.NewMeshCircuitRoute(frame.Source, frame.Target, frame.TTL, frame.Route, frame.Return...)
@@ -481,17 +534,31 @@ func (e *Engine) encodeMeshHopCached(
 	dst []byte, next types.PublicKey, ep types.Endpoint, frame protocol.MeshForward,
 	lease *time.Time, allowCircuit bool, cache *meshRelayBatchCache,
 ) ([]byte, uint64, time.Time, error) {
+	prio, slot := protocol.ClassifyWireFrame(frame.Inner)
+	laneConnID, laneAddr, isBound := e.hub.SelectPeerConn(ep, next, prio, slot)
+	laneEP := ep
+	if laneAddr != "" {
+		laneEP.Addr = laneAddr
+	}
+	wire, _, connID, exp, err := e.encodeMeshHopLaneCached(dst, next, laneEP, laneConnID, isBound, frame, lease, allowCircuit, cache)
+	return wire, connID, exp, err
+}
+
+func (e *Engine) encodeMeshHopLaneCached(
+	dst []byte, next types.PublicKey, laneEP types.Endpoint, laneConnID uint64, isBound bool, frame protocol.MeshForward,
+	lease *time.Time, allowCircuit bool, cache *meshRelayBatchCache,
+) ([]byte, types.Endpoint, uint64, time.Time, error) {
 	if allowCircuit {
-		if wire, connID, exp, err := e.encodeMeshCircuitCached(dst, next, ep, frame, lease, cache); wire != nil || err != nil {
-			return wire, connID, exp, err
+		if wire, connID, exp, err := e.encodeMeshCircuitOnConnCached(dst, next, laneEP, laneConnID, frame, lease, cache); wire != nil || err != nil {
+			return wire, laneEP, connID, exp, err
 		}
 	}
 	if lease != nil && !e.isLeaseActive(lease) {
-		return nil, 0, time.Time{}, context.Canceled
+		return nil, laneEP, 0, time.Time{}, context.Canceled
 	}
-	if connID, ok := e.hub.BoundStreamTxConnID(ep, next); ok {
+	if isBound && laneConnID != 0 {
 		wire, err := protocol.EncodeMeshBoundInto(dst, frame)
-		return wire, connID, time.Time{}, err
+		return wire, laneEP, laneConnID, time.Time{}, err
 	}
 	frame.Previous = e.cryptoMgr.LocalPublicKey()
 	if cache != nil {
@@ -507,12 +574,12 @@ func (e *Engine) encodeMeshHopCached(
 	}
 	if pr != nil && pr.meshFastTxReady.Load() {
 		if wire, err := e.cryptoMgr.EncodeMeshFast(dst, next, frame, false); wire != nil || err != nil {
-			return wire, 0, time.Time{}, err
+			return wire, laneEP, 0, time.Time{}, err
 		}
 	}
 	frame.Sequence = e.meshSeq.Add(1)
 	wire, err := protocol.EncodeMeshForwardWithSigner(frame, next, e.cryptoMgr.SignMeshHop)
-	return wire, 0, time.Time{}, err
+	return wire, laneEP, 0, time.Time{}, err
 }
 
 // processInboundMeshFrameCached authenticates an inbound mesh frame using per-batch
@@ -618,6 +685,9 @@ func (e *Engine) processInboundMeshFrameCached(
 	}
 	if pType == protocol.PacketMeshForward && !e.cryptoMgr.AcceptMeshHop(frame.Previous, frame.SentAt, frame.Sequence) {
 		return
+	}
+	if srcConnID != 0 {
+		e.authenticateInboundStream(srcEp, srcConnID, frame.Previous)
 	}
 	if pType != protocol.PacketMeshCircuitData {
 		e.onAuthenticatedInboundDirectRx(hop, frame.Previous, srcEp)

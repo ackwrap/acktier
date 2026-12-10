@@ -49,29 +49,7 @@ func (e *Engine) maybeSendMeshBind(pr *peerRuntime, peer types.PublicKey, ep typ
 }
 
 func (e *Engine) sendMeshBind(peer types.PublicKey, ep types.Endpoint, isAck bool) {
-	if !e.isRunning() || ep.Addr == "" {
-		return
-	}
-	salt, ok := e.cryptoMgr.MeshTxSalt(peer)
-	if !ok {
-		return
-	}
-	bind := protocol.MeshBind{
-		IsAck:    isAck,
-		Sender:   e.cryptoMgr.LocalPublicKey(),
-		SentAt:   time.Now().UnixNano(),
-		Sequence: e.meshSeq.Add(1),
-		TxSalt:   salt,
-	}
-	if _, ekm, ok := e.hub.StreamConnInfo(ep); ok {
-		bind.HasEKM = true
-		bind.EKMProof = protocol.HashMeshBindEKM(ekm)
-	}
-	pkt, err := protocol.EncodeMeshBind(bind, peer, e.cryptoMgr.SignMeshHop)
-	if err != nil {
-		return
-	}
-	_ = e.sendPeerPacket(context.Background(), ep, pkt)
+	e.sendMeshBindOnConn(peer, ep, 0, isAck)
 }
 
 func (e *Engine) handleIncomingMeshBind(pkt []byte, srcEp types.Endpoint, srcMode incomingSource, srcConnID uint64) {
@@ -94,13 +72,19 @@ func (e *Engine) handleIncomingMeshBind(pkt []byte, srcEp types.Endpoint, srcMod
 		// A new peer key generation needs another confirmation of our salt.
 		pr.meshFastTxReady.Store(false)
 	}
-	e.hub.MarkStreamAuthenticated(srcEp, srcConnID)
+	e.authenticateInboundStream(srcEp, srcConnID, bind.Sender)
 	e.onAuthenticatedInboundDirectRx(pr, bind.Sender, srcEp)
 
+	txAlreadyBound := false
 	if bind.HasEKM {
-		if connID, ekm, ok := e.hub.StreamConnInfo(srcEp); ok && connID == srcConnID && bind.EKMProof == protocol.HashMeshBindEKM(ekm) {
+		if connID, ekm, ok := e.hub.StreamConnInfoForID(srcEp, srcConnID); ok && (srcConnID == 0 || connID == srcConnID) && bind.EKMProof == protocol.HashMeshBindEKM(ekm) {
 			if e.hub.BindStreamRx(srcEp, connID, bind.Sender) && bind.IsAck {
 				e.hub.BindStreamTx(srcEp, connID, bind.Sender)
+			}
+			_, _, txAlreadyBound = e.hub.SelectPeerConn(srcEp, bind.Sender, true, 0)
+			if connID != 0 {
+				// Check whether this exact connID already completed outbound TX EKM confirmation.
+				txAlreadyBound = e.isConnTxBound(srcEp, connID, bind.Sender)
 			}
 		}
 	}
@@ -108,9 +92,9 @@ func (e *Engine) handleIncomingMeshBind(pkt []byte, srcEp types.Endpoint, srcMod
 		pr.meshFastTxReady.Store(true)
 		return
 	}
-	e.sendMeshBind(bind.Sender, srcEp, true)
-	if rotated {
-		e.sendMeshBind(bind.Sender, srcEp, false)
+	e.sendMeshBindOnConn(bind.Sender, srcEp, srcConnID, true)
+	if rotated || (bind.HasEKM && !txAlreadyBound) {
+		e.sendMeshBindOnConn(bind.Sender, srcEp, srcConnID, false)
 	}
 }
 
@@ -156,23 +140,34 @@ func (e *Engine) nextHopForMeshFrame(frame protocol.MeshForward) (types.PublicKe
 //   - PacketMeshFast (full-frame AES-256-GMAC with a directional key) when next confirmed MeshBind;
 //   - PacketMeshForward (legacy full-frame HMAC-SHA256) otherwise.
 func (e *Engine) encodeMeshHopInto(dst []byte, next types.PublicKey, ep types.Endpoint, frame protocol.MeshForward) ([]byte, uint64, error) {
-	if wire, connID, err := e.encodeMeshCircuit(dst, next, ep, frame); wire != nil || err != nil {
-		return wire, connID, err
+	wire, _, connID, err := e.encodeMeshHopLaneInto(dst, next, ep, frame)
+	return wire, connID, err
+}
+
+func (e *Engine) encodeMeshHopLaneInto(dst []byte, next types.PublicKey, ep types.Endpoint, frame protocol.MeshForward) ([]byte, types.Endpoint, uint64, error) {
+	prio, slot := protocol.ClassifyWireFrame(frame.Inner)
+	laneConnID, laneAddr, isBound := e.hub.SelectPeerConn(ep, next, prio, slot)
+	laneEP := ep
+	if laneAddr != "" {
+		laneEP.Addr = laneAddr
 	}
-	if connID, ok := e.hub.BoundStreamTxConnID(ep, next); ok {
+	if wire, connID, err := e.encodeMeshCircuitOnConn(dst, next, laneEP, laneConnID, frame); wire != nil || err != nil {
+		return wire, laneEP, connID, err
+	}
+	if isBound && laneConnID != 0 {
 		wire, err := protocol.EncodeMeshBoundInto(dst, frame)
-		return wire, connID, err
+		return wire, laneEP, laneConnID, err
 	}
 	frame.Previous = e.cryptoMgr.LocalPublicKey()
 	frame.SentAt = time.Now().Unix()
 	if pr := e.getPeerRuntime(next); pr != nil && pr.meshFastTxReady.Load() {
 		if wire, err := e.cryptoMgr.EncodeMeshFast(dst, next, frame, false); wire != nil || err != nil {
-			return wire, 0, err
+			return wire, laneEP, 0, err
 		}
 	}
 	frame.Sequence = e.meshSeq.Add(1)
 	wire, err := protocol.EncodeMeshForwardWithSigner(frame, next, e.cryptoMgr.SignMeshHop)
-	return wire, 0, err
+	return wire, laneEP, 0, err
 }
 
 // reencodeMeshRelayFrame re-encodes an inbound relay frame for next over ep, updating PacketMeshFast in place with zero payload copy when possible.
@@ -248,6 +243,7 @@ func (e *Engine) sendViaPeerMeshPlan(dstPeer types.PublicKey, plan outboundMeshP
 		chunk := min(len(innerPkts)-totalSent, maxOutboundBatch)
 		count := 0
 		var batchConnID uint64
+		batchEP := ep
 		for i := range chunk {
 			frame := protocol.MeshForward{
 				TTL:          protocol.DefaultHopTTL,
@@ -257,7 +253,7 @@ func (e *Engine) sendViaPeerMeshPlan(dstPeer types.PublicKey, plan outboundMeshP
 				Route:        plan.remaining,
 				Inner:        innerPkts[totalSent+i],
 			}
-			encoded, connID, err := e.encodeMeshHopInto(bufs[i][:], nextHop, ep, frame)
+			encoded, laneEP, connID, err := e.encodeMeshHopLaneInto(bufs[i][:], nextHop, ep, frame)
 			if err != nil {
 				if count == 0 {
 					return totalSent, err
@@ -266,8 +262,9 @@ func (e *Engine) sendViaPeerMeshPlan(dstPeer types.PublicKey, plan outboundMeshP
 			}
 			if count == 0 {
 				batchConnID = connID
-			} else if connID != batchConnID {
-				// Do not mix bound and non-bound frames in one batch flush.
+				batchEP = laneEP
+			} else if connID != batchConnID || laneEP != batchEP {
+				// Flush contiguous lane sub-batches cleanly without mixing distinct connections.
 				break
 			}
 			batch[count] = encoded
@@ -275,22 +272,24 @@ func (e *Engine) sendViaPeerMeshPlan(dstPeer types.PublicKey, plan outboundMeshP
 		}
 		ctx := context.Background()
 		var cancel context.CancelFunc
-		if ep.Proto != types.ProtoUDP {
+		if batchEP.Proto != types.ProtoUDP {
 			ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
 		}
 		var sent int
 		var err error
 		if batchConnID != 0 {
-			sent, err = e.sendBoundPeerBatch(ctx, ep, batchConnID, nextHop, batch[:count])
+			sent, err = e.sendBoundPeerBatch(ctx, batchEP, batchConnID, nextHop, batch[:count])
 		} else {
-			sent, err = e.sendSanitizedPeerBatch(ctx, ep, batch[:count])
+			sent, err = e.sendSanitizedPeerBatchFor(ctx, nextHop, batchEP, batch[:count])
 		}
 		if cancel != nil {
 			cancel()
 		}
 		totalSent += sent
 		if err != nil {
-			e.recordPeerSendFailure(nextHop, ep)
+			if batchEP == ep {
+				e.recordPeerSendFailure(nextHop, ep)
+			}
 			continue
 		}
 		attempts = -1 // Reset failure attempt budget on successful chunk progress.
@@ -302,16 +301,19 @@ func (e *Engine) sendViaPeerMeshPlan(dstPeer types.PublicKey, plan outboundMeshP
 }
 
 type queuedRelayFrame struct {
-	nextPeer    types.PublicKey
-	ep          types.Endpoint
-	forcedProto types.TransportProto
-	inProto     types.TransportProto // Incoming hop's transport, used to rebuild the return trail on retry.
-	connID      uint64
-	wire        []byte
-	frame       protocol.MeshForward // Outbound frame with remaining downstream Route for nextPeer.
-	retryFrame  protocol.MeshForward // Pre-advance frame retained for fallback re-selection if next-hop write fails.
-	poolBuf     *[outboundWireBufSize]byte
-	lease       *time.Time
+	nextPeer     types.PublicKey
+	ep           types.Endpoint
+	forcedProto  types.TransportProto
+	inProto      types.TransportProto // Incoming hop's transport, used to rebuild the return trail on retry.
+	connID       uint64
+	priority     bool
+	flowSlot     uint8
+	enqueuedNano int64
+	wire         []byte
+	frame        protocol.MeshForward // Outbound frame with remaining downstream Route for nextPeer.
+	retryFrame   protocol.MeshForward // Pre-advance frame retained for fallback re-selection if next-hop write fails.
+	poolBuf      *[outboundWireBufSize]byte
+	lease        *time.Time
 }
 
 type inboundOpenScratch struct {
@@ -398,9 +400,11 @@ func (e *Engine) tryFastInboundDataBatch(pkts [][]byte, srcEp types.Endpoint, co
 	}
 	e.cryptoMgr.OpenPacketBatchInto(pkts, sc.dsts[:nPkts], sc.peers[:nPkts], sc.plains[:nPkts], sc.errs[:nPkts])
 	authed := false
+	var lastPeer types.PublicKey
 	for i := range nPkts {
 		if plain := e.acceptDecryptedInboundDataCached(sc.peers[i], sc.plains[i], sc.errs[i], srcEp, sourceDirect, types.PublicKey{}, rxCache); plain != nil {
 			authed = true
+			lastPeer = sc.peers[i]
 			end := protocol.DataHeaderSize + len(plain)
 			rxBatch.packets[rxBatch.count] = rxBatch.bufs[i][:end:end]
 			rxBatch.count++
@@ -411,7 +415,7 @@ func (e *Engine) tryFastInboundDataBatch(pkts [][]byte, srcEp types.Endpoint, co
 	clear(sc.errs[:nPkts])
 	inboundOpenScratchPool.Put(sc)
 	if authed && connID != 0 {
-		e.hub.MarkStreamAuthenticated(srcEp, connID)
+		e.authenticateInboundStream(srcEp, connID, lastPeer)
 	}
 	if rxBatch.count == 0 {
 		tunWriteBatchPool.Put(rxBatch)
@@ -515,7 +519,7 @@ func (e *Engine) handleSlowInboundBatch(pkts [][]byte, srcEp types.Endpoint, con
 			if writer == nil {
 				if plain := e.acceptInboundDataCached(pkt, srcEp, sourceDirect, types.PublicKey{}, rxCache); plain != nil {
 					if connID != 0 {
-						e.hub.MarkStreamAuthenticated(srcEp, connID)
+						e.authenticateInboundStream(srcEp, connID, rxCache.lastPeerKey)
 					}
 					e.writeLocalIPPacket(plain, lease)
 				}

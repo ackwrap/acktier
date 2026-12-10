@@ -85,7 +85,22 @@ func (e *Engine) acceptInboundData(pkt []byte, srcEp types.Endpoint, srcMode inc
 }
 
 func (e *Engine) acceptInboundDataWithReturn(pkt []byte, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey, meshRet returnRoute) []byte {
-	return e.acceptInboundDataWithReturnCached(pkt, srcEp, srcMode, relaySrc, meshRet, nil)
+	plain, _ := e.acceptInboundDataPeerWithReturn(pkt, srcEp, srcMode, relaySrc, meshRet)
+	return plain
+}
+
+func (e *Engine) acceptInboundDataPeerWithReturn(pkt []byte, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey, meshRet returnRoute) ([]byte, types.PublicKey) {
+	var (
+		peerKey types.PublicKey
+		plainIP []byte
+		err     error
+	)
+	if e.acceptsBorrowed {
+		peerKey, plainIP, err = e.cryptoMgr.OpenPacketInPlace(pkt)
+	} else {
+		peerKey, plainIP, err = e.cryptoMgr.OpenPacket(pkt)
+	}
+	return e.acceptDecryptedInboundDataWithReturn(peerKey, plainIP, err, srcEp, srcMode, relaySrc, meshRet, nil), peerKey
 }
 
 func (e *Engine) acceptInboundDataWithReturnCached(pkt []byte, srcEp types.Endpoint, srcMode incomingSource, relaySrc types.PublicKey, meshRet returnRoute, cache *inboundBatchCache) []byte {

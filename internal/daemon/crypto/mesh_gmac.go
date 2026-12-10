@@ -33,22 +33,32 @@ func (m *Manager) AcceptMeshBind(sender types.PublicKey, sentAt int64, salt [pro
 	}
 	pe.mu.Lock()
 	defer pe.mu.Unlock()
+	cur := pe.rxGMAC.Load()
+	if cur != nil && cur.salt == salt {
+		// Parallel stream lanes for the same active generation can deliver
+		// MeshBind slightly out of timestamp order across distinct sockets;
+		// admit them without rolling back the monotonic rotation watermark.
+		if sentAt < pe.lastMeshBindTs-int64(meshGMACClockSkew) {
+			return false, false
+		}
+		if sentAt > pe.lastMeshBindTs {
+			pe.lastMeshBindTs = sentAt
+		}
+		return true, false
+	}
 	if sentAt <= pe.lastMeshBindTs {
 		return false, false
 	}
-	cur := pe.rxGMAC.Load()
-	if cur == nil || cur.salt != salt {
-		key, err := deriveDirectionalMeshGMACKey(m.localPriv, sender, m.localPub, salt)
-		if err != nil {
-			return false, false
-		}
-		aead, err := newAESGCM(key)
-		if err != nil {
-			return false, false
-		}
-		pe.rxGMAC.Store(&meshRxGMAC{aead: aead, salt: salt})
-		rotated = cur != nil
+	key, err := deriveDirectionalMeshGMACKey(m.localPriv, sender, m.localPub, salt)
+	if err != nil {
+		return false, false
 	}
+	aead, err := newAESGCM(key)
+	if err != nil {
+		return false, false
+	}
+	pe.rxGMAC.Store(&meshRxGMAC{aead: aead, salt: salt})
+	rotated = cur != nil
 	pe.lastMeshBindTs = sentAt
 	return true, rotated
 }

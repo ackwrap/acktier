@@ -19,7 +19,7 @@ const (
 	tcpFirstFrameTimeout = 5 * time.Second
 	tcpPreAuthTimeout    = 10 * time.Second
 	tcpIdleReadTimeout   = 90 * time.Second
-	maxTCPPeerConns      = 512
+	maxTCPPeerConns      = 1024
 	maxTCPPreAuthInbound = 64
 	tcpPreAuthBufferSize = 4 << 10
 	peerStreamBufferSize = 256 << 10
@@ -34,18 +34,23 @@ var nextStreamConnID atomic.Uint64
 type tcpPeerConn struct {
 	id                uint64
 	addr              string
+	dialTarget        string
 	conn              net.Conn
 	inbound           bool
+	extraLane         bool
 	ekm               [32]byte
 	hasEKM            bool
+	writersWaiting    atomic.Int32
 	writeMu           sync.Mutex
 	hy2WriteGate      chan struct{}
 	hy2Data           *hy2StreamConn
 	writer            *bufio.Writer
 	nextWriteDeadline time.Time
 	sendBuffer        tcpWriteBuffer
+	laneStats         streamLaneTraffic
 	authenticated     atomic.Bool
 	preAuthSlot       bool // protected by TCPDriver.mu
+	authedPeer        atomic.Pointer[types.PublicKey]
 	rxBoundPeer       atomic.Pointer[types.PublicKey]
 	txBoundPeer       atomic.Pointer[types.PublicKey]
 }
@@ -107,8 +112,12 @@ func (tc *tcpPeerConn) sendBatch(ctx context.Context, pkts [][]byte) (int, error
 		}
 		defer func() { <-tc.hy2WriteGate }()
 	} else {
+		tc.writersWaiting.Add(1)
 		tc.writeMu.Lock()
-		defer tc.writeMu.Unlock()
+		defer func() {
+			tc.writeMu.Unlock()
+			tc.writersWaiting.Add(-1)
+		}()
 	}
 	if err := ctx.Err(); err != nil {
 		return 0, err
@@ -144,6 +153,7 @@ func (tc *tcpPeerConn) sendBatch(ctx context.Context, pkts [][]byte) (int, error
 			totalBytes += len(p) + 2
 		}
 		tc.sendBuffer.sampleTx(now, totalBytes)
+		tc.recordFrameActivity(now, pkts[:n])
 	}
 	if err != nil && err != protocol.ErrFrameTooLarge && (!useDatagrams || err != context.Canceled && err != context.DeadlineExceeded) {
 		_ = tc.conn.Close()
@@ -158,11 +168,15 @@ type TCPDriver struct {
 	dial         StreamDialFunc
 	onRecv       PacketHandler
 	batchHandler atomic.Pointer[BatchPacketHandler]
+	onNewLane    atomic.Pointer[func(peer types.PublicKey, ep types.Endpoint, connID uint64)]
 	writeBuffers tcpWriteBufferBudget
+	lanes        streamLanePool
 
 	mu             sync.RWMutex
 	resetGen       uint64
 	conns          map[string]*tcpPeerConn
+	byID           map[uint64]*tcpPeerConn
+	extraConns     int
 	dials          map[string]*peerStreamDial
 	reserved       map[string]*inboundReservation
 	preAuthInbound int
@@ -187,7 +201,18 @@ func (d *TCPDriver) authTimeout() time.Duration {
 }
 
 func (d *TCPDriver) activePoolCountLocked() int {
-	return (len(d.conns) - d.preAuthInbound) + len(d.dials)
+	return (len(d.conns) + d.extraConns - d.preAuthInbound) + len(d.dials)
+}
+
+func (d *TCPDriver) lookupConnLocked(addr string, connID uint64) *tcpPeerConn {
+	if connID != 0 {
+		tc := d.byID[connID]
+		if tc != nil && (addr == "" || tc.addr == addr) {
+			return tc
+		}
+		return nil
+	}
+	return d.conns[addr]
 }
 
 type writeConfirmContextBinder interface {
@@ -224,9 +249,9 @@ func (d *TCPDriver) SendTCPConnectionBatch(ctx context.Context, addr string, con
 		return 0, net.ErrClosed
 	}
 	d.mu.RLock()
-	tc := d.conns[addr]
+	tc := d.lookupConnLocked(addr, connID)
 	d.mu.RUnlock()
-	if tc == nil || tc.id != connID {
+	if tc == nil {
 		return 0, net.ErrClosed
 	}
 	return d.sendExistingBatch(ctx, tc, pkts)
@@ -234,11 +259,16 @@ func (d *TCPDriver) SendTCPConnectionBatch(ctx context.Context, addr string, con
 
 // StreamConnInfo returns the active connection's unique instance ID and TLS EKM channel binding.
 func (d *TCPDriver) StreamConnInfo(addr string) (uint64, [32]byte, bool) {
+	return d.StreamConnInfoForID(addr, 0)
+}
+
+// StreamConnInfoForID returns exact connID's unique instance ID and TLS EKM channel binding.
+func (d *TCPDriver) StreamConnInfoForID(addr string, connID uint64) (uint64, [32]byte, bool) {
 	if !d.supportsStreamBinding() {
 		return 0, [32]byte{}, false
 	}
 	d.mu.RLock()
-	tc := d.conns[addr]
+	tc := d.lookupConnLocked(addr, connID)
 	d.mu.RUnlock()
 	if tc == nil || !tc.hasEKM {
 		return 0, [32]byte{}, false
@@ -256,11 +286,14 @@ func (d *TCPDriver) MarkAuthenticated(addr string, connID uint64) {
 	}
 	var overflow *tcpPeerConn
 	d.mu.Lock()
-	tc := d.conns[addr]
-	if tc != nil && tc.id == connID {
+	tc := d.lookupConnLocked(addr, connID)
+	if tc != nil {
 		if tc.preAuthSlot {
 			if d.activePoolCountLocked() >= maxTCPPeerConns {
-				delete(d.conns, addr)
+				if d.conns[tc.addr] == tc {
+					delete(d.conns, tc.addr)
+				}
+				delete(d.byID, tc.id)
 				d.preAuthInbound--
 				tc.preAuthSlot = false
 				overflow = tc
@@ -275,6 +308,7 @@ func (d *TCPDriver) MarkAuthenticated(addr string, connID uint64) {
 	}
 	d.mu.Unlock()
 	if overflow != nil {
+		d.lanes.removeConn(overflow)
 		overflow.close()
 	}
 }
@@ -284,20 +318,27 @@ func (d *TCPDriver) BindPeerRx(addr string, connID uint64, peer types.PublicKey)
 		return false
 	}
 	d.mu.RLock()
-	tc := d.conns[addr]
+	tc := d.lookupConnLocked(addr, connID)
 	d.mu.RUnlock()
-	if tc == nil || tc.id != connID || !tc.hasEKM {
+	if tc == nil || !tc.hasEKM {
 		return false
 	}
+	bound := false
 	if cur := tc.rxBoundPeer.Load(); cur != nil {
-		return *cur == peer
+		bound = *cur == peer
+	} else {
+		k := peer
+		if tc.rxBoundPeer.CompareAndSwap(nil, &k) {
+			bound = true
+		} else {
+			cur := tc.rxBoundPeer.Load()
+			bound = cur != nil && *cur == peer
+		}
 	}
-	k := peer
-	if tc.rxBoundPeer.CompareAndSwap(nil, &k) {
-		return true
+	if bound {
+		d.RegisterPeerStream(tc.addr, tc.id, peer, tc.dialTarget)
 	}
-	cur := tc.rxBoundPeer.Load()
-	return cur != nil && *cur == peer
+	return bound
 }
 
 // BindPeerTx marks exact connID as mutually confirmed for outbound PacketMeshBound frames to peer.
@@ -307,9 +348,9 @@ func (d *TCPDriver) BindPeerTx(addr string, connID uint64, peer types.PublicKey)
 		return false
 	}
 	d.mu.RLock()
-	tc := d.conns[addr]
+	tc := d.lookupConnLocked(addr, connID)
 	d.mu.RUnlock()
-	if tc == nil || tc.id != connID || !tc.hasEKM {
+	if tc == nil || !tc.hasEKM {
 		return false
 	}
 	rx := tc.rxBoundPeer.Load()
@@ -333,9 +374,9 @@ func (d *TCPDriver) BoundPeerRx(addr string, connID uint64) (types.PublicKey, bo
 		return types.PublicKey{}, false
 	}
 	d.mu.RLock()
-	tc := d.conns[addr]
+	tc := d.lookupConnLocked(addr, connID)
 	d.mu.RUnlock()
-	if tc == nil || tc.id != connID || !tc.hasEKM {
+	if tc == nil || !tc.hasEKM {
 		return types.PublicKey{}, false
 	}
 	if cur := tc.rxBoundPeer.Load(); cur != nil {
@@ -363,6 +404,22 @@ func (d *TCPDriver) BoundTxConnID(addr string, peer types.PublicKey) (uint64, bo
 	return 0, false
 }
 
+// IsConnTxBound reports whether exact connID is mutually bound (rx & tx) to peer.
+func (d *TCPDriver) IsConnTxBound(addr string, connID uint64, peer types.PublicKey) bool {
+	if !d.supportsStreamBinding() || connID == 0 || peer.IsZero() {
+		return false
+	}
+	d.mu.RLock()
+	tc := d.lookupConnLocked(addr, connID)
+	d.mu.RUnlock()
+	if tc == nil || !tc.hasEKM {
+		return false
+	}
+	rx := tc.rxBoundPeer.Load()
+	tx := tc.txBoundPeer.Load()
+	return rx != nil && *rx == peer && tx != nil && *tx == peer
+}
+
 // SendBoundBatch writes frames ONLY to the exact mutually-bound connection instance connID.
 // On write error it removes the broken connection and NEVER redials, preventing unauthenticated
 // PacketMeshBound frames from leaking onto a newly dialed unbound connection.
@@ -377,9 +434,9 @@ func (d *TCPDriver) SendBoundBatch(ctx context.Context, addr string, connID uint
 		return 0, errors.New("stream not bound")
 	}
 	d.mu.RLock()
-	tc := d.conns[addr]
+	tc := d.lookupConnLocked(addr, connID)
 	d.mu.RUnlock()
-	if tc == nil || tc.id != connID || !tc.hasEKM {
+	if tc == nil || !tc.hasEKM {
 		return 0, errors.New("bound stream changed or closed")
 	}
 	rx := tc.rxBoundPeer.Load()
@@ -399,16 +456,24 @@ func (d *TCPDriver) sendExistingBatch(ctx context.Context, tc *tcpPeerConn, pkts
 }
 
 func (d *TCPDriver) DisconnectPeer(peer types.PublicKey) {
-	if !d.supportsStreamBinding() || peer.IsZero() {
+	if (!d.supportsStreamBinding() && !d.supportsMultiLane()) || peer.IsZero() {
 		return
 	}
+	_ = d.lanes.removePeer(peer)
 	var toClose []*tcpPeerConn
 	d.mu.Lock()
-	for addr, tc := range d.conns {
+	for id, tc := range d.byID {
 		rx := tc.rxBoundPeer.Load()
 		tx := tc.txBoundPeer.Load()
-		if (rx != nil && *rx == peer) || (tx != nil && *tx == peer) {
-			delete(d.conns, addr)
+		au := tc.authedPeer.Load()
+		if (rx != nil && *rx == peer) || (tx != nil && *tx == peer) || (au != nil && *au == peer) {
+			delete(d.byID, id)
+			if d.conns[tc.addr] == tc {
+				delete(d.conns, tc.addr)
+			} else if tc.extraLane && d.extraConns > 0 {
+				d.extraConns--
+				tc.extraLane = false
+			}
 			if tc.preAuthSlot {
 				d.preAuthInbound--
 				tc.preAuthSlot = false
@@ -433,6 +498,7 @@ func newStreamDriver(proto types.TransportProto, ln net.Listener, dial StreamDia
 		dial:     streamDialer(dial),
 		onRecv:   onRecv,
 		conns:    make(map[string]*tcpPeerConn),
+		byID:     make(map[uint64]*tcpPeerConn),
 		dials:    make(map[string]*peerStreamDial),
 		reserved: make(map[string]*inboundReservation),
 		closed:   make(chan struct{}),
@@ -567,7 +633,9 @@ func (d *TCPDriver) dialPeer(ctx context.Context, addr string) (*tcpPeerConn, er
 			dial.conn = tc
 		} else if err == nil {
 			dial.conn = d.newPeerConn(addr, conn, false)
+			dial.conn.dialTarget = addr
 			d.conns[addr] = dial.conn
+			d.byID[dial.conn.id] = dial.conn
 			installed = true
 		} else {
 			dial.err = err
@@ -622,6 +690,7 @@ func (d *TCPDriver) acceptConn(addr string, conn net.Conn) bool {
 	tc.preAuthSlot = true
 	d.preAuthInbound++
 	d.conns[addr] = tc
+	d.byID[tc.id] = tc
 	d.mu.Unlock()
 	go d.readConnLoop(tc)
 	return true
@@ -691,6 +760,7 @@ func (d *TCPDriver) commitInbound(addr string, token uint64, conn net.Conn) bool
 	tc.preAuthSlot = true
 	d.preAuthInbound++
 	d.conns[addr] = tc
+	d.byID[tc.id] = tc
 	close(cur.done)
 	d.mu.Unlock()
 	go d.readConnLoop(tc)
@@ -767,6 +837,7 @@ func (d *TCPDriver) readConnLoop(tc *tcpPeerConn) {
 				}
 				first = false
 				batch[0] = frame
+				d.observeInboundFrames(tc, batch[:1])
 				(*bh)(batch[:1], ep, tc.id)
 				batch[0] = nil
 				continue
@@ -776,6 +847,7 @@ func (d *TCPDriver) readConnLoop(tc *tcpPeerConn) {
 				return
 			}
 			first = false
+			d.observeInboundFrames(tc, batch[:count])
 			(*bh)(batch[:count], ep, tc.id)
 			clear(batch[:count])
 			_, _ = reader.Discard(consumed)
@@ -789,6 +861,9 @@ func (d *TCPDriver) readConnLoop(tc *tcpPeerConn) {
 			return
 		}
 		first = false
+		batch[0] = frame
+		d.observeInboundFrames(tc, batch[:1])
+		batch[0] = nil
 		if d.onRecv != nil {
 			d.onRecv(frame, ep)
 		}
@@ -796,12 +871,32 @@ func (d *TCPDriver) readConnLoop(tc *tcpPeerConn) {
 }
 
 func (d *TCPDriver) removeConn(addr string, tc *tcpPeerConn) {
+	d.lanes.removeConn(tc)
+	var promoted *tcpPeerConn
+	if !tc.inbound {
+		promoted = d.lanes.promoteOutboundLocked(addr, tc)
+	}
 	d.mu.Lock()
-	if cur, ok := d.conns[addr]; ok && cur == tc {
-		delete(d.conns, addr)
+	if cur := d.byID[tc.id]; cur == tc {
+		delete(d.byID, tc.id)
 		if tc.preAuthSlot {
 			d.preAuthInbound--
 			tc.preAuthSlot = false
+		}
+		if tc.extraLane && d.extraConns > 0 {
+			d.extraConns--
+			tc.extraLane = false
+		}
+	}
+	if cur, ok := d.conns[addr]; ok && cur == tc {
+		if promoted != nil && d.byID[promoted.id] == promoted {
+			if promoted.extraLane && d.extraConns > 0 {
+				d.extraConns--
+				promoted.extraLane = false
+			}
+			d.conns[addr] = promoted
+		} else {
+			delete(d.conns, addr)
 		}
 	}
 	d.mu.Unlock()
@@ -810,16 +905,19 @@ func (d *TCPDriver) removeConn(addr string, tc *tcpPeerConn) {
 
 // ResetConnections closes peer streams and cancels pending dials without closing the listener.
 func (d *TCPDriver) ResetConnections() {
+	d.lanes.reset()
 	d.mu.Lock()
-	conns := d.conns
+	byID := d.byID
 	dials := d.dials
 	reserved := d.reserved
 	d.resetGen++
 	d.conns = make(map[string]*tcpPeerConn)
+	d.byID = make(map[uint64]*tcpPeerConn)
+	d.extraConns = 0
 	d.dials = make(map[string]*peerStreamDial)
 	d.reserved = make(map[string]*inboundReservation)
 	d.preAuthInbound = 0
-	for _, tc := range conns {
+	for _, tc := range byID {
 		tc.preAuthSlot = false
 	}
 	for _, res := range reserved {
@@ -830,7 +928,7 @@ func (d *TCPDriver) ResetConnections() {
 	for _, dial := range dials {
 		dial.cancel()
 	}
-	for _, tc := range conns {
+	for _, tc := range byID {
 		tc.close()
 	}
 }

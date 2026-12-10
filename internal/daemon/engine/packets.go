@@ -264,7 +264,7 @@ func (e *Engine) handleIncomingWirePacketWithReturn(pkt []byte, srcEp types.Endp
 			return
 		}
 		if srcMode == sourceDirect && srcEp.Addr != "" {
-			e.hub.MarkStreamAuthenticated(srcEp, connID)
+			e.authenticateInboundStream(srcEp, connID, peerKey)
 			_ = e.sendPeerPacket(context.Background(), srcEp, ackPkt)
 			e.onAuthenticatedInboundDirectRx(pr, peerKey, srcEp)
 		} else {
@@ -292,6 +292,7 @@ func (e *Engine) handleIncomingWirePacketWithReturn(pkt []byte, srcEp types.Endp
 			return
 		}
 		if srcMode == sourceDirect && srcEp.Addr != "" {
+			e.authenticateInboundStream(srcEp, connID, peerKey)
 			// HandshakeAck consumed our ephemeral `pending` secret -> proves round-trip reachability!
 			_, _, hadBefore := e.selector.BestEndpoint(peerKey)
 			e.selector.RecordRx(peerKey, srcEp, 0)
@@ -304,9 +305,9 @@ func (e *Engine) handleIncomingWirePacketWithReturn(pkt []byte, srcEp types.Endp
 		e.flushQueuedPackets(pr, peerKey, queued)
 
 	case protocol.PacketData:
-		if plainIP := e.acceptInboundDataWithReturn(pkt, srcEp, srcMode, relaySrc, meshRet); plainIP != nil {
+		if plainIP, peerKey := e.acceptInboundDataPeerWithReturn(pkt, srcEp, srcMode, relaySrc, meshRet); plainIP != nil {
 			if srcMode == sourceDirect && connID != 0 {
-				e.hub.MarkStreamAuthenticated(srcEp, connID)
+				e.authenticateInboundStream(srcEp, connID, peerKey)
 			}
 			e.writeLocalIPPacket(plainIP, lease)
 		}
@@ -383,6 +384,9 @@ func (e *Engine) handleIncomingWirePacketWithReturn(pkt []byte, srcEp types.Endp
 		obs := ""
 		if srcMode == sourceDirect && srcEp.Addr != "" {
 			obs = srcEp.Addr
+			if connID != 0 {
+				e.authenticateInboundStream(srcEp, connID, sender)
+			}
 			e.onAuthenticatedInboundDirectRx(pr, sender, srcEp)
 			if request == pathDeliveryRequest || request == pathDeliveryLegacyRequest {
 				report := e.selector.PathDeliveryReport(sender, srcEp)
@@ -440,7 +444,7 @@ func (e *Engine) handleIncomingWirePacketWithReturn(pkt []byte, srcEp types.Endp
 			if !validProbe {
 				return // Reject unsolicited or replayed Pong that does not match an outbound probe!
 			}
-			e.hub.MarkStreamAuthenticated(srcEp, connID)
+			e.authenticateInboundStream(srcEp, connID, sender)
 			e.maybeSendMeshBind(pr, sender, srcEp)
 			if exactMatch {
 				e.maybeProbePeerMTU(pr, sender, srcEp)

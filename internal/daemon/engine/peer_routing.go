@@ -528,7 +528,7 @@ func (e *Engine) sendWireBatchOnPath(ctx context.Context, pr *peerRuntime, wireP
 				break
 			}
 		}
-		sent, err := e.sendSanitizedPeerBatch(ctx, bestEp, sendPkts)
+		sent, err := e.sendSanitizedPeerBatchFor(ctx, peerKey, bestEp, sendPkts)
 		e.recordDirectSent(peerKey, bestEp, sendPkts[:sent])
 		remaining := sendPkts[sent:]
 		if len(deferred) > 0 {
@@ -623,15 +623,16 @@ func (e *Engine) sendMeshHopAt(ctx context.Context, next types.PublicKey, ep typ
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	signed, boundConnID, err := e.encodeMeshHopInto(nil, next, ep, frame)
+	signed, laneEP, boundConnID, err := e.encodeMeshHopLaneInto(nil, next, ep, frame)
 	if err != nil {
 		return false, err
 	}
 	if boundConnID != 0 {
-		_, err := e.sendBoundPeerBatch(ctx, ep, boundConnID, next, [][]byte{signed})
+		_, err := e.sendBoundPeerBatch(ctx, laneEP, boundConnID, next, [][]byte{signed})
 		return true, err
 	}
-	return false, e.sendPeerPacket(ctx, ep, signed)
+	_, err = e.sendSanitizedPeerBatchFor(ctx, next, laneEP, [][]byte{signed})
+	return false, err
 }
 
 func (e *Engine) sendMeshHopWithRetry(ctx context.Context, next types.PublicKey, proto types.TransportProto, ep types.Endpoint, frame protocol.MeshForward, onRetry func()) error {

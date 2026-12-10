@@ -15,7 +15,7 @@ const (
 	meshCircuitRenewBefore = 2 * time.Second
 	meshCircuitRetryAfter  = time.Second
 	meshCircuitLimit       = 4096
-	meshCircuitsPerPeer    = 128
+	meshCircuitsPerPeer    = 256
 )
 
 type meshCircuitKey struct {
@@ -310,15 +310,25 @@ func meshCircuitCarriesData(inner []byte, source types.PublicKey) bool {
 }
 
 func (e *Engine) encodeMeshCircuit(dst []byte, next types.PublicKey, ep types.Endpoint, frame protocol.MeshForward) ([]byte, uint64, error) {
+	return e.encodeMeshCircuitOnConn(dst, next, ep, 0, frame)
+}
+
+func (e *Engine) encodeMeshCircuitOnConn(dst []byte, next types.PublicKey, ep types.Endpoint, connID uint64, frame protocol.MeshForward) ([]byte, uint64, error) {
 	if !isPlainMeshTransport(ep.Proto) || !meshCircuitCarriesData(frame.Inner, frame.Source) {
 		return nil, 0, nil
 	}
 	if e.getPeerRuntime(next) == nil {
 		return nil, 0, nil
 	}
-	connID := e.hub.TCPConnectionID(ep)
-	if ep.Proto == types.ProtoTCP && connID == 0 {
-		return nil, 0, nil
+	if ep.Proto == types.ProtoTCP {
+		if connID == 0 {
+			connID = e.hub.TCPConnectionID(ep)
+		}
+		if connID == 0 {
+			return nil, 0, nil
+		}
+	} else {
+		connID = 0
 	}
 	ep.IsLAN = false
 	circuitRoute := protocol.NewMeshCircuitRoute(frame.Source, frame.Target, frame.TTL, frame.Route, frame.Return...)
@@ -388,6 +398,9 @@ func (e *Engine) handleMeshCircuitSetup(pkt []byte, ep types.Endpoint, connID ui
 	setup, err := protocol.DecodeMeshCircuitSetup(pkt, e.cryptoMgr.VerifyMeshHop)
 	if err != nil {
 		return
+	}
+	if connID != 0 {
+		e.authenticateInboundStream(ep, connID, setup.Sender)
 	}
 	ep.IsLAN = false
 	key := meshCircuitKey{peer: setup.Sender, route: setup.MeshCircuitRoute, ep: ep, connID: connID}

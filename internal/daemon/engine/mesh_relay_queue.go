@@ -5,17 +5,27 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ackwrap/acktier/pkg/protocol"
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
+const (
+	relayPrioFrameLimit = 256
+	relayMaxBulkSojourn = 30 * time.Millisecond
+)
+
 type relayHopQueue struct {
-	ring     []queuedRelayFrame
-	head     int
-	tail     int
-	count    int
-	notifyCh chan struct{}
-	spaceCh  chan struct{}
-	stopCh   chan struct{}
+	prioRing  []queuedRelayFrame
+	prioHead  int
+	prioTail  int
+	prioCount int
+	ring      []queuedRelayFrame
+	head      int
+	tail      int
+	count     int
+	notifyCh  chan struct{}
+	spaceCh   chan struct{}
+	stopCh    chan struct{}
 }
 
 func (hop *relayHopQueue) growToLocked(newCap int) {
@@ -70,6 +80,14 @@ func (m *meshRelayQueues) enqueueFramesFrom(e *Engine, inProto types.TransportPr
 		hopCapLimit = relayStreamHopFrameLimit
 	}
 
+	nowInit := time.Now().UnixNano()
+	for i := range items {
+		prio, slot := protocol.ClassifyWireFrame(items[i].frame.Inner)
+		items[i].priority = prio
+		items[i].flowSlot = slot
+		items[i].enqueuedNano = nowInit
+	}
+
 	var deadline time.Time
 	var timer *time.Timer
 	pushed := 0
@@ -85,6 +103,7 @@ func (m *meshRelayQueues) enqueueFramesFrom(e *Engine, inProto types.TransportPr
 		hop := m.hops[nextPeer]
 		if hop == nil {
 			hop = &relayHopQueue{
+				prioRing: make([]queuedRelayFrame, relayPrioFrameLimit),
 				ring:     make([]queuedRelayFrame, relayPerHopFrameLimit),
 				notifyCh: make(chan struct{}, 1),
 				spaceCh:  make(chan struct{}, 1),
@@ -95,27 +114,64 @@ func (m *meshRelayQueues) enqueueFramesFrom(e *Engine, inProto types.TransportPr
 			go m.runHopWorker(e, nextPeer, hop)
 		}
 
-		rem := items[pushed:]
-		needCap := hop.count + len(rem)
-		if needCap > len(hop.ring) && len(hop.ring) < hopCapLimit {
-			newCap := len(hop.ring)
-			for newCap < needCap && newCap < hopCapLimit {
-				newCap <<= 1
+		nowNano := time.Now().UnixNano()
+		headSojourn := time.Duration(0)
+		if hop.count > 0 {
+			headTs := hop.ring[hop.head].enqueuedNano
+			if headTs > 0 && nowNano > headTs {
+				headSojourn = time.Duration(nowNano - headTs)
 			}
-			hop.growToLocked(newCap)
 		}
 
-		globalAvail := max(0, int(relayGlobalFrameLimit-m.queued.Load()))
-		hopAvail := max(0, hopCapLimit-hop.count)
-		ringAvail := max(0, len(hop.ring)-hop.count)
-		accept := min(len(rem), hopAvail, ringAvail, globalAvail)
-		mask := len(hop.ring) - 1
-		for i := range accept {
-			hop.ring[hop.tail] = rem[i]
-			hop.tail = (hop.tail + 1) & mask
+		// Sojourn-time AQM guard: only scale bulkRing beyond 512 frames toward 4096
+		// when downstream actually drains within <30ms (true high-BDP link). On a
+		// slower downstream hop (e.g. 1 Gbps hop -> 48 Mbps last mile), cap growth
+		// once standing queue exceeds 30ms so upstream TCP feels backpressure instead
+		// of piling up 5+ MiB of bufferbloat.
+		effBulkCap := hopCapLimit
+		if headSojourn >= relayMaxBulkSojourn {
+			effBulkCap = max(128, min(len(hop.ring), hop.count))
+		} else {
+			remBulk := 0
+			for _, it := range items[pushed:] {
+				if !it.priority {
+					remBulk++
+				}
+			}
+			needCap := hop.count + remBulk
+			if needCap > len(hop.ring) && len(hop.ring) < hopCapLimit {
+				newCap := len(hop.ring)
+				for newCap < needCap && newCap < hopCapLimit {
+					newCap <<= 1
+				}
+				hop.growToLocked(newCap)
+			}
+		}
+
+		accept := 0
+		prioMask := len(hop.prioRing) - 1
+		bulkMask := len(hop.ring) - 1
+		for _, item := range items[pushed:] {
+			if int(m.queued.Load())+accept >= relayGlobalFrameLimit {
+				break
+			}
+			item.enqueuedNano = nowNano
+			if item.priority && hop.prioCount < len(hop.prioRing) {
+				hop.prioRing[hop.prioTail] = item
+				hop.prioTail = (hop.prioTail + 1) & prioMask
+				hop.prioCount++
+				accept++
+				continue
+			}
+			if hop.count >= effBulkCap || hop.count >= len(hop.ring) {
+				break
+			}
+			hop.ring[hop.tail] = item
+			hop.tail = (hop.tail + 1) & bulkMask
+			hop.count++
+			accept++
 		}
 		if accept > 0 {
-			hop.count += accept
 			m.queued.Add(int64(accept))
 			pushed += accept
 			select {
@@ -190,16 +246,28 @@ func (m *meshRelayQueues) enqueueFramesFrom(e *Engine, inProto types.TransportPr
 func (m *meshRelayQueues) drainHop(hop *relayHopQueue) {
 	var dropped []queuedRelayFrame
 	m.mu.Lock()
-	if hop.count > 0 {
-		dropped = make([]queuedRelayFrame, hop.count)
-		mask := len(hop.ring) - 1
-		for i := range dropped {
-			dropped[i] = hop.ring[hop.head]
-			hop.ring[hop.head] = queuedRelayFrame{}
-			hop.head = (hop.head + 1) & mask
+	total := hop.prioCount + hop.count
+	if total > 0 {
+		dropped = make([]queuedRelayFrame, 0, total)
+		if hop.prioCount > 0 {
+			pMask := len(hop.prioRing) - 1
+			for range hop.prioCount {
+				dropped = append(dropped, hop.prioRing[hop.prioHead])
+				hop.prioRing[hop.prioHead] = queuedRelayFrame{}
+				hop.prioHead = (hop.prioHead + 1) & pMask
+			}
+			hop.prioCount = 0
+		}
+		if hop.count > 0 {
+			mask := len(hop.ring) - 1
+			for range hop.count {
+				dropped = append(dropped, hop.ring[hop.head])
+				hop.ring[hop.head] = queuedRelayFrame{}
+				hop.head = (hop.head + 1) & mask
+			}
+			hop.count = 0
 		}
 		m.queued.Add(-int64(len(dropped)))
-		hop.count = 0
 	}
 	m.mu.Unlock()
 	for i := range dropped {
@@ -226,20 +294,35 @@ func (m *meshRelayQueues) runHopWorker(e *Engine, nextPeer types.PublicKey, hop 
 			m.mu.Unlock()
 			return
 		}
-		n := min(hop.count, maxOutboundBatch)
+		n := 0
+		if hop.prioCount > 0 {
+			takePrio := min(hop.prioCount, maxOutboundBatch/2)
+			pMask := len(hop.prioRing) - 1
+			for range takePrio {
+				batch[n] = hop.prioRing[hop.prioHead]
+				hop.prioRing[hop.prioHead] = queuedRelayFrame{}
+				hop.prioHead = (hop.prioHead + 1) & pMask
+				n++
+			}
+			hop.prioCount -= takePrio
+		}
+		takeBulk := min(hop.count, maxOutboundBatch-n)
 		mask := len(hop.ring) - 1
-		for i := range n {
-			batch[i] = hop.ring[hop.head]
+		for range takeBulk {
+			batch[n] = hop.ring[hop.head]
 			hop.ring[hop.head] = queuedRelayFrame{}
 			hop.head = (hop.head + 1) & mask
+			n++
 		}
-		if n > 0 {
-			hop.count -= n
-			m.queued.Add(-int64(n))
+		if takeBulk > 0 {
+			hop.count -= takeBulk
 			select {
 			case hop.spaceCh <- struct{}{}:
 			default:
 			}
+		}
+		if n > 0 {
+			m.queued.Add(-int64(n))
 		}
 		m.mu.Unlock()
 
@@ -273,7 +356,7 @@ func (m *meshRelayQueues) runHopWorker(e *Engine, nextPeer types.PublicKey, hop 
 			return
 		case <-idle.C:
 			m.mu.Lock()
-			if hop.count == 0 && m.hops[nextPeer] == hop {
+			if hop.prioCount == 0 && hop.count == 0 && m.hops[nextPeer] == hop {
 				delete(m.hops, nextPeer)
 				close(hop.stopCh)
 				m.mu.Unlock()

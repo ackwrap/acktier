@@ -42,6 +42,19 @@ type batchReceiver interface {
 	SetBatchHandler(BatchPacketHandler)
 }
 
+type laneReadyNotifier interface {
+	SetLaneReadyHandler(func(peer types.PublicKey, ep types.Endpoint, connID uint64))
+}
+
+type multiLanePeerDriver interface {
+	RegisterPeerStream(addr string, connID uint64, peer types.PublicKey, dialAddr string)
+	StreamConnInfoForID(addr string, connID uint64) (uint64, [32]byte, bool)
+	IsConnTxBound(addr string, connID uint64, peer types.PublicKey) bool
+	SelectPeerConn(peer types.PublicKey, dialAddr string, priority bool, flowSlot uint8) (connID uint64, connAddr string, bound bool)
+	SendConnPacket(ctx context.Context, addr string, connID uint64, pkt []byte) error
+	SendPeerBatch(ctx context.Context, peer types.PublicKey, addr string, pkts [][]byte) (int, error)
+}
+
 type streamPeerBinder interface {
 	MarkAuthenticated(addr string, connID uint64)
 	StreamConnInfo(addr string) (uint64, [32]byte, bool)
@@ -58,6 +71,7 @@ type Hub struct {
 	mu           sync.Mutex // Serializes registration, batch handler attachment, and close.
 	drivers      atomic.Pointer[driverTable]
 	onBatch      BatchPacketHandler
+	onLaneReady  func(peer types.PublicKey, ep types.Endpoint, connID uint64)
 	listenErrors map[types.TransportProto]string
 }
 
@@ -82,6 +96,11 @@ func (h *Hub) Register(d Driver) {
 	if h.onBatch != nil {
 		if br, ok := d.(batchReceiver); ok {
 			br.SetBatchHandler(h.onBatch)
+		}
+	}
+	if h.onLaneReady != nil {
+		if lr, ok := d.(laneReadyNotifier); ok {
+			lr.SetLaneReadyHandler(h.onLaneReady)
 		}
 	}
 	current := h.snapshot()
@@ -135,6 +154,71 @@ func (h *Hub) SetBatchHandler(fn BatchPacketHandler) {
 			br.SetBatchHandler(fn)
 		}
 	}
+}
+
+// SetLaneReadyHandler attaches a callback invoked when a stream driver opens an extra outbound lane.
+func (h *Hub) SetLaneReadyHandler(fn func(peer types.PublicKey, ep types.Endpoint, connID uint64)) {
+	h.mu.Lock()
+	h.onLaneReady = fn
+	drivers := h.snapshot()
+	h.mu.Unlock()
+	for _, d := range drivers {
+		if lr, ok := d.(laneReadyNotifier); ok {
+			lr.SetLaneReadyHandler(fn)
+		}
+	}
+}
+
+// RegisterPeerStream associates an authenticated inbound or outbound stream instance with peer.
+func (h *Hub) RegisterPeerStream(ep types.Endpoint, connID uint64, peer types.PublicKey, dialAddr string) {
+	if m, ok := h.Driver(ep.Proto).(multiLanePeerDriver); ok {
+		m.RegisterPeerStream(ep.Addr, connID, peer, dialAddr)
+	}
+}
+
+// StreamConnInfoForID returns exact connID's unique instance ID and TLS EKM channel binding.
+func (h *Hub) StreamConnInfoForID(ep types.Endpoint, connID uint64) (uint64, [32]byte, bool) {
+	if m, ok := h.Driver(ep.Proto).(multiLanePeerDriver); ok {
+		return m.StreamConnInfoForID(ep.Addr, connID)
+	}
+	return h.StreamConnInfo(ep)
+}
+
+// IsStreamConnTxBound reports whether exact connID is mutually bound (rx & tx) to peer.
+func (h *Hub) IsStreamConnTxBound(ep types.Endpoint, connID uint64, peer types.PublicKey) bool {
+	if m, ok := h.Driver(ep.Proto).(multiLanePeerDriver); ok {
+		return m.IsConnTxBound(ep.Addr, connID, peer)
+	}
+	id, ok := h.BoundStreamTxConnID(ep, peer)
+	return ok && id == connID
+}
+
+// SelectPeerConn selects a stream lane for (peer, ep, priority, flowSlot), returning its connID,
+// actual connection address key, and whether it is mutually EKM-bound to peer.
+func (h *Hub) SelectPeerConn(ep types.Endpoint, peer types.PublicKey, priority bool, flowSlot uint8) (uint64, string, bool) {
+	if m, ok := h.Driver(ep.Proto).(multiLanePeerDriver); ok {
+		return m.SelectPeerConn(peer, ep.Addr, priority, flowSlot)
+	}
+	if id, ok := h.BoundStreamTxConnID(ep, peer); ok {
+		return id, ep.Addr, true
+	}
+	return h.TCPConnectionID(ep), ep.Addr, false
+}
+
+// SendConnPacket sends a control packet (such as PacketMeshBind) over an exact connID.
+func (h *Hub) SendConnPacket(ctx context.Context, ep types.Endpoint, connID uint64, pkt []byte) error {
+	if m, ok := h.Driver(ep.Proto).(multiLanePeerDriver); ok && connID != 0 {
+		return m.SendConnPacket(ctx, ep.Addr, connID, pkt)
+	}
+	return h.Send(ctx, ep, pkt)
+}
+
+// SendPeerBatch dispatches frames for peer across the peer's multi-lane pool when supported.
+func (h *Hub) SendPeerBatch(ctx context.Context, peer types.PublicKey, ep types.Endpoint, pkts [][]byte) (int, error) {
+	if m, ok := h.Driver(ep.Proto).(multiLanePeerDriver); ok && !peer.IsZero() {
+		return m.SendPeerBatch(ctx, peer, ep.Addr, pkts)
+	}
+	return h.SendBatch(ctx, ep, pkts)
 }
 
 // MarkStreamAuthenticated signals that ep has passed peer authentication so

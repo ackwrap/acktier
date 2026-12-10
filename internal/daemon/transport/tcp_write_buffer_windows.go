@@ -138,11 +138,9 @@ func windowsTCPWriteTarget(current, ideal, reserved, intervalSent int64) int64 {
 	if current >= winTCPWriteBufferMax || reserved >= winTCPWriteBufferMax {
 		return reserved
 	}
-	target := max(int64(winTCPWriteBufferMin), ideal)
+	target := max(int64(winTCPWriteBufferMin), ideal*2, intervalSent*2)
 	if intervalSent >= winTCPWriteCheckMinBytes*4 {
-		// >= 8 MB/s sustained TX: step straight to 8 MiB to saturate high-BDP WAN links.
-		target = winTCPWriteBufferMax
-	} else if reserved >= winTCPWriteBufferMin && target < winTCPWriteBufferMax {
+		// >= 8 MB/s sustained TX on a single stream: step straight to 8 MiB to saturate high-BDP WAN links.
 		target = winTCPWriteBufferMax
 	}
 	if target > winTCPWriteBufferMax {

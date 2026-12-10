@@ -411,6 +411,7 @@ func New(opts Options) (*Engine, error) {
 		e.httpClient.Transport = newControlTransport(e, defaultControlTransport)
 	}
 	e.hub.SetBatchHandler(e.OnTransportPacketBatch)
+	e.hub.SetLaneReadyHandler(e.onStreamLaneReady)
 	if opts.UDPConn != nil && !opts.DisableUDP && !e.hub.HasProto(types.ProtoUDP) {
 		e.RegisterUDPConn(opts.UDPConn)
 	}
