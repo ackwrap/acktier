@@ -72,6 +72,7 @@ class _SelfExitConflictBackend extends LocalNodeBackend {
   Future<void> setExitNode(
     String? exitNode, {
     bool? allowLanAccess,
+    bool? blockL2Outbound,
     bool? blockDirectBypass,
     bool? exitNoFallback,
     List<String>? exitBypass,
@@ -354,7 +355,7 @@ void main() {
               onRefresh: () {},
               onPing: backend.ping,
               onApplyExitNode:
-                  (_, _, _, {settingsOnly = false, bypassDomains, bypassDns}) async {
+                  (_, _, _, {blockL2Outbound, settingsOnly = false, bypassDomains, bypassDns}) async {
                 overviewExitCalls++;
               },
             ),

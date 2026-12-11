@@ -124,7 +124,7 @@ Usage:
     acktierd mesh [--json]
     acktierd netcheck [--json]
     acktierd dns <hostname>
-    acktierd exit-node [--allow-lan-access[=true|false]] [--exit-bypass <ip-or-cidr,...>] [--exit-bypass-domains <rule,...>] [--exit-bypass-dns <ip,...>] <peer-name-or-none>
+    acktierd exit-node [--allow-lan-access[=true|false]] [--block-l2-outbound[=true|false]] [--exit-bypass <ip-or-cidr,...>] [--exit-bypass-domains <rule,...>] [--exit-bypass-dns <ip,...>] <peer-name-or-none>
     acktierd exit-upstream [status|set|rotate|clear] [flags]
     acktierd exit-upstream publish [config.json] | list <exit> | select <exit> <id|default>
   acktierd transport [<peer> <udp|tcp|hy2|anytls>]
@@ -156,6 +156,7 @@ func runUp(apiBase string, args []string) {
 	advExit := fs.Bool("advertise-exit-node", false, "Offer this node as a global Exit Node (0.0.0.0/0, ::/0)")
 	exitNode := fs.String("exit-node", "", "Select peer name or IP as global Exit Node (or 'none')")
 	allowLAN := fs.Bool("allow-lan-access", true, "Keep directly connected physical LAN routes outside the exit tunnel (omit to keep the saved setting)")
+	blockL2 := fs.Bool("block-l2-outbound", false, "Block L2-specific outbound traffic (broadcast/multicast/link-local and non-gateway L2 frames) on physical interfaces (omit to keep the saved setting)")
 	relayMode := fs.String("relay-mode", "auto", "Peer relay mode: auto (public IP auto-enables) | on | off")
 	maxRelayMbps := fs.Float64("relay-max-mbps", 0, "Optional transit relay bandwidth limit in Mbps")
 	canRelay := fs.Bool("can-relay", false, "Force enable peer relay (alias for --relay-mode=on)")
@@ -187,6 +188,7 @@ func runUp(apiBase string, args []string) {
 		AdvertisedRoutes:  routes,
 		ExitNode:          *exitNode,
 		AllowLANAccess:    optionalBoolFlag(fs, "allow-lan-access", allowLAN),
+		BlockL2Outbound:   optionalBoolFlag(fs, "block-l2-outbound", blockL2),
 		RelayMode:         types.RelayMode(*relayMode),
 		MaxRelayMbps:      *maxRelayMbps,
 		CanRelay:          *canRelay,
@@ -300,8 +302,8 @@ func writeStatusOutput(w io.Writer, st *client.StatusResponse) {
 		fmt.Fprintf(w, "Exit conflict: selection %s cleared; system route removal is not yet confirmed\n", st.ExitConflictPending)
 	}
 	if st.ExitNode != "" {
-		fmt.Fprintf(w, "Exit node: %s | %s | System routes: %t | LAN access: %t | Block direct bypass: %t | No fallback: %t\n",
-			st.ExitNode, st.ExitNodeState, st.ExitSystemRoutes, st.AllowLANAccess, st.BlockDirectBypass, st.ExitNoFallback)
+		fmt.Fprintf(w, "Exit node: %s | %s | System routes: %t | LAN access: %t | Block L2 outbound: %t | Block direct bypass: %t | No fallback: %t\n",
+			st.ExitNode, st.ExitNodeState, st.ExitSystemRoutes, st.AllowLANAccess, st.BlockL2Outbound, st.BlockDirectBypass, st.ExitNoFallback)
 		if len(st.ExitBypass) > 0 || len(st.ExitBypassDomains) > 0 || len(st.ExitBypassDNS) > 0 {
 			fmt.Fprintf(w, "Exit bypass: CIDRs=%d | Domains=%d | Direct DNS=%v\n",
 				len(st.ExitBypass), len(st.ExitBypassDomains), st.ExitBypassDNS)
@@ -488,6 +490,7 @@ func splitCSVList(raw string) []string {
 func runExitNode(apiBase string, args []string) {
 	fs := flag.NewFlagSet("exit-node", flag.ExitOnError)
 	allowLAN := fs.Bool("allow-lan-access", true, "Keep directly connected physical LAN routes outside the exit tunnel (omit to keep the saved setting)")
+	blockL2 := fs.Bool("block-l2-outbound", false, "Block L2-specific outbound traffic (broadcast/multicast/link-local and non-gateway L2 frames) on physical interfaces (omit to keep the saved setting)")
 	blockBypass := fs.Bool("block-direct-bypass", false, "Block non-LAN outbound traffic from bypassing the exit tunnel via physical interfaces (omit to keep the saved setting)")
 	noFallback := fs.Bool("exit-no-fallback", false, "Fail closed instead of ever falling back to direct Internet if exit/relay/daemon fails (requires an exit node)")
 	bypassFlag := fs.String("exit-bypass", "", "Comma-separated IPs or CIDRs to route directly (an empty value clears the list)")
@@ -522,13 +525,14 @@ func runExitNode(apiBase string, args []string) {
 	} else if target == "" && fs.NArg() == 0 && visitedCount > 0 {
 		keepTarget = true
 	} else if target == "" || fs.NArg() != 0 {
-		fatalf("usage: acktierd exit-node [--allow-lan-access[=true|false]] [--block-direct-bypass[=true|false]] [--exit-no-fallback[=true|false]] [--exit-bypass <ip-or-cidr,...>] [--exit-bypass-domains <rule,...>] [--exit-bypass-dns <ip,...>] <peer-name-or-none>")
+		fatalf("usage: acktierd exit-node [--allow-lan-access[=true|false]] [--block-l2-outbound[=true|false]] [--block-direct-bypass[=true|false]] [--exit-no-fallback[=true|false]] [--exit-bypass <ip-or-cidr,...>] [--exit-bypass-domains <rule,...>] [--exit-bypass-dns <ip,...>] <peer-name-or-none>")
 	}
 	dc := client.NewDaemonClient(apiBase, nil)
 	if err := dc.ApplyExitNodeOptions(context.Background(), client.ExitNodeRequest{
 		ExitNode:          target,
 		KeepExitNode:      keepTarget,
 		AllowLAN:          optionalBoolFlag(fs, "allow-lan-access", allowLAN),
+		BlockL2Outbound:   optionalBoolFlag(fs, "block-l2-outbound", blockL2),
 		BlockDirectBypass: optionalBoolFlag(fs, "block-direct-bypass", blockBypass),
 		ExitNoFallback:    optionalBoolFlag(fs, "exit-no-fallback", noFallback),
 		ExitBypass:        bypass,

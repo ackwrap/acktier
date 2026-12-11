@@ -31,7 +31,7 @@ func strictHostIPv6Unavailable() bool {
 	return true
 }
 
-func strictIPTablesRules(tun string, prefixes []netip.Prefix, ipv6 bool) string {
+func strictIPTablesRules(tun string, prefixes []netip.Prefix, ipv6, strict bool) string {
 	const add = "-A " + exitStrictIPTablesChain + " "
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s-o lo -j RETURN\n%s-o %s -j RETURN\n", add, add, quoteIPTablesInterface(tun))
@@ -43,6 +43,17 @@ func strictIPTablesRules(tun string, prefixes []netip.Prefix, ipv6 bool) string 
 		}
 	} else {
 		fmt.Fprintf(&b, "%s-p udp -m udp --sport 68 --dport 67 -j RETURN\n", add)
+	}
+	if !strict {
+		blocked := strictBaseV4
+		if ipv6 {
+			blocked = strictBaseV6
+		}
+		for _, p := range blocked {
+			fmt.Fprintf(&b, "%s-d %s -j DROP\n", add, p)
+		}
+		b.WriteString(add + "-j RETURN\n")
+		return b.String()
 	}
 	for _, p := range prefixes {
 		fmt.Fprintf(&b, "%s-d %s -j RETURN\n", add, p)
@@ -88,7 +99,7 @@ func (d *linuxTUN) strictChainMatches(bin, rules string) (bool, error) {
 	return strings.TrimSpace(out) == strings.TrimSpace(rules), nil
 }
 
-func (d *linuxTUN) commitStrictFamily(bin string, prefixes []netip.Prefix, ipv6 bool, state *iptFamilyState) error {
+func (d *linuxTUN) commitStrictFamily(bin string, prefixes []netip.Prefix, ipv6, strict bool, state *iptFamilyState) error {
 	if strings.ContainsAny(d.name, "\r\n") {
 		return errors.New("invalid interface name in strict firewall rules")
 	}
@@ -97,7 +108,7 @@ func (d *linuxTUN) commitStrictFamily(bin string, prefixes []netip.Prefix, ipv6 
 		return err
 	}
 	want, current, count := strictHookPosition(output)
-	rules := strictIPTablesRules(d.name, prefixes, ipv6)
+	rules := strictIPTablesRules(d.name, prefixes, ipv6, strict)
 	correctHook := current == want && count == 1
 	if correctHook {
 		match, err := d.strictChainMatches(bin, rules)

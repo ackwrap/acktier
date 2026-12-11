@@ -62,6 +62,7 @@ const pingMap = reactive({});
 
 const selectedExit = ref('');
 const allowLan = ref(true);
+const blockL2Outbound = ref(false);
 const blockDirectBypass = ref(false);
 const exitNoFallback = ref(false);
 const exitProtection = computed(() => exitProtectionFromFlags(blockDirectBypass.value, exitNoFallback.value));
@@ -170,6 +171,9 @@ async function loadOverview() {
       }
       if (!status.value || allowLan.value === (status.value.allowLanAccess !== false)) {
         allowLan.value = res.status.allowLanAccess !== false;
+      }
+      if (!status.value || blockL2Outbound.value === (status.value.blockL2Outbound === true)) {
+        blockL2Outbound.value = res.status.blockL2Outbound === true;
       }
       if (!status.value || blockDirectBypass.value === (status.value.blockDirectBypass === true)) {
         blockDirectBypass.value = res.status.blockDirectBypass === true;
@@ -308,6 +312,7 @@ function syncExitStateFromStatus(st) {
   if (!st) return;
   selectedExit.value = st.exitNode || '';
   allowLan.value = st.allowLanAccess !== false;
+  blockL2Outbound.value = st.blockL2Outbound === true;
   blockDirectBypass.value = st.blockDirectBypass === true;
   exitNoFallback.value = st.exitNoFallback === true;
   exitBypassList.value = [...(st.exitBypass || [])];
@@ -338,8 +343,9 @@ async function handleSetExit(target, { bypass: explicitBypass, settingsOnly = fa
           nextNoFallback,
           explicitBypass.exitBypassDomains,
           explicitBypass.exitBypassDns,
+          blockL2Outbound.value,
         )
-      : bridge.setExitNode(target, allowLan.value, explicitBypass, undefined, nextNoFallback)),
+      : bridge.setExitNode(target, allowLan.value, explicitBypass, undefined, nextNoFallback, undefined, undefined, blockL2Outbound.value)),
     t.value.toastExitUpdated,
     (st) => {
       if (!st) return t.value.toastExitUnconfirmed;
@@ -526,6 +532,7 @@ async function handleDeleteEnrollment() {
     blockDirectBypass.value = false;
     exitNoFallback.value = false;
     allowLan.value = true;
+    blockL2Outbound.value = false;
     lastPing.value = null;
     for (const key of Object.keys(pingMap)) delete pingMap[key];
     config.value = null;
@@ -688,6 +695,10 @@ onBeforeUnmount(() => {
                 <label class="cmd-check">
                   <input v-model="allowLan" type="checkbox" :disabled="busyAction || savingConfig" @change="handleSetExit(undefined, { settingsOnly: true })" />
                   <span>{{ t.allowLan }}</span>
+                </label>
+                <label class="cmd-check" :title="t.blockL2OutboundHint">
+                  <input v-model="blockL2Outbound" type="checkbox" :disabled="busyAction || savingConfig" @change="handleSetExit(undefined, { settingsOnly: true })" />
+                  <span>{{ t.blockL2Outbound }}</span>
                 </label>
                 <button type="button" class="btn btn-sm" :disabled="busyAction || savingConfig" :title="exitBypassPreview" @click="bypassDialogRef?.open()">
                   {{ t.exitBypass }} ({{ exitBypassCount }}) · {{ t.exitBypassEdit }}

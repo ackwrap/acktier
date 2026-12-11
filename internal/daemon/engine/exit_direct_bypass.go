@@ -42,6 +42,7 @@ type ExitNodeOptions struct {
 	ExpectedExitNode        *string
 	RequireActiveSystemExit bool
 	AllowLAN                *bool
+	BlockL2Outbound         *bool
 	BlockDirectBypass       *bool
 	ExitNoFallback          *bool
 	Bypass                  []string
@@ -216,6 +217,9 @@ func ApplyInitialExitOptionsToState(stMgr *state.Manager, opts ExitNodeOptions) 
 		if opts.AllowLAN != nil {
 			s.AllowLANAccess = *opts.AllowLAN
 		}
+		if opts.BlockL2Outbound != nil {
+			s.BlockL2Outbound = *opts.BlockL2Outbound
+		}
 		if opts.BlockDirectBypass != nil {
 			s.BlockDirectBypass = *opts.BlockDirectBypass
 		}
@@ -326,6 +330,9 @@ func (e *Engine) ApplyExitNodeOptions(opts ExitNodeOptions) error {
 		if opts.AllowLAN != nil {
 			s.AllowLANAccess = *opts.AllowLAN
 		}
+		if opts.BlockL2Outbound != nil {
+			s.BlockL2Outbound = *opts.BlockL2Outbound
+		}
 		s.BlockDirectBypass = nextBlock
 		s.ExitNoFallback = nextNoFallback
 		if opts.Bypass != nil {
@@ -371,6 +378,7 @@ func (e *Engine) ApplyExitNodeOptions(opts ExitNodeOptions) error {
 	if err := apply(); err != nil {
 		restore := e.stateMgr.Update(func(s *state.ConfigState) {
 			s.ExitNode, s.AllowLANAccess = previous.ExitNode, previous.AllowLANAccess
+			s.BlockL2Outbound = previous.BlockL2Outbound
 			s.BlockDirectBypass = previous.BlockDirectBypass
 			s.ExitNoFallback = previous.ExitNoFallback
 			s.ExitNodeKey = previous.ExitNodeKey

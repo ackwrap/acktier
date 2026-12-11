@@ -123,12 +123,14 @@ async function exportConfig() {
   const backup = readFields(form.value);
   if (props.schema.backupExitProtection) {
     if (props.status) {
+      backup.block_l2_outbound = props.status.blockL2Outbound === true;
       backup.block_direct_bypass = props.status.blockDirectBypass === true;
       backup.exit_no_fallback = props.status.exitNoFallback === true;
     } else {
       try {
         const saved = await props.schema.load();
         if (saved?.error) throw new Error(saved.error);
+        if (typeof saved?.block_l2_outbound === 'boolean') backup.block_l2_outbound = saved.block_l2_outbound;
         if (typeof saved?.block_direct_bypass === 'boolean') backup.block_direct_bypass = saved.block_direct_bypass;
         if (typeof saved?.exit_no_fallback === 'boolean') backup.exit_no_fallback = saved.exit_no_fallback;
       } catch (err) {

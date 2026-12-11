@@ -544,6 +544,7 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
     String? target, {
     bool settingsOnly = false,
     bool? allowLan,
+    bool? blockL2Outbound,
     List<String>? bypass,
     List<String>? bypassDomains,
     List<String>? bypassDns,
@@ -584,6 +585,7 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
         await client.setExitNode(
           target,
           allowLanAccess: allowLan,
+          blockL2Outbound: blockL2Outbound,
           exitNoFallback: target != null && clearingExit ? false : null,
           exitBypass: bypass,
           exitBypassDomains: bypassDomains,

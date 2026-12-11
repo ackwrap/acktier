@@ -68,16 +68,35 @@ func buildDarwinStrictPFRules(utun string, v4, v6 []netip.Prefix, underlayAddrs 
 	return b.String()
 }
 
+func buildDarwinL2OnlyPFRules(utun string) string {
+	var b strings.Builder
+	b.WriteString("# AckTier L2 outbound leak guard\n")
+	b.WriteString("pass out quick on lo0 all\n")
+	fmt.Fprintf(&b, "pass out quick on %s all\n", utun)
+	b.WriteString("pass out quick inet proto udp from any port 68 to any port 67\n")
+	b.WriteString("pass out quick inet6 proto udp from any port 546 to any port 547\n")
+	b.WriteString("pass out quick inet6 proto ipv6-icmp icmp6-type { routersol, neighbrsol, neighbradv }\n")
+	fmt.Fprintf(&b, "block drop out quick inet to { %s }\n", joinPrefixes(strictBaseV4))
+	fmt.Fprintf(&b, "block drop out quick inet6 to { %s }\n", joinPrefixes(strictBaseV6))
+	return b.String()
+}
+
 func (d *darwinTUN) syncStrictExitGuard(plan RoutePlan) error {
 	if plan.PreserveKillSwitch {
 		return nil
 	}
-	active := plan.Exit && (plan.BlockDirectBypass || plan.ExitNoFallback)
+	strict := plan.BlockDirectBypass || plan.ExitNoFallback
+	active := plan.Exit && (strict || plan.BlockL2Outbound)
 	if !active {
 		return d.removeStrictExitGuard()
 	}
-	v4, v6 := strictExitBypassPrefixes(plan)
-	rules := buildDarwinStrictPFRules(d.name, v4, v6, plan.UnderlayPeers)
+	var rules string
+	if strict {
+		v4, v6 := strictExitBypassPrefixes(plan)
+		rules = buildDarwinStrictPFRules(d.name, v4, v6, plan.UnderlayPeers)
+	} else {
+		rules = buildDarwinL2OnlyPFRules(d.name)
+	}
 	root, err := runPFCommand("", "-sr")
 	if err != nil {
 		return fmt.Errorf("inspect macOS pf root rules: %w", err)
@@ -138,8 +157,11 @@ func (d *darwinTUN) syncStrictExitGuard(plan RoutePlan) error {
 	if err != nil {
 		return fmt.Errorf("verify macOS strict exit anchor: %w", err)
 	}
-	if !strings.Contains(live, "block drop out quick all") {
+	if strict && !strings.Contains(live, "block drop out quick all") {
 		return errors.New("macOS strict exit anchor has no default block rule")
+	}
+	if !strict && !strings.Contains(live, "block drop out quick") {
+		return errors.New("macOS L2 exit anchor has no block rule")
 	}
 	d.strictPFLive = live
 	d.strictPFProgram = rules

@@ -66,6 +66,7 @@ class _ExitProtectionBackend extends LocalNodeBackend {
   Future<void> setExitNode(
     String? exitNode, {
     bool? allowLanAccess,
+    bool? blockL2Outbound,
     bool? blockDirectBypass,
     bool? exitNoFallback,
     List<String>? exitBypass,
@@ -441,7 +442,7 @@ void main() {
               apiUrl: 'http://127.0.0.1:41920',
               onRefresh: () {},
               onApplyExitNode:
-                  (_, _, _, {settingsOnly = false, bypassDomains, bypassDns}) async {},
+                  (_, _, _, {blockL2Outbound, settingsOnly = false, bypassDomains, bypassDns}) async {},
               onChangeExitProtection: (level, {expectedExitNode}) async {
                 calls++;
               },

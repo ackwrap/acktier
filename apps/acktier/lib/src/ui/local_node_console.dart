@@ -702,6 +702,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
                         exitNode,
                         allowLan,
                         bypass, {
+                        blockL2Outbound,
                         settingsOnly = false,
                         bypassDomains,
                         bypassDns,
@@ -709,6 +710,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
                         exitNode,
                         settingsOnly: settingsOnly,
                         allowLan: allowLan,
+                        blockL2Outbound: blockL2Outbound,
                         bypass: bypass,
                         bypassDomains: bypassDomains,
                         bypassDns: bypassDns,

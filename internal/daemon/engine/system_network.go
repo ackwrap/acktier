@@ -243,6 +243,7 @@ func (e *Engine) syncSystemRoutesLocked(system tun.SystemDevice, nm types.NetMap
 		Prefixes:          desired,
 		Exit:              true,
 		AllowLAN:          cfg.AllowLANAccess,
+		BlockL2Outbound:   cfg.BlockL2Outbound,
 		BlockDirectBypass: cfg.BlockDirectBypass || cfg.ExitNoFallback,
 		ExitNoFallback:    cfg.ExitNoFallback,
 		ExitBypass:        cfg.ExitBypass,

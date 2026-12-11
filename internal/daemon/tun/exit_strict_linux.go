@@ -3,24 +3,19 @@
 package tun
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"log"
 	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/ackwrap/acktier/internal/daemon/linuxnet"
 	"github.com/ackwrap/acktier/internal/daemon/underlay"
-)
-
-const (
-	exitStrictFirewallTable   = "acktier_exit_strict"
-	exitStrictFirewallOwner   = "AckTier strict exit bypass guard"
-	exitStrictFirewallTableL2 = "acktier_exit_strict_l2"
-	exitStrictFirewallOwnerL2 = "AckTier strict exit L2 bypass guard"
-	exitStrictIPTablesChain   = "ACKTIER_EXIT_STRICT"
 )
 
 var legacyStrictMark = linuxnet.NFTMark{Chain: "output", Source: "meta", Mask: underlay.SocketMark}
@@ -70,7 +65,7 @@ func (d *linuxTUN) syncStrictExitGuard(plan RoutePlan) error {
 	if plan.PreserveKillSwitch {
 		return recoverErr
 	}
-	active := plan.Exit && (plan.BlockDirectBypass || plan.ExitNoFallback)
+	active := plan.Exit && (plan.BlockDirectBypass || plan.ExitNoFallback || plan.BlockL2Outbound)
 	if !active {
 		return errors.Join(recoverErr, d.removeStrictExitGuard())
 	}
@@ -169,69 +164,51 @@ func (d *linuxTUN) readStrictOutputDigest(program string) ([32]byte, error) {
 		legacyStrictMark, strings.Count(program, "add rule "), "output")
 }
 
-func buildNFTStrictOutputProgram(tunIndex int, v4, v6 []netip.Prefix) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "create table inet %s { comment %q; }\n", exitStrictFirewallTable, exitStrictFirewallOwner)
-	fmt.Fprintf(&b, "add chain inet %s output { type filter hook output priority filter; policy accept; }\n", exitStrictFirewallTable)
-	fmt.Fprintf(&b, "add rule inet %s output oifname \"lo\" return\n", exitStrictFirewallTable)
-	fmt.Fprintf(&b, "add rule inet %s output oif %d return\n", exitStrictFirewallTable, tunIndex)
-	fmt.Fprintf(&b, "add rule inet %s output meta mark & %#x != 0 return\n", exitStrictFirewallTable, underlay.SocketMark)
-	fmt.Fprintf(&b, "add rule inet %s output udp sport 68 udp dport 67 return\n", exitStrictFirewallTable)
-	fmt.Fprintf(&b, "add rule inet %s output udp sport 546 udp dport 547 return\n", exitStrictFirewallTable)
-	fmt.Fprintf(&b, "add rule inet %s output icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } return\n", exitStrictFirewallTable)
-	if len(v4) > 0 {
-		fmt.Fprintf(&b, "add rule inet %s output ip daddr { %s } return\n", exitStrictFirewallTable, joinPrefixes(v4))
+func isStandaloneHardwareInterface(name string) bool {
+	if _, err := os.Stat(filepath.Join("/sys/class/net", name, "device")); err != nil {
+		return false
 	}
-	if len(v6) > 0 {
-		fmt.Fprintf(&b, "add rule inet %s output ip6 daddr { %s } return\n", exitStrictFirewallTable, joinPrefixes(v6))
-	}
-	fmt.Fprintf(&b, "add rule inet %s output drop\n", exitStrictFirewallTable)
-	return b.String()
+	// Skip slave/parent hardware ports that are bound into a bridge, bond, or VLAN
+	// upper interface; egress filtering applies on the upper routed interface so we
+	// do not drop encapsulating VLAN/PPPoE frames on the parent link.
+	uppers, err := filepath.Glob(filepath.Join("/sys/class/net", name, "upper_*"))
+	return err == nil && len(uppers) == 0
 }
 
-func buildNFTStrictL2Program(ifaces []string, v4, v6 []netip.Prefix) string {
-	if len(ifaces) == 0 {
-		return ""
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "create table netdev %s { comment %q; }\n", exitStrictFirewallTableL2, exitStrictFirewallOwnerL2)
-	for i, ifName := range ifaces {
-		chain := fmt.Sprintf("egress_%d", i)
-		fmt.Fprintf(&b, "add chain netdev %s %s { type filter hook egress device %q priority 0; policy accept; }\n",
-			exitStrictFirewallTableL2, chain, ifName)
-		fmt.Fprintf(&b, "add rule netdev %s %s meta protocol != { ip, ip6 } accept\n", exitStrictFirewallTableL2, chain)
-		fmt.Fprintf(&b, "add rule netdev %s %s meta mark & %#x != 0 accept\n", exitStrictFirewallTableL2, chain, underlay.SocketMark)
-		fmt.Fprintf(&b, "add rule netdev %s %s udp sport 68 udp dport 67 accept\n", exitStrictFirewallTableL2, chain)
-		fmt.Fprintf(&b, "add rule netdev %s %s udp sport 546 udp dport 547 accept\n", exitStrictFirewallTableL2, chain)
-		fmt.Fprintf(&b, "add rule netdev %s %s icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept\n", exitStrictFirewallTableL2, chain)
-		if len(v4) > 0 {
-			fmt.Fprintf(&b, "add rule netdev %s %s ip daddr { %s } accept\n", exitStrictFirewallTableL2, chain, joinPrefixes(v4))
-		}
-		if len(v6) > 0 {
-			fmt.Fprintf(&b, "add rule netdev %s %s ip6 daddr { %s } accept\n", exitStrictFirewallTableL2, chain, joinPrefixes(v6))
-		}
-		fmt.Fprintf(&b, "add rule netdev %s %s drop\n", exitStrictFirewallTableL2, chain)
-	}
-	return b.String()
-}
-
-func physicalUplinkInterfaces(plan RoutePlan, tunName string) []string {
+func physicalUplinkInterfaces(plan RoutePlan, tunName string) []strictL2Interface {
 	seen := make(map[string]bool)
-	var out []string
+	var out []strictL2Interface
+	addIface := func(iface *net.Interface) {
+		if iface == nil || iface.Name == "" || iface.Name == tunName || iface.Name == "acktier-egress" || iface.Flags&net.FlagLoopback != 0 {
+			return
+		}
+		if !seen[iface.Name] {
+			seen[iface.Name] = true
+			out = append(out, strictL2Interface{Name: iface.Name, Index: iface.Index})
+		}
+	}
 	for _, route := range plan.Physical {
 		if route.Interface <= 0 {
 			continue
 		}
 		iface, err := net.InterfaceByIndex(route.Interface)
-		if err != nil || iface.Name == "" || iface.Name == tunName || iface.Flags&net.FlagLoopback != 0 {
+		if err != nil {
 			continue
 		}
-		if !seen[iface.Name] {
-			seen[iface.Name] = true
-			out = append(out, iface.Name)
+		addIface(iface)
+	}
+	if ifaces, err := net.Interfaces(); err == nil {
+		for i := range ifaces {
+			iface := &ifaces[i]
+			if iface.Flags&net.FlagUp == 0 || !isStandaloneHardwareInterface(iface.Name) {
+				continue
+			}
+			addIface(iface)
 		}
 	}
-	slices.Sort(out)
+	slices.SortFunc(out, func(a, b strictL2Interface) int {
+		return cmp.Or(strings.Compare(a.Name, b.Name), cmp.Compare(a.Index, b.Index))
+	})
 	return out
 }
 
@@ -241,7 +218,12 @@ func (d *linuxTUN) installNFTStrictGuard(plan RoutePlan) error {
 		return err
 	}
 	v4, v6 := strictExitBypassPrefixes(plan)
-	program := buildNFTStrictOutputProgram(iface.Index, v4, v6)
+	var program string
+	if plan.BlockDirectBypass || plan.ExitNoFallback {
+		program = buildNFTStrictOutputProgram(iface.Index, v4, v6)
+	} else {
+		program = buildNFTL2OnlyOutputProgram(iface.Index)
+	}
 
 	owned, err := d.ownedStrictGuard()
 	if err != nil {
@@ -271,9 +253,10 @@ func (d *linuxTUN) installNFTStrictGuard(plan RoutePlan) error {
 	}
 
 	// Best-effort L2 netdev egress guard blocks raw AF_PACKET bypasses (e.g. nmap -sS / masscan)
-	// on Linux >= 5.16 without failing on older kernels that lack netdev egress hook.
+	// and unauthorized L2 frames (LLDP/CDP/STP/non-gateway ARP) on Linux >= 5.16 without failing
+	// on older kernels that lack netdev egress hook.
 	l2Ifaces := physicalUplinkInterfaces(plan, d.name)
-	l2Program := buildNFTStrictL2Program(l2Ifaces, v4, v6)
+	l2Program := buildNFTStrictL2Program(plan, l2Ifaces, v4, v6)
 	if l2Program == "" {
 		if d.strictGuardL2 {
 			return d.removeStrictL2Table()
@@ -312,6 +295,7 @@ func (d *linuxTUN) installNFTStrictGuard(plan RoutePlan) error {
 }
 
 func (d *linuxTUN) installIPTablesStrictGuard(plan RoutePlan) error {
+	strict := plan.BlockDirectBypass || plan.ExitNoFallback
 	v4, v6 := strictExitBypassPrefixes(plan)
 	var errs error
 	for _, fam := range []struct {
@@ -326,7 +310,7 @@ func (d *linuxTUN) installIPTablesStrictGuard(plan RoutePlan) error {
 		if fam.isV6 && strictHostIPv6Unavailable() {
 			continue
 		}
-		if err := d.commitStrictFamily(fam.bin, fam.prefixes, fam.isV6, fam.state); err != nil {
+		if err := d.commitStrictFamily(fam.bin, fam.prefixes, fam.isV6, strict, fam.state); err != nil {
 			errs = errors.Join(errs, fmt.Errorf("%s strict exit firewall: %w", fam.bin, err))
 		}
 	}
@@ -356,12 +340,4 @@ func (d *linuxTUN) removeIPTablesStrictGuard() error {
 		}
 	}
 	return errs
-}
-
-func joinPrefixes(prefixes []netip.Prefix) string {
-	parts := make([]string, len(prefixes))
-	for i, p := range prefixes {
-		parts[i] = p.String()
-	}
-	return strings.Join(parts, ", ")
 }

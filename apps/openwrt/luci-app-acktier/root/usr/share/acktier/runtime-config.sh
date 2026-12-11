@@ -17,7 +17,7 @@ configured_option() {
 	case "$1" in
 		udp_addr|hy2_addr|anytls_addr|tcp_addr) printf '0.0.0.0:0' ;;
 		upnp|lan_discovery|allow_lan_access|firewall_masquerade) printf 1 ;;
-		enabled|block_direct_bypass|exit_no_fallback|insecure_http|relay_max_mbps) printf 0 ;;
+		enabled|block_l2_outbound|block_direct_bypass|exit_no_fallback|insecure_http|relay_max_mbps) printf 0 ;;
 		tun_mode|exit_forwarding|relay_mode) printf auto ;;
 		ifname) printf acktier0 ;;
 		mtu) printf 1280 ;;
@@ -93,7 +93,7 @@ apply_local_json() (
 )
 
 apply_hot_options() (
-	local protocol addr host mode limit ttl routes upnp lan strict='' nofb='' item
+	local protocol addr host mode limit ttl routes upnp lan strict='' nofb='' l2='' item
 	if [ "$2" = 1 ]; then
 		json_init
 		for protocol in udp hy2 anytls tcp; do
@@ -107,6 +107,7 @@ apply_hot_options() (
 		json_load "$1" || return 1
 		if json_is_a block_direct_bypass boolean; then json_get_var strict block_direct_bypass; fi
 		if json_is_a exit_no_fallback boolean; then json_get_var nofb exit_no_fallback; fi
+		if json_is_a block_l2_outbound boolean; then json_get_var l2 block_l2_outbound; fi
 	fi
 	if [ "$3" = 1 ]; then
 		host="$(requested_option hostname)"
@@ -127,13 +128,14 @@ apply_hot_options() (
 		set -f
 		for item in $(printf '%s' "$routes" | tr ',;' '  '); do json_add_string '' "$item"; done
 		json_close_array
-	elif [ -n "$strict$nofb" ]; then
+	elif [ -n "$strict$nofb$l2" ]; then
 		json_init
 	else
 		return 0
 	fi
 	[ -z "$strict" ] || json_add_boolean blockDirectBypass "$strict"
 	[ -z "$nofb" ] || json_add_boolean exitNoFallback "$nofb"
+	[ -z "$l2" ] || json_add_boolean blockL2Outbound "$l2"
 	apply_local_json /local/v1/runtime-config "$(json_dump)"
 )
 
@@ -177,19 +179,19 @@ handle_set_config() {
 			set -- "$@" "${UCI_PKG}.main.${k}=${value}"
 		fi
 	done
-	for k in enabled upnp lan_discovery allow_lan_access block_direct_bypass exit_no_fallback insecure_http firewall_masquerade; do
+	for k in enabled upnp lan_discovery allow_lan_access block_l2_outbound block_direct_bypass exit_no_fallback insecure_http firewall_masquerade; do
 		if json_is_a "$k" boolean; then
 			json_get_var value "$k"
 			prev="$(configured_option "$k")"
 			# Older UCI values may differ from the daemon's persisted exit policy.
-			case "$k" in block_direct_bypass|exit_no_fallback) hot_runtime=1 ;; esac
+			case "$k" in block_l2_outbound|block_direct_bypass|exit_no_fallback) hot_runtime=1 ;; esac
 			set -- "$@" "${UCI_PKG}.main.${k}=${value}"
 			if [ "$k" = enabled ] && [ "$value" = 0 ]; then
 				set -- "$@" "${UCI_PKG}.main.trusted_join_pending=0"
 			fi
 			if [ "$value" != "$prev" ]; then
 				case "$k" in
-					upnp|lan_discovery|block_direct_bypass|exit_no_fallback) hot_runtime=1 ;;
+					upnp|lan_discovery|block_l2_outbound|block_direct_bypass|exit_no_fallback) hot_runtime=1 ;;
 					*) restart=1 ;;
 				esac
 			fi

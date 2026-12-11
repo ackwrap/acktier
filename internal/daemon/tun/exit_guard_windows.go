@@ -58,6 +58,13 @@ func (d *windowsTUN) windowsExitLANs(plan RoutePlan) ([]windowsExitLAN, error) {
 		if err != nil {
 			return nil, fmt.Errorf("resolve LAN interface for %s: %w", p, err)
 		}
+		if plan.BlockL2Outbound && p.Addr().Is4() && p.Bits() <= 30 {
+			// Exclude directed IPv4 subnet broadcast (e.g. 192.168.1.255/32) when L2 outbound is blocked.
+			for _, part := range prefixOutside(p, []netip.Prefix{subnetBroadcastV4(p)}) {
+				allowed = append(allowed, windowsExitLAN{part, uint64(luid)})
+			}
+			continue
+		}
 		allowed = append(allowed, windowsExitLAN{p, uint64(luid)})
 	}
 	if plan.BlockDirectBypass && plan.AllowLAN {

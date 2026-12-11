@@ -74,6 +74,7 @@ class LocalNodeOverview extends StatefulWidget {
     String? exitNode,
     bool allowLan,
     List<String>? bypass, {
+    bool? blockL2Outbound,
     bool settingsOnly,
     List<String>? bypassDomains,
     List<String>? bypassDns,
@@ -109,6 +110,7 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
   ExitBypassSettings _bypassSettings = const ExitBypassSettings();
   String _selectedExit = '';
   bool _allowLan = true;
+  bool _blockL2Outbound = false;
   int _exitProtectionRevision = 0;
   bool _confirmingExitProtection = false;
   String? _pingingKey;
@@ -141,6 +143,10 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
           _allowLan == (oldWidget.status?['allowLanAccess'] != false)) {
         _allowLan = widget.status?['allowLanAccess'] != false;
       }
+      if (actionFinished ||
+          _blockL2Outbound == (oldWidget.status?['blockL2Outbound'] == true)) {
+        _blockL2Outbound = widget.status?['blockL2Outbound'] == true;
+      }
       final oldSaved = ExitBypassSettings.fromStatus(oldWidget.status);
       final nextSaved = ExitBypassSettings.fromStatus(widget.status);
       if (actionFinished ||
@@ -157,6 +163,7 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
     if (status == null) return;
     _selectedExit = '${status['exitNode'] ?? ''}';
     _allowLan = status['allowLanAccess'] != false;
+    _blockL2Outbound = status['blockL2Outbound'] == true;
     _bypassSettings = ExitBypassSettings.fromStatus(status);
   }
 
@@ -334,6 +341,7 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
       selectedExit: _selectedExit,
       candidates: exitCandidates,
       allowLan: _allowLan,
+      blockL2Outbound: _blockL2Outbound,
       exitProtection: _exitProtection,
       exitProtectionRevision: _exitProtectionRevision,
       canArmStrictProtection: _canArmStrictProtection,
@@ -344,6 +352,7 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
       busy: widget.busy,
       onExitChanged: (v) => _applyExitChange(exitNode: v),
       onAllowLanChanged: (v) => _applyExitChange(allowLan: v),
+      onBlockL2OutboundChanged: (v) => _applyExitChange(blockL2Outbound: v),
       onExitProtectionChanged: widget.onChangeExitProtection == null
           ? null
           : (level) => unawaited(_handleExitProtectionChanged(level)),

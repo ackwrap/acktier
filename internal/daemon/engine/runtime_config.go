@@ -32,6 +32,7 @@ type RuntimeConfigUpdate struct {
 	ControlLeaseTTL    *string          `json:"controlLeaseTTL,omitempty"`
 	EnableUPnP         *bool            `json:"enableUpnp,omitempty"`
 	EnableLANDiscovery *bool            `json:"enableLanDiscovery,omitempty"`
+	BlockL2Outbound    *bool            `json:"blockL2Outbound,omitempty"`
 	BlockDirectBypass  *bool            `json:"blockDirectBypass,omitempty"`
 	ExitNoFallback     *bool            `json:"exitNoFallback,omitempty"`
 }
@@ -220,11 +221,14 @@ func (e *Engine) UpdateRuntimeConfig(ctx context.Context, upd RuntimeConfigUpdat
 // serializes changes from both LocalAPI entry points.
 func (e *Engine) updateRuntimeExitGuardLocked(upd RuntimeConfigUpdate) (func() error, error) {
 	noChange := func() error { return nil }
-	if upd.BlockDirectBypass == nil && upd.ExitNoFallback == nil {
+	if upd.BlockL2Outbound == nil && upd.BlockDirectBypass == nil && upd.ExitNoFallback == nil {
 		return noChange, nil
 	}
 	previous := e.stateMgr.Get()
-	block, noFallback := previous.BlockDirectBypass, previous.ExitNoFallback
+	blockL2, block, noFallback := previous.BlockL2Outbound, previous.BlockDirectBypass, previous.ExitNoFallback
+	if upd.BlockL2Outbound != nil {
+		blockL2 = *upd.BlockL2Outbound
+	}
 	if upd.BlockDirectBypass != nil {
 		block = *upd.BlockDirectBypass
 	}
@@ -237,9 +241,9 @@ func (e *Engine) updateRuntimeExitGuardLocked(upd RuntimeConfigUpdate) (func() e
 	e.mu.RLock()
 	nm, running := e.netMap, e.running
 	e.mu.RUnlock()
-	apply := func(block, noFallback bool) error {
+	apply := func(blockL2, block, noFallback bool) error {
 		if err := e.stateMgr.Update(func(s *state.ConfigState) {
-			s.BlockDirectBypass, s.ExitNoFallback = block, noFallback
+			s.BlockL2Outbound, s.BlockDirectBypass, s.ExitNoFallback = blockL2, block, noFallback
 		}); err != nil {
 			return err
 		}
@@ -260,8 +264,8 @@ func (e *Engine) updateRuntimeExitGuardLocked(upd RuntimeConfigUpdate) (func() e
 		}
 		return e.syncNetworkLocked(nm, nil)
 	}
-	rollback := func() error { return apply(previous.BlockDirectBypass, previous.ExitNoFallback) }
-	if err := apply(block, noFallback); err != nil {
+	rollback := func() error { return apply(previous.BlockL2Outbound, previous.BlockDirectBypass, previous.ExitNoFallback) }
+	if err := apply(blockL2, block, noFallback); err != nil {
 		return nil, errors.Join(err, rollback())
 	}
 	return rollback, nil

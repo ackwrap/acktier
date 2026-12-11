@@ -412,6 +412,7 @@ func (s *Server) handleSetExitNode(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ExitNode          *string  `json:"exitNode"`
 		AllowLAN          *bool    `json:"allowLanAccess"`
+		BlockL2Outbound   *bool    `json:"blockL2Outbound"`
 		BlockDirectBypass *bool    `json:"blockDirectBypass"`
 		ExitNoFallback    *bool    `json:"exitNoFallback"`
 		Bypass            []string `json:"exitBypass"`
@@ -430,6 +431,7 @@ func (s *Server) handleSetExitNode(w http.ResponseWriter, r *http.Request) {
 		Target:            target,
 		KeepTarget:        req.ExitNode == nil,
 		AllowLAN:          req.AllowLAN,
+		BlockL2Outbound:   req.BlockL2Outbound,
 		BlockDirectBypass: req.BlockDirectBypass,
 		ExitNoFallback:    req.ExitNoFallback,
 		Bypass:            req.Bypass,
