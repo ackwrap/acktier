@@ -16,7 +16,6 @@ export function createSimulatorBridge() {
   const peerRelays = new Map();
   const peerRelayChains = new Map();
   let allowLanAccess = true;
-  let blockL2Outbound = false;
   let blockDirectBypass = false;
   let exitNoFallback = false;
   let exitBypass = [];
@@ -52,7 +51,6 @@ export function createSimulatorBridge() {
     lan_discovery: true,
     exit_node: exitNode,
     allow_lan_access: true,
-    block_l2_outbound: false,
     block_direct_bypass: false,
     exit_no_fallback: false,
     advertised_routes: '192.168.1.0/24, 192.168.10.0/24',
@@ -444,7 +442,6 @@ export function createSimulatorBridge() {
       exitNodeState: exitNode ? (state === 'Running' ? 'reachable' : 'stopped') : 'off',
       exitSystemRoutes: Boolean(exitNode),
       allowLanAccess,
-      blockL2Outbound,
       blockDirectBypass,
       exitNoFallback: Boolean(exitNode) && exitNoFallback,
       exitBypass: [...exitBypass],
@@ -632,7 +629,6 @@ export function createSimulatorBridge() {
       exitBypassDomains = [];
       exitBypassDns = [];
       allowLanAccess = true;
-      blockL2Outbound = false;
       blockDirectBypass = false;
       exitNoFallback = false;
       peerTransports.clear();
@@ -654,7 +650,7 @@ export function createSimulatorBridge() {
       });
       return { ok: true, daemonRunning };
     },
-    async setExitNode(node, allowLan, bypass, strictBypass, noFallback, bypassDomains, bypassDns, blockL2) {
+    async setExitNode(node, allowLan, bypass, strictBypass, noFallback, bypassDomains, bypassDns) {
       const target = node ?? exitNode;
       if (target && selfIsExitNode) {
         return { ok: false, error: 'this device is approved as an exit node and cannot use another global exit node' };
@@ -666,7 +662,6 @@ export function createSimulatorBridge() {
       if (parsed.error) return { ok: false, error: parsed.error };
       exitNode = target;
       allowLanAccess = allowLan !== false;
-      if (typeof blockL2 === 'boolean') blockL2Outbound = blockL2;
       if (typeof strictBypass === 'boolean') blockDirectBypass = strictBypass;
       if (!exitNode) exitNoFallback = false;
       else if (typeof noFallback === 'boolean') exitNoFallback = noFallback;
@@ -675,7 +670,6 @@ export function createSimulatorBridge() {
       if (parsed.exitBypassDns !== undefined) exitBypassDns = parsed.exitBypassDns;
       config.exit_node = exitNode;
       config.allow_lan_access = allowLanAccess;
-      config.block_l2_outbound = blockL2Outbound;
       config.block_direct_bypass = blockDirectBypass;
       config.exit_no_fallback = exitNoFallback;
       pushLog('MESH', `exit-node switched to "${exitNode || 'none'}" (allowLanAccess=${allowLanAccess})`);

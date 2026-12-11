@@ -18,8 +18,6 @@ const _zhExit = {
   'Strict protection requires active system exit routes.': '严格保护需要已生效的系统出口路由。',
   'Configuration imported. Exit protection was not changed; select it in Overview.': '配置已导入。出口保护未更改，请在概览中选择档位。',
   'Exit protection': '出口保护',
-  'Block L2 outbound': '禁止 L2 流量出站',
-  'Blocks local broadcast, multicast (mDNS/LLMNR/SSDP), and unauthorized L2 frames (LLDP/CDP/STP/non-gateway ARP) on physical interfaces while using an exit node.': '启用出口节点时，在物理网卡上禁止本地广播/组播（mDNS/LLMNR/SSDP）及非必要 L2 帧（LLDP/CDP/STP/非网关 ARP）出站。',
   'Off': '关闭',
   'No extra bypass blocking or disconnect protection; keeps the selected exit node.':
       '不启用额外的防绕过或断线保护，不取消已选择的出口节点。',

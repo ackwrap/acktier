@@ -88,7 +88,6 @@ type UpRequest struct {
 	AdvertisedRoutes   []netip.Prefix            `json:"advertisedRoutes,omitempty"`
 	ExitNode           string                    `json:"exitNode,omitempty"`
 	AllowLANAccess     *bool                     `json:"allowLanAccess,omitempty"`
-	BlockL2Outbound    *bool                     `json:"blockL2Outbound,omitempty"`
 	BlockDirectBypass  *bool                     `json:"blockDirectBypass,omitempty"`
 	ExitNoFallback     *bool                     `json:"exitNoFallback,omitempty"`
 	ExitBypass         []string                  `json:"exitBypass,omitempty"`
@@ -747,9 +746,6 @@ func (e *Engine) Up(ctx context.Context, req UpRequest) (*types.NetMap, error) {
 		}
 		if req.AllowLANAccess != nil {
 			s.AllowLANAccess = *req.AllowLANAccess
-		}
-		if req.BlockL2Outbound != nil {
-			s.BlockL2Outbound = *req.BlockL2Outbound
 		}
 		if req.BlockDirectBypass != nil {
 			s.BlockDirectBypass = *req.BlockDirectBypass

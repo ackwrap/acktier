@@ -68,7 +68,6 @@ abstract class LocalNodeBackend {
   Future<void> setExitNode(
     String? exitNode, {
     bool? allowLanAccess,
-    bool? blockL2Outbound,
     bool? blockDirectBypass,
     bool? exitNoFallback,
     List<String>? exitBypass,

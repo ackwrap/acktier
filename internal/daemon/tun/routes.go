@@ -28,7 +28,6 @@ type RoutePlan struct {
 	Prefixes           []netip.Prefix
 	Exit               bool
 	AllowLAN           bool
-	BlockL2Outbound    bool
 	BlockDirectBypass  bool
 	ExitNoFallback     bool
 	PreserveKillSwitch bool

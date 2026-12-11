@@ -91,7 +91,6 @@ type ConfigState struct {
 	ExitNode           string                          `json:"exitNode,omitempty"`
 	ExitNodeKey        types.PublicKey                 `json:"exitNodeKey,omitzero"` // Pins the selected exit across DNS renames.
 	AllowLANAccess     bool                            `json:"allowLanAccess"`
-	BlockL2Outbound    bool                            `json:"blockL2Outbound,omitempty"`
 	BlockDirectBypass  bool                            `json:"blockDirectBypass,omitempty"`
 	ExitNoFallback     bool                            `json:"exitNoFallback,omitempty"`
 	ExitBypass         []netip.Prefix                  `json:"exitBypass,omitempty"`

@@ -327,7 +327,6 @@ type ExitNodeRequest struct {
 	ExitNode          string
 	KeepExitNode      bool
 	AllowLAN          *bool
-	BlockL2Outbound   *bool
 	BlockDirectBypass *bool
 	ExitNoFallback    *bool
 	ExitBypass        []string
@@ -349,7 +348,6 @@ func (c *DaemonClient) ApplyExitNodeOptions(ctx context.Context, opts ExitNodeRe
 	req := struct {
 		ExitNode          *string   `json:"exitNode,omitempty"`
 		AllowLAN          *bool     `json:"allowLanAccess,omitempty"`
-		BlockL2Outbound   *bool     `json:"blockL2Outbound,omitempty"`
 		BlockDirectBypass *bool     `json:"blockDirectBypass,omitempty"`
 		ExitNoFallback    *bool     `json:"exitNoFallback,omitempty"`
 		Bypass            *[]string `json:"exitBypass,omitempty"`
@@ -357,7 +355,6 @@ func (c *DaemonClient) ApplyExitNodeOptions(ctx context.Context, opts ExitNodeRe
 		BypassDNS         *[]string `json:"exitBypassDns,omitempty"`
 	}{
 		AllowLAN:          opts.AllowLAN,
-		BlockL2Outbound:   opts.BlockL2Outbound,
 		BlockDirectBypass: opts.BlockDirectBypass,
 		ExitNoFallback:    opts.ExitNoFallback,
 	}

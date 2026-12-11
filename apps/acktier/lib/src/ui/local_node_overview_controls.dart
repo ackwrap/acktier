@@ -7,7 +7,6 @@ class _ExitOrStartCard {
     this.internetSelector,
     required this.candidates,
     required this.allowLan,
-    this.blockL2Outbound = false,
     this.exitProtection = ExitProtectionLevel.off,
     this.exitProtectionRevision = 0,
     this.canArmStrictProtection = false,
@@ -18,7 +17,6 @@ class _ExitOrStartCard {
     required this.busy,
     required this.onExitChanged,
     required this.onAllowLanChanged,
-    this.onBlockL2OutboundChanged,
     this.onExitProtectionChanged,
     required this.onApplyExit,
     this.onManageBypass,
@@ -35,7 +33,6 @@ class _ExitOrStartCard {
   final Widget? internetSelector;
   final List<({String value, String label})> candidates;
   final bool allowLan;
-  final bool blockL2Outbound;
   final ExitProtectionLevel exitProtection;
   final int exitProtectionRevision;
   final bool canArmStrictProtection;
@@ -46,7 +43,6 @@ class _ExitOrStartCard {
   final bool busy;
   final ValueChanged<String> onExitChanged;
   final ValueChanged<bool> onAllowLanChanged;
-  final ValueChanged<bool>? onBlockL2OutboundChanged;
   final ValueChanged<ExitProtectionLevel>? onExitProtectionChanged;
   final VoidCallback? onApplyExit;
   final VoidCallback? onManageBypass;
@@ -279,44 +275,6 @@ class _ExitOrStartCard {
         ],
       ),
     );
-    final blockL2 = onBlockL2OutboundChanged == null
-        ? null
-        : Tooltip(
-            message: tr(
-              context,
-              'Blocks local broadcast, multicast (mDNS/LLMNR/SSDP), and unauthorized L2 frames (LLDP/CDP/STP/non-gateway ARP) on physical interfaces while using an exit node.',
-            ),
-            child: InkWell(
-              key: const ValueKey('overview-block-l2-outbound'),
-              borderRadius: BorderRadius.circular(6),
-              onTap: busy
-                  ? null
-                  : () => onBlockL2OutboundChanged!(!blockL2Outbound),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Checkbox(
-                    value: blockL2Outbound,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    visualDensity: VisualDensity.compact,
-                    onChanged: busy
-                        ? null
-                        : (value) => onBlockL2OutboundChanged!(value == true),
-                  ),
-                  Flexible(
-                    child: Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: Text(
-                        tr(context, 'Block L2 outbound'),
-                        style: style,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
     final apply = CockpitActionButton(
       label: tr(context, 'Apply'),
       compact: true,
@@ -459,15 +417,7 @@ class _ExitOrStartCard {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   spacing: 8,
                   runSpacing: 6,
-                  children: [
-                    Wrap(
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 8,
-                      runSpacing: 4,
-                      children: [lan, ?blockL2],
-                    ),
-                    apply,
-                  ],
+                  children: [lan, apply],
                 ),
               ],
             ],
@@ -683,12 +633,10 @@ extension _LocalNodeOverviewExitActions on _LocalNodeOverviewState {
   void _applyExitChange({
     String? exitNode,
     bool? allowLan,
-    bool? blockL2Outbound,
     bool submitBypass = false,
   }) {
     final nextExit = exitNode ?? _selectedExit;
     final nextAllowLan = allowLan ?? _allowLan;
-    final nextBlockL2 = blockL2Outbound ?? _blockL2Outbound;
     if (_selfIsExitNode && nextExit.trim().isNotEmpty) {
       unawaited(
         showSelfExitConflictDialog(context, attemptedExitNode: nextExit.trim()),
@@ -697,14 +645,12 @@ extension _LocalNodeOverviewExitActions on _LocalNodeOverviewState {
     }
     if (!submitBypass &&
         nextExit == _selectedExit &&
-        nextAllowLan == _allowLan &&
-        nextBlockL2 == _blockL2Outbound) {
+        nextAllowLan == _allowLan) {
       return;
     }
     _updateState(() {
       _selectedExit = nextExit;
       _allowLan = nextAllowLan;
-      _blockL2Outbound = nextBlockL2;
     });
     final apply = widget.onApplyExitNode;
     if (apply == null) return;
@@ -714,7 +660,6 @@ extension _LocalNodeOverviewExitActions on _LocalNodeOverviewState {
         exitNode,
         nextAllowLan,
         bypassChanged ? _bypassSettings.ips : null,
-        blockL2Outbound: blockL2Outbound,
         settingsOnly: exitNode == null && !submitBypass,
         bypassDomains: bypassChanged ? _bypassSettings.domains : null,
         bypassDns: bypassChanged ? _bypassSettings.directDns : null,

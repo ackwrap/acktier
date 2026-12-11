@@ -117,7 +117,6 @@ export interface NodeStatus extends Details {
   exitConflictCleared?: string;
   exitConflictPending?: string;
   allowLanAccess?: boolean;
-  blockL2Outbound?: boolean;
   blockDirectBypass?: boolean;
   exitNoFallback?: boolean;
   exitBypass?: string[];
@@ -269,7 +268,6 @@ export interface AckTierBridge {
     exitNoFallback?: boolean,
     exitBypassDomains?: string[],
     exitBypassDns?: string[],
-    blockL2Outbound?: boolean,
   ): Awaitable<ActionResult>;
   setExitProtection?(expectedExit: string, blockDirectBypass: boolean, exitNoFallback: boolean): Awaitable<ActionResult>;
   setPeerTransport?(peerKey: string, protocol: Transport | 'auto' | 'direct'): Awaitable<ActionResult>;

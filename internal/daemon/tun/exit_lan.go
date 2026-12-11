@@ -118,11 +118,9 @@ var (
 
 // strictExitBypassPrefixes computes the non-tunnel destination prefixes permitted
 // to leave physical interfaces while strict direct-bypass blocking is active.
-// Explicit ExitBypass CIDRs are always allowed (minus protected overlay/remote
-// subnets). Local link/multicast/broadcast, connected LANs, and RFC1918/ULA are
-// permitted only when AllowLAN is enabled; when AllowLAN is false, L2-scoped
-// broadcast/multicast (mDNS, LLMNR, SSDP, NetBIOS) and link-local ranges stay
-// blocked (required DHCPv4/DHCPv6 and IPv6 NDP are allowed by explicit rules).
+// Local link/multicast/broadcast, connected LANs and RFC1918/ULA (when AllowLAN
+// is enabled), and explicit ExitBypass CIDRs are allowed, while AckTier overlay
+// pools and approved remote subnets are strictly excluded.
 func strictExitBypassPrefixes(plan RoutePlan) (v4, v6 []netip.Prefix) {
 	protected := plan.Overlay.IPv4Prefixes()
 	_, pool6 := plan.Overlay.Pools()
@@ -153,24 +151,16 @@ func strictExitBypassPrefixes(plan RoutePlan) (v4, v6 []netip.Prefix) {
 		}
 	}
 
+	for _, p := range strictBaseV4 {
+		add(p)
+	}
+	for _, p := range strictBaseV6 {
+		add(p)
+	}
 	for _, p := range exitLANPrefixes(plan) {
-		if plan.BlockL2Outbound && p.Addr().Is4() && p.Bits() <= 30 {
-			for _, part := range prefixOutside(p, []netip.Prefix{subnetBroadcastV4(p)}) {
-				add(part)
-			}
-			continue
-		}
 		add(p)
 	}
 	if plan.AllowLAN {
-		if !plan.BlockL2Outbound {
-			for _, p := range strictBaseV4 {
-				add(p)
-			}
-			for _, p := range strictBaseV6 {
-				add(p)
-			}
-		}
 		for _, p := range strictLANPrivateV4 {
 			for _, allowed := range prefixOutside(p, protected) {
 				add(allowed)
@@ -191,20 +181,4 @@ func strictExitBypassPrefixes(plan RoutePlan) (v4, v6 []netip.Prefix) {
 	sortPrefixes(v4)
 	sortPrefixes(v6)
 	return v4, v6
-}
-
-// subnetBroadcastV4 returns the directed broadcast /32 address for an IPv4 prefix
-// (e.g. 192.168.1.255/32 for 192.168.1.0/24).
-func subnetBroadcastV4(p netip.Prefix) netip.Prefix {
-	p = p.Masked()
-	if !p.IsValid() || !p.Addr().Is4() || p.Bits() >= 32 {
-		return p
-	}
-	a := p.Addr().As4()
-	hostBits := 32 - p.Bits()
-	mask := uint32(1)<<hostBits - 1
-	v := uint32(a[0])<<24 | uint32(a[1])<<16 | uint32(a[2])<<8 | uint32(a[3])
-	v |= mask
-	bcast := netip.AddrFrom4([4]byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)})
-	return netip.PrefixFrom(bcast, 32)
 }

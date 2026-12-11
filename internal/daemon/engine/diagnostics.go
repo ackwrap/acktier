@@ -73,7 +73,6 @@ type StatusResponse struct {
 	ExitConflictPending   string                          `json:"exitConflictPending,omitempty"`
 	ExitSystemRoutes      bool                            `json:"exitSystemRoutes"`
 	AllowLANAccess        bool                            `json:"allowLanAccess"`
-	BlockL2Outbound       bool                            `json:"blockL2Outbound"`
 	BlockDirectBypass     bool                            `json:"blockDirectBypass"`
 	ExitNoFallback        bool                            `json:"exitNoFallback"`
 	ExitBypass            []netip.Prefix                  `json:"exitBypass,omitempty"`
@@ -351,7 +350,6 @@ func (e *Engine) Status() StatusResponse {
 		ExitConflictPending:   exitConflictPending,
 		ExitSystemRoutes:      systemExit,
 		AllowLANAccess:        st.AllowLANAccess,
-		BlockL2Outbound:       st.BlockL2Outbound,
 		BlockDirectBypass:     st.BlockDirectBypass,
 		ExitNoFallback:        st.ExitNoFallback && st.ExitNode != "",
 		ExitBypass:            st.ExitBypass,

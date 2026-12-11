@@ -297,7 +297,6 @@ class LocalNodeClient extends LocalNodeBackend {
   Future<void> setExitNode(
     String? exitNode, {
     bool? allowLanAccess,
-    bool? blockL2Outbound,
     bool? blockDirectBypass,
     bool? exitNoFallback,
     List<String>? exitBypass,
@@ -310,7 +309,6 @@ class LocalNodeClient extends LocalNodeBackend {
       body: {
         'exitNode': ?exitNode,
         'allowLanAccess': ?allowLanAccess,
-        'blockL2Outbound': ?blockL2Outbound,
         'blockDirectBypass': ?blockDirectBypass,
         'exitNoFallback': ?exitNoFallback,
         'exitBypass': ?exitBypass,

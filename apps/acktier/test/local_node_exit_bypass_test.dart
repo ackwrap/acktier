@@ -46,7 +46,6 @@ class _DirectBypassBackend extends LocalNodeBackend {
   Future<void> setExitNode(
     String? exitNode, {
     bool? allowLanAccess,
-    bool? blockL2Outbound,
     bool? blockDirectBypass,
     bool? exitNoFallback,
     List<String>? exitBypass,
@@ -113,7 +112,6 @@ void main() {
         await tester.binding.setSurfaceSize(Size(width, 920));
         addTearDown(() => tester.binding.setSurfaceSize(null));
         final updates = <(bool, List<String>?)>[];
-        final l2Updates = <bool?>[];
         final status = <String, dynamic>{
           'state': 'Running',
           'networkAuthorized': true,
@@ -145,13 +143,11 @@ void main() {
                     _,
                     allowLan,
                     bypass, {
-                    blockL2Outbound,
                     settingsOnly = false,
                     bypassDomains,
                     bypassDns,
                   }) async {
                     updates.add((allowLan, bypass));
-                    l2Updates.add(blockL2Outbound);
                   },
                   onStartDaemon: () {},
                   onOpenLogs: () {},
@@ -164,19 +160,7 @@ void main() {
 
         await pump();
         final apply = find.text('Apply');
-        final lanCheckbox = find.descendant(
-          of: find.ancestor(
-            of: find.text('Allow local LAN'),
-            matching: find.byType(InkWell),
-          ),
-          matching: find.byType(Checkbox),
-        );
-        final l2Checkbox = find.descendant(
-          of: find.byKey(const ValueKey('overview-block-l2-outbound')),
-          matching: find.byType(Checkbox),
-        );
-        expect(tester.widget<Checkbox>(lanCheckbox).value, isTrue);
-        expect(tester.widget<Checkbox>(l2Checkbox).value, isFalse);
+        expect(tester.widget<Checkbox>(find.byType(Checkbox)).value, isTrue);
         await tester.tap(apply);
         await tester.pumpAndSettle();
         expect(updates.single, (true, null));
@@ -206,10 +190,6 @@ void main() {
         await tester.pumpAndSettle();
         expect(updates.last.$1, isTrue);
         expect(updates.last.$2, isEmpty);
-
-        await tester.tap(find.byKey(const ValueKey('overview-block-l2-outbound')));
-        await tester.pumpAndSettle();
-        expect(l2Updates.last, isTrue);
       },
     );
   }
@@ -252,7 +232,6 @@ void main() {
                 exitNode,
                 allowLan,
                 bypass, {
-                blockL2Outbound,
                 settingsOnly = false,
                 bypassDomains,
                 bypassDns,
@@ -524,7 +503,7 @@ void main() {
               apiUrl: 'unix:///run/acktier/acktierd.sock',
               onRefresh: () {},
               onApplyExitNode:
-                  (_, _, _, {blockL2Outbound, settingsOnly = false, bypassDomains, bypassDns}) async {},
+                  (_, _, _, {settingsOnly = false, bypassDomains, bypassDns}) async {},
               onPeerTransport: (peer, protocol) async =>
                   updates.add((peer, protocol)),
               onStartDaemon: () {},

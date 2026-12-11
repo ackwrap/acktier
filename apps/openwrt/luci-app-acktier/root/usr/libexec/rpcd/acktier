@@ -164,7 +164,6 @@ json_list_methods() {
 		"exitBypass": [],
 		"exitBypassDomains": [],
 		"exitBypassDns": [],
-		"blockL2Outbound": false,
 		"blockDirectBypass": false,
 		"exitNoFallback": false
 	},
@@ -196,7 +195,7 @@ json_list_methods() {
 		"lan_discovery": true,
 		"exit_node": "str",
 		"allow_lan_access": true,
-		"block_l2_outbound": false, "block_direct_bypass": false, "exit_no_fallback": false,
+		"block_direct_bypass": false, "exit_no_fallback": false,
 		"advertised_routes": "str",
 		"control_lease_ttl": "str",
 		"insecure_http": false,
@@ -391,7 +390,7 @@ handle_delete_enrollment() {
 		return
 	fi
 	set -- "${UCI_PKG}.main.owner_trust=$DEFAULT_TRUST" "${UCI_PKG}.main.insecure_http=0" \
-		"${UCI_PKG}.main.block_l2_outbound=0" "${UCI_PKG}.main.block_direct_bypass=0" "${UCI_PKG}.main.exit_no_fallback=0"
+		"${UCI_PKG}.main.block_direct_bypass=0" "${UCI_PKG}.main.exit_no_fallback=0"
 	for key in server_url auth_key hostname tls_ca exit_node advertised_routes; do
 		set -- "$@" "${UCI_PKG}.main.${key}="
 	done

@@ -11,7 +11,6 @@ func (s *Server) handleExitProtection(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ExitNode          *string  `json:"exitNode"`
 		AllowLAN          *bool    `json:"allowLanAccess"`
-		BlockL2Outbound   *bool    `json:"blockL2Outbound"`
 		BlockDirectBypass *bool    `json:"blockDirectBypass"`
 		ExitNoFallback    *bool    `json:"exitNoFallback"`
 		Bypass            []string `json:"exitBypass"`
@@ -23,7 +22,7 @@ func (s *Server) handleExitProtection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hasGuards := req.BlockDirectBypass != nil || req.ExitNoFallback != nil
-	hasBypassOpts := req.AllowLAN != nil || req.BlockL2Outbound != nil || req.Bypass != nil || req.BypassDomains != nil || req.BypassDNS != nil
+	hasBypassOpts := req.AllowLAN != nil || req.Bypass != nil || req.BypassDomains != nil || req.BypassDNS != nil
 	if hasGuards {
 		if req.ExitNode == nil || req.BlockDirectBypass == nil || req.ExitNoFallback == nil {
 			writeError(w, http.StatusBadRequest, "expected current exit node and both exit protection flags")
@@ -48,7 +47,6 @@ func (s *Server) handleExitProtection(w http.ResponseWriter, r *http.Request) {
 		ExpectedExitNode:        expectedExit,
 		RequireActiveSystemExit: hasGuards,
 		AllowLAN:                req.AllowLAN,
-		BlockL2Outbound:         req.BlockL2Outbound,
 		BlockDirectBypass:       req.BlockDirectBypass,
 		ExitNoFallback:          req.ExitNoFallback,
 		Bypass:                  req.Bypass,
