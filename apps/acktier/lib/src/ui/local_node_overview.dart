@@ -15,6 +15,7 @@ import 'exit_link_settings.dart';
 import 'exit_no_fallback_dialog.dart';
 import 'exit_protection.dart';
 import 'local_node_enrollment.dart';
+import 'local_node_telemetry.dart';
 import 'nat_labels.dart';
 import 'netmap_path.dart';
 import 'overview_analytics_row.dart';
@@ -34,6 +35,7 @@ class LocalNodeOverview extends StatefulWidget {
     super.key,
     required this.status,
     this.recoveringExit = false,
+    this.showExitControls = true,
     required this.rxSeries,
     required this.txSeries,
     required this.events,
@@ -63,10 +65,11 @@ class LocalNodeOverview extends StatefulWidget {
   final Json? status;
   final LocalNodeBackend? exitBackend;
   final bool recoveringExit;
+  /// Hide local exit controls and conflict prompts even when status includes exit data.
+  final bool showExitControls;
   final List<double> rxSeries;
   final List<double> txSeries;
-  final List<({String badge, String message, String time, PillTone tone})>
-  events;
+  final List<NodeOverviewEvent> events;
   final bool busy;
   final String apiUrl;
   final VoidCallback onRefresh;
@@ -128,7 +131,9 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
   @override
   void didUpdateWidget(covariant LocalNodeOverview oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.status == null) {
+    if (!widget.showExitControls ||
+        !oldWidget.showExitControls ||
+        oldWidget.status == null) {
       _loadExitSettings();
     } else if (widget.status != null) {
       final actionFinished = oldWidget.busy && !widget.busy;
@@ -153,10 +158,9 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
   }
 
   void _loadExitSettings() {
-    final status = widget.status;
-    if (status == null) return;
-    _selectedExit = '${status['exitNode'] ?? ''}';
-    _allowLan = status['allowLanAccess'] != false;
+    final status = widget.showExitControls ? widget.status : null;
+    _selectedExit = '${status?['exitNode'] ?? ''}';
+    _allowLan = status?['allowLanAccess'] != false;
     _bypassSettings = ExitBypassSettings.fromStatus(status);
   }
 
@@ -180,7 +184,8 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
 
   @override
   Widget build(BuildContext context) {
-    final status = widget.recoveringExit ? null : widget.status;
+    final recoveringExit = widget.showExitControls && widget.recoveringExit;
+    final status = recoveringExit ? null : widget.status;
     final daemonOnline = status != null;
 
     final p = CockpitPalette.of(context);
@@ -325,7 +330,7 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
     ];
 
     final controlCard = _ExitOrStartCard(
-      internetSelector: widget.exitBackend == null || _selectedExit.isEmpty ||
+      internetSelector: !widget.showExitControls || widget.exitBackend == null || _selectedExit.isEmpty ||
           _selectedExit != widget.status?['exitNode'] ||
           '${widget.status?['exitNodePublicKey'] ?? ''}'.isEmpty
           ? null : InternetExitSelector(key:_internetSelector,backend:widget.exitBackend!,
@@ -339,8 +344,8 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
       canArmStrictProtection: _canArmStrictProtection,
       selfIsExitNode: _selfIsExitNode,
       exitBypass: _bypassSettings,
-      transportStatus: widget.status,
-      recoveryOnly: widget.recoveringExit,
+      transportStatus: widget.showExitControls ? widget.status : null,
+      recoveryOnly: recoveringExit,
       busy: widget.busy,
       onExitChanged: (v) => _applyExitChange(exitNode: v),
       onAllowLanChanged: (v) => _applyExitChange(allowLan: v),
@@ -365,7 +370,7 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
       onOpenPolicy: widget.onOpenPolicy,
     );
     final showControls = daemonOnline || widget.onStartDaemon != null;
-    final exitLink = authorizedStatus != null && _selectedExit.isNotEmpty
+    final exitLink = widget.showExitControls && authorizedStatus != null && _selectedExit.isNotEmpty
         ? ExitLinkSettings(
             status: authorizedStatus,
             exit: _selectedExit,
@@ -374,7 +379,8 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
           )
         : null;
     final exitPanelBuilder =
-        (daemonOnline || (widget.recoveringExit && _liveExitNode.isNotEmpty)) &&
+        widget.showExitControls &&
+            (daemonOnline || (recoveringExit && _liveExitNode.isNotEmpty)) &&
             (widget.onApplyExitNode != null ||
                 widget.onChangeExitProtection != null ||
                 exitLink != null)
@@ -620,7 +626,9 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
                     : null,
               ),
             if (widget.onApplyExitNode case final setExit?
-                when currentExit && widget.status?['exitSystemRoutes'] == false)
+                 when widget.showExitControls &&
+                     currentExit &&
+                     widget.status?['exitSystemRoutes'] == false)
               OutlinedButton(
                 style: compactCockpitButtonStyle(context),
                 onPressed: widget.busy || !online
@@ -629,9 +637,10 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
                 child: Text(tr(context, 'Retry exit')),
               ),
             if (widget.onApplyExitNode case final setExit?
-                when currentExit ||
-                    routes.contains('0.0.0.0/0') ||
-                    routes.contains('::/0'))
+                 when widget.showExitControls &&
+                     (currentExit ||
+                         routes.contains('0.0.0.0/0') ||
+                         routes.contains('::/0')))
               OutlinedButton(
                 style: compactCockpitButtonStyle(context),
                 onPressed: widget.busy || (!online && !currentExit)

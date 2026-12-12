@@ -129,6 +129,7 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
         onP2pChanged: _refreshLocalState,
         onSetExitUpstream: canConfigureExitUpstream ? _setExitUpstream : null,
         exitBackend: canConfigureExitUpstream ? _client : null,
+        showExitControls: _has(NodeCapability.exitNode),
         onRotateExitUpstream: canConfigureExitUpstream
             ? _rotateExitUpstream
             : null,
@@ -466,7 +467,7 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
 
   Future<bool> _restartDaemonWithExitGuard({bool applySettings = false}) async {
     final activeExit = '${_status?['exitNode'] ?? ''}'.trim();
-    if (activeExit.isNotEmpty) {
+    if (_has(NodeCapability.exitNode) && activeExit.isNotEmpty) {
       final confirmed = await showActiveExitRestartDialog(context, activeExit);
       if (!confirmed || !mounted) return false;
     }
@@ -475,7 +476,7 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
 
   Future<bool> _stopDaemonWithExitGuard() async {
     final activeExit = '${_status?['exitNode'] ?? ''}'.trim();
-    if (activeExit.isNotEmpty) {
+    if (_has(NodeCapability.exitNode) && activeExit.isNotEmpty) {
       final confirmed = await showActiveExitDisruptionDialog(
         context,
         activeExit,
@@ -490,7 +491,7 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
 
   Future<void> _disconnectWithExitGuard() async {
     final activeExit = '${_status?['exitNode'] ?? ''}'.trim();
-    if (activeExit.isNotEmpty) {
+    if (_has(NodeCapability.exitNode) && activeExit.isNotEmpty) {
       final confirmed = await showActiveExitDisruptionDialog(
         context,
         activeExit,
@@ -507,7 +508,7 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
   }
 
   Future<void> _controlOsServiceInner(String action, String notice) async {
-    if (action == 'uninstall') {
+    if (action == 'uninstall' && _has(NodeCapability.exitNode)) {
       final activeExit = '${_status?['exitNode'] ?? ''}'.trim();
       if (activeExit.isNotEmpty) {
         final confirmed = await showActiveExitDisruptionDialog(

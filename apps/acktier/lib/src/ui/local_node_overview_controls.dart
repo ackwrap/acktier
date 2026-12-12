@@ -548,6 +548,7 @@ extension _LocalNodeOverviewExitActions on _LocalNodeOverviewState {
       _bypassSettings != ExitBypassSettings.fromStatus(widget.status);
 
   Future<void> _handleExitProtectionChanged(ExitProtectionLevel next) async {
+    if (!widget.showExitControls) return;
     final change = widget.onChangeExitProtection;
     if (change == null || widget.busy || _confirmingExitProtection) {
       _updateState(() => _exitProtectionRevision++);
@@ -585,7 +586,7 @@ extension _LocalNodeOverviewExitActions on _LocalNodeOverviewState {
       } finally {
         _confirmingExitProtection = false;
       }
-      if (!mounted) return;
+      if (!mounted || !widget.showExitControls) return;
       _updateState(() => _exitProtectionRevision++);
       if (!confirmed) return;
       final latestLiveExit = _liveExitNode;
@@ -609,11 +610,12 @@ extension _LocalNodeOverviewExitActions on _LocalNodeOverviewState {
   }
 
   Future<void> _openBypassDialog() async {
+    if (!widget.showExitControls) return;
     final updated = await showExitBypassSettingsDialog(
       context,
       initialSettings: _bypassSettings,
     );
-    if (updated == null || !mounted) return;
+    if (updated == null || !mounted || !widget.showExitControls) return;
     _updateState(() => _bypassSettings = updated);
     final apply = widget.onApplyExitNode;
     if (apply != null) {
@@ -635,6 +637,7 @@ extension _LocalNodeOverviewExitActions on _LocalNodeOverviewState {
     bool? allowLan,
     bool submitBypass = false,
   }) {
+    if (!widget.showExitControls) return;
     final nextExit = exitNode ?? _selectedExit;
     final nextAllowLan = allowLan ?? _allowLan;
     if (_selfIsExitNode && nextExit.trim().isNotEmpty) {
@@ -670,6 +673,12 @@ extension _LocalNodeOverviewExitActions on _LocalNodeOverviewState {
 
 extension _SelfExitConflictWatcher on _LocalNodeOverviewState {
   void _checkSelfExitConflict({required bool initial}) {
+    if (!widget.showExitControls) {
+      _acknowledgedConflictKey = null;
+      _prevSelfIsExitNode = false;
+      _prevLiveExitNode = '';
+      return;
+    }
     final status = widget.recoveringExit ? null : widget.status;
     if (status == null) {
       if (!initial) {
@@ -711,7 +720,7 @@ extension _SelfExitConflictWatcher on _LocalNodeOverviewState {
       _acknowledgedConflictKey = cleared;
       _conflictDialogOpen = true;
       WidgetsBinding.instance.addPostFrameCallback((_) async {
-        if (!mounted) {
+        if (!mounted || !widget.showExitControls) {
           _conflictDialogOpen = false;
           return;
         }

@@ -4,6 +4,17 @@ import 'package:material_ui/material_ui.dart';
 
 class _HostDesktopNode extends LocalNodeBackend {
   int statusCalls = 0;
+  int exitReads = 0;
+
+  @override
+  Future<Json> internetExits(
+    String target, {
+    String? id,
+    String? expected,
+  }) async {
+    exitReads++;
+    return {'enabled': false, 'choices': <Json>[]};
+  }
 
   @override
   Future<Json> status() async {
@@ -13,6 +24,23 @@ class _HostDesktopNode extends LocalNodeBackend {
       'networkAuthorized': true,
       'selfName': 'embedded-desktop',
       'ipv4': '10.77.1.1',
+      'exitNode': 'edge',
+      'exitNodePublicKey': 'edge-key',
+      'exitConflictPending': 'edge',
+      'exitConflictCleared': 'edge',
+      'exitSystemRoutes': false,
+      'exitNodeWarning': 'Host-only exit warning',
+      'selfIsExitNode': true,
+      'exitUpstream': {'enabled': true},
+      'peers': [
+        {
+          'name': 'edge',
+          'ipv4': '10.77.1.2',
+          'nodeKey': 'edge-key',
+          'online': true,
+          'approvedRoutes': ['0.0.0.0/0'],
+        },
+      ],
     };
   }
 }
@@ -140,4 +168,68 @@ void main() {
     expect(config.toDaemonOptions()['relay-mode'], 'on');
     expect(DesktopConfigRuntime, isNotNull);
   });
+
+  for (final (locale, width) in [('en', 1280.0), ('zh', 440.0)]) {
+    testWidgets('individual pages gate local exits ($locale)', (tester) async {
+      await tester.binding.setSurfaceSize(Size(width, 880));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final backend = _HostDesktopNode();
+      final status = await backend.status();
+      Widget host(Widget page) => MaterialApp(
+        locale: Locale(locale),
+        supportedLocales: const [Locale('en'), Locale('zh')],
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        home: Scaffold(body: page),
+      );
+      Widget overview({bool allowed = true}) => host(
+        LocalNodeOverview(
+          status: status,
+          rxSeries: const [],
+          txSeries: const [],
+          events: const [],
+          busy: false,
+          apiUrl: 'host',
+          onRefresh: () {},
+          showExitControls: allowed,
+          exitBackend: backend,
+        ),
+      );
+
+      await tester.pumpWidget(overview(allowed: false));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.text('Host-only exit warning'), findsNothing);
+      expect(backend.exitReads, 0);
+
+      await tester.pumpWidget(
+        host(
+          LocalNodePeersTab(
+            status: status,
+            mesh: null,
+            client: backend,
+            onRefresh: () {},
+            capabilities: const {NodeCapability.nodes, NodeCapability.ping},
+            onSetExitNode: (_) async => fail('Disabled exit callback invoked'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Host-only exit warning'), findsNothing);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.text('edge'), findsWidgets);
+      expect(find.text('Ping'), findsWidgets);
+      expect(find.text(locale == 'zh' ? '可做出口' : 'Exit capable'), findsWidgets);
+      expect(
+        find.text(locale == 'zh' ? '已选出口' : 'Selected exit'),
+        findsNothing,
+      );
+      expect(find.text(locale == 'zh' ? '重试出口' : 'Retry exit'), findsNothing);
+
+      // Standalone defaults still surface the conflict, with the same snapshot.
+      await tester.pumpWidget(overview());
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
 }

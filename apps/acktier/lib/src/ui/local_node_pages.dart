@@ -68,6 +68,7 @@ class LocalNodeConfigTab extends StatefulWidget {
     this.onSetExitUpstream,
     this.onRotateExitUpstream,
     this.exitBackend,
+    this.showExitControls = true,
   });
 
   final String apiUrl;
@@ -110,6 +111,7 @@ class LocalNodeConfigTab extends StatefulWidget {
   final Future<Json?> Function(Json body)? onSetExitUpstream;
   final Future<Json?> Function()? onRotateExitUpstream;
   final LocalNodeBackend? exitBackend;
+  final bool showExitControls;
 
   String get joinUrl => centerUrl ?? trustedIdentity?.centerUrl ?? '';
 
@@ -823,14 +825,15 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
         // Row 4: Full-width compact Local daemon & OS service
         _buildDaemonServiceCard(context, p, serviceInstalled, canChangeService),
         // Row 5: Exit upstream proxy pool (desktop exit-capable nodes only)
-        if (widget.onSetExitUpstream case final setExitUpstream?)
+        if (widget.onSetExitUpstream case final setExitUpstream? when widget.showExitControls)
           ExitUpstreamCard(
             status: exitUpstreamInfo(widget.status),
             busy: widget.busy,
             onApply: setExitUpstream,
             onRotate: widget.onRotateExitUpstream,
           ),
-        if(widget.exitBackend case final backend?) ExitPublicationEditor(backend:backend),
+        if (widget.exitBackend case final backend? when widget.showExitControls)
+          ExitPublicationEditor(backend: backend),
       ],
     );
   }

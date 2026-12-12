@@ -682,6 +682,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
                 status: authorizedStatus ?? (_has(NodeCapability.exitNode) &&
                     '${_status?['exitNode'] ?? ''}'.isNotEmpty ? _status : null),
                 recoveringExit: !authorized,
+                showExitControls: _has(NodeCapability.exitNode),
                 rxSeries: List.unmodifiable(_telemetry.rxSeries),
                 txSeries: List.unmodifiable(_telemetry.txSeries),
                 events: _telemetry.recentOverviewEvents(),

@@ -36,6 +36,7 @@ class LocalNodePeersTab extends StatefulWidget {
   final Json? mesh;
   final LocalNodeBackend client;
   final Set<NodeCapability> capabilities;
+  bool get _showExitControls => capabilities.contains(NodeCapability.exitNode);
   final VoidCallback onRefresh;
   final Future<void> Function(String? exitNode)? onSetExitNode;
   final VoidCallback? onManageNetwork;
@@ -255,7 +256,7 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
           ),
           children: [
             if ('${status?['exitNodeWarning'] ?? ''}'.trim()
-                case final warning when warning.isNotEmpty)
+                 case final warning when widget._showExitControls && warning.isNotEmpty)
               CockpitNoticeBanner(
                 tone: PillTone.warn,
                 message: tr(context, warning),
@@ -334,7 +335,7 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
                                   )
                                 : null,
                             wide: wideTable,
-                            currentExit: '${widget.status?['exitNode'] ?? ''}',
+                            currentExit: widget._showExitControls ? '${widget.status?['exitNode'] ?? ''}' : '',
                             exitReachable:
                                 status?['exitNodeState'] == 'reachable',
                             exitRoutesMissing: status?['exitSystemRoutes'] == false,
@@ -346,7 +347,7 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
                                 )
                                 ? () => _pingPeer(peer)
                                 : null,
-                            onSetExit: widget.onSetExitNode == null
+                            onSetExit: !widget._showExitControls || widget.onSetExitNode == null
                                 ? null
                                 : (target) async {
                                     final trimmed = target?.trim() ?? '';
