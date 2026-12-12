@@ -50,6 +50,7 @@ export 'src/services/transport_listeners.dart';
 export 'src/ui/center_admin.dart' show CenterAdminConsole, CenterClientFactory;
 export 'src/ui/cockpit_controls.dart'
     show
+        AckTierLocaleScope,
         AppAppearance,
         CockpitChoice,
         CockpitLanguageButton,

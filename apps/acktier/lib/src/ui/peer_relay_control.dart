@@ -982,25 +982,21 @@ class _PeerRelayDialogState extends State<_PeerRelayDialog> {
               padding: const EdgeInsets.fromLTRB(20, 10, 20, 14),
               child: Row(
                 children: [
-                  if (_saved && _error == null)
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      spacing: 6,
-                      children: [
-                        Icon(
-                          Icons.check_circle_outline_rounded,
-                          size: 16,
-                          color: palette.ok,
-                        ),
-                        Text(
-                          tr(context, 'Relay selection saved'),
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: palette.ok,
-                          ),
-                        ),
-                      ],
+                  if (_saved && _error == null) ...[
+                    Icon(
+                      Icons.check_circle_outline_rounded,
+                      size: 16,
+                      color: palette.ok,
                     ),
-                  const Spacer(),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        tr(context, 'Relay selection saved'),
+                        style: theme.textTheme.bodySmall?.copyWith(color: palette.ok),
+                      ),
+                    ),
+                  ] else
+                    const Spacer(),
                   OutlinedButton(
                     style: compactCockpitButtonStyle(context),
                     onPressed: _saving

@@ -1,6 +1,10 @@
 part of 'l10n.dart';
 
 const _zhExit = {
+  'Install the system service to enable virtual LAN access and subnet routes in place of memory TUN mode.':
+      '当前使用内存 TUN 模式。请安装系统服务以启用虚拟内网访问和子网路由。',
+  'AckTier needs one-time administrator authorization to install the system service and create the virtual adapter for virtual LAN access and subnet routes.':
+      'AckTier 需要一次管理员授权来安装系统服务并创建虚拟网卡，以启用虚拟内网访问和子网路由。',
   'Internet exit': '上网出口',
   'Follow exit default': '跟随节点默认策略',
   'Exit host direct': '出口节点本机直出',

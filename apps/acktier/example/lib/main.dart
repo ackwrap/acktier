@@ -24,6 +24,7 @@ class EmbeddedHostApp extends StatefulWidget {
 
 class _EmbeddedHostAppState extends State<EmbeddedHostApp> {
   final _mobile = _DemoMobile();
+  var _locale = const Locale('en');
 
   Widget _configuration(BuildContext context, Json? status) => Center(
     child: Text('Host settings · ${status?['ipv4'] ?? 'Disconnected'}'),
@@ -31,12 +32,23 @@ class _EmbeddedHostAppState extends State<EmbeddedHostApp> {
 
   @override
   Widget build(BuildContext context) => MaterialApp(
+    locale: _locale,
+    supportedLocales: AckTierLocaleScope.supportedLocales,
+    localizationsDelegates: AckTierLocaleScope.delegates,
     home: Scaffold(
-      appBar: AppBar(title: const Text('AckTier embedded demo')),
+      appBar: AppBar(
+        title: const Text('AckTier embedded demo'),
+        actions: [
+          CockpitLanguageButton(
+            onLocaleChanged: (locale) => setState(() => _locale = locale),
+          ),
+        ],
+      ),
       body: widget.mobile
           ? MobileNodePage(
               backend: _mobile,
               vpn: _mobile,
+              showExitInfo: false,
               capabilities: const {NodeCapability.nodes},
               configBuilder: _configuration,
             )

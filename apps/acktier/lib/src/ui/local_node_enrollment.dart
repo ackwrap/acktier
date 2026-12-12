@@ -221,6 +221,8 @@ class LocalNodeJoinForm extends StatefulWidget {
     this.autofocus = false,
     this.smartPaste = true,
     this.onSmartPaste,
+    this.helperText,
+    this.showHelperText = true,
     this.useSigningCenter = false,
     this.onOpenConfig,
   });
@@ -237,6 +239,12 @@ class LocalNodeJoinForm extends StatefulWidget {
 
   /// Override clipboard interpretation, without sending or storing the input.
   final FutureOr<ParsedJoinInput> Function(String raw)? onSmartPaste;
+
+  /// Host-localized help below the enrollment code. Null keeps the default.
+  final String? helperText;
+
+  /// Whether to show the enrollment code help, including any [helperText].
+  final bool showHelperText;
 
   /// When true, [serverUrl] is fixed and supplied by the host.
   final bool useSigningCenter;
@@ -446,6 +454,8 @@ class _LocalNodeJoinFormState extends State<LocalNodeJoinForm> {
           LocalNodeEnrollmentCodeField(
             controller: _key,
             useSigningTrust: widget.useSigningCenter,
+            helperText: widget.helperText,
+            showHelperText: widget.showHelperText,
             enabled: !_busy,
             onSmartPaste: widget.smartPaste ? _paste : null,
           ),
@@ -529,6 +539,8 @@ class LocalNodeEnrollmentCodeField extends StatefulWidget {
     required this.controller,
     this.useSigningTrust = false,
     this.onSmartPaste,
+    this.helperText,
+    this.showHelperText = true,
     this.enabled = true,
   });
 
@@ -536,6 +548,13 @@ class LocalNodeEnrollmentCodeField extends StatefulWidget {
   final bool useSigningTrust;
   final Future<void> Function(String raw)? onSmartPaste;
   final bool enabled;
+
+  /// Host-localized help for all code and signing states. Null uses the
+  /// built-in localized help; a blank string reserves no space.
+  final String? helperText;
+
+  /// Set to false to hide both built-in and custom help.
+  final bool showHelperText;
 
   @override
   State<LocalNodeEnrollmentCodeField> createState() =>
@@ -582,9 +601,11 @@ class _LocalNodeEnrollmentCodeFieldState
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final helper = widget.useSigningTrust
+  String? _helperText(BuildContext context) {
+    if (!widget.showHelperText) return null;
+    final custom = widget.helperText;
+    if (custom != null) return custom.trim().isEmpty ? null : custom;
+    return widget.useSigningTrust
         ? tr(
             context,
             'This device is paired as the signing node for this center.',
@@ -598,7 +619,10 @@ class _LocalNodeEnrollmentCodeFieldState
             context,
             'Enter the enrollment code to join. If approval is required, the node comes online automatically once approved.',
           );
+  }
 
+  @override
+  Widget build(BuildContext context) {
     return CockpitField(
       controller: widget.controller,
       enabled: widget.enabled,
@@ -608,7 +632,7 @@ class _LocalNodeEnrollmentCodeFieldState
       monospace: true,
       label: tr(context, 'Enrollment code (optional)'),
       hint: 'ackkey-…',
-      helperText: helper,
+      helperText: _helperText(context),
       suffixIcon: Row(
         mainAxisSize: MainAxisSize.min,
         children: [

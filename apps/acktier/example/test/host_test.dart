@@ -24,8 +24,26 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(type), findsOneWidget);
       expect(find.text('Synthetic exit warning'), findsNothing);
+      if (type == LocalNodePeersTab) {
+        expect(find.text('Exit capable'), findsNothing);
+        expect(find.byTooltip('192.168.8.0/24'), findsOneWidget);
+      }
       expect(tester.takeException(), isNull);
     }
+    expect(
+      find.text('Start networking again after administrator approval.'),
+      findsOneWidget,
+    );
+    await tester.tap(find.byType(CockpitLanguageButton));
+    await tester.pumpAndSettle();
+    expect(find.text('管理员批准后，请再次启动组网'), findsOneWidget);
+    await tester.tap(find.byType(FilledButton));
+    await tester.pumpAndSettle();
+    expect(find.text('等待审批'), findsOneWidget);
+    expect(find.textContaining('自动启动服务'), findsNothing);
+    await tester.tap(find.byType(CockpitLanguageButton));
+    await tester.pumpAndSettle();
+    expect(find.text('Pending approval'), findsOneWidget);
   });
 
   testWidgets('mobile console delegates explicit connect and disconnect', (

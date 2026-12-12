@@ -3,6 +3,34 @@ import 'package:material_ui/material_ui.dart';
 import '../l10n.dart';
 import 'theme.dart';
 
+/// Sets the language of an embedded subtree without changing the host app.
+/// To include navigator overlays, use [supportedLocales] and [delegates] on
+/// the host's MaterialApp, or place this scope above the navigator.
+class AckTierLocaleScope extends StatelessWidget {
+  const AckTierLocaleScope({super.key, this.locale, required this.child});
+
+  static const supportedLocales = [Locale('en'), Locale('zh')];
+  static const delegates = GlobalMaterialLocalizations.delegates;
+
+  /// Null follows the host. Unsupported languages fall back to English.
+  final Locale? locale;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final requested = locale ?? Localizations.localeOf(context);
+    return Localizations.override(
+      context: context,
+      locale: supportedLocales.firstWhere(
+        (item) => item.languageCode == requested.languageCode,
+        orElse: () => const Locale('en'),
+      ),
+      delegates: delegates,
+      child: child,
+    );
+  }
+}
+
 class AppAppearance extends InheritedWidget {
   const AppAppearance({
     super.key,
@@ -227,14 +255,21 @@ class CockpitThemeToggle extends StatelessWidget {
 }
 
 class CockpitLanguageButton extends StatelessWidget {
-  const CockpitLanguageButton({super.key, this.fullLabel = false});
+  const CockpitLanguageButton({
+    super.key,
+    this.fullLabel = false,
+    this.onLocaleChanged,
+  });
 
   final bool fullLabel;
 
+  /// The host owns the selected locale. Defaults to [AppAppearance.setLocale].
+  final ValueChanged<Locale>? onLocaleChanged;
+
   @override
   Widget build(BuildContext context) {
-    final appearance = AppAppearance.maybeOf(context);
-    if (appearance == null) return const SizedBox.shrink();
+    final change = onLocaleChanged ?? AppAppearance.maybeOf(context)?.setLocale;
+    if (change == null) return const SizedBox.shrink();
     final isZh = Localizations.localeOf(context).languageCode == 'zh';
     final p = CockpitPalette.of(context);
     final label = fullLabel
@@ -244,7 +279,7 @@ class CockpitLanguageButton extends StatelessWidget {
     return Tooltip(
       message: tr(context, 'Switch language'),
       child: OutlinedButton.icon(
-        onPressed: () => appearance.setLocale(Locale(isZh ? 'en' : 'zh')),
+        onPressed: () => change(Locale(isZh ? 'en' : 'zh')),
         style: compactCockpitButtonStyle(context),
         icon: Icon(Icons.translate_rounded, size: 15, color: p.teal),
         label: Text(label),

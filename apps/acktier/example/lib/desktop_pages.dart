@@ -1,6 +1,8 @@
 import 'package:acktier_app/acktier.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'host_strings.dart';
+
 /// A desktop host owns navigation and feeds the pages without a runtime or watch.
 class DesktopPages extends StatefulWidget {
   const DesktopPages({super.key});
@@ -30,7 +32,7 @@ const demoStatus = <String, dynamic>{
       'online': true,
       'rxBytes': 100,
       'txBytes': 20,
-      'approvedRoutes': ['0.0.0.0/0'],
+      'approvedRoutes': ['0.0.0.0/0', '::/0', '192.168.8.0/24'],
     },
   ],
 };
@@ -73,6 +75,11 @@ class _DesktopPagesState extends State<DesktopPages> {
 
   void _select(String page) => setState(() => _page = page);
 
+  String _label(String text) =>
+      Localizations.localeOf(context).languageCode == 'zh'
+      ? hostLabelsZh[text] ?? text
+      : text;
+
   @override
   Widget build(BuildContext context) => Column(
     children: [
@@ -85,7 +92,10 @@ class _DesktopPagesState extends State<DesktopPages> {
             'Logs',
             'Join',
           ])
-            TextButton(onPressed: () => _select(page), child: Text(page)),
+            TextButton(
+              onPressed: () => _select(page),
+              child: Text(_label(page)),
+            ),
         ],
       ),
       Expanded(
@@ -95,6 +105,7 @@ class _DesktopPagesState extends State<DesktopPages> {
             mesh: null,
             client: _backend,
             capabilities: demoCapabilities,
+            showExitInfo: false,
             onRefresh: _refresh,
           ),
           'Diagnostics' => LocalNodeDiagnosticsTab(
@@ -119,6 +130,9 @@ class _DesktopPagesState extends State<DesktopPages> {
                   child: LocalNodeJoinForm(
                     serverUrl: 'https://mesh.example.test',
                     suggestHostname: false,
+                    helperText: _label(
+                      'Start networking again after administrator approval.',
+                    ),
                     onCancel: () => _select('Overview'),
                     onSubmit: (_) => LocalNodeJoinResult.pendingApproval,
                   ),
@@ -130,7 +144,7 @@ class _DesktopPagesState extends State<DesktopPages> {
             status: _status,
             apiUrl: 'Host backend',
             busy: false,
-            showExitControls: false,
+            showExitInfo: false,
             onRefresh: _refresh,
             onPing: _backend.ping,
             rxSeries: _telemetry.rxSeries,

@@ -10,21 +10,34 @@ String deviceNameWithAlias(Json device, String name) {
   return '$name ($alias)';
 }
 
+bool isDefaultRoute(Object? route) =>
+    route is String && const {'0.0.0.0/0', '::/0'}.contains(route.trim());
+
+Iterable<String> splitAdvertisedRoutes(
+  String value, {
+  bool showExitInfo = true,
+}) => value
+    .split(RegExp(r'[,;\n]+'))
+    .map((s) => s.trim())
+    .where((s) => s.isNotEmpty && (showExitInfo || !isDefaultRoute(s)));
+
+/// Filter only the route labels, never the snapshot used for peer operations.
+List<String> peerDisplayRoutes(Json peer, {required bool showExitInfo}) => [
+  for (final route in peer['approvedRoutes'] as List? ?? const [])
+    if (showExitInfo || !isDefaultRoute(route)) '$route',
+];
+
 List<Widget> peerRolePills(
   BuildContext context,
   Json peer, {
+  required List<String> routes,
   String currentExit = '',
   bool exitReachable = true,
 }) {
   final name = '${peer['name'] ?? peer['hostname'] ?? peer['ipv4'] ?? ''}';
   final ip = '${peer['ipv4'] ?? ''}';
-  final routes = (peer['approvedRoutes'] as List? ?? const [])
-      .map((e) => '$e')
-      .toList(growable: false);
-  final canExit = routes.contains('0.0.0.0/0') || routes.contains('::/0');
-  final subnets = routes
-      .where((r) => r != '0.0.0.0/0' && r != '::/0')
-      .toList(growable: false);
+  final canExit = routes.any(isDefaultRoute);
+  final subnets = routes.where((route) => !isDefaultRoute(route));
   final isCurrentExit =
       currentExit.isNotEmpty &&
       [name, ip, peer['ipv6'], peer['nodePublicKey']].contains(currentExit);

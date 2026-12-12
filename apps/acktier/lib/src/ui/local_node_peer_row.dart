@@ -44,6 +44,7 @@ class _PeerMatrixRow extends StatelessWidget {
   const _PeerMatrixRow({
     super.key,
     required this.peer,
+    required this.routes,
     required this.wide,
     required this.currentExit,
     required this.exitReachable,
@@ -58,6 +59,7 @@ class _PeerMatrixRow extends StatelessWidget {
   });
 
   final Json peer;
+  final List<String> routes;
   final bool wide;
   final String currentExit;
   final bool exitReachable;
@@ -85,10 +87,7 @@ class _PeerMatrixRow extends StatelessWidget {
         ' / ${loss == null ? '—' : '${(loss * 100).toStringAsFixed(1)}%'}';
     final rx = (peer['rxBytes'] as num?)?.toInt();
     final tx = (peer['txBytes'] as num?)?.toInt();
-    final routes = (peer['approvedRoutes'] as List? ?? const [])
-        .map((e) => '$e')
-        .toList();
-    final canExit = routes.contains('0.0.0.0/0') || routes.contains('::/0');
+    final canExit = routes.any(isDefaultRoute);
     final isCurrentExit =
         currentExit.isNotEmpty &&
         [name, ip, peer['ipv6'], peer['nodePublicKey']].contains(currentExit);
@@ -141,6 +140,7 @@ class _PeerMatrixRow extends StatelessWidget {
     final rolePills = peerRolePills(
       context,
       peer,
+      routes: routes,
       currentExit: currentExit,
       exitReachable: exitReachable,
     );

@@ -31,12 +31,14 @@ class MobilePeersTab extends StatefulWidget {
     required this.onRefresh,
     this.onOpenPolicy,
     this.capabilities = mobileNodeCapabilities,
+    this.showExitInfo = true,
   });
 
   final bool authorized;
   final Json? nodeStatus;
   final MobileNodeBackend bridge;
   final Set<NodeCapability> capabilities;
+  final bool showExitInfo;
   final VoidCallback onRefresh;
   final VoidCallback? onOpenPolicy;
 
@@ -186,7 +188,8 @@ class _MobilePeersTabState extends State<MobilePeersTab> {
                   ],
                 ),
                 if ('${widget.nodeStatus?['exitNodeWarning'] ?? ''}'.trim()
-                    case final warning when warning.isNotEmpty)
+                    case final warning
+                    when widget.showExitInfo && warning.isNotEmpty)
                   CockpitNoticeBanner(
                     tone: PillTone.warn,
                     message: tr(context, warning),
@@ -275,7 +278,13 @@ class _MobilePeersTabState extends State<MobilePeersTab> {
                             )
                           : null,
                       palette: p,
-                      currentExit: '${widget.nodeStatus?['exitNode'] ?? ''}',
+                      routes: peerDisplayRoutes(
+                        peer,
+                        showExitInfo: widget.showExitInfo,
+                      ),
+                      currentExit: widget.showExitInfo
+                          ? '${widget.nodeStatus?['exitNode'] ?? ''}'
+                          : '',
                     ),
                   ],
               ],
@@ -295,6 +304,7 @@ class _MobilePeerTile extends StatelessWidget {
     required this.pingNote,
     required this.onPing,
     required this.palette,
+    required this.routes,
     this.currentExit = '',
     this.transportControl,
     this.relayControl,
@@ -305,6 +315,7 @@ class _MobilePeerTile extends StatelessWidget {
   final String? pingNote;
   final VoidCallback? onPing;
   final CockpitPalette palette;
+  final List<String> routes;
   final String currentExit;
   final Widget? transportControl;
   final Widget? relayControl;
@@ -344,7 +355,12 @@ class _MobilePeerTile extends StatelessWidget {
               ? PillTone.ok
               : (path == 'peer-relay' ? PillTone.info : PillTone.warn));
 
-    final rolePills = peerRolePills(context, peer, currentExit: currentExit);
+    final rolePills = peerRolePills(
+      context,
+      peer,
+      routes: routes,
+      currentExit: currentExit,
+    );
     final punch = switch (online ? peer['udpPunch'] : null) {
       'probing' => ('Punching', PillTone.info),
       'verified' => ('Punched', PillTone.ok),

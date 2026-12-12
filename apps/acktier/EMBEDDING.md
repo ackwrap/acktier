@@ -25,9 +25,7 @@ window and tray integration, and the Android and iOS VPN runners.
 
 Import only the public entry point. Mount widgets within the host's Material
 app; they use its theme and locale. Use `ackTierTheme` if you want the
-standalone client's styling in both `theme` and `darkTheme`. To enable the
-Chinese copy, include `Locale('zh')` with `Locale('en')` in your app's
-`supportedLocales` and configure the Material localization delegates.
+standalone client's styling in both `theme` and `darkTheme`.
 
 ```dart
 import 'package:acktier_app/acktier.dart';
@@ -46,6 +44,48 @@ MobileNodePage(
   capabilities: const {NodeCapability.nodes, NodeCapability.ping},
 );
 ```
+
+### Switch between English and Chinese
+
+The host owns the locale and any persistence. For an embedded panel inside a
+Material app, rebuild `AckTierLocaleScope` with `Locale('en')` or `Locale('zh')`.
+Omit `locale` to follow the host (other languages fall back to English).
+`CockpitLanguageButton` reports the next locale; a host language picker can
+update the same state. No theme callback or standalone preferences are needed.
+
+```dart
+// A field and a method on the host State.
+Locale? _nodeLocale;
+
+Widget nodePanel(Widget page) => AckTierLocaleScope(
+  locale: _nodeLocale,
+  child: Column(
+    children: [
+      CockpitLanguageButton(
+        onLocaleChanged: (next) => setState(() => _nodeLocale = next),
+      ),
+      Expanded(child: page),
+    ],
+  ),
+);
+```
+
+The scope affects its descendants. For dialogs and menus on the root navigator
+to follow the same language, put the scope above that navigator (for example,
+in `MaterialApp.builder`) or set these properties on the host `MaterialApp`:
+
+```dart
+MaterialApp(
+  locale: _nodeLocale,
+  supportedLocales: AckTierLocaleScope.supportedLocales,
+  localizationsDelegates: AckTierLocaleScope.delegates,
+  home: hostHome,
+);
+```
+
+If your app already has its own locales or delegates, merge the lists instead
+of replacing them. Keep the same widget key when switching languages so input
+and pending requests survive the change.
 
 ## Implement the host interfaces
 
@@ -88,6 +128,32 @@ receive the original snapshot, including exit routes and warnings. Exit controls
 conflict dialogs and requests for the exit catalog/publication are disabled;
 peer eligibility, Ping, peer transport and relay actions are independent.
 
+To **hide all built-in exit information**, set `showExitInfo: false` on
+`LocalNodeConsole` or on each individually mounted `LocalNodeOverview`,
+`LocalNodePeersTab` and `LocalNodeConfigTab`. It takes precedence over
+`showExitControls`, `NodeCapability.exitNode`, callbacks and exit backends.
+The mobile equivalents are `MobileNodePage`, `MobileNodeOverview` and
+`MobilePeersTab`. The default is `true`, preserving the standalone UI.
+
+This removes exit roles, highlighting, warnings, actions, dialogs, catalog
+and publication requests, and hides `0.0.0.0/0` and `::/0` from route labels.
+Normal subnets, Ping, transport selection and per-hop relay controls stay
+available according to their capabilities. The overview owns the built-in
+topology detail actions. The original snapshot is never modified; custom
+builders, `TopologyPreview.nodeActions` and host-supplied log messages remain
+under host control.
+
+```dart
+LocalNodePeersTab(
+  status: snapshot, mesh: mesh, client: backend, onRefresh: refreshHostSnapshot,
+  showExitInfo: false,
+  capabilities: const {
+    NodeCapability.nodes, NodeCapability.ping,
+    NodeCapability.peerTransport, NodeCapability.peerRelay,
+  },
+);
+```
+
 Keep one `NodeTelemetryBuffer` per backend. Feed it from the host's existing
 snapshot and log handlers, then rebuild the pages (the buffer does not poll or
 notify). Logs use daemon-shaped `time`, `level`, `source` and `message` fields.
@@ -102,7 +168,7 @@ telemetry.ingestDaemonLogs(logBatch);
 
 LocalNodeOverview(
   status: snapshot, apiUrl: 'Host backend', busy: false,
-  showExitControls: false, onRefresh: refreshHostSnapshot,
+  showExitInfo: false, onRefresh: refreshHostSnapshot,
   rxSeries: telemetry.rxSeries, txSeries: telemetry.txSeries,
   events: telemetry.recentOverviewEvents(),
 );
@@ -125,13 +191,32 @@ optional `onCancel` callback leaves the form under host navigation. Use a new
 widget key when changing the enrollment target or starting a new request.
 
 ```dart
-LocalNodeJoinForm(
-  serverUrl: 'https://mesh.example.test',
-  suggestHostname: false,
-  onSubmit: submitUsingHostBackend,
-  onCancel: closeHostJoinPage,
+// Read the locale inside the scope. A host that stops while awaiting approval
+// can supply its own restart instructions.
+Builder(
+  builder: (context) => LocalNodeJoinForm(
+    serverUrl: 'https://mesh.example.test',
+    suggestHostname: false,
+    helperText: Localizations.localeOf(context).languageCode == 'zh'
+        ? '管理员批准后，请再次启动组网'
+        : 'Start networking again after administrator approval.',
+    onSubmit: submitUsingHostBackend,
+    onCancel: closeHostJoinPage,
+  ),
+);
+
+// Or render a compact field without reserving space for help.
+LocalNodeEnrollmentCodeField(
+  controller: hostCodeController,
+  showHelperText: false,
 );
 ```
+
+Both widgets accept `helperText` and `showHelperText`. Omit them for the
+built-in localized help that changes with the code and signing state.
+Custom text is displayed verbatim, including while pending approval.
+`showHelperText: false` takes precedence; blank text also hides the help.
+These options do not change validation, paste, submission or node lifecycle.
 
 Paste accepts an invitation, control URL, code or public trust JSON. It only
 fills fields. Override interpretation via `onSmartPaste`, or use
@@ -143,7 +228,8 @@ Parsing does not verify trust or log submitted values.
 ## Example and packaging
 
 The `example/` app uses its own navigation on desktop to mount Overview,
-Nodes, Diagnostics, Logs and Join individually. It also shows the mobile
+Nodes, Diagnostics, Logs and Join individually. It demonstrates language
+switching, hidden exits and host-localized approval help. It also shows the mobile
 workbench on mobile. It uses fake backends and does not open a VPN or service.
 Run `flutter pub get` and `flutter test` from `example/` in either the checkout
 or the extracted ZIP. The ZIP includes the public-interface regression tests.

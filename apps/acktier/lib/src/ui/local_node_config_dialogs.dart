@@ -131,7 +131,10 @@ Future<bool> showDeleteEnrollmentDialog(BuildContext context) async {
 
 /// Explains why one-time OS service authorization is required for desktop TUN
 /// networking and offers an immediate retry button when the user cancels UAC.
-Future<bool> showSystemServiceRequiredDialog(BuildContext context) async {
+Future<bool> showSystemServiceRequiredDialog(
+  BuildContext context, {
+  bool showExitInfo = true,
+}) async {
   final retry = await showDialog<bool>(
     context: context,
     builder: (dialogContext) => AlertDialog(
@@ -144,7 +147,9 @@ Future<bool> showSystemServiceRequiredDialog(BuildContext context) async {
         child: Text(
           tr(
             dialogContext,
-            'AckTier needs a one-time administrator authorization to install acktierd as a system service and create the virtual TUN network adapter. Without it, virtual LAN access, subnet routes, and exit nodes will not work. Daily use after installation requires no further prompts.',
+            showExitInfo
+                ? 'AckTier needs a one-time administrator authorization to install acktierd as a system service and create the virtual TUN network adapter. Without it, virtual LAN access, subnet routes, and exit nodes will not work. Daily use after installation requires no further prompts.'
+                : 'AckTier needs one-time administrator authorization to install the system service and create the virtual adapter for virtual LAN access and subnet routes.',
           ),
         ),
       ),

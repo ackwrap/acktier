@@ -2,9 +2,98 @@ import 'package:acktier_app/acktier.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+// Immutable, shared with the host and the relay/transport controls.
+const _snapshot = <String, dynamic>{
+  'state': 'Running',
+  'networkAuthorized': true,
+  'selfName': 'embedded-desktop',
+  'selfNodeKey': 'host-key',
+  'ipv4': '10.77.1.1',
+  'serverUrl': 'https://mesh.example.test',
+  'exitNode': 'edge',
+  'exitNodePublicKey': 'edge-key',
+  'exitNodeState': 'reachable',
+  'exitConflictPending': 'edge',
+  'exitConflictCleared': 'edge',
+  'exitSystemRoutes': false,
+  'exitNodeWarning': 'Host-only exit warning',
+  'selfIsExitNode': true,
+  'exitUpstream': {'enabled': true},
+  'systemTUN': false,
+  'activeProtocols': {'udp': '2000', 'tcp': '2001'},
+  'peers': <Json>[
+    {
+      'name': 'edge',
+      'ipv4': '10.77.1.2',
+      'nodeKey': 'edge-key',
+      'nodePublicKey': 'edge-key',
+      'online': true,
+      'activePath': 'direct-tcp',
+      'rttMillis': 12.5,
+      'canRelay': true,
+      'peerTransport': 'tcp',
+      'peerRelay': 'auto',
+      'approvedRoutes': ['0.0.0.0/0', '::/0', '192.168.8.0/24'],
+    },
+    {
+      'name': 'branch',
+      'ipv4': '10.77.1.3',
+      'nodeKey': 'branch-key',
+      'nodePublicKey': 'branch-key',
+      'online': true,
+      'activePath': 'peer-relay',
+      'approvedRoutes': ['::/0'],
+      'peerTransport': 'auto',
+      'peerRelay': 'edge-key',
+      'peerRelayHops': <Json>[
+        {'peer': 'edge-key', 'protocol': 'auto'},
+        {'peer': 'branch-key', 'protocol': 'auto'},
+      ],
+      'pathHops': <Json>[
+        {'from': 'Local', 'to': 'edge', 'toKey': 'edge-key', 'protocol': 'udp'},
+        {
+          'from': 'edge',
+          'to': 'branch',
+          'toKey': 'branch-key',
+          'protocol': 'tcp',
+        },
+      ],
+    },
+  ],
+};
+
 class _HostDesktopNode extends LocalNodeBackend {
   int statusCalls = 0;
   int exitReads = 0;
+  final pings = <String>[];
+  final protocols = <(String, String)>[];
+  final relayChanges = <(String, String, List<Json>?)>[];
+
+  @override
+  Future<Json> ping(String target, {int timeoutMs = 3000}) async {
+    pings.add(target);
+    return {'rttMillis': 12.5, 'via': 'direct'};
+  }
+
+  @override
+  Future<void> setPeerTransport(String peer, String protocol) async {
+    protocols.add((peer, protocol));
+  }
+
+  @override
+  Future<void> setPeerRelay(
+    String peer,
+    String relay, {
+    List<Json>? hops,
+  }) async {
+    relayChanges.add((peer, relay, hops));
+  }
+
+  @override
+  Future<Json> exitPublication([Json? config]) async {
+    exitReads++;
+    return {};
+  }
 
   @override
   Future<Json> internetExits(
@@ -19,29 +108,7 @@ class _HostDesktopNode extends LocalNodeBackend {
   @override
   Future<Json> status() async {
     statusCalls++;
-    return {
-      'state': 'Running',
-      'networkAuthorized': true,
-      'selfName': 'embedded-desktop',
-      'ipv4': '10.77.1.1',
-      'exitNode': 'edge',
-      'exitNodePublicKey': 'edge-key',
-      'exitConflictPending': 'edge',
-      'exitConflictCleared': 'edge',
-      'exitSystemRoutes': false,
-      'exitNodeWarning': 'Host-only exit warning',
-      'selfIsExitNode': true,
-      'exitUpstream': {'enabled': true},
-      'peers': [
-        {
-          'name': 'edge',
-          'ipv4': '10.77.1.2',
-          'nodeKey': 'edge-key',
-          'online': true,
-          'approvedRoutes': ['0.0.0.0/0'],
-        },
-      ],
-    };
+    return _snapshot;
   }
 }
 
@@ -54,6 +121,12 @@ class _HostMobileNode implements MobileNodeBackend {
     'running': connected,
     'connected': connected,
     'authorized': connected,
+    if (connected) 'nodeStatus': _snapshot,
+    if (connected)
+      'interface': {
+        'ipv4': '10.77.1.1/32',
+        'routes': ['0.0.0.0/0', '::/0', '192.168.8.0/24'],
+      },
   };
 
   @override
@@ -86,6 +159,54 @@ class _HostVpn implements MobileVpnControl {
     backend.connected = false;
     return backend.status;
   }
+}
+
+LocalNodeConfigTab _configPage(
+  LocalNodeBackend backend, {
+  ValueChanged<DesktopNodeConfig>? onChanged,
+}) => LocalNodeConfigTab(
+  apiUrl: 'host',
+  activeEndpoint: 'host',
+  isKernelIpc: false,
+  streamingActive: false,
+  serviceStatus: null,
+  executable: '',
+  trustedDir: '',
+  trustedIdentity: null,
+  status: _snapshot,
+  membershipLabel: 'Joined center',
+  daemonState: 'Running',
+  centerUrl: 'https://mesh.example.test',
+  canInstallService: false,
+  busy: false,
+  showExitInfo: false,
+  nodeConfig: const DesktopNodeConfig(
+    advertisedRoutes: '0.0.0.0/0, ::/0, 192.168.8.0/24',
+  ),
+  exitBackend: backend,
+  onSetExitUpstream: (_) async => fail('Unexpected upstream update'),
+  onRotateExitUpstream: () async => fail('Unexpected upstream rotation'),
+  onNodeConfigChanged: onChanged,
+  onApplyDaemonSettings: (_, _) {},
+  onDetectTrustedDir: (_) {},
+  onStartDaemon: null,
+  onRestartDaemon: null,
+  onServiceAction: (_, _) async {},
+  onFinishTrustedSetup: null,
+  onJoin: null,
+  onDisconnect: null,
+  onOpenTrustedNode: (_) {},
+  onOpenTrustedPolicy: () {},
+);
+
+void _expectNoExit(WidgetTester tester) {
+  final exit = RegExp(r'exit|出口|0\.0\.0\.0/0|::/0', caseSensitive: false);
+  expect(find.textContaining(exit, findRichText: true), findsNothing);
+  for (final tip in tester.widgetList<Tooltip>(find.byType(Tooltip))) {
+    expect(tip.message ?? '', isNot(matches(exit)));
+  }
+  expect(find.byKey(const ValueKey('exit-protection-select')), findsNothing);
+  expect(find.byType(ExitUpstreamCard), findsNothing);
 }
 
 void main() {
@@ -167,6 +288,201 @@ void main() {
     expect(DesktopNodeConfig.fromJson(config.toJson()).mtu, 1400);
     expect(config.toDaemonOptions()['relay-mode'], 'on');
     expect(DesktopConfigRuntime, isNotNull);
+  });
+
+  for (final locale in ['en', 'zh']) {
+    for (final width in [430.0, 1280.0]) {
+      testWidgets(
+        'hide all exit UI, retain peer operations ($locale, $width)',
+        (tester) async {
+          await tester.binding.setSurfaceSize(Size(width, 960));
+          addTearDown(() => tester.binding.setSurfaceSize(null));
+          final backend = _HostDesktopNode();
+          final zh = locale == 'zh';
+          Future<void> mount(Widget page, {bool mobile = false}) async {
+            await tester.pumpWidget(
+              MaterialApp(
+                theme: ackTierTheme(
+                  Brightness.light,
+                  platform: mobile
+                      ? TargetPlatform.android
+                      : TargetPlatform.linux,
+                ),
+                locale: Locale(locale),
+                supportedLocales: const [Locale('en'), Locale('zh')],
+                localizationsDelegates: GlobalMaterialLocalizations.delegates,
+                home: Scaffold(body: page),
+              ),
+            );
+            await tester.pumpAndSettle();
+            expect(find.byType(AlertDialog), findsNothing);
+            _expectNoExit(tester);
+          }
+
+          Future<void> tap(Finder target) async {
+            await tester.ensureVisible(target);
+            await tester.pumpAndSettle();
+            await tester.tap(target);
+            await tester.pumpAndSettle();
+          }
+
+          await mount(
+            LocalNodeOverview(
+              status: _snapshot,
+              showExitInfo: false,
+              rxSeries: const [],
+              txSeries: const [],
+              events: const [],
+              busy: false,
+              apiUrl: 'host',
+              onRefresh: () {},
+              onPing: backend.ping,
+              onInstallSystemService: () {},
+              exitBackend: backend,
+              onApplyExitNode: (
+                _,
+                _,
+                _, {
+                settingsOnly = false,
+                bypassDomains,
+                bypassDns,
+              }) async => fail('Unexpected exit change'),
+              onChangeExitProtection: (_, {expectedExitNode}) async =>
+                  fail('Unexpected exit protection'),
+            ),
+          );
+          final graph = find.byKey(
+            ValueKey(
+              width < 880 ? 'mesh-topology-node-list' : 'mesh-topology-canvas',
+            ),
+          );
+          await tap(find.descendant(of: graph, matching: find.text('edge')));
+          final details = find.byKey(const ValueKey('mesh-topology-detail'));
+          expect(
+            find.descendant(of: details, matching: find.text('edge')),
+            findsOneWidget,
+          );
+          _expectNoExit(tester);
+          await tap(find.text(zh ? 'Ping 探测' : 'Ping probe'));
+          expect(backend.pings, ['10.77.1.2']);
+
+          await mount(
+            LocalNodePeersTab(
+              status: _snapshot,
+              mesh: null,
+              client: backend,
+              showExitInfo: false,
+              onRefresh: () {},
+              onSetExitNode: (_) async => fail('Unexpected peer exit'),
+            ),
+          );
+          expect(find.text(zh ? '可中继' : 'Can relay'), findsOneWidget);
+          expect(find.byTooltip('192.168.8.0/24'), findsOneWidget);
+          if (width < 880) expect(find.text('192.168.8.0/24'), findsOneWidget);
+          await tap(
+            find.descendant(
+              of: find.byKey(const ValueKey('edge-key')),
+              matching: find.text('Ping'),
+            ),
+          );
+          expect(backend.pings, ['10.77.1.2', '10.77.1.2']);
+          await tap(find.byKey(const ValueKey('peer-transport')));
+          _expectNoExit(tester);
+          await tap(find.text('UDP').last);
+          expect(backend.protocols, [('edge-key', 'udp')]);
+          await tap(
+            find.descendant(
+              of: find.byKey(const ValueKey('branch-key')),
+              matching: find.text(zh ? '线路设置' : 'Path settings'),
+            ),
+          );
+          expect(
+            find.byKey(const ValueKey('peer-relay-branch-key')),
+            findsOneWidget,
+          );
+          _expectNoExit(tester);
+          await tap(
+            find.descendant(
+              of: find.byKey(const ValueKey('peer-hop-proto-1')),
+              matching: find.text('Hysteria2'),
+            ),
+          );
+          expect(backend.relayChanges.single.$1, 'branch-key');
+          expect(backend.relayChanges.single.$2, 'edge-key');
+          expect(backend.relayChanges.single.$3, [
+            {'peer': 'edge-key', 'protocol': 'auto'},
+            {'peer': 'branch-key', 'protocol': 'hy2'},
+          ]);
+          await tap(find.byIcon(Icons.close));
+          expect(backend.exitReads, 0);
+
+          final mobile = _HostMobileNode()..connected = true;
+          await mount(
+            MobileNodePage(backend: mobile, showExitInfo: false),
+            mobile: true,
+          );
+          expect(find.text(zh ? '1 个子网' : '1 subnets'), findsOneWidget);
+          await tap(find.text(zh ? '节点' : 'Nodes'));
+          expect(find.byTooltip('192.168.8.0/24'), findsOneWidget);
+          _expectNoExit(tester);
+          expect(mobile.commands, everyElement('status'));
+          await tester.pumpWidget(const SizedBox.shrink());
+        },
+      );
+    }
+  }
+
+  testWidgets('console hides exits even when the backend supports them', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final backend = _HostDesktopNode();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LocalNodeConsole(
+          client: backend,
+          autoPoll: false,
+          capabilities: const {NodeCapability.nodes, NodeCapability.exitNode},
+          showExitInfo: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    _expectNoExit(tester);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.text('Config'), findsNothing);
+    await tester.tap(find.text('Nodes'));
+    await tester.pumpAndSettle();
+    _expectNoExit(tester);
+    expect(find.byTooltip('192.168.8.0/24'), findsOneWidget);
+    expect(backend.exitReads, 0);
+  });
+
+  testWidgets('config preserves hidden routes while editing subnets', (
+    tester,
+  ) async {
+    final backend = _HostDesktopNode();
+    DesktopNodeConfig? changed;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: _configPage(backend, onChanged: (config) => changed = config),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    _expectNoExit(tester);
+    final field = find.widgetWithText(CockpitField, 'Advertised routes (CIDR)');
+    expect(
+      tester.widget<CockpitField>(field).controller?.text,
+      '192.168.8.0/24',
+    );
+    await tester.enterText(field, '192.168.9.0/24');
+    await tester.pumpAndSettle();
+    expect(changed?.advertisedRoutes, '0.0.0.0/0, ::/0, 192.168.9.0/24');
+    _expectNoExit(tester);
+    expect(backend.exitReads, 0);
   });
 
   for (final (locale, width) in [('en', 1280.0), ('zh', 440.0)]) {

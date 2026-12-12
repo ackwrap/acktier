@@ -16,6 +16,7 @@ import '../services/local_node.dart';
 import '../services/local_node_runtime.dart';
 import '../services/node_backend.dart';
 import 'desktop_pages.dart';
+import 'device_labels.dart';
 import 'exit_protection.dart';
 import 'exit_upstream_card.dart';
 import 'exit_publication_editor.dart';
@@ -47,6 +48,7 @@ class LocalNodeConsole extends StatefulWidget {
     required this.client,
     this.runtime,
     this.capabilities = const {NodeCapability.nodes},
+    this.showExitInfo = true,
     this.endpointLabel = '',
     this.policyBuilder,
     this.configBuilder,
@@ -62,6 +64,10 @@ class LocalNodeConsole extends StatefulWidget {
   final LocalNodeBackend client;
   final LocalNodeRuntime? runtime;
   final Set<NodeCapability> capabilities;
+
+  /// Hide exit information throughout the built-in node pages. Takes
+  /// precedence over [NodeCapability.exitNode] without changing [capabilities].
+  final bool showExitInfo;
   final String endpointLabel;
   final NodeTabBuilder? policyBuilder;
   final NodeTabBuilder? configBuilder;
@@ -85,6 +91,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
   String get _executable => _runtime?.executable ?? '';
   String get _endpoint => _runtime?.activeEndpoint ?? widget.endpointLabel;
   bool _has(NodeCapability capability) =>
+      (capability != NodeCapability.exitNode || widget.showExitInfo) &&
       widget.capabilities.contains(capability);
   String _trustedDirInput = '';
   TrustedNodeIdentity? _trustedNode;
@@ -682,6 +689,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
                 status: authorizedStatus ?? (_has(NodeCapability.exitNode) &&
                     '${_status?['exitNode'] ?? ''}'.isNotEmpty ? _status : null),
                 recoveringExit: !authorized,
+                showExitInfo: widget.showExitInfo,
                 showExitControls: _has(NodeCapability.exitNode),
                 rxSeries: List.unmodifiable(_telemetry.rxSeries),
                 txSeries: List.unmodifiable(_telemetry.txSeries),
@@ -769,6 +777,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
           Icons.devices_outlined,
           LocalNodePeersTab(
             status: authorizedStatus,
+            showExitInfo: widget.showExitInfo,
             mesh: authorized ? _mesh : null,
             client: _client,
             capabilities: widget.capabilities,

@@ -30,6 +30,7 @@ class MobileNodePage extends StatefulWidget {
     required this.backend,
     this.vpn,
     this.capabilities = const {NodeCapability.nodes},
+    this.showExitInfo = true,
     this.topologyBuilder,
     this.policyBuilder,
     this.configBuilder,
@@ -42,6 +43,7 @@ class MobileNodePage extends StatefulWidget {
   final MobileNodeBackend backend;
   final MobileVpnControl? vpn;
   final Set<NodeCapability> capabilities;
+  final bool showExitInfo;
   final Widget Function(BuildContext context, Json? status)? topologyBuilder;
   final Widget Function(BuildContext context, Json? status)? policyBuilder;
   final Widget Function(BuildContext context, Json? status)? configBuilder;
@@ -442,6 +444,7 @@ class _MobileNodePageState extends State<MobileNodePage>
       ),
       'Nodes' => MobilePeersTab(
         authorized: connected,
+        showExitInfo: widget.showExitInfo,
         nodeStatus: nodeStatus,
         bridge: _bridge,
         capabilities: widget.capabilities,
@@ -510,6 +513,7 @@ class _MobileNodePageState extends State<MobileNodePage>
       ),
       _ => MobileNodeOverview(
         status: status,
+        showExitInfo: widget.showExitInfo,
         busy: _busy,
         failure: _failure,
         onConnect: widget.vpn == null ? null : () => _run(widget.vpn!.connect),

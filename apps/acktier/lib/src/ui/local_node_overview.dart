@@ -35,7 +35,8 @@ class LocalNodeOverview extends StatefulWidget {
     super.key,
     required this.status,
     this.recoveringExit = false,
-    this.showExitControls = true,
+    this.showExitInfo = true,
+    bool showExitControls = true,
     required this.rxSeries,
     required this.txSeries,
     required this.events,
@@ -60,11 +61,15 @@ class LocalNodeOverview extends StatefulWidget {
     this.pendingServerUrl,
     this.pendingNodeKey,
     this.decentralizedStatus,
-  });
+  }) : showExitControls = showExitInfo && showExitControls;
 
   final Json? status;
   final LocalNodeBackend? exitBackend;
   final bool recoveringExit;
+
+  /// False also hides exit references in notices and topology actions.
+  final bool showExitInfo;
+
   /// Hide local exit controls and conflict prompts even when status includes exit data.
   final bool showExitControls;
   final List<double> rxSeries;
@@ -237,7 +242,6 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
         ? '↓ ${latestMbps.toStringAsFixed(2)} Mbps'
         : '↓ ${latestMbps.toStringAsFixed(2)}M · ↑ ${latestTxMbps.toStringAsFixed(2)}M';
 
-    final exitCandidates = _exitCandidates(peers, _selectedExit);
     final topology = daemonOnline ? _buildLocalTopology(status) : null;
     final onlineRate = selfOnline && peers.isNotEmpty
         ? onlinePeers.length / peers.length
@@ -337,7 +341,9 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
               target:'${widget.status!['exitNodePublicKey']}',busy:widget.busy),
       apiUrl: widget.apiUrl,
       selectedExit: _selectedExit,
-      candidates: exitCandidates,
+      candidates: widget.showExitControls
+          ? _exitCandidates(peers, _selectedExit)
+          : const [],
       allowLan: _allowLan,
       exitProtection: _exitProtection,
       exitProtectionRevision: _exitProtectionRevision,
@@ -494,7 +500,10 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
                 if (daemonOnline &&
                     status['systemTUN'] == false &&
                     widget.onInstallSystemService != null)
-                  controlCard.buildMemoryTunBanner(context),
+                  controlCard.buildMemoryTunBanner(
+                    context,
+                    showExitInfo: widget.showExitInfo,
+                  ),
               ],
             );
           },

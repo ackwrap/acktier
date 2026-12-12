@@ -129,6 +129,7 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
         onP2pChanged: _refreshLocalState,
         onSetExitUpstream: canConfigureExitUpstream ? _setExitUpstream : null,
         exitBackend: canConfigureExitUpstream ? _client : null,
+        showExitInfo: widget.showExitInfo,
         showExitControls: _has(NodeCapability.exitNode),
         onRotateExitUpstream: canConfigureExitUpstream
             ? _rotateExitUpstream
@@ -244,11 +245,10 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
       }
       return false;
     }
-    final routes = cfg.advertisedRoutes
-        .split(RegExp(r'[,;\n]+'))
-        .map((s) => s.trim())
-        .where((s) => s.isNotEmpty)
-        .toList();
+    final routes = splitAdvertisedRoutes(
+      cfg.advertisedRoutes,
+      showExitInfo: widget.showExitInfo,
+    ).toList();
     final merged = <String, dynamic>{
       if (routes.isNotEmpty) 'advertisedRoutes': routes,
       'relayMode': cfg.relayMode,
@@ -375,7 +375,10 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
       return true;
     }
     if (authError != null) {
-      final retry = await showSystemServiceRequiredDialog(context);
+      final retry = await showSystemServiceRequiredDialog(
+        context,
+        showExitInfo: widget.showExitInfo,
+      );
       if (retry && mounted && _runtime == runtime) {
         return _installSystemService();
       }
@@ -399,6 +402,7 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
     ExitProtectionLevel level, {
     String? expectedExitNode,
   }) async {
+    if (!_has(NodeCapability.exitNode)) return;
     final client = _client;
     final runtime = _runtime;
     final activeExit = '${_status?['exitNode'] ?? ''}'.trim();
@@ -435,6 +439,7 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
       }
     }, notifyFailure: true);
     if (!ok || !mounted || _client != client || _runtime != runtime) return;
+    if (!_has(NodeCapability.exitNode)) return;
     showNotice(context, inactive
         ? 'Exit protection saved; system exit routes are inactive.'
         : 'Exit protection updated');
@@ -549,6 +554,7 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
     List<String>? bypassDomains,
     List<String>? bypassDns,
   }) async {
+    if (!_has(NodeCapability.exitNode)) return;
     final client = _client;
     final runtime = _runtime;
     final exitNode = target ?? '${_status?['exitNode'] ?? ''}';
@@ -569,6 +575,7 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
     var conflictDetected = false;
     final ok = await _runAction(() async {
       if (wantsSystemExit && !hasSystemTun(await client.status())) {
+        if (!mounted || !_has(NodeCapability.exitNode)) return;
         if (routing == null || !runtime.targetsLocalDaemon) {
           throw const AppFailure('daemon_exit_routes_inactive');
         }
@@ -581,6 +588,7 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
         }
       }
       if (!mounted || _client != client || _runtime != runtime) return;
+      if (!_has(NodeCapability.exitNode)) return;
       try {
         await client.setExitNode(
           target,
@@ -610,6 +618,7 @@ extension _LocalNodeConsoleEnrollment on _LocalNodeConsoleState {
       }
     }, notifyFailure: true);
     if (!ok || !mounted || _client != client || _runtime != runtime) return;
+    if (!_has(NodeCapability.exitNode)) return;
     if (conflictDetected) {
       await showSelfExitConflictDialog(
         context,

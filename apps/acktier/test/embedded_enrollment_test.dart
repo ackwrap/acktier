@@ -59,6 +59,167 @@ void main() {
     },
   );
 
+  testWidgets('host switches only the embedded locale without losing input', (
+    tester,
+  ) async {
+    Locale? locale;
+    LocalNodeJoinRequest? submitted;
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('en'),
+        home: Scaffold(
+          body: Column(
+            children: [
+              Builder(
+                builder: (context) => Text(
+                  'host: ${Localizations.localeOf(context).languageCode}',
+                ),
+              ),
+              StatefulBuilder(
+                builder: (context, update) => AckTierLocaleScope(
+                  locale: locale,
+                  child: Column(
+                    children: [
+                      CockpitLanguageButton(
+                        onLocaleChanged: (next) => update(() => locale = next),
+                      ),
+                      LocalNodeJoinForm(
+                        serverUrl: 'https://mesh.example.test',
+                        suggestHostname: false,
+                        onSubmit: (request) {
+                          submitted = request;
+                          return LocalNodeJoinResult.pendingApproval;
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Submit join request'), findsOneWidget);
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(LocalNodeEnrollmentCodeField),
+        matching: find.byType(EditableText),
+      ),
+      'ackkey-demo',
+    );
+    await tester.tap(find.byType(CockpitLanguageButton));
+    await tester.pumpAndSettle();
+    expect(locale, const Locale('zh'));
+    expect(find.text('host: en'), findsOneWidget);
+    expect(find.textContaining('本机将自动上线'), findsOneWidget);
+    await tester.tap(find.byType(FilledButton));
+    await tester.pumpAndSettle();
+    expect(submitted?.authKey, 'ackkey-demo');
+    expect(find.text('等待审批'), findsOneWidget);
+    await tester.tap(find.byType(CockpitLanguageButton));
+    await tester.pumpAndSettle();
+    expect(locale, const Locale('en'));
+    expect(find.text('Pending approval'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final locale in ['en', 'zh']) {
+    for (final width in [390.0, 1200.0]) {
+      testWidgets('enrollment code help in field and form ($locale, $width)', (
+        tester,
+      ) async {
+        await tester.binding.setSurfaceSize(Size(width, 800));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final controller = TextEditingController();
+        addTearDown(controller.dispose);
+        final custom = locale == 'zh'
+            ? '管理员批准后，请再次启动组网'
+            : 'Start networking again after administrator approval.';
+        final blankHint = locale == 'zh' ? '留空入网码' : 'Leave the code blank';
+        final codeHint = locale == 'zh'
+            ? '本机将自动上线'
+            : 'comes online automatically';
+        LocalNodeJoinRequest? submitted;
+        Future<void> mount(Widget child) async {
+          await tester.pumpWidget(
+            MaterialApp(
+              locale: Locale(locale),
+              supportedLocales: const [Locale('en'), Locale('zh')],
+              localizationsDelegates: GlobalMaterialLocalizations.delegates,
+              home: Scaffold(body: SingleChildScrollView(child: child)),
+            ),
+          );
+          await tester.pumpAndSettle();
+        }
+
+        Widget field({
+          String? help,
+          bool visible = true,
+          bool signing = false,
+        }) => LocalNodeEnrollmentCodeField(
+          controller: controller,
+          helperText: help,
+          showHelperText: visible,
+          useSigningTrust: signing,
+        );
+        await mount(field());
+        expect(find.textContaining(blankHint), findsOneWidget);
+        controller.text = 'ackkey-demo';
+        await tester.pumpAndSettle();
+        expect(find.textContaining(codeHint), findsOneWidget);
+        await mount(field(help: custom, signing: true));
+        expect(find.text(custom), findsOneWidget);
+        final codeField = find.byType(LocalNodeEnrollmentCodeField);
+        final height = tester.getSize(codeField).height;
+        await mount(field(help: custom, visible: false, signing: true));
+        expect(find.text(custom), findsNothing);
+        expect(tester.getSize(codeField).height, lessThan(height));
+        await mount(field(help: '  '));
+        expect(
+          tester.widget<CockpitField>(find.byType(CockpitField)).helperText,
+          isNull,
+        );
+
+        Widget form({bool visible = true}) => LocalNodeJoinForm(
+          serverUrl: 'https://mesh.example.test',
+          suggestHostname: false,
+          helperText: custom,
+          showHelperText: visible,
+          onSubmit: (request) {
+            submitted = request;
+            return LocalNodeJoinResult.pendingApproval;
+          },
+        );
+        await mount(form());
+        expect(find.text(custom), findsOneWidget);
+        expect(find.textContaining(blankHint), findsNothing);
+        await tester.enterText(
+          find.descendant(of: codeField, matching: find.byType(EditableText)),
+          'ackkey-demo',
+        );
+        await tester.pumpAndSettle();
+        expect(find.text(custom), findsOneWidget);
+        expect(find.textContaining(codeHint), findsNothing);
+        await mount(form(visible: false));
+        expect(find.text(custom), findsNothing);
+        expect(find.textContaining(codeHint), findsNothing);
+        await tester.tap(find.byType(FilledButton));
+        await tester.pumpAndSettle();
+        expect(submitted?.authKey, 'ackkey-demo');
+        expect(
+          find.text(locale == 'zh' ? '等待审批' : 'Pending approval'),
+          findsOneWidget,
+        );
+        await mount(form());
+        expect(find.text(custom), findsOneWidget);
+        expect(find.textContaining(blankHint), findsNothing);
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
+
   for (final (locale, width) in [('en', 1000.0), ('zh', 430.0)]) {
     testWidgets('embedded join retries in place and can cancel ($locale)', (
       tester,

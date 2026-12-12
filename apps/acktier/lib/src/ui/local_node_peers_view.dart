@@ -28,6 +28,7 @@ class LocalNodePeersTab extends StatefulWidget {
     required this.onRefresh,
     this.onSetExitNode,
     this.capabilities = desktopNodeCapabilities,
+    this.showExitInfo = true,
     this.onManageNetwork,
     this.updateLabel,
   });
@@ -36,7 +37,11 @@ class LocalNodePeersTab extends StatefulWidget {
   final Json? mesh;
   final LocalNodeBackend client;
   final Set<NodeCapability> capabilities;
-  bool get _showExitControls => capabilities.contains(NodeCapability.exitNode);
+
+  /// False hides default routes and exit roles even with the exit capability.
+  final bool showExitInfo;
+  bool get _showExitControls =>
+      showExitInfo && capabilities.contains(NodeCapability.exitNode);
   final VoidCallback onRefresh;
   final Future<void> Function(String? exitNode)? onSetExitNode;
   final VoidCallback? onManageNetwork;
@@ -228,20 +233,23 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
             runSpacing: 8,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              CockpitSegmentedBar<String>(
-                compact: true,
-                selected: _filter,
-                options: [
-                  (value: 'all', label: tr(context, 'All')),
-                  (value: 'direct', label: tr(context, 'Direct')),
-                  (value: 'mesh', label: tr(context, 'Multi-hop')),
-                  (value: 'relay', label: tr(context, 'Relay')),
-                  (value: 'offline', label: tr(context, 'Offline')),
-                ],
-                onSelected: (v) => setState(() {
-                  _filter = v;
-                  _visibleLimit = 30;
-                }),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: CockpitSegmentedBar<String>(
+                  compact: true,
+                  selected: _filter,
+                  options: [
+                    (value: 'all', label: tr(context, 'All')),
+                    (value: 'direct', label: tr(context, 'Direct')),
+                    (value: 'mesh', label: tr(context, 'Multi-hop')),
+                    (value: 'relay', label: tr(context, 'Relay')),
+                    (value: 'offline', label: tr(context, 'Offline')),
+                  ],
+                  onSelected: (v) => setState(() {
+                    _filter = v;
+                    _visibleLimit = 30;
+                  }),
+                ),
               ),
               CockpitSearchField(
                 value: _query,
@@ -255,8 +263,8 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
             ],
           ),
           children: [
-            if ('${status?['exitNodeWarning'] ?? ''}'.trim()
-                 case final warning when widget._showExitControls && warning.isNotEmpty)
+            if ('${status?['exitNodeWarning'] ?? ''}'.trim() case final warning
+                when widget._showExitControls && warning.isNotEmpty)
               CockpitNoticeBanner(
                 tone: PillTone.warn,
                 message: tr(context, warning),
@@ -291,6 +299,10 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
                               '${peer['nodePublicKey'] ?? peer['nodeKey'] ?? peer['name']}',
                             ),
                             peer: peer,
+                            routes: peerDisplayRoutes(
+                              peer,
+                              showExitInfo: widget.showExitInfo,
+                            ),
                             showTransport: showTransport,
                             transportControl: showTransport
                                 ? _transportControl(peer, status)
@@ -335,10 +347,13 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
                                   )
                                 : null,
                             wide: wideTable,
-                            currentExit: widget._showExitControls ? '${widget.status?['exitNode'] ?? ''}' : '',
+                            currentExit: widget._showExitControls
+                                ? '${status?['exitNode'] ?? ''}'
+                                : '',
                             exitReachable:
                                 status?['exitNodeState'] == 'reachable',
-                            exitRoutesMissing: status?['exitSystemRoutes'] == false,
+                            exitRoutesMissing:
+                                status?['exitSystemRoutes'] == false,
                             pinging: _pingingKey == _peerKey(peer),
                             pingNote: _pingNotes[_peerKey(peer)],
                             onPing:
@@ -347,9 +362,14 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
                                 )
                                 ? () => _pingPeer(peer)
                                 : null,
-                            onSetExit: !widget._showExitControls || widget.onSetExitNode == null
+                            onSetExit:
+                                !widget._showExitControls ||
+                                    widget.onSetExitNode == null
                                 ? null
                                 : (target) async {
+                                    if (!mounted || !widget._showExitControls) {
+                                      return;
+                                    }
                                     final trimmed = target?.trim() ?? '';
                                     if (trimmed.isNotEmpty &&
                                         isSelfExitNodeStatus(widget.status)) {
@@ -359,7 +379,7 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
                                       );
                                       return;
                                     }
-                                    await widget.onSetExitNode!(target);
+                                    await widget.onSetExitNode?.call(target);
                                   },
                           ),
                         ],

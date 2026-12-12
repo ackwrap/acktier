@@ -428,7 +428,7 @@ class _ExitOrStartCard {
     );
   }
 
-  Widget buildMemoryTunBanner(BuildContext context) {
+  Widget buildMemoryTunBanner(BuildContext context, {required bool showExitInfo}) {
     return Card(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -444,7 +444,9 @@ class _ExitOrStartCard {
                 tone: PillTone.warn,
                 message: tr(
                   context,
-                  'acktierd is running in memory TUN mode without a system virtual adapter. Install the system service once to enable virtual LAN access, subnet routes, and exit nodes.',
+                  showExitInfo
+                      ? 'acktierd is running in memory TUN mode without a system virtual adapter. Install the system service once to enable virtual LAN access, subnet routes, and exit nodes.'
+                      : 'Install the system service to enable virtual LAN access and subnet routes in place of memory TUN mode.',
                 ),
               ),
             ),

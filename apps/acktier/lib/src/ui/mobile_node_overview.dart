@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../l10n.dart';
 import '../services/center.dart';
 import 'cockpit_widgets.dart';
+import 'device_labels.dart';
 import 'local_node_enrollment.dart';
 import 'nat_labels.dart';
 import 'netmap_path.dart';
@@ -16,6 +17,7 @@ class MobileNodeOverview extends StatelessWidget {
   const MobileNodeOverview({
     super.key,
     required this.status,
+    this.showExitInfo = true,
     this.busy = false,
     this.failure,
     this.onConnect,
@@ -27,6 +29,7 @@ class MobileNodeOverview extends StatelessWidget {
   });
 
   final Json? status;
+  final bool showExitInfo;
   final bool busy;
   final Object? failure;
   final VoidCallback? onConnect;
@@ -66,7 +69,9 @@ class MobileNodeOverview extends StatelessWidget {
         : ready
         ? 'Enrollment saved'
         : 'Not joined to a center';
-    final routes = config?['routes'] as List? ?? const [];
+    final routes = (config?['routes'] as List? ?? const []).where(
+      (route) => showExitInfo || !isDefaultRoute(route),
+    );
     final peers = (node?['peers'] as List? ?? const [])
         .whereType<Json>()
         .toList();

@@ -10,6 +10,7 @@ import '../services/local_node.dart';
 import '../services/node_backend.dart';
 import '../services/transport_listeners.dart';
 import 'cockpit_widgets.dart';
+import 'device_labels.dart';
 import 'exit_upstream_card.dart';
 import 'exit_publication_editor.dart';
 import 'local_node_config_dialogs.dart';
@@ -68,8 +69,9 @@ class LocalNodeConfigTab extends StatefulWidget {
     this.onSetExitUpstream,
     this.onRotateExitUpstream,
     this.exitBackend,
-    this.showExitControls = true,
-  });
+    this.showExitInfo = true,
+    bool showExitControls = true,
+  }) : showExitControls = showExitInfo && showExitControls;
 
   final String apiUrl;
   final String activeEndpoint;
@@ -111,6 +113,9 @@ class LocalNodeConfigTab extends StatefulWidget {
   final Future<Json?> Function(Json body)? onSetExitUpstream;
   final Future<Json?> Function()? onRotateExitUpstream;
   final LocalNodeBackend? exitBackend;
+
+  /// Hide exit controls and default routes without removing saved routes.
+  final bool showExitInfo;
   final bool showExitControls;
 
   String get joinUrl => centerUrl ?? trustedIdentity?.centerUrl ?? '';
@@ -134,7 +139,7 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
   );
   late final _mtuCtrl = TextEditingController(text: '${widget.nodeConfig.mtu}');
   late final _routesCtrl = TextEditingController(
-    text: widget.nodeConfig.advertisedRoutes,
+    text: _visibleRoutes(widget.nodeConfig.advertisedRoutes),
   );
   late final _maxRelayCtrl = TextEditingController(
     text: _formatMbps(widget.nodeConfig.maxRelayMbps),
@@ -151,6 +156,22 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
   late bool _canRelay = widget.nodeConfig.canRelay;
   late bool _allowInsecureHttp = widget.nodeConfig.allowInsecureHttp;
   bool _syncingFromWidget = false;
+
+  String _visibleRoutes(String value) => widget.showExitInfo
+      ? value
+      : splitAdvertisedRoutes(value, showExitInfo: false).join(', ');
+
+  // A host may save the entire config on every keystroke. Keep its hidden
+  // routes, including when an unrelated setting is changed or imported.
+  String _savedRoutes(String value) {
+    if (widget.showExitInfo) return value;
+    final original = widget.nodeConfig.advertisedRoutes;
+    if (value == _visibleRoutes(original)) return original;
+    return [
+      ...splitAdvertisedRoutes(original).where(isDefaultRoute),
+      ...splitAdvertisedRoutes(value, showExitInfo: false),
+    ].join(', ');
+  }
 
   String _initialHostname() {
     final live = '${widget.status?['selfName'] ?? ''}'.trim();
@@ -222,6 +243,9 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
       if (_hostnameCtrl.text.isEmpty && nextName.isNotEmpty) {
         _hostnameCtrl.text = nextName;
       }
+      if (oldWidget.showExitInfo != widget.showExitInfo) {
+        _routesCtrl.text = _visibleRoutes(widget.nodeConfig.advertisedRoutes);
+      }
       if (oldWidget.nodeConfig != widget.nodeConfig) {
         _applyNodeConfig(widget.nodeConfig);
       }
@@ -237,8 +261,8 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
       if (_ifNameCtrl.text != cfg.ifName) _ifNameCtrl.text = cfg.ifName;
       final mtuStr = '${cfg.mtu}';
       if (_mtuCtrl.text != mtuStr) _mtuCtrl.text = mtuStr;
-      if (_routesCtrl.text != cfg.advertisedRoutes) {
-        _routesCtrl.text = cfg.advertisedRoutes;
+      if (_savedRoutes(_routesCtrl.text) != cfg.advertisedRoutes) {
+        _routesCtrl.text = _visibleRoutes(cfg.advertisedRoutes);
       }
       final mbpsStr = _formatMbps(cfg.maxRelayMbps);
       if (_maxRelayCtrl.text != mbpsStr) _maxRelayCtrl.text = mbpsStr;
@@ -278,7 +302,7 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
       canRelay: _canRelay,
       maxRelayMbps: mbps.isFinite && mbps >= 0 ? mbps : 0,
       controlLeaseTtl: lease.isEmpty ? '4h' : lease,
-      advertisedRoutes: _routesCtrl.text.trim(),
+      advertisedRoutes: _savedRoutes(_routesCtrl.text.trim()),
       hostname: _hostnameCtrl.text.trim(),
       autoStartAfterApproval: widget.nodeConfig.autoStartAfterApproval,
     );
@@ -303,13 +327,18 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
 
   Future<void> _exportConfig() async {
     final cfg = _collectNodeConfig();
+    final settings = cfg.toJson(includeExitProtection: false);
+    if (!widget.showExitInfo) {
+      settings.remove('exitForwarding');
+      settings['advertisedRoutes'] = _visibleRoutes(cfg.advertisedRoutes);
+    }
     await exportDesktopConfigJson(context, {
       'serverUrl': _serverCtrl.text.trim(),
       'apiUrl': _apiCtrl.text.trim(),
       'executable': _exeCtrl.text.trim(),
       'trustedDir': _trustedDirCtrl.text.trim(),
-      ...cfg.toJson(includeExitProtection: false),
-      if (widget.status case final status?) ...{
+      ...settings,
+      if (widget.status case final status? when widget.showExitInfo) ...{
         'blockDirectBypass': status['blockDirectBypass'] == true,
         'exitNoFallback': status['exitNoFallback'] == true,
       },
@@ -319,8 +348,12 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
   Future<void> _importConfig() async {
     final data = await importDesktopConfigJson(context);
     if (data == null || !mounted) return;
-    final cfg = DesktopNodeConfig.fromJson(data).copyWith(
-      blockDirectBypass: false, exitNoFallback: false,
+    final imported = DesktopNodeConfig.fromJson(data);
+    final cfg = imported.copyWith(
+      blockDirectBypass: false,
+      exitNoFallback: false,
+      exitForwarding: widget.showExitInfo ? null : _exitForwarding,
+      advertisedRoutes: _savedRoutes(imported.advertisedRoutes),
     );
     setState(() {
       _applyNodeConfig(cfg);
@@ -344,7 +377,9 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
     if (mounted) {
       showNotice(
         context,
-        data.containsKey('blockDirectBypass') || data.containsKey('exitNoFallback')
+        widget.showExitInfo &&
+                (data.containsKey('blockDirectBypass') ||
+                    data.containsKey('exitNoFallback'))
             ? 'Configuration imported. Exit protection was not changed; select it in Overview.'
             : 'Configuration imported',
       );
@@ -577,11 +612,10 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
                                           return;
                                         }
                                         _notifyGlobalConfig();
-                                        final routes = _routesCtrl.text
-                                            .split(RegExp(r'[,;\n]+'))
-                                            .map((s) => s.trim())
-                                            .where((s) => s.isNotEmpty)
-                                            .toList();
+                                        final routes = splitAdvertisedRoutes(
+                                          _routesCtrl.text,
+                                          showExitInfo: widget.showExitInfo,
+                                        ).toList();
                                         final maxRelay =
                                             double.tryParse(
                                               _maxRelayCtrl.text.trim(),
@@ -671,35 +705,41 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
                         hint: '1280',
                       ),
                     ),
-                    Expanded(
-                      child: CockpitSelectField<String>(
-                        value: _exitForwarding,
-                        label: tr(context, 'Gateway forwarding mode'),
-                        items: const [
-                          DropdownMenuItem(value: 'auto', child: Text('auto')),
-                          DropdownMenuItem(
-                            value: 'userspace',
-                            child: Text('userspace'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'kernel',
-                            child: Text('kernel'),
-                          ),
-                        ],
-                        onChanged: (v) {
-                          if (v != null) {
-                            _updateConfigOption(() => _exitForwarding = v);
-                          }
-                        },
+                    if (widget.showExitInfo)
+                      Expanded(
+                        child: CockpitSelectField<String>(
+                          value: _exitForwarding,
+                          label: tr(context, 'Gateway forwarding mode'),
+                          items: const [
+                            DropdownMenuItem(
+                              value: 'auto',
+                              child: Text('auto'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'userspace',
+                              child: Text('userspace'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'kernel',
+                              child: Text('kernel'),
+                            ),
+                          ],
+                          onChanged: (v) {
+                            if (v != null) {
+                              _updateConfigOption(() => _exitForwarding = v);
+                            }
+                          },
+                        ),
                       ),
-                    ),
                   ],
                 ),
                 CockpitField(
                   controller: _routesCtrl,
                   monospace: true,
                   label: tr(context, 'Advertised routes (CIDR)'),
-                  hint: '192.168.1.0/24, 0.0.0.0/0',
+                  hint: widget.showExitInfo
+                      ? '192.168.1.0/24, 0.0.0.0/0'
+                      : '192.168.1.0/24',
                 ),
                 ButtonRow(
                   children: [
@@ -825,7 +865,8 @@ class _LocalNodeConfigTabState extends State<LocalNodeConfigTab> {
         // Row 4: Full-width compact Local daemon & OS service
         _buildDaemonServiceCard(context, p, serviceInstalled, canChangeService),
         // Row 5: Exit upstream proxy pool (desktop exit-capable nodes only)
-        if (widget.onSetExitUpstream case final setExitUpstream? when widget.showExitControls)
+        if (widget.onSetExitUpstream case final setExitUpstream?
+            when widget.showExitControls)
           ExitUpstreamCard(
             status: exitUpstreamInfo(widget.status),
             busy: widget.busy,
