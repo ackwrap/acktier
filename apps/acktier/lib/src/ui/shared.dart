@@ -18,6 +18,30 @@ String formatBytesCompact(int bytes) {
   return '${amount.toStringAsFixed(unit == 0 ? 0 : 2)} ${units[unit]}';
 }
 
+/// Optional host sizing for node workbench pages, including the log view.
+/// Unspecified values use the standalone client's responsive defaults.
+class AckTierWorkbenchLayout extends InheritedWidget {
+  const AckTierWorkbenchLayout({
+    super.key,
+    this.maxWidth,
+    this.padding,
+    required super.child,
+  }) : assert(maxWidth == null || maxWidth >= 0);
+
+  /// Content width after [padding]. Use [double.infinity] to fill the parent.
+  final double? maxWidth;
+
+  /// Insets inside the safe area. Use [EdgeInsets.zero] for host-owned spacing.
+  final EdgeInsetsGeometry? padding;
+
+  static AckTierWorkbenchLayout? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<AckTierWorkbenchLayout>();
+
+  @override
+  bool updateShouldNotify(AckTierWorkbenchLayout oldWidget) =>
+      maxWidth != oldWidget.maxWidth || padding != oldWidget.padding;
+}
+
 class AppPage extends StatelessWidget {
   const AppPage({super.key, required this.children})
     : body = null,
@@ -40,24 +64,28 @@ class AppPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final desktop = isDesktopConsole(context);
+    final layout = workbench ? AckTierWorkbenchLayout.maybeOf(context) : null;
+    final maxWidth =
+        layout?.maxWidth ??
+        (workbench && desktop
+            ? nodeWorkbenchWidth
+            : (desktop ? desktopContentWidth : 1280.0));
     return SafeArea(
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final padding = EdgeInsets.symmetric(
-            horizontal: workbench && desktop && constraints.maxWidth >= 800
-                ? nodeWorkbenchGutter
-                : constraints.maxWidth >= 800
-                ? (desktop ? desktopGutter : 24)
-                : 14,
-            vertical: 16,
-          );
+          final padding =
+              layout?.padding ??
+              EdgeInsets.symmetric(
+                horizontal: workbench && desktop && constraints.maxWidth >= 800
+                    ? nodeWorkbenchGutter
+                    : constraints.maxWidth >= 800
+                    ? (desktop ? desktopGutter : 24)
+                    : 14,
+                vertical: 16,
+              );
           final content = Center(
             child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxWidth: workbench && desktop
-                    ? nodeWorkbenchWidth
-                    : (desktop ? desktopContentWidth : 1280),
-              ),
+              constraints: BoxConstraints(maxWidth: maxWidth),
               child:
                   body ??
                   Column(

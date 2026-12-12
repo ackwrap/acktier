@@ -210,6 +210,179 @@ void _expectNoExit(WidgetTester tester) {
 }
 
 void main() {
+  for (final width in [1920.0, 430.0]) {
+    for (final locale in ['en', 'zh']) {
+      testWidgets(
+        'workbench fits its parent and retains scrolling ($width, $locale)',
+        (tester) async {
+          // The host window is deliberately wider than either pane.
+          await tester.binding.setSurfaceSize(const Size(2120, 1000));
+          addTearDown(() => tester.binding.setSurfaceSize(null));
+          const pane = ValueKey('host-pane');
+          final backend = _HostDesktopNode();
+          final pages = [
+            LocalNodeOverview(
+              status: _snapshot,
+              showExitInfo: false,
+              rxSeries: const [],
+              txSeries: const [],
+              events: const [],
+              busy: false,
+              apiUrl: 'host',
+              onRefresh: () {},
+            ),
+            LocalNodePeersTab(
+              status: _snapshot,
+              mesh: null,
+              client: backend,
+              showExitInfo: false,
+              onRefresh: () {},
+            ),
+            LocalNodeDiagnosticsTab(
+              status: _snapshot,
+              client: backend,
+              onRefresh: () {},
+            ),
+            _configPage(backend),
+            LocalNodeLogsTab(
+              entries: [
+                for (var i = 0; i < 80; i++)
+                  (
+                    time: '10:00',
+                    level: 'INFO',
+                    tag: 'host',
+                    message: 'event $i',
+                  ),
+              ],
+              paused: false,
+              onTogglePause: () {},
+              onClear: () {},
+            ),
+          ];
+          for (final page in pages) {
+            await tester.pumpWidget(
+              MaterialApp(
+                locale: Locale(locale),
+                localizationsDelegates: AckTierLocaleScope.delegates,
+                supportedLocales: AckTierLocaleScope.supportedLocales,
+                theme: ackTierTheme(
+                  Brightness.light,
+                  platform: TargetPlatform.windows,
+                ),
+                home: Scaffold(
+                  body: Center(
+                    child: SizedBox(
+                      key: pane,
+                      width: width,
+                      height: 800,
+                      child: AckTierWorkbenchLayout(
+                        maxWidth: double.infinity,
+                        padding: EdgeInsets.zero,
+                        child: page,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+            await tester.pumpAndSettle();
+            final host = tester.getRect(find.byKey(pane));
+            final cards = find.byType(Card);
+            final bounds = [
+              for (var i = 0; i < cards.evaluate().length; i++)
+                tester.getRect(cards.at(i)),
+            ];
+            expect(
+              bounds.map((r) => r.left),
+              contains(host.left),
+              reason: '$page',
+            );
+            expect(
+              bounds.map((r) => r.right),
+              contains(host.right),
+              reason: '$page',
+            );
+            expect(bounds.first.top, host.top, reason: '$page');
+            if (page is LocalNodeConfigTab || page is LocalNodeLogsTab) {
+              final list = find.byType(ListView);
+              expect(list, findsOneWidget);
+              final scroll = tester.state<ScrollableState>(
+                find
+                    .descendant(of: list, matching: find.byType(Scrollable))
+                    .first,
+              );
+              expect(scroll.position.pixels, 0);
+              await tester.drag(list, const Offset(0, -180));
+              await tester.pumpAndSettle();
+              expect(scroll.position.pixels, greaterThan(0));
+              if (page is LocalNodeLogsTab) {
+                expect(tester.getRect(cards.first).top, host.top);
+                expect(tester.getRect(cards.last).bottom, host.bottom);
+              } else {
+                expect(tester.getRect(cards.first).top, lessThan(host.top));
+              }
+            }
+          }
+        },
+      );
+    }
+  }
+
+  testWidgets('standalone defaults and independent workbench overrides', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1920, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final page = LocalNodeOverview(
+      status: null,
+      rxSeries: const [],
+      txSeries: const [],
+      events: const [],
+      busy: false,
+      apiUrl: 'host',
+      onRefresh: () {},
+    );
+    Future<Rect> measure(Widget child) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ackTierTheme(
+            Brightness.light,
+            platform: TargetPlatform.windows,
+          ),
+          home: Scaffold(body: child),
+        ),
+      );
+      await tester.pumpAndSettle();
+      return tester.getRect(find.byType(Card).first);
+    }
+
+    final original = await measure(page);
+    expect(original.width, 1312);
+    expect(original.center.dx, 960);
+    expect(original.top, 16);
+    expect(await measure(AckTierWorkbenchLayout(child: page)), original);
+    final wide = await measure(
+      AckTierWorkbenchLayout(maxWidth: double.infinity, child: page),
+    );
+    expect(wide.left, 24);
+    expect(wide.right, 1896);
+    final inset = await measure(
+      AckTierWorkbenchLayout(padding: EdgeInsets.zero, child: page),
+    );
+    expect(inset.width, original.width);
+    expect(inset.top, 0);
+    final capped = await measure(
+      AckTierWorkbenchLayout(
+        maxWidth: 900,
+        padding: const EdgeInsets.only(left: 80, top: 6),
+        child: page,
+      ),
+    );
+    expect(capped.width, 900);
+    expect(capped.center.dx, 1000);
+    expect(capped.top, 6);
+  });
+
   testWidgets('embedded desktop works without standalone process management', (
     tester,
   ) async {

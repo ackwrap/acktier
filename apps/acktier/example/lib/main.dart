@@ -52,7 +52,14 @@ class _EmbeddedHostAppState extends State<EmbeddedHostApp> {
               capabilities: const {NodeCapability.nodes},
               configBuilder: _configuration,
             )
-          : const DesktopPages(),
+          : const Padding(
+              padding: EdgeInsets.all(16),
+              child: AckTierWorkbenchLayout(
+                maxWidth: double.infinity,
+                padding: EdgeInsets.zero,
+                child: DesktopPages(),
+              ),
+            ),
     ),
   );
 }

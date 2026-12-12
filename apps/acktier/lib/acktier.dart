@@ -120,6 +120,7 @@ export 'src/ui/p2p_mesh_card.dart'
 export 'src/ui/policy_studio_acl.dart' show StudioAclTab;
 export 'src/ui/policy_studio_tabs.dart' show PolicyMutator;
 export 'src/ui/self_exit_conflict_dialog.dart' show showSelfExitConflictDialog;
+export 'src/ui/shared.dart' show AckTierWorkbenchLayout;
 export 'src/ui/theme.dart'
     show CockpitActionButton, CockpitPalette, ackTierTheme;
 export 'src/ui/topology_preview.dart' show TopologyCenter, TopologyPreview;

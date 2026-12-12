@@ -45,6 +45,35 @@ MobileNodePage(
 );
 ```
 
+### Let the host size the workbench
+
+Wrap one page or a subtree containing multiple pages. `double.infinity` removes
+the standalone width cap; the cards use the **parent's available width**, even
+in a narrow pane on a wide screen. `EdgeInsets.zero` leaves the outer spacing
+to the host. A finite `maxWidth` caps the centered content inside the padding.
+Omit either setting to keep its responsive default, or omit the wrapper for
+the standalone layout.
+
+```dart
+import 'package:acktier_app/acktier.dart';
+import 'package:flutter/widgets.dart';
+
+Widget hostPane(Widget page) => Padding(
+  padding: const EdgeInsets.all(16), // the host's gutter
+  child: AckTierWorkbenchLayout(
+    maxWidth: double.infinity,
+    padding: EdgeInsets.zero,
+    child: page,
+  ),
+);
+```
+
+Give the pane bounded width and height, for example with `Expanded` in a
+`Column`. `LocalNodeOverview`, `LocalNodePeersTab`, `LocalNodeDiagnosticsTab`
+and `LocalNodeConfigTab` retain their page scroll views. `LocalNodeLogsTab`
+fills the available height and scrolls its log list independently. No outer
+scroll view is needed. The safe area and spacing inside cards are preserved.
+
 ### Switch between English and Chinese
 
 The host owns the locale and any persistence. For an embedded panel inside a
