@@ -213,6 +213,80 @@ void main() {
   for (final width in [1920.0, 430.0]) {
     for (final locale in ['en', 'zh']) {
       testWidgets(
+        'overview hides recent events without reserving space ($width, $locale)',
+        (tester) async {
+          await tester.binding.setSurfaceSize(Size(width, 1000));
+          addTearDown(() => tester.binding.setSurfaceSize(null));
+          final zh = locale == 'zh';
+          final exit = find.text(
+            zh ? '全局出口与链路设置' : 'Global exit & link settings',
+          );
+          final topology = find.byKey(const ValueKey('mesh-topology-panel'));
+          for (final showExit in [true, false]) {
+            await tester.pumpWidget(
+              MaterialApp(
+                locale: Locale(locale),
+                localizationsDelegates: AckTierLocaleScope.delegates,
+                supportedLocales: AckTierLocaleScope.supportedLocales,
+                theme: ackTierTheme(
+                  Brightness.light,
+                  platform: TargetPlatform.windows,
+                ),
+                home: Scaffold(
+                  body: AckTierWorkbenchLayout(
+                    maxWidth: double.infinity,
+                    padding: EdgeInsets.zero,
+                    child: LocalNodeOverview(
+                      status: const {
+                        'state': 'Running',
+                        'networkAuthorized': true,
+                        'selfName': 'host',
+                        'ipv4': '10.77.1.1',
+                        'peers': <Json>[],
+                      },
+                      showExitInfo: showExit,
+                      onChangeExitProtection: (_, {expectedExitNode}) async {},
+                      showRecentEvents: false,
+                      events: const [
+                        (
+                          badge: 'INFO',
+                          message: 'host event',
+                          time: '10:00',
+                          tone: PillTone.ok,
+                        ),
+                      ],
+                      onOpenLogs: () {},
+                      rxSeries: const [],
+                      txSeries: const [],
+                      busy: false,
+                      apiUrl: 'host',
+                      onRefresh: () {},
+                    ),
+                  ),
+                ),
+              ),
+            );
+            await tester.pumpAndSettle();
+            expect(find.text(zh ? '最近事件' : 'Recent events'), findsNothing);
+            expect(find.text(zh ? '查看全部' : 'View all'), findsNothing);
+            expect(find.text('host event'), findsNothing);
+            expect(exit, showExit ? findsOneWidget : findsNothing);
+            final summary = tester.getRect(find.byType(Card).first);
+            var bottom = summary.bottom;
+            if (showExit) {
+              final panel = tester.getRect(
+                find.ancestor(of: exit, matching: find.byType(Card)),
+              );
+              expect(panel.top, bottom + 12);
+              expect(panel.width, width);
+              bottom = panel.bottom;
+            }
+            expect(tester.getTopLeft(topology).dy, bottom + 12);
+          }
+        },
+      );
+
+      testWidgets(
         'workbench fits its parent and retains scrolling ($width, $locale)',
         (tester) async {
           // The host window is deliberately wider than either pane.
@@ -227,6 +301,7 @@ void main() {
               rxSeries: const [],
               txSeries: const [],
               events: const [],
+              onOpenLogs: () {},
               busy: false,
               apiUrl: 'host',
               onRefresh: () {},
@@ -286,6 +361,16 @@ void main() {
               ),
             );
             await tester.pumpAndSettle();
+            if (page is LocalNodeOverview) {
+              expect(
+                find.text(locale == 'zh' ? '最近事件' : 'Recent events'),
+                findsOneWidget,
+              );
+              expect(
+                find.text(locale == 'zh' ? '查看全部' : 'View all'),
+                findsOneWidget,
+              );
+            }
             final host = tester.getRect(find.byKey(pane));
             final cards = find.byType(Card);
             final bounds = [

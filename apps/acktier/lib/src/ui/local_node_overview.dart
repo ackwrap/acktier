@@ -39,6 +39,7 @@ class LocalNodeOverview extends StatefulWidget {
     bool showExitControls = true,
     required this.rxSeries,
     required this.txSeries,
+    this.showRecentEvents = true,
     required this.events,
     required this.busy,
     required this.apiUrl,
@@ -74,6 +75,9 @@ class LocalNodeOverview extends StatefulWidget {
   final bool showExitControls;
   final List<double> rxSeries;
   final List<double> txSeries;
+
+  /// Show the recent events card and its optional link to the logs.
+  final bool showRecentEvents;
   final List<NodeOverviewEvent> events;
   final bool busy;
   final String apiUrl;
@@ -508,11 +512,13 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
             );
           },
         ),
-        OverviewAnalyticsRow(
-          events: widget.events,
-          exitPanelBuilder: exitPanelBuilder,
-          onOpenLogs: widget.onOpenLogs,
-        ),
+        if (widget.showRecentEvents || exitPanelBuilder != null)
+          OverviewAnalyticsRow(
+            showRecentEvents: widget.showRecentEvents,
+            events: widget.events,
+            exitPanelBuilder: exitPanelBuilder,
+            onOpenLogs: widget.onOpenLogs,
+          ),
         if (isDesktopConsole(context) && topology != null)
           TopologyPreview(
             topology,

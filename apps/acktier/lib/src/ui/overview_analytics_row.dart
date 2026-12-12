@@ -7,22 +7,23 @@ import 'theme.dart';
 class OverviewAnalyticsRow extends StatelessWidget {
   const OverviewAnalyticsRow({
     super.key,
+    required this.showRecentEvents,
     required this.events,
     this.exitPanelBuilder,
     this.onOpenLogs,
-  });
+  }) : assert(showRecentEvents || exitPanelBuilder != null);
 
+  final bool showRecentEvents;
   final List<({String badge, String message, String time, PillTone tone})>
   events;
   final Widget Function(bool sideBySide)? exitPanelBuilder;
   final VoidCallback? onOpenLogs;
 
-  @override
-  Widget build(BuildContext context) {
+  Widget _eventsCard(BuildContext context) {
     final p = CockpitPalette.of(context);
     final hasExitPanel = exitPanelBuilder != null;
 
-    final eventsCard = Card(
+    return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
@@ -83,10 +84,15 @@ class OverviewAnalyticsRow extends StatelessWidget {
         ),
       ),
     );
+  }
 
+  @override
+  Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, bounds) {
         final exitPanel = exitPanelBuilder?.call(bounds.maxWidth >= 880);
+        if (!showRecentEvents) return exitPanel!;
+        final eventsCard = _eventsCard(context);
         if (exitPanel == null) return eventsCard;
         if (bounds.maxWidth >= 880) {
           return IntrinsicHeight(

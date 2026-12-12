@@ -227,6 +227,11 @@ Pause by setting `paused`; clear with `clearLogs()`. `recordSample` resets the
 traffic baseline when authorization is lost. Call `reset()` when switching
 backends, or to also discard logs and pause state at sign-out.
 
+`LocalNodeOverview` shows recent events by default. If the host loads logs on
+demand, pass `showRecentEvents: false, events: const []` to omit the entire
+card, including **View all**. An enabled exit panel fills the row; otherwise
+the topology follows the overview directly.
+
 ```dart
 final telemetry = NodeTelemetryBuffer(); // keep in the host's State
 telemetry.recordSample(snapshot);
