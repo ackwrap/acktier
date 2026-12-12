@@ -16,7 +16,11 @@ class AclPresetPill extends StatelessWidget {
     return ActionChip(
       label: Text(
         label,
-        style: TextStyle(fontSize: 12, color: p.teal, fontWeight: FontWeight.w600),
+        style: TextStyle(
+          fontSize: 12,
+          color: p.teal,
+          fontWeight: FontWeight.w600,
+        ),
       ),
       onPressed: onTap,
     );
@@ -52,8 +56,10 @@ class AclRulePreviewCard extends StatelessWidget {
           color: (isDrop ? p.danger : p.ok).withValues(alpha: .45),
         ),
       ),
-      child: Row(
+      child: Wrap(
         spacing: 8,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           CockpitStatusPill(
             label: tr(context, isDrop ? 'Deny' : 'Allow'),
@@ -77,17 +83,15 @@ class AclRulePreviewCard extends StatelessWidget {
               ),
             ),
           ),
-          Expanded(
-            child: Text(
-              '$srcText  →  $dstText',
-              style: Theme.of(
-                context,
-              ).textTheme.bodySmall?.copyWith(fontWeight: FontWeight.w600),
-            ),
+          Text(
+            '$srcText  →  $dstText',
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(fontWeight: FontWeight.w600),
           ),
           Text(
             '${tr(context, 'Scope')}: $reach',
-            style: Theme.of(context).textTheme.labelSmall?.copyWith(color: p.muted),
+            style: Theme.of(context).textTheme.labelSmall
+                ?.copyWith(color: p.muted),
           ),
         ],
       ),
@@ -114,10 +118,8 @@ class AclCategoryRow extends StatelessWidget {
       children: [
         Text(
           label,
-          style: Theme.of(context).textTheme.labelSmall?.copyWith(
-            color: p.muted,
-            fontWeight: FontWeight.w600,
-          ),
+          style: Theme.of(context).textTheme.labelSmall
+              ?.copyWith(color: p.muted, fontWeight: FontWeight.w600),
         ),
         Wrap(spacing: 6, runSpacing: 6, children: children),
       ],

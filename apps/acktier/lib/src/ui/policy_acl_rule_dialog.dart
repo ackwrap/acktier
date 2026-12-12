@@ -5,10 +5,13 @@ import '../services/center.dart';
 import 'cockpit_widgets.dart';
 import 'policy_acl_helpers.dart';
 import 'policy_acl_rule_widgets.dart';
+import 'policy_acl_visibility.dart';
+import 'shared.dart';
 import 'theme.dart';
 
 Future<Json?> showAclRuleDialog(
   BuildContext context, {
+  bool showExitInfo = true,
   Json? existing,
   int? editIndex,
   List<Json> members = const [],
@@ -20,6 +23,7 @@ Future<Json?> showAclRuleDialog(
 }) => showDialog<Json>(
   context: context,
   builder: (_) => _AclRuleDialog(
+    showExitInfo: showExitInfo,
     existing: existing,
     editIndex: editIndex,
     members: members,
@@ -31,6 +35,7 @@ Future<Json?> showAclRuleDialog(
 
 class _AclRuleDialog extends StatefulWidget {
   const _AclRuleDialog({
+    required this.showExitInfo,
     this.existing,
     this.editIndex,
     required this.members,
@@ -39,6 +44,7 @@ class _AclRuleDialog extends StatefulWidget {
     this.overlay,
   });
 
+  final bool showExitInfo;
   final Json? existing;
   final int? editIndex;
   final List<Json> members;
@@ -122,7 +128,8 @@ class _AclRuleDialogState extends State<_AclRuleDialog> {
 
   List<({Json member, String selector})> get _memberCandidates => [
     for (final m in widget.members)
-      if (memberSelector(m).isNotEmpty) (member: m, selector: memberSelector(m)),
+      if (memberSelector(m).isNotEmpty)
+        (member: m, selector: memberSelector(m)),
   ];
 
   int get _totalCandidateCount =>
@@ -175,8 +182,9 @@ class _AclRuleDialogState extends State<_AclRuleDialog> {
     return errs;
   }
 
-  String _effectivePort() =>
-      _portDisabled ? '*' : (_dstPorts.text.trim().isEmpty ? '*' : _dstPorts.text.trim());
+  String _effectivePort() => _portDisabled
+      ? '*'
+      : (_dstPorts.text.trim().isEmpty ? '*' : _dstPorts.text.trim());
 
   void _clearPortEdit() {
     _editingDstIdx = null;
@@ -217,6 +225,10 @@ class _AclRuleDialogState extends State<_AclRuleDialog> {
   void _addCustomSrc() {
     final raw = _customSrc.text.trim();
     if (raw.isEmpty) return;
+    if (!widget.showExitInfo && splitCsvTokens(raw).any(isExitSelector)) {
+      showNotice(context, 'Use a member or subnet.');
+      return;
+    }
     setState(() {
       for (final part in splitCsvTokens(raw)) {
         if (!_src.contains(part)) _src.add(part);
@@ -309,6 +321,10 @@ class _AclRuleDialogState extends State<_AclRuleDialog> {
     final raw = _customDst.text.trim();
     if (raw.isEmpty) return;
     final tok = parseCustomDstInput(raw, _effectivePort(), _proto);
+    if (!widget.showExitInfo && isExitSelector(tok)) {
+      showNotice(context, 'Use a member or subnet.');
+      return;
+    }
     setState(() {
       if (tok.isNotEmpty && !_dst.contains(tok)) _dst.add(tok);
       _customDst.clear();
@@ -378,9 +394,14 @@ class _AclRuleDialogState extends State<_AclRuleDialog> {
       'members': widget.members,
       'acl': {'groups': widget.groups, 'hosts': widget.hosts},
     };
-    final reach = computeRuleReach({'src': _src, 'dst': effectiveDst}, fakePolicy);
+    final reach = computeRuleReach({
+      'src': _src,
+      'dst': effectiveDst,
+    }, fakePolicy);
     final isKnownProto = const {'*', 'tcp', 'udp', 'icmp'}.contains(_proto);
-    final idxLabel = widget.editIndex != null ? ' #${widget.editIndex! + 1}' : '';
+    final idxLabel = widget.editIndex != null
+        ? ' #${widget.editIndex! + 1}'
+        : '';
 
     return AlertDialog(
       title: Column(
@@ -396,10 +417,11 @@ class _AclRuleDialogState extends State<_AclRuleDialog> {
             spacing: 6,
             runSpacing: 6,
             children: [
-              AclPresetPill(
-                label: tr(context, 'Allow exit internet'),
-                onTap: () => _fillPreset('exit-internet'),
-              ),
+              if (widget.showExitInfo)
+                AclPresetPill(
+                  label: tr(context, 'Allow exit internet'),
+                  onTap: () => _fillPreset('exit-internet'),
+                ),
               AclPresetPill(
                 label: tr(context, 'Ops SSH/HTTPS'),
                 onTap: () => _fillPreset('ops-ssh'),
@@ -432,7 +454,9 @@ class _AclRuleDialogState extends State<_AclRuleDialog> {
                   : _src.map((s) => _formatToken(s, context)).join(', '),
               dstText: effectiveDst.isEmpty
                   ? tr(context, 'None selected')
-                  : effectiveDst.map((d) => _formatToken(d, context)).join(', '),
+                  : effectiveDst
+                        .map((d) => _formatToken(d, context))
+                        .join(', '),
               reach: reach,
             ),
             Builder(
@@ -529,9 +553,8 @@ class _AclRuleDialogState extends State<_AclRuleDialog> {
                 ),
                 child: Text(
                   errors.join(' · '),
-                  style: Theme.of(
-                    context,
-                  ).textTheme.bodySmall?.copyWith(color: p.danger),
+                  style: Theme.of(context).textTheme.bodySmall
+                      ?.copyWith(color: p.danger),
                 ),
               ),
           ],
@@ -594,7 +617,8 @@ class _AclRuleDialogState extends State<_AclRuleDialog> {
         if (_src.isEmpty)
           Text(
             tr(context, 'None selected'),
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(color: p.muted),
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(color: p.muted),
           )
         else
           Wrap(
@@ -630,8 +654,11 @@ class _AclRuleDialogState extends State<_AclRuleDialog> {
                         ? '${item.member['name']} · ${item.member['ipv4']}'
                         : '${item.member['name'] ?? item.selector}',
                   ),
-                  selected: _src.any((s) => memberMatchesSelector(item.member, s)),
-                  onSelected: (_) => _toggleMemberSrc(item.member, item.selector),
+                  selected: _src.any(
+                    (s) => memberMatchesSelector(item.member, s),
+                  ),
+                  onSelected: (_) =>
+                      _toggleMemberSrc(item.member, item.selector),
                 ),
             ],
           ),
@@ -743,7 +770,8 @@ class _AclRuleDialogState extends State<_AclRuleDialog> {
         if (effectiveDst.isEmpty)
           Text(
             tr(context, 'None selected'),
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(color: p.muted),
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(color: p.muted),
           )
         else
           Wrap(
@@ -755,7 +783,10 @@ class _AclRuleDialogState extends State<_AclRuleDialog> {
                 InputChip(
                   label: Text(_formatToken(effectiveDst[i], context)),
                   selected: _editingDstIdx == i,
-                  tooltip: tr(context, 'Click a destination chip to edit its port'),
+                  tooltip: tr(
+                    context,
+                    'Click a destination chip to edit its port',
+                  ),
                   onPressed: () => _selectDstForPortEdit(i),
                   onDeleted: () => _removeDst(i),
                 ),
@@ -818,13 +849,16 @@ class _AclRuleDialogState extends State<_AclRuleDialog> {
               selected: _dst.contains(formatDstToken('*', port, _proto)),
               onSelected: (_) => _toggleDst('*'),
             ),
-            FilterChip(
-              label: Text('${tr(context, 'Internet via exit')} · autogroup:internet'),
-              selected: _dst.contains(
-                formatDstToken('autogroup:internet', port, _proto),
+            if (widget.showExitInfo)
+              FilterChip(
+                label: Text(
+                  '${tr(context, 'Internet via exit')} · autogroup:internet',
+                ),
+                selected: _dst.contains(
+                  formatDstToken('autogroup:internet', port, _proto),
+                ),
+                onSelected: (_) => _toggleDst('autogroup:internet'),
               ),
-              onSelected: (_) => _toggleDst('autogroup:internet'),
-            ),
           ],
         ),
         if (members.isNotEmpty)
@@ -844,7 +878,8 @@ class _AclRuleDialogState extends State<_AclRuleDialog> {
                     return memberMatchesSelector(item.member, parsed.target) &&
                         (parsed.port.isEmpty ? '*' : parsed.port) == port;
                   }),
-                  onSelected: (_) => _toggleMemberDst(item.member, item.selector),
+                  onSelected: (_) =>
+                      _toggleMemberDst(item.member, item.selector),
                 ),
             ],
           ),

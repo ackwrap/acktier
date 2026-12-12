@@ -13,6 +13,7 @@ import 'cockpit_widgets.dart';
 import 'enrollment.dart';
 import 'policy_source.dart';
 import 'policy_acl_helpers.dart';
+import 'policy_acl_visibility.dart';
 import 'policy_studio_acl.dart';
 import 'policy_studio_chrome.dart';
 import 'policy_studio_tabs.dart';
@@ -34,6 +35,7 @@ class TrustedAclStudio extends StatefulWidget {
     this.onConnectCenter,
     this.onPolicyPublished,
     this.visible = true,
+    this.showExitInfo = true,
     this.allowInsecureHttp = false,
     this.tlsCaPath = '',
   });
@@ -49,6 +51,9 @@ class TrustedAclStudio extends StatefulWidget {
   final VoidCallback? onConnectCenter;
   final VoidCallback? onPolicyPublished;
   final bool visible;
+
+  /// Hide exit-specific policy UI and preserve hidden entries when publishing.
+  final bool showExitInfo;
   final bool allowInsecureHttp;
   final String tlsCaPath;
 
@@ -104,13 +109,16 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
         oldWidget.identity.publicKey != widget.identity.publicKey;
     final connectionChanged =
         signerChanged ||
+        oldWidget.driver != widget.driver ||
         oldWidget.centerUrl != widget.centerUrl ||
         oldWidget.executable != widget.executable;
-    if (signerChanged) {
+    if (connectionChanged) {
       _metadataRequest++;
+      _trustJson = null;
+    }
+    if (signerChanged) {
       _activeVersion = null;
       _expiresAt = null;
-      _trustJson = null;
       _error = null;
       _pendingRequests = 0;
       _replaceDraft(_initialPolicy(), widget.identity.version);
@@ -121,10 +129,7 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
             oldWidget.identity.version != widget.identity.version)) {
       unawaited(_refreshSignerMetadata());
     }
-    if (oldWidget.visible != widget.visible ||
-        connectionChanged ||
-        oldWidget.driver?.center != widget.driver?.center ||
-        oldWidget.driver?.directory != widget.driver?.directory) {
+    if (oldWidget.visible != widget.visible || connectionChanged) {
       _syncPendingPolling();
     }
   }
@@ -211,10 +216,11 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
           : null;
       final version = hasSnapPolicy ? snap!.version : widget.identity.version;
       setState(() {
+        // Only explicitly injected drivers opt in to sharing public trust data.
+        _trustJson = widget.driver == null ? null : snap?.trustJson;
         if (snap != null) {
           if (snap.version > 0) _activeVersion = snap.version;
           _expiresAt = snap.expiresAt;
-          _trustJson = snap.trustJson;
         }
         final canReplace =
             !_dirty || (discardDraft && _rawJson.text == originalSource);
@@ -440,7 +446,9 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(builder: _buildStudio);
+
+  Widget _buildStudio(BuildContext context, BoxConstraints box) {
     final p = CockpitPalette.of(context);
     final node = _node;
     final version = _activeVersion ?? _draftVersion;
@@ -448,13 +456,21 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
         !_busy && (node != null || widget.onPublishOverride != null);
     final canRenew = !_busy && (node != null || widget.onRenewOverride != null);
     final rules = readAclRules(_working);
-    final allowCount = rules.where((r) {
+    final groups = readAclGroups(_working);
+    final hosts = readAclHosts(_working);
+    final view = PolicyAclView(
+      rules: rules,
+      groups: groups,
+      hosts: hosts,
+      showExitInfo: widget.showExitInfo,
+    );
+    final ruleCount = view.indexed.length;
+    final allowCount = view.indexed.where((entry) {
+      final r = entry.$2;
       final a = '${r['action'] ?? 'accept'}'.trim().toLowerCase();
       return a != 'drop' && a != 'deny';
     }).length;
-    final denyCount = rules.length - allowCount;
-    final groups = readAclGroups(_working);
-    final hosts = readAclHosts(_working);
+    final denyCount = ruleCount - allowCount;
     final members = readPolicyMembers(_working);
     final dns = _working['dns'] as Map? ?? const {};
 
@@ -478,9 +494,20 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
       leaseExpired ? 'Expired' : (version > 0 ? 'Signed' : 'Paired'),
     );
     final statusTone = leaseExpired ? PillTone.danger : PillTone.ok;
+    final layout = AckTierWorkbenchLayout.maybeOf(context);
+    final embedded = layout?.maxWidth != null || layout?.padding != null;
+    final padding =
+        layout?.padding ??
+        EdgeInsets.symmetric(
+          horizontal: box.maxWidth >= 800 ? nodeWorkbenchGutter : 14,
+        );
+    final maxWidth = layout?.maxWidth ?? nodeWorkbenchWidth;
     final screen = MediaQuery.sizeOf(context);
-    final showKpis = screen.width >= 720 && screen.height >= 620;
-
+    final showKpis = embedded
+        ? maxWidth >= 720 &&
+              box.maxWidth - padding.horizontal >= 720 &&
+              box.maxHeight - padding.vertical >= 620
+        : screen.width >= 720 && screen.height >= 620;
     final hasTrust = _trustJson != null && _trustJson!.trim().isNotEmpty;
     final publicKey = widget.identity.publicKey;
     final membersTabLabel = _pendingRequests > 0
@@ -513,7 +540,7 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                   tabs: [
                     Tab(
                       height: 32,
-                      text: '${tr(context, 'ACL rules')} (${rules.length})',
+                      text: '${tr(context, 'ACL rules')} ($ruleCount)',
                     ),
                     Tab(height: 32, text: membersTabLabel),
                     Tab(height: 32, text: tr(context, 'Enrollment')),
@@ -608,7 +635,7 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                                 ),
                               ),
                             ),
-                          if (hasTrust && widget.driver is MobileTrustedNode)
+                          if (hasTrust)
                             TextButton(
                               onPressed: () async {
                                 await Clipboard.setData(
@@ -661,6 +688,7 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
             controller: _tabs,
             children: [
               StudioAclTab(
+                showExitInfo: widget.showExitInfo,
                 rules: rules,
                 groups: groups,
                 hosts: hosts,
@@ -673,6 +701,7 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                 mutatePolicy: _commitImmediatePolicy,
               ),
               StudioMembersTab(
+                showExitInfo: widget.showExitInfo,
                 readDraft: () => _working,
                 mutatePolicy: _commitImmediatePolicy,
                 immediatePublish: canPublish && !_dirty,
@@ -681,6 +710,7 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                 deviceRecords: node == null
                     ? null
                     : TrustedDeviceRecords(
+                        showExitInfo: widget.showExitInfo,
                         key: ValueKey((
                           node.center,
                           node.directory,
@@ -718,9 +748,7 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                   revoke: node.revokeKey,
                   joinServerHint: node.center.toString(),
                   allowInsecureHttp: widget.allowInsecureHttp,
-                  trustJson: widget.driver is MobileTrustedNode
-                      ? _trustJson
-                      : null,
+                  trustJson: _trustJson,
                   onExportTrust: null,
                 ),
               StudioDnsStunTab(
@@ -742,30 +770,37 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         spacing: 12,
                         children: [
-                          const CockpitPanelHeader(
+                          CockpitPanelHeader(
                             icon: Icons.code_rounded,
-                            title: 'Full policy JSON',
+                            title: widget.showExitInfo
+                                ? 'Full policy JSON'
+                                : 'Policy preview (read-only)',
                           ),
                           if (version > 0)
                             SelectableText(
                               '${tr(context, 'Signed version')}: $version',
                               style: Theme.of(context).textTheme.bodySmall,
                             ),
-                          PolicySourceField(
-                            controller: _rawJson,
-                            readOnly: _busy,
-                            label: 'Full policy JSON',
-                            onChanged: (text) {
-                              setState(() {
-                                _dirty = true;
-                                final parsed = parsePolicy(text);
-                                if (parsed != null) {
-                                  _working = deepCloneJson(parsed);
-                                  _syncControllers();
-                                }
-                              });
-                            },
-                          ),
+                          if (!widget.showExitInfo)
+                            Builder(
+                              builder: (_) => JsonView(view.preview(_working)),
+                            )
+                          else
+                            PolicySourceField(
+                              controller: _rawJson,
+                              readOnly: _busy,
+                              label: 'Full policy JSON',
+                              onChanged: (text) {
+                                setState(() {
+                                  _dirty = true;
+                                  final parsed = parsePolicy(text);
+                                  if (parsed != null) {
+                                    _working = deepCloneJson(parsed);
+                                    _syncControllers();
+                                  }
+                                });
+                              },
+                            ),
                         ],
                       ),
                     ),
@@ -778,130 +813,121 @@ class _TrustedAclStudioState extends State<TrustedAclStudio>
       ],
     );
 
-    return LayoutBuilder(
-      builder: (context, box) => Padding(
-        padding: EdgeInsets.symmetric(
-          horizontal: box.maxWidth >= 800 ? nodeWorkbenchGutter : 14,
+    final header = <Widget>[
+      if (_error case final error?) FailureText(error),
+      if (_dirty && version > _draftVersion)
+        StudioBannerNote(
+          tone: PillTone.warn,
+          text: tr(
+            context,
+            'The active policy has changed. Reload it before publishing this draft.',
+          ),
         ),
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: nodeWorkbenchWidth),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+      if (leaseExpired || leaseExpiringSoon)
+        StudioBannerNote(
+          tone: leaseExpired ? PillTone.danger : PillTone.warn,
+          text: tr(
+            context,
+            leaseExpired
+                ? 'Signed network authorization has expired. Renew authorization to restore mesh connectivity.'
+                : 'Signed network authorization expires within 48 hours. Renew authorization to keep peers connected.',
+          ),
+        ),
+      if (_pendingRequests > 0 && _tabs.index != 1)
+        InkWell(
+          borderRadius: BorderRadius.circular(12),
+          splashFactory: NoSplash.splashFactory,
+          overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+          onTap: () => _tabs.animateTo(1),
+          child: CockpitInsetBox(
+            tone: PillTone.warn,
+            radius: 12,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            child: Row(
+              spacing: 10,
               children: [
-                if (_busy) const LinearProgressIndicator(),
+                CockpitStatusPill(
+                  label: '$_pendingRequests',
+                  tone: PillTone.warn,
+                  compact: true,
+                ),
+                Expanded(
+                  child: Text(
+                    tr(context, 'Pending device enrollment requests'),
+                    style: Theme.of(context).textTheme.bodyMedium
+                        ?.copyWith(fontWeight: FontWeight.w500),
+                  ),
+                ),
+                OutlinedButton.icon(
+                  onPressed: () => _tabs.animateTo(1),
+                  style: compactCockpitButtonStyle(context),
+                  icon: const Icon(Icons.arrow_forward_rounded, size: 14),
+                  label: Text(tr(context, 'Approve device')),
+                ),
+              ],
+            ),
+          ),
+        ),
+      if (node == null && widget.onConnectCenter != null)
+        ButtonRow(
+          children: [
+            Text(
+              tr(
+                context,
+                'Connect the signing center to manage devices and publish policy.',
+              ),
+            ),
+            OutlinedButton.icon(
+              onPressed: widget.onConnectCenter,
+              icon: const Icon(Icons.link_rounded, size: 16),
+              label: Text(tr(context, 'Connect signing center')),
+            ),
+          ],
+        ),
+      if (showKpis)
+        PolicyTopKpisBar(
+          dense: true,
+          statusLabel: statusLabel,
+          statusSubtitle: tr(context, 'Network owner'),
+          statusTone: statusTone,
+          ruleCount: ruleCount,
+          allowCount: allowCount,
+          denyCount: denyCount,
+          groupCount: view.groups.length,
+          hostCount: view.hosts.length,
+          memberCount: members.length,
+          totalHits: totalHits,
+          dropHits: dropHits,
+        ),
+    ];
+
+    return Padding(
+      padding: padding,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: maxWidth),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (_busy) const LinearProgressIndicator(),
+              if (layout?.padding == null || header.isNotEmpty)
                 Padding(
-                  padding: const EdgeInsets.only(top: 16, bottom: 12),
+                  padding: EdgeInsets.only(
+                    top: layout?.padding == null ? 16 : 0,
+                    bottom: 12,
+                  ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     spacing: 10,
-                    children: [
-                      if (_error case final error?) FailureText(error),
-                      if (_dirty && version > _draftVersion)
-                        StudioBannerNote(
-                          tone: PillTone.warn,
-                          text: tr(
-                            context,
-                            'The active policy has changed. Reload it before publishing this draft.',
-                          ),
-                        ),
-                      if (leaseExpired || leaseExpiringSoon)
-                        StudioBannerNote(
-                          tone: leaseExpired ? PillTone.danger : PillTone.warn,
-                          text: tr(
-                            context,
-                            leaseExpired
-                                ? 'Signed network authorization has expired. Renew authorization to restore mesh connectivity.'
-                                : 'Signed network authorization expires within 48 hours. Renew authorization to keep peers connected.',
-                          ),
-                        ),
-                      if (_pendingRequests > 0 && _tabs.index != 1)
-                        InkWell(
-                          borderRadius: BorderRadius.circular(12),
-                          splashFactory: NoSplash.splashFactory,
-                          overlayColor: const WidgetStatePropertyAll(
-                            Colors.transparent,
-                          ),
-                          onTap: () => _tabs.animateTo(1),
-                          child: CockpitInsetBox(
-                            tone: PillTone.warn,
-                            radius: 12,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 10,
-                            ),
-                            child: Row(
-                              spacing: 10,
-                              children: [
-                                CockpitStatusPill(
-                                  label: '$_pendingRequests',
-                                  tone: PillTone.warn,
-                                  compact: true,
-                                ),
-                                Expanded(
-                                  child: Text(
-                                    tr(
-                                      context,
-                                      'Pending device enrollment requests',
-                                    ),
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .bodyMedium
-                                        ?.copyWith(fontWeight: FontWeight.w500),
-                                  ),
-                                ),
-                                OutlinedButton.icon(
-                                  onPressed: () => _tabs.animateTo(1),
-                                  style: compactCockpitButtonStyle(context),
-                                  icon: const Icon(
-                                    Icons.arrow_forward_rounded,
-                                    size: 14,
-                                  ),
-                                  label: Text(tr(context, 'Approve device')),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      if (node == null && widget.onConnectCenter != null)
-                        ButtonRow(
-                          children: [
-                            Text(
-                              tr(
-                                context,
-                                'Connect the signing center to manage devices and publish policy.',
-                              ),
-                            ),
-                            OutlinedButton.icon(
-                              onPressed: widget.onConnectCenter,
-                              icon: const Icon(Icons.link_rounded, size: 16),
-                              label: Text(
-                                tr(context, 'Connect signing center'),
-                              ),
-                            ),
-                          ],
-                        ),
-                      if (showKpis)
-                        PolicyTopKpisBar(
-                          dense: true,
-                          statusLabel: statusLabel,
-                          statusSubtitle: tr(context, 'Network owner'),
-                          statusTone: statusTone,
-                          ruleCount: rules.length,
-                          allowCount: allowCount,
-                          denyCount: denyCount,
-                          groupCount: groups.length,
-                          hostCount: hosts.length,
-                          memberCount: members.length,
-                          totalHits: totalHits,
-                          dropHits: dropHits,
-                        ),
-                    ],
+                    children: header,
                   ),
                 ),
-                Expanded(child: centerStage),
-              ],
-            ),
+              Expanded(
+                child: embedded
+                    ? WorkbenchContent(child: centerStage)
+                    : centerStage,
+              ),
+            ],
           ),
         ),
       ),

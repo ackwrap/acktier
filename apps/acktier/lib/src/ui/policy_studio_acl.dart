@@ -6,6 +6,7 @@ import '../services/managed.dart' show deepCloneJson;
 import 'cockpit_widgets.dart';
 import 'policy_acl_helpers.dart';
 import 'policy_acl_modals.dart';
+import 'policy_acl_visibility.dart';
 import 'policy_studio_tabs.dart';
 import 'shared.dart';
 import 'theme.dart';
@@ -26,6 +27,7 @@ class StudioAclTab extends StatelessWidget {
     this.basePolicy,
     this.basePolicyLabel = 'Published',
     this.compactWorkbench = false,
+    this.showExitInfo = true,
     @Deprecated('Unused; members/groups/hosts are passed directly')
     this.suggestions = const [],
   });
@@ -41,10 +43,36 @@ class StudioAclTab extends StatelessWidget {
   final Json? basePolicy;
   final String basePolicyLabel;
   final bool compactWorkbench;
+
+  /// Also applies to the rule editor, wizard and connectivity simulator.
+  final bool showExitInfo;
   final List<String> suggestions;
 
   @override
   Widget build(BuildContext context) {
+    final view = PolicyAclView(
+      rules: rules,
+      groups: groups,
+      hosts: hosts,
+      showExitInfo: showExitInfo,
+    );
+    final content = _buildRules(context, view);
+    final layout = AckTierWorkbenchLayout.maybeOf(context);
+    if (layout == null || WorkbenchContent.contains(context)) return content;
+    return Padding(
+      padding: layout.padding ?? EdgeInsets.zero,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: layout.maxWidth ?? double.infinity,
+          ),
+          child: content,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRules(BuildContext context, PolicyAclView view) {
     final p = CockpitPalette.of(context);
     final effectivePolicy =
         policy ??
@@ -58,16 +86,16 @@ class StudioAclTab extends StatelessWidget {
     final q = query.trim().toLowerCase();
     final searching = q.isNotEmpty;
     final indexed = <(int, Json)>[
-      for (var i = 0; i < rules.length; i++)
+      for (final (i, rule) in view.indexed)
         if (!searching ||
             _ruleSearchText(
               i,
-              rules[i],
+              rule,
               members: members,
-              groups: groups,
+              groups: view.groups,
               internetLabel: internetLabel,
             ).contains(q))
-          (i, rules[i]),
+          (i, rule),
     ];
 
     final aliases = CockpitResponsiveGrid(
@@ -76,20 +104,22 @@ class StudioAclTab extends StatelessWidget {
       spacing: compactWorkbench ? 0 : 12,
       children: [
         _GroupsCard(
-          groups: groups,
+          view: view,
           members: members,
           mutatePolicy: mutatePolicy,
           compact: compactWorkbench,
         ),
         _HostsCard(
-          hosts: hosts,
+          view: view,
           mutatePolicy: mutatePolicy,
           compact: compactWorkbench,
         ),
       ],
     );
     return ListView(
-      padding: const EdgeInsets.only(bottom: 16),
+      padding: AckTierWorkbenchLayout.maybeOf(context)?.padding == null
+          ? const EdgeInsets.only(bottom: 16)
+          : EdgeInsets.zero,
       children: [
         Card(
           shape: compactWorkbench
@@ -109,13 +139,17 @@ class StudioAclTab extends StatelessWidget {
                 CockpitPanelHeader(
                   icon: Icons.rule_rounded,
                   title: 'ACL rules',
-                  subtitle: 'Evaluated top-to-bottom. Click edit or use the quick wizard to build common isolation rules.',
+                  subtitle: showExitInfo
+                      ? 'Evaluated top-to-bottom. Click edit or use the quick wizard to build common isolation rules.'
+                      : 'Rules are evaluated from top to bottom. Use the wizard to isolate a node or allow full mesh.',
                   trailing: Wrap(
                     spacing: 8,
                     runSpacing: 8,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      if (rules.isNotEmpty || searching || !compactWorkbench)
+                      if (view.indexed.isNotEmpty ||
+                          searching ||
+                          !compactWorkbench)
                         CockpitSearchField(
                           value: query,
                           hint: 'Filter rules',
@@ -126,6 +160,7 @@ class StudioAclTab extends StatelessWidget {
                         onPressed: () => showAccessMatrixDialog(
                           context,
                           policy: effectivePolicy,
+                          showExitInfo: showExitInfo,
                           basePolicy: basePolicy,
                           basePolicyLabel: basePolicyLabel,
                         ),
@@ -137,9 +172,10 @@ class StudioAclTab extends StatelessWidget {
                         onPressed: () async {
                           final plan = await showQuickRuleWizardDialog(
                             context,
+                            showExitInfo: showExitInfo,
                             members: members,
-                            groups: groups,
-                            hosts: hosts,
+                            groups: view.groups,
+                            hosts: view.hosts,
                           );
                           if (plan == null ||
                               (plan.prepend.isEmpty && plan.append.isEmpty)) {
@@ -168,9 +204,10 @@ class StudioAclTab extends StatelessWidget {
                         onPressed: () async {
                           final created = await showAclRuleDialog(
                             context,
+                            showExitInfo: showExitInfo,
                             members: members,
-                            groups: groups,
-                            hosts: hosts,
+                            groups: view.groups,
+                            hosts: view.hosts,
                             overlay: overlay,
                           );
                           if (created == null) return;
@@ -207,50 +244,39 @@ class StudioAclTab extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           if (wide) _buildHeaderRow(context, p),
-                          for (final (idx, rule) in indexed) ...[
+                          for (final (pos, (idx, rule)) in indexed.indexed) ...[
                             const Divider(height: 1),
                             _AclRuleRow(
                               index: idx,
                               rule: rule,
                               members: members,
-                              groups: groups,
-                              hosts: hosts,
+                              groups: view.groups,
+                              hosts: view.hosts,
                               policy: effectivePolicy,
                               wide: wide,
                               reorderLocked: searching,
-                              onMoveUp: idx > 0 && !searching
-                                  ? () => mutatePolicy((policy) {
-                                      final acl = ensureAclMap(policy);
-                                      final list = readAclRules(policy);
-                                      final item = list.removeAt(idx);
-                                      list.insert(idx - 1, item);
-                                      acl['acls'] = list;
-                                    })
+                              onMoveUp: pos > 0 && !searching
+                                  ? () => _swap(view, pos - 1, pos)
                                   : null,
-                              onMoveDown: idx < rules.length - 1 && !searching
-                                  ? () => mutatePolicy((policy) {
-                                      final acl = ensureAclMap(policy);
-                                      final list = readAclRules(policy);
-                                      final item = list.removeAt(idx);
-                                      list.insert(idx + 1, item);
-                                      acl['acls'] = list;
-                                    })
+                              onMoveDown: pos < indexed.length - 1 && !searching
+                                  ? () => _swap(view, pos, pos + 1)
                                   : null,
                               onEdit: () async {
                                 final edited = await showAclRuleDialog(
                                   context,
                                   existing: rule,
                                   editIndex: idx,
+                                  showExitInfo: showExitInfo,
                                   members: members,
-                                  groups: groups,
-                                  hosts: hosts,
+                                  groups: view.groups,
+                                  hosts: view.hosts,
                                   overlay: overlay,
                                 );
                                 if (edited == null) return;
                                 mutatePolicy((policy) {
                                   final acl = ensureAclMap(policy);
                                   final list = readAclRules(policy);
-                                  list[idx] = edited;
+                                  view.replace(list, idx, edited);
                                   acl['acls'] = list;
                                 });
                               },
@@ -269,8 +295,8 @@ class StudioAclTab extends StatelessWidget {
                                     },
                               onDelete: () => mutatePolicy((policy) {
                                 final acl = ensureAclMap(policy);
-                                final list = readAclRules(policy)
-                                  ..removeAt(idx);
+                                final list = readAclRules(policy);
+                                view.replace(list, idx, null);
                                 acl['acls'] = list;
                               }),
                             ),
@@ -297,6 +323,18 @@ class StudioAclTab extends StatelessWidget {
         if (compactWorkbench) Card(child: aliases) else aliases,
       ],
     );
+  }
+
+  void _swap(PolicyAclView view, int first, int second) {
+    mutatePolicy((policy) {
+      final list = readAclRules(policy);
+      final (a, left) = view.indexed[first];
+      final (b, right) = view.indexed[second];
+      // Replace the later item first: splitting mixed rules may shift indices.
+      view.replace(list, b, left);
+      view.replace(list, a, right);
+      ensureAclMap(policy)['acls'] = list;
+    });
   }
 
   static String _ruleSearchText(
@@ -620,13 +658,14 @@ class _AclRuleRow extends StatelessWidget {
 
 class _GroupsCard extends StatelessWidget {
   const _GroupsCard({
-    required this.groups,
+    required this.view,
     required this.members,
     required this.mutatePolicy,
     this.compact = false,
   });
 
-  final Map<String, List<String>> groups;
+  final PolicyAclView view;
+  Map<String, List<String>> get groups => view.groups;
   final List<Json> members;
   final PolicyMutator mutatePolicy;
   final bool compact;
@@ -648,6 +687,7 @@ class _GroupsCard extends StatelessWidget {
               onPressed: () async {
                 final res = await showGroupDialog(
                   context,
+                  showExitInfo: view.showExitInfo,
                   policyMembers: members,
                 );
                 if (res == null) return;
@@ -656,7 +696,7 @@ class _GroupsCard extends StatelessWidget {
                   final map = Map<String, dynamic>.from(
                     acl['groups'] as Map? ?? const {},
                   );
-                  map[res.name] = res.members;
+                  map[res.name] = view.groupValues(res.name, res.members);
                   acl['groups'] = map;
                 });
               },
@@ -704,6 +744,7 @@ class _GroupsCard extends StatelessWidget {
                       onPressed: () async {
                         final res = await showGroupDialog(
                           context,
+                          showExitInfo: view.showExitInfo,
                           existingName: entry.key,
                           existingMembers: entry.value,
                           policyMembers: members,
@@ -714,7 +755,10 @@ class _GroupsCard extends StatelessWidget {
                           final map = Map<String, dynamic>.from(
                             acl['groups'] as Map? ?? const {},
                           )..remove(entry.key);
-                          map[res.name] = res.members;
+                          map[res.name] = view.groupValues(
+                            entry.key,
+                            res.members,
+                          );
                           acl['groups'] = map;
                         });
                       },
@@ -744,12 +788,13 @@ class _GroupsCard extends StatelessWidget {
 
 class _HostsCard extends StatelessWidget {
   const _HostsCard({
-    required this.hosts,
+    required this.view,
     required this.mutatePolicy,
     this.compact = false,
   });
 
-  final Map<String, String> hosts;
+  final PolicyAclView view;
+  Map<String, String> get hosts => view.hosts;
   final PolicyMutator mutatePolicy;
   final bool compact;
 
@@ -767,7 +812,7 @@ class _HostsCard extends StatelessWidget {
             title: 'Host aliases',
             trailing: OutlinedButton.icon(
               onPressed: () async {
-                final res = await showHostDialog(context);
+                final res = await showHostDialog(context, view: view);
                 if (res == null) return;
                 mutatePolicy((policy) {
                   final acl = ensureAclMap(policy);
@@ -816,6 +861,7 @@ class _HostsCard extends StatelessWidget {
                       onPressed: () async {
                         final res = await showHostDialog(
                           context,
+                          view: view,
                           existingAlias: entry.key,
                           existingAddress: entry.value,
                         );

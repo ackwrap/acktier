@@ -8,6 +8,7 @@ import '../services/center.dart';
 import '../services/invite_bundle.dart';
 import '../services/trusted_backend.dart';
 import 'cockpit_widgets.dart';
+import 'policy_acl_visibility.dart';
 import 'shared.dart';
 import 'theme.dart';
 
@@ -20,6 +21,7 @@ class TrustedDeviceRecords extends StatefulWidget {
     required this.stagedKeys,
     required this.onApprove,
     this.onPendingCountChanged,
+    this.showExitInfo = true,
   });
 
   final TrustedNodeDriver node;
@@ -28,6 +30,7 @@ class TrustedDeviceRecords extends StatefulWidget {
   final Set<Object?> stagedKeys;
   final ValueChanged<Json>? onApprove;
   final ValueChanged<int>? onPendingCountChanged;
+  final bool showExitInfo;
 
   @override
   State<TrustedDeviceRecords> createState() => _TrustedDeviceRecordsState();
@@ -189,7 +192,8 @@ class _TrustedDeviceRecordsState extends State<TrustedDeviceRecords> {
                           runSpacing: 6,
                           children: [
                             FilledButton.tonalIcon(
-                              onPressed: _error != null ||
+                              onPressed:
+                                  _error != null ||
                                       widget.onApprove == null ||
                                       _rejectingKey == request['nodeKey']
                                   ? null
@@ -216,7 +220,9 @@ class _TrustedDeviceRecordsState extends State<TrustedDeviceRecords> {
                             ),
                           ],
                         ),
-                  record: request,
+                  record: widget.showExitInfo
+                      ? request
+                      : policyRecordPreview(request),
                 ),
               const Divider(height: 8),
               const CockpitPanelHeader(
@@ -250,7 +256,9 @@ class _TrustedDeviceRecordsState extends State<TrustedDeviceRecords> {
                       dot: true,
                       compact: true,
                     ),
-                    record: device,
+                    record: widget.showExitInfo
+                        ? device
+                        : policyRecordPreview(device),
                   ),
             ],
           ],

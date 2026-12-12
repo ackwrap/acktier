@@ -42,6 +42,17 @@ class AckTierWorkbenchLayout extends InheritedWidget {
       maxWidth != oldWidget.maxWidth || padding != oldWidget.padding;
 }
 
+/// Nested pages share the width and insets already applied by the studio.
+class WorkbenchContent extends InheritedWidget {
+  const WorkbenchContent({super.key, required super.child});
+
+  static bool contains(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<WorkbenchContent>() != null;
+
+  @override
+  bool updateShouldNotify(WorkbenchContent oldWidget) => false;
+}
+
 class AppPage extends StatelessWidget {
   const AppPage({super.key, required this.children})
     : body = null,
@@ -64,6 +75,7 @@ class AppPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final desktop = isDesktopConsole(context);
+    final nested = WorkbenchContent.contains(context);
     final layout = workbench ? AckTierWorkbenchLayout.maybeOf(context) : null;
     final maxWidth =
         layout?.maxWidth ??
@@ -73,19 +85,23 @@ class AppPage extends StatelessWidget {
     return SafeArea(
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final padding =
-              layout?.padding ??
-              EdgeInsets.symmetric(
-                horizontal: workbench && desktop && constraints.maxWidth >= 800
-                    ? nodeWorkbenchGutter
-                    : constraints.maxWidth >= 800
-                    ? (desktop ? desktopGutter : 24)
-                    : 14,
-                vertical: 16,
-              );
+          final padding = nested
+              ? EdgeInsets.zero
+              : layout?.padding ??
+                    EdgeInsets.symmetric(
+                      horizontal:
+                          workbench && desktop && constraints.maxWidth >= 800
+                          ? nodeWorkbenchGutter
+                          : constraints.maxWidth >= 800
+                          ? (desktop ? desktopGutter : 24)
+                          : 14,
+                      vertical: 16,
+                    );
           final content = Center(
             child: ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: maxWidth),
+              constraints: BoxConstraints(
+                maxWidth: nested ? double.infinity : maxWidth,
+              ),
               child:
                   body ??
                   Column(

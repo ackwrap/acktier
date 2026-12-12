@@ -118,6 +118,7 @@ export 'src/ui/p2p_mesh_badges.dart'
 export 'src/ui/p2p_mesh_card.dart'
     show DecentralizedMeshCard, MobileP2pLocalNodeBackend;
 export 'src/ui/policy_studio_acl.dart' show StudioAclTab;
+export 'src/ui/policy_studio_chrome.dart' show PolicyTopKpisBar;
 export 'src/ui/policy_studio_tabs.dart' show PolicyMutator;
 export 'src/ui/self_exit_conflict_dialog.dart' show showSelfExitConflictDialog;
 export 'src/ui/shared.dart' show AckTierWorkbenchLayout;

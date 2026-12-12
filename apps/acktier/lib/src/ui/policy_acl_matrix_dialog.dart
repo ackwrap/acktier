@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../l10n.dart';
 import '../services/center.dart';
 import 'cockpit_widgets.dart';
+import 'device_labels.dart';
 import 'policy_acl_helpers.dart';
 import 'shared.dart';
 import 'theme.dart';
@@ -10,11 +11,13 @@ import 'theme.dart';
 Future<void> showAccessMatrixDialog(
   BuildContext context, {
   required Json policy,
+  bool showExitInfo = true,
   Json? basePolicy,
   String basePolicyLabel = 'Published',
 }) => showDialog<void>(
   context: context,
   builder: (_) => _AccessMatrixDialog(
+    showExitInfo: showExitInfo,
     policy: policy,
     basePolicy: basePolicy,
     basePolicyLabel: basePolicyLabel,
@@ -23,11 +26,13 @@ Future<void> showAccessMatrixDialog(
 
 class _AccessMatrixDialog extends StatefulWidget {
   const _AccessMatrixDialog({
+    required this.showExitInfo,
     required this.policy,
     this.basePolicy,
     this.basePolicyLabel = 'Published',
   });
 
+  final bool showExitInfo;
   final Json policy;
   final Json? basePolicy;
   final String basePolicyLabel;
@@ -79,7 +84,7 @@ class _AccessMatrixDialogState extends State<_AccessMatrixDialog> {
       dstTarget: _dstTarget,
       proto: _proto,
       port: portDisabled ? '0' : _port.text,
-    );
+    ).where((row) => widget.showExitInfo || !isDefaultRoute(row.ip)).toList();
 
     return AlertDialog(
       title: Text(tr(context, 'Policy connectivity simulator')),
@@ -128,12 +133,20 @@ class _AccessMatrixDialogState extends State<_AccessMatrixDialog> {
                     items: [
                       DropdownMenuItem(
                         value: '',
-                        child: Text(tr(context, 'All targets (Matrix)')),
+                        child: Text(
+                          tr(
+                            context,
+                            widget.showExitInfo
+                                ? 'All targets (Matrix)'
+                                : 'All members and hosts',
+                          ),
+                        ),
                       ),
-                      DropdownMenuItem(
-                        value: 'autogroup:internet',
-                        child: Text(tr(context, 'Internet via exit')),
-                      ),
+                      if (widget.showExitInfo)
+                        DropdownMenuItem(
+                          value: 'autogroup:internet',
+                          child: Text(tr(context, 'Internet via exit')),
+                        ),
                       for (final m in members)
                         if (memberSelector(m).isNotEmpty)
                           DropdownMenuItem(
@@ -144,13 +157,14 @@ class _AccessMatrixDialogState extends State<_AccessMatrixDialog> {
                             ),
                           ),
                       for (final e in hosts.entries)
-                        DropdownMenuItem(
-                          value: 'host:${e.key}',
-                          child: Text(
-                            '${e.key} (${e.value})',
-                            overflow: TextOverflow.ellipsis,
+                        if (widget.showExitInfo || !isDefaultRoute(e.value))
+                          DropdownMenuItem(
+                            value: 'host:${e.key}',
+                            child: Text(
+                              '${e.key} (${e.value})',
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
-                        ),
                     ],
                     onChanged: (v) {
                       if (v != null) setState(() => _dstTarget = v);
@@ -207,6 +221,7 @@ class _AccessMatrixDialogState extends State<_AccessMatrixDialog> {
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     for (var i = 0; i < rows.length; i++) ...[
                       if (i > 0) const Divider(height: 1),
@@ -218,55 +233,62 @@ class _AccessMatrixDialogState extends State<_AccessMatrixDialog> {
                           horizontal: 12,
                           vertical: 8,
                         ),
-                        child: Row(
+                        child: Wrap(
+                          alignment: WrapAlignment.spaceBetween,
+                          runSpacing: 8,
                           spacing: 10,
                           children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    spacing: 6,
-                                    children: [
-                                      Text(
-                                        rows[i].name,
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .bodyMedium
-                                            ?.copyWith(fontWeight: FontWeight.w700),
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Wrap(
+                                  spacing: 6,
+                                  children: [
+                                    Text(
+                                      rows[i].name,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodyMedium
+                                          ?.copyWith(
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                    ),
+                                    if (rows[i].changed)
+                                      CockpitStatusPill(
+                                        label: tr(context, 'Changed'),
+                                        tone: PillTone.warn,
+                                        compact: true,
                                       ),
-                                      if (rows[i].changed)
-                                        CockpitStatusPill(
-                                          label: tr(context, 'Changed'),
-                                          tone: PillTone.warn,
-                                          compact: true,
-                                        ),
-                                    ],
-                                  ),
-                                  Text(
-                                    rows[i].ip,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .bodySmall
-                                        ?.copyWith(color: p.muted),
-                                  ),
-                                ],
-                              ),
+                                  ],
+                                ),
+                                Text(
+                                  rows[i].ip,
+                                  style: Theme.of(context).textTheme.bodySmall
+                                      ?.copyWith(color: p.muted),
+                                ),
+                              ],
                             ),
-                            if (comparePublished && rows[i].published != null)
-                              _DecisionBadge(
-                                prefix: tr(context, widget.basePolicyLabel),
-                                allowed: rows[i].published!.allowed,
-                                ruleIndex: rows[i].published!.ruleIndex,
-                              ),
-                            if (rows[i].draft != null)
-                              _DecisionBadge(
-                                prefix: comparePublished
-                                    ? tr(context, 'Draft')
-                                    : '',
-                                allowed: rows[i].draft!.allowed,
-                                ruleIndex: rows[i].draft!.ruleIndex,
-                              ),
+                            Wrap(
+                              spacing: 10,
+                              runSpacing: 6,
+                              children: [
+                                if (comparePublished &&
+                                    rows[i].published != null)
+                                  _DecisionBadge(
+                                    prefix: tr(context, widget.basePolicyLabel),
+                                    allowed: rows[i].published!.allowed,
+                                    ruleIndex: rows[i].published!.ruleIndex,
+                                  ),
+                                if (rows[i].draft != null)
+                                  _DecisionBadge(
+                                    prefix: comparePublished
+                                        ? tr(context, 'Draft')
+                                        : '',
+                                    allowed: rows[i].draft!.allowed,
+                                    ruleIndex: rows[i].draft!.ruleIndex,
+                                  ),
+                              ],
+                            ),
                           ],
                         ),
                       ),
@@ -305,7 +327,10 @@ class _DecisionBadge extends StatelessWidget {
         : '$prefix: ${tr(context, allowed ? 'Allow' : 'Deny')}';
     final sub = ruleIndex > 0
         ? '#$ruleIndex'
-        : tr(context, allowed ? 'Default member ICMP allowance' : 'Default deny');
+        : tr(
+            context,
+            allowed ? 'Default member ICMP allowance' : 'Default deny',
+          );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [

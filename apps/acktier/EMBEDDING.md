@@ -73,6 +73,8 @@ Give the pane bounded width and height, for example with `Expanded` in a
 and `LocalNodeConfigTab` retain their page scroll views. `LocalNodeLogsTab`
 fills the available height and scrolls its log list independently. No outer
 scroll view is needed. The safe area and spacing inside cards are preserved.
+`TrustedAclStudio` applies the same settings once around its header and all
+five tabs. `StudioAclTab` also accepts the layout scope when mounted on its own.
 
 ### Switch between English and Chinese
 
@@ -147,6 +149,41 @@ and pending requests survive the change.
   `LocalNodeDiagnosticsTab`, `MobileDiagnosticsTab`, `LocalNodeConfigTab`,
   `MobileConfigTab`, `LocalNodeLogsTab`, or `StudioAclTab` in your own navigation.
   The mobile workbench also accepts `topologyBuilder` and `logsBuilder`.
+
+### Embed the policy studio
+
+```dart
+Widget policyPane(TrustedNodeIdentity identity, TrustedNodeValidityDriver driver) =>
+    AckTierWorkbenchLayout(
+      maxWidth: double.infinity,
+      padding: EdgeInsets.zero,
+      child: TrustedAclStudio(
+        identity: identity,
+        driver: driver,
+        showExitInfo: false,
+      ),
+    );
+```
+
+Keep the driver instance stable while working with the same signer. Its
+`inspect()` can supply a non-empty **public** `TrustedSignerSnapshot.trustJson`
+for both copy buttons and the one-paste enrollment invite. This also works with
+a host driver; no mobile bridge is required. Omit the document to hide these
+actions. The driver retains all private signing material.
+
+`LocalNodeConsole` and `MobileNodePage` pass `showExitInfo` to their built-in
+policy studio. When using `policyBuilder` or composing your own pages, set it
+on `TrustedAclStudio` or `StudioAclTab` explicitly. Both default to `true`.
+Hosts building their own header can import `PolicyTopKpisBar` from the same
+`package:acktier_app/acktier.dart` entry point.
+
+With `showExitInfo: false`, rule presets, the quick wizard, member editing and
+connectivity tests omit internet exits and default routes. Ordinary members,
+subnets, host aliases, isolation and mesh rules remain available. The simulator
+uses the full policy and its original rule numbers. Saving a subnet preserves
+existing default routes. Editing or deleting the visible part of a mixed rule
+retains its hidden part with the original action and protocol. The source tab
+shows a filtered, read-only preview; publishing uses the complete draft.
 
 ### Feed individual pages from an existing host
 

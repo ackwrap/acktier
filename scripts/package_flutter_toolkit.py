@@ -82,7 +82,11 @@ def main():
         },
         **{
             f"example/test/{name}": APP / "test" / name
-            for name in ("embedded_enrollment_test.dart", "embedded_workbench_test.dart")
+            for name in (
+                "embedded_enrollment_test.dart",
+                "embedded_policy_test.dart",
+                "embedded_workbench_test.dart",
+            )
         },
         **{source.relative_to(APP).as_posix(): source for source in sources},
     }

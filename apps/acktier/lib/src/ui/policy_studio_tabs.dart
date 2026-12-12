@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../l10n.dart';
 import '../services/center.dart';
 import 'cockpit_widgets.dart';
+import 'device_labels.dart';
 import 'policy_source.dart';
 import 'policy_acl_helpers.dart';
 import 'policy_acl_modals.dart';
@@ -21,6 +22,7 @@ class StudioMembersTab extends StatelessWidget {
     this.confirmRevocation = false,
     this.compactWorkbench = false,
     this.immediatePublish = false,
+    this.showExitInfo = true,
   });
 
   final Json Function() readDraft;
@@ -29,6 +31,7 @@ class StudioMembersTab extends StatelessWidget {
   final bool confirmRevocation;
   final bool compactWorkbench;
   final bool immediatePublish;
+  final bool showExitInfo;
 
   Future<void> _setUpExit(BuildContext context, Json member) async {
     final draft = readDraft();
@@ -71,10 +74,12 @@ class StudioMembersTab extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const CockpitPanelHeader(
+                CockpitPanelHeader(
                   icon: Icons.devices_outlined,
                   title: 'Members & routes',
-                  subtitle: 'Edit member tags and advertised subnet or exit routes in this draft.',
+                  subtitle: showExitInfo
+                      ? 'Edit member tags and advertised subnet or exit routes in this draft.'
+                      : 'Edit member tags and advertised subnets in this draft.',
                 ),
                 const SizedBox(height: 10),
                 if (members.isEmpty)
@@ -98,10 +103,12 @@ class StudioMembersTab extends StatelessWidget {
                     const Divider(height: 1),
                     _MemberRow(
                       member: members[i],
+                      showExitInfo: showExitInfo,
                       showColumns: showColumns,
                       dangerColor: p.danger,
                       onSetUpExit:
-                          members.length > 1 &&
+                          showExitInfo &&
+                              members.length > 1 &&
                               members[i]['nodeKey'] is String &&
                               (members[i]['ipv4'] as String? ?? '').isNotEmpty
                           ? () => _setUpExit(context, members[i])
@@ -110,6 +117,7 @@ class StudioMembersTab extends StatelessWidget {
                         final updated = await showMemberEditDialog(
                           context,
                           member: members[i],
+                          showExitInfo: showExitInfo,
                         );
                         if (updated == null) return;
                         mutatePolicy((policy) {
@@ -163,7 +171,9 @@ class StudioMembersTab extends StatelessWidget {
     }
     final records = deviceRecords;
     return ListView(
-      padding: const EdgeInsets.only(bottom: 12),
+      padding: WorkbenchContent.contains(context)
+          ? EdgeInsets.zero
+          : const EdgeInsets.only(bottom: 12),
       children: [
         LayoutBuilder(
           builder: (context, bounds) {
@@ -279,10 +289,7 @@ class StudioDnsStunTab extends StatelessWidget {
               CockpitField(
                 controller: dnsServers,
                 monospace: true,
-                label: tr(
-                  context,
-                  'Upstream nameservers (comma-separated)',
-                ),
+                label: tr(context, 'Upstream nameservers (comma-separated)'),
                 hint: '1.1.1.1, 8.8.8.8',
                 onChanged: (v) => mutatePolicy((policy) {
                   ensureDnsMap(policy)['nameservers'] = splitCsvTokens(v);
@@ -314,12 +321,7 @@ class StudioDnsStunTab extends StatelessWidget {
                     ? '203.0.113.2:3478'
                     : 'stun2.example.com:3479',
                 onChanged: (v) => mutatePolicy((policy) {
-                  _setStunAddress(
-                    policy,
-                    'secondary',
-                    'stunAltAddr',
-                    v.trim(),
-                  );
+                  _setStunAddress(policy, 'secondary', 'stunAltAddr', v.trim());
                 }),
               ),
               CockpitSwitchTile(
@@ -606,6 +608,7 @@ class StudioBannerNote extends StatelessWidget {
 class _MemberRow extends StatelessWidget {
   const _MemberRow({
     required this.member,
+    required this.showExitInfo,
     required this.showColumns,
     required this.onSetUpExit,
     required this.onEdit,
@@ -615,6 +618,7 @@ class _MemberRow extends StatelessWidget {
   });
 
   final Json member;
+  final bool showExitInfo;
   final bool showColumns;
   final VoidCallback? onSetUpExit;
   final VoidCallback onEdit;
@@ -628,9 +632,10 @@ class _MemberRow extends StatelessWidget {
         .map((e) => '$e')
         .toList();
     final routes = (member['routes'] as List? ?? const [])
+        .where((route) => showExitInfo || !isDefaultRoute(route))
         .map((e) => '$e')
         .toList();
-    final isExit = routes.contains('0.0.0.0/0') || routes.contains('::/0');
+    final isExit = routes.any(isDefaultRoute);
     final editLabel = tr(context, 'Edit member');
     final removeLabel = tr(context, this.removeLabel);
     final theme = Theme.of(context);

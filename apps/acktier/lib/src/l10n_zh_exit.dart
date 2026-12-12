@@ -1,6 +1,18 @@
 part of 'l10n.dart';
 
 const _zhExit = {
+  'One-way isolate node': '单向隔离节点',
+  'Rules are evaluated from top to bottom. Use the wizard to isolate a node or allow full mesh.':
+      '规则从上到下依次匹配。可使用向导隔离节点或放行全网互联。',
+  'All members and hosts': '全部成员和主机',
+  'Isolated node': '要隔离的节点',
+  'Allow all ports between overlay addresses. Subnet routes need separate rules.':
+      '允许虚拟网络地址之间的所有端口。子网路由需要单独设置规则。',
+  'Edit member tags and advertised subnets in this draft.':
+      '在草稿中编辑成员标签和通告的子网。',
+  'Use a member or subnet.': '请选择成员或填写子网。',
+  'Choose another alias.': '请使用其他别名。',
+  'Policy preview (read-only)': '策略预览（只读）',
   'Install the system service to enable virtual LAN access and subnet routes in place of memory TUN mode.':
       '当前使用内存 TUN 模式。请安装系统服务以启用虚拟内网访问和子网路由。',
   'AckTier needs one-time administrator authorization to install the system service and create the virtual adapter for virtual LAN access and subnet routes.':

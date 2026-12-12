@@ -805,6 +805,7 @@ class _LocalNodeConsoleState extends State<LocalNodeConsole> {
           Icons.policy_outlined,
           TrustedAclStudio(
             identity: trusted,
+            showExitInfo: widget.showExitInfo,
             executable: trusted.daemonExecutable ?? _executable,
             centerUrl: trusted.centerUrl,
             status: authorized && trusted.usesCenter(_savedCenterUrl)

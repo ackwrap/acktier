@@ -69,6 +69,7 @@ class _MobileNodePageState extends State<MobileNodePage>
   Json? _status;
   Json? _trustedSnapshot;
   TrustedNodeIdentity? _trustedOverride;
+  MobileTrustedNode? _policyDriver;
   Object? _failure;
   Timer? _poll;
   bool _busy = false;
@@ -107,6 +108,27 @@ class _MobileNodePageState extends State<MobileNodePage>
 
   void _onCodeChanged() {
     if (mounted) setState(() {});
+  }
+
+  // A status refresh must not replace the signer while a policy dialog is open.
+  MobileTrustedNode? _driverFor(TrustedNodeIdentity? trusted) {
+    if (trusted == null || trusted.centerUrl == null) {
+      _policyDriver = null;
+      return null;
+    }
+    final center = centerOrigin(trusted.centerUrl!);
+    final current = _policyDriver;
+    if (current != null &&
+        current.bridge == _bridge &&
+        current.center == center &&
+        current.directory == trusted.directory) {
+      return current;
+    }
+    return _policyDriver = MobileTrustedNode(
+      bridge: _bridge,
+      center: center,
+      directory: trusted.directory,
+    );
   }
 
   @override
@@ -409,13 +431,7 @@ class _MobileNodePageState extends State<MobileNodePage>
         ? _trustedIdentity
         : null;
     final nodeKey = status?['nodeKey'] as String?;
-    final driver = trusted?.centerUrl != null
-        ? MobileTrustedNode(
-            bridge: _bridge,
-            center: centerOrigin(trusted!.centerUrl!),
-            directory: trusted.directory,
-          )
-        : null;
+    final driver = _driverFor(trusted);
 
     final showPolicy = widget.policyBuilder != null || trusted != null;
     final tabLabels = <({String label, IconData icon})>[
@@ -456,6 +472,7 @@ class _MobileNodePageState extends State<MobileNodePage>
       ),
       'Policy' => TrustedAclStudio(
         identity: trusted!,
+        showExitInfo: widget.showExitInfo,
         centerUrl: trusted.centerUrl,
         driver: driver,
         status: trusted.usesCenter(status?['serverUrl'] as String?)
