@@ -6,13 +6,13 @@ Android, or iOS.
 
 ## Install
 
-Extract `acktier_app-0.1.0+1.zip` into the host project, then add the extracted
+Extract `acktier_app-0.2.7+11.zip` into the host project, then add the extracted
 package to the host's `pubspec.yaml`:
 
 ```yaml
 dependencies:
   acktier_app:
-    path: third_party/acktier_app-0.1.0+1
+    path: third_party/acktier_app-0.2.7+11
 
 flutter:
   uses-material-design: true
@@ -79,11 +79,74 @@ MobileNodePage(
   `MobileConfigTab`, `LocalNodeLogsTab`, or `StudioAclTab` in your own navigation.
   The mobile workbench also accepts `topologyBuilder` and `logsBuilder`.
 
+### Feed individual pages from an existing host
+
+Omit `NodeCapability.exitNode` from the capabilities passed to `LocalNodeConsole`
+and `LocalNodePeersTab`. When mounting `LocalNodeOverview` or
+`LocalNodeConfigTab` directly, set `showExitControls: false`. The pages can
+receive the original snapshot, including exit routes and warnings. Exit controls,
+conflict dialogs and requests for the exit catalog/publication are disabled;
+peer eligibility, Ping, peer transport and relay actions are independent.
+
+Keep one `NodeTelemetryBuffer` per backend. Feed it from the host's existing
+snapshot and log handlers, then rebuild the pages (the buffer does not poll or
+notify). Logs use daemon-shaped `time`, `level`, `source` and `message` fields.
+Pause by setting `paused`; clear with `clearLogs()`. `recordSample` resets the
+traffic baseline when authorization is lost. Call `reset()` when switching
+backends, or to also discard logs and pause state at sign-out.
+
+```dart
+final telemetry = NodeTelemetryBuffer(); // keep in the host's State
+telemetry.recordSample(snapshot);
+telemetry.ingestDaemonLogs(logBatch);
+
+LocalNodeOverview(
+  status: snapshot, apiUrl: 'Host backend', busy: false,
+  showExitControls: false, onRefresh: refreshHostSnapshot,
+  rxSeries: telemetry.rxSeries, txSeries: telemetry.txSeries,
+  events: telemetry.recentOverviewEvents(),
+);
+LocalNodeLogsTab(
+  entries: telemetry.logs, paused: telemetry.paused,
+  onTogglePause: () => setState(() => telemetry.paused = !telemetry.paused),
+  onClear: () => setState(telemetry.clearLogs),
+);
+```
+
+### Embed enrollment
+
+`LocalNodeJoinForm` hands a `LocalNodeJoinRequest` to the host, with `serverUrl`,
+optional `hostname`, `authKey` and public `trustJson`. The host owns backend
+selection, trust verification, enrollment and approval polling. Return
+`LocalNodeJoinResult.pendingApproval` to display the approval state, or
+`.joined` on success. Throw on failure to keep the fields available for retry;
+the form displays a localized error without exposing exception details. The
+optional `onCancel` callback leaves the form under host navigation. Use a new
+widget key when changing the enrollment target or starting a new request.
+
+```dart
+LocalNodeJoinForm(
+  serverUrl: 'https://mesh.example.test',
+  suggestHostname: false,
+  onSubmit: submitUsingHostBackend,
+  onCancel: closeHostJoinPage,
+);
+```
+
+Paste accepts an invitation, control URL, code or public trust JSON. It only
+fills fields. Override interpretation via `onSmartPaste`, or use
+`LocalNodeEnrollmentCodeField`, `DevicePublicKeyBanner`, and
+`NodeOnboardingStepper` in your own layout. `parseSmartJoinInput` returns a
+`ParsedJoinInput` (`JoinInputFields.isEmpty` detects unrecognized input).
+Parsing does not verify trust or log submitted values.
+
 ## Example and packaging
 
-The `example/` app mounts the two workbenches in its own `MaterialApp` with
-test data. It makes no network calls and does not open a real VPN. In that
-directory, run `flutter pub get` and `flutter test` to verify both workbenches.
+The `example/` app uses its own navigation on desktop to mount Overview,
+Nodes, Diagnostics, Logs and Join individually. It also shows the mobile
+workbench on mobile. It uses fake backends and does not open a VPN or service.
+Run `flutter pub get` and `flutter test` from `example/` in either the checkout
+or the extracted ZIP. The ZIP includes the public-interface regression tests.
 To run it on a device, use `example/lib/main.dart` in a Flutter host with its
 normal platform runners and the dependency above.
 
@@ -96,3 +159,11 @@ python scripts/package_flutter_toolkit.py
 
 The output goes to `dist/`. Use `--output` to choose another directory. The ZIP
 is a Flutter source dependency for direct distribution.
+
+The ZIP includes only the transitive Dart sources from `acktier.dart`, their
+declared package dependencies (`flutter`, `material_ui` and `file_selector`),
+and the example. It uses the Material icon font
+(`uses-material-design: true`); the embedded pages do not need the standalone
+desktop mark or flag-font assets. Use the host's platform runners and let
+Flutter register the transitive plugins. Hosting the individual pages above
+does not require `acktierd`, a CLI, a signing directory or a system service.

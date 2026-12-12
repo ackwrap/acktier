@@ -4,7 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
-  testWidgets('desktop console uses the host settings and node status', (
+  testWidgets('desktop host composes public pages without a local daemon', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(1280, 800));
@@ -12,12 +12,20 @@ void main() {
     await tester.pumpWidget(const EmbeddedHostApp(mobile: false));
     await tester.pumpAndSettle();
 
-    expect(find.byType(LocalNodeConsole), findsOneWidget);
+    expect(find.byType(LocalNodeOverview), findsOneWidget);
     expect(find.text('Start local daemon'), findsNothing);
-    await tester.tap(find.text('Config'));
-    await tester.pumpAndSettle();
-    expect(find.text('Host settings · 192.0.2.10'), findsOneWidget);
-    expect(tester.takeException(), isNull);
+    for (final (label, type) in [
+      ('Nodes', LocalNodePeersTab),
+      ('Diagnostics', LocalNodeDiagnosticsTab),
+      ('Logs', LocalNodeLogsTab),
+      ('Join', LocalNodeJoinForm),
+    ]) {
+      await tester.tap(find.widgetWithText(TextButton, label).first);
+      await tester.pumpAndSettle();
+      expect(find.byType(type), findsOneWidget);
+      expect(find.text('Synthetic exit warning'), findsNothing);
+      expect(tester.takeException(), isNull);
+    }
   });
 
   testWidgets('mobile console delegates explicit connect and disconnect', (

@@ -75,8 +75,15 @@ def main():
     files = {
         "README.md": APP / "EMBEDDING.md",
         "example/pubspec.yaml": APP / "example" / "pubspec.yaml",
-        "example/lib/main.dart": APP / "example" / "lib" / "main.dart",
-        "example/test/host_test.dart": APP / "example" / "test" / "host_test.dart",
+        **{
+            source.relative_to(APP).as_posix(): source
+            for folder in ("lib", "test")
+            for source in (APP / "example" / folder).rglob("*.dart")
+        },
+        **{
+            f"example/test/{name}": APP / "test" / name
+            for name in ("embedded_enrollment_test.dart", "embedded_workbench_test.dart")
+        },
         **{source.relative_to(APP).as_posix(): source for source in sources},
     }
     args.output.mkdir(parents=True, exist_ok=True)

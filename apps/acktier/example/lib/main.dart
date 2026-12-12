@@ -2,6 +2,8 @@ import 'package:acktier_app/acktier.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'desktop_pages.dart';
+
 void main() => runApp(
   EmbeddedHostApp(
     mobile: switch (defaultTargetPlatform) {
@@ -21,7 +23,6 @@ class EmbeddedHostApp extends StatefulWidget {
 }
 
 class _EmbeddedHostAppState extends State<EmbeddedHostApp> {
-  final _desktop = _DemoDesktop();
   final _mobile = _DemoMobile();
 
   Widget _configuration(BuildContext context, Json? status) => Center(
@@ -39,11 +40,7 @@ class _EmbeddedHostAppState extends State<EmbeddedHostApp> {
               capabilities: const {NodeCapability.nodes},
               configBuilder: _configuration,
             )
-          : LocalNodeConsole(
-              client: _desktop,
-              autoPoll: false,
-              configBuilder: _configuration,
-            ),
+          : const DesktopPages(),
     ),
   );
 }
@@ -55,11 +52,6 @@ const _demoStatus = <String, dynamic>{
   'ipv4': '192.0.2.10',
   'peers': <Json>[],
 };
-
-class _DemoDesktop extends LocalNodeBackend {
-  @override
-  Future<Json> status() async => _demoStatus;
-}
 
 class _DemoMobile implements MobileNodeBackend, MobileVpnControl {
   bool _connected = false;

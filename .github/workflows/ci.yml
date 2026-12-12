@@ -110,4 +110,11 @@ jobs:
           flutter test --no-pub
 
       - name: Verify embeddable Flutter toolkit archive
-        run: python3 scripts/package_flutter_toolkit.py --output "$RUNNER_TEMP/toolkit"
+        run: |
+          set -euo pipefail
+          archive=$(python3 scripts/package_flutter_toolkit.py --output "$RUNNER_TEMP/toolkit")
+          python3 -m zipfile -e "$archive" "$RUNNER_TEMP/toolkit"
+          cd "${archive%.zip}/example"
+          flutter pub get
+          flutter analyze --no-pub
+          flutter test --no-pub
