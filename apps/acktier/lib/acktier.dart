@@ -15,6 +15,8 @@ export 'src/services/daemon_service.dart'
 export 'src/services/desktop_node_config.dart'
     show DesktopConfigRuntime, DesktopNodeConfig;
 export 'src/services/enrollment_trust.dart' show EnrollmentTrustStore;
+export 'src/services/invite_bundle.dart'
+    show ParsedJoinInput, JoinInputFields, parseSmartJoinInput;
 export 'src/services/local_node.dart'
     show
         LocalNodeClient,
@@ -45,8 +47,7 @@ export 'src/services/trusted_backend.dart'
         TrustedNodeValidityDriver,
         TrustedSignerSnapshot;
 export 'src/services/transport_listeners.dart';
-export 'src/ui/center_admin.dart'
-    show CenterAdminConsole, CenterClientFactory;
+export 'src/ui/center_admin.dart' show CenterAdminConsole, CenterClientFactory;
 export 'src/ui/cockpit_controls.dart'
     show
         AppAppearance,
@@ -87,33 +88,39 @@ export 'src/ui/exit_bypass_dialog.dart'
         showExitBypassDialog,
         showExitBypassSettingsDialog;
 export 'src/ui/exit_protection.dart'
-    show
-        ExitProtectionLevel,
-        exitProtectionFromFlags,
-        exitProtectionFromStatus;
-export 'src/ui/exit_upstream_card.dart'
-    show ExitUpstreamCard, redactProxyUrl;
+    show ExitProtectionLevel, exitProtectionFromFlags, exitProtectionFromStatus;
+export 'src/ui/exit_upstream_card.dart' show ExitUpstreamCard, redactProxyUrl;
 export 'src/ui/local_node_console.dart'
     show DesktopNodeControls, LocalNodeConsole, NodeTabBuilder;
+export 'src/ui/local_node_enrollment.dart'
+    show
+        DevicePublicKeyBanner,
+        LocalNodeEnrollmentCodeField,
+        LocalNodeJoinForm,
+        LocalNodeJoinRequest,
+        LocalNodeJoinResult,
+        NodeOnboardingStepper;
 export 'src/ui/local_node_lab_view.dart' show LocalNodeDiagnosticsTab;
 export 'src/ui/local_node_logs_view.dart' show LocalNodeLogsTab;
 export 'src/ui/local_node_overview.dart'
     show LocalNodeOverview, localNodeTopology, localTopologyCenter;
 export 'src/ui/local_node_pages.dart' show LocalNodeConfigTab;
 export 'src/ui/local_node_peers_view.dart' show LocalNodePeersTab;
-export 'src/ui/local_node_telemetry.dart' show LogEntryRecord;
+export 'src/ui/local_node_telemetry.dart'
+    show LogEntryRecord, NodeTelemetryBuffer, NodeOverviewEvent;
 export 'src/ui/mobile_node.dart' show MobileNodePage;
 export 'src/ui/mobile_node_overview.dart' show MobileNodeOverview;
 export 'src/ui/mobile_node_tabs.dart'
     show MobileConfigTab, MobileDiagnosticsTab, MobilePeersTab;
-export 'src/ui/p2p_mesh_badges.dart' show NetworkModeBadge, PeerDirectBlockBadge;
+export 'src/ui/p2p_mesh_badges.dart'
+    show NetworkModeBadge, PeerDirectBlockBadge;
 export 'src/ui/p2p_mesh_card.dart'
     show DecentralizedMeshCard, MobileP2pLocalNodeBackend;
 export 'src/ui/policy_studio_acl.dart' show StudioAclTab;
 export 'src/ui/policy_studio_tabs.dart' show PolicyMutator;
-export 'src/ui/self_exit_conflict_dialog.dart'
-    show showSelfExitConflictDialog;
-export 'src/ui/theme.dart' show CockpitActionButton, CockpitPalette, ackTierTheme;
+export 'src/ui/self_exit_conflict_dialog.dart' show showSelfExitConflictDialog;
+export 'src/ui/theme.dart'
+    show CockpitActionButton, CockpitPalette, ackTierTheme;
 export 'src/ui/topology_preview.dart' show TopologyCenter, TopologyPreview;
 export 'src/ui/transport_listeners_panel.dart'
     show TransportListenersPanel, TransportListenerStatus;

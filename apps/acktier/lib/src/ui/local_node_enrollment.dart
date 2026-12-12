@@ -5,8 +5,9 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../l10n.dart';
-import '../services/center.dart' show isNonLoopbackPlainHttpUrl;
-import '../services/invite_bundle.dart' show groupedKeyBlocks;
+import '../services/center.dart'
+    show AppFailure, centerOrigin, isNonLoopbackPlainHttpUrl;
+import '../services/invite_bundle.dart';
 import 'cockpit_widgets.dart';
 import 'shared.dart';
 import 'theme.dart';
@@ -145,7 +146,7 @@ String? suggestedDeviceHostname() {
   }
 }
 
-class LocalNodeJoinDialog extends StatefulWidget {
+class LocalNodeJoinDialog extends StatelessWidget {
   const LocalNodeJoinDialog({
     super.key,
     required this.serverUrl,
@@ -162,35 +163,206 @@ class LocalNodeJoinDialog extends StatefulWidget {
   final VoidCallback? onOpenConfig;
 
   @override
-  State<LocalNodeJoinDialog> createState() => _LocalNodeJoinDialogState();
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(tr(context, 'Join network')),
+    scrollable: true,
+    content: SizedBox(
+      width: 480,
+      child: LocalNodeJoinForm(
+        serverUrl: serverUrl,
+        hostname: hostname,
+        useSigningCenter: useSigningCenter,
+        allowInsecureHttp: allowInsecureHttp,
+        autofocus: true,
+        smartPaste: false,
+        onCancel: () => Navigator.pop(context),
+        onOpenConfig: onOpenConfig == null
+            ? null
+            : () {
+                Navigator.pop(context);
+                onOpenConfig!();
+              },
+        onSubmit: (request) {
+          Navigator.pop(context, <String, dynamic>{
+            'serverUrl': request.serverUrl,
+            'authKey': ?request.authKey,
+            'hostname': ?request.hostname,
+            if (allowInsecureHttp) 'allowInsecureHttp': true,
+          });
+          return LocalNodeJoinResult.joined;
+        },
+      ),
+    ),
+  );
 }
 
-class _LocalNodeJoinDialogState extends State<LocalNodeJoinDialog> {
+/// Submitted values. Only the host should decide how to verify public trust
+/// and enroll; do not log this record or its fields.
+typedef LocalNodeJoinRequest = ({
+  String serverUrl,
+  String? hostname,
+  String? authKey,
+  String? trustJson,
+});
+
+enum LocalNodeJoinResult { joined, pendingApproval }
+
+/// Standalone, host-driven enrollment fields and actions. Editing or pasting
+/// never submits. An exception from [onSubmit] leaves the form open for retry.
+class LocalNodeJoinForm extends StatefulWidget {
+  const LocalNodeJoinForm({
+    super.key,
+    required this.onSubmit,
+    this.onCancel,
+    this.serverUrl = '',
+    this.hostname = '',
+    this.suggestHostname = true,
+    this.allowInsecureHttp = false,
+    this.autofocus = false,
+    this.smartPaste = true,
+    this.onSmartPaste,
+    this.useSigningCenter = false,
+    this.onOpenConfig,
+  });
+
+  final FutureOr<LocalNodeJoinResult> Function(LocalNodeJoinRequest request)
+  onSubmit;
+  final VoidCallback? onCancel;
+  final String serverUrl;
+  final String hostname;
+  final bool suggestHostname;
+  final bool allowInsecureHttp;
+  final bool autofocus;
+  final bool smartPaste;
+
+  /// Override clipboard interpretation, without sending or storing the input.
+  final FutureOr<ParsedJoinInput> Function(String raw)? onSmartPaste;
+
+  /// When true, [serverUrl] is fixed and supplied by the host.
+  final bool useSigningCenter;
+  final VoidCallback? onOpenConfig;
+
+  @override
+  State<LocalNodeJoinForm> createState() => _LocalNodeJoinFormState();
+}
+
+class _LocalNodeJoinFormState extends State<LocalNodeJoinForm> {
   final _form = GlobalKey<FormState>();
   late final _server = TextEditingController(text: widget.serverUrl);
   late final _hostname = TextEditingController(text: widget.hostname);
   final _key = TextEditingController();
-  late final String? _suggestedHost = suggestedDeviceHostname();
+  late final String? _suggestedHost = widget.suggestHostname
+      ? suggestedDeviceHostname()
+      : null;
+  String? _trustJson;
+  String? _error;
+  LocalNodeJoinResult? _result;
+  bool _busy = false;
+  late (String, String, String) _lastFields;
 
   @override
   void initState() {
     super.initState();
+    _lastFields = (_server.text, _hostname.text, _key.text);
     _server.addListener(_onFieldChanged);
+    _hostname.addListener(_onFieldChanged);
     _key.addListener(_onFieldChanged);
   }
 
   void _onFieldChanged() {
-    if (mounted) setState(() {});
+    final fields = (_server.text, _hostname.text, _key.text);
+    if (fields == _lastFields) return;
+    final addressChanged = fields.$1 != _lastFields.$1;
+    _lastFields = fields;
+    if (!mounted || _busy) return;
+    if (addressChanged && widget.smartPaste) _key.clear();
+    setState(() {
+      if (addressChanged) _trustJson = null;
+      _error = null;
+      _result = null;
+    });
   }
 
   @override
   void dispose() {
-    _server.removeListener(_onFieldChanged);
-    _key.removeListener(_onFieldChanged);
     _server.dispose();
     _hostname.dispose();
     _key.dispose();
     super.dispose();
+  }
+
+  Future<void> _paste(String raw) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final parse = widget.onSmartPaste;
+      final parsed = parse == null
+          ? parseSmartJoinInput(raw)
+          : await parse(raw);
+      if (!mounted) return;
+      if (parsed.isEmpty ||
+          (widget.useSigningCenter &&
+              parsed.serverUrl != null &&
+              centerOrigin(
+                    parsed.serverUrl!,
+                    allowInsecureHttp: widget.allowInsecureHttp,
+                  ) !=
+                  centerOrigin(
+                    widget.serverUrl,
+                    allowInsecureHttp: widget.allowInsecureHttp,
+                  ))) {
+        setState(() => _error = 'Could not use the pasted join input.');
+        return;
+      }
+      if (parsed.serverUrl case final url? when !widget.useSigningCenter) {
+        _server.text = url;
+      }
+      if (parsed.serverUrl != null || parsed.authKey != null) {
+        _key.text = parsed.authKey ?? '';
+      }
+      setState(() {
+        _trustJson = parsed.trustJson;
+        _error = null;
+        _result = null;
+      });
+    } on Object {
+      if (mounted) {
+        setState(() => _error = 'Could not use the pasted join input.');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _submit() async {
+    if (_busy || !_form.currentState!.validate()) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+      _result = null;
+    });
+    try {
+      final result = await widget.onSubmit((
+        serverUrl: (widget.useSigningCenter ? widget.serverUrl : _server.text)
+            .trim(),
+        hostname: _hostname.text.trim().isEmpty ? null : _hostname.text.trim(),
+        authKey: _key.text.trim().isEmpty ? null : _key.text.trim(),
+        trustJson: _trustJson,
+      ));
+      if (!mounted) return;
+      _key.clear();
+      setState(() {
+        _trustJson = null;
+        _result = result;
+      });
+    } on Object {
+      // A backend exception may contain credentials. Never render or log it.
+      if (mounted) {
+        setState(() => _error = 'Join failed. Check the details and retry.');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   @override
@@ -200,125 +372,153 @@ class _LocalNodeJoinDialogState extends State<LocalNodeJoinDialog> {
         !widget.useSigningCenter &&
         !widget.allowInsecureHttp &&
         isNonLoopbackPlainHttpUrl(_server.text);
-    return AlertDialog(
-      title: Text(tr(context, 'Join network')),
-      scrollable: true,
-      content: SizedBox(
-        width: 480,
-        child: Form(
-          key: _form,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: 12,
-            children: [
-              if (widget.useSigningCenter)
-                CockpitInsetBox(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 9,
-                  ),
-                  child: CockpitMetaRow(
-                    label: 'Signing center',
-                    value: widget.serverUrl,
-                    monospace: true,
-                  ),
-                )
-              else
-                CockpitField(
-                  controller: _server,
-                  autofocus: true,
-                  monospace: true,
-                  label: tr(context, 'Node control URL'),
-                  hint: widget.allowInsecureHttp
-                      ? 'http://mesh.example.com:8080'
-                      : 'https://mesh.example.com:8443',
-                  prefixIcon: const Icon(Icons.dns_outlined, size: 18),
-                  validator: (value) {
-                    final missing = requiredText(context, value);
-                    if (missing != null) return missing;
-                    if (!widget.allowInsecureHttp &&
-                        isNonLoopbackPlainHttpUrl(value!)) {
-                      return tr(
-                        context,
-                        'Plaintext HTTP requires enabling "Allow plaintext HTTP (lab only)" in Config.',
-                      );
-                    }
-                    return null;
-                  },
-                ),
-              if (blockedPlainHttp) ...[
-                CockpitNoticeBanner(
-                  tone: PillTone.warn,
-                  message: tr(
+    return Form(
+      key: _form,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 12,
+        children: [
+          if (widget.useSigningCenter)
+            CockpitInsetBox(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              child: CockpitMetaRow(
+                label: 'Signing center',
+                value: widget.serverUrl,
+                monospace: true,
+              ),
+            )
+          else
+            CockpitField(
+              controller: _server,
+              autofocus: widget.autofocus,
+              enabled: !_busy,
+              monospace: true,
+              label: tr(context, 'Node control URL'),
+              hint: widget.allowInsecureHttp
+                  ? 'http://mesh.example.com:8080'
+                  : 'https://mesh.example.com:8443',
+              prefixIcon: const Icon(Icons.dns_outlined, size: 18),
+              validator: (value) {
+                final missing = requiredText(context, value);
+                if (missing != null) return missing;
+                if (!widget.allowInsecureHttp &&
+                    isNonLoopbackPlainHttpUrl(value!)) {
+                  return tr(
                     context,
                     'Plaintext HTTP requires enabling "Allow plaintext HTTP (lab only)" in Config.',
+                  );
+                }
+                if (widget.smartPaste) {
+                  try {
+                    centerOrigin(
+                      value!,
+                      allowInsecureHttp: widget.allowInsecureHttp,
+                    );
+                  } on AppFailure {
+                    return tr(
+                      context,
+                      'Enter an HTTPS URL. HTTP is allowed only on loopback.',
+                    );
+                  }
+                }
+                return null;
+              },
+            ),
+          if (blockedPlainHttp) ...[
+            CockpitNoticeBanner(
+              tone: PillTone.warn,
+              message: tr(
+                context,
+                'Plaintext HTTP requires enabling "Allow plaintext HTTP (lab only)" in Config.',
+              ),
+            ),
+            if (widget.onOpenConfig != null)
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: OutlinedButton.icon(
+                  onPressed: _busy ? null : widget.onOpenConfig,
+                  icon: const Icon(Icons.tune_rounded, size: 15),
+                  label: Text(tr(context, 'Go to Config')),
+                ),
+              ),
+          ],
+          LocalNodeEnrollmentCodeField(
+            controller: _key,
+            useSigningTrust: widget.useSigningCenter,
+            enabled: !_busy,
+            onSmartPaste: widget.smartPaste ? _paste : null,
+          ),
+          if (_trustJson != null) ...[
+            CockpitNoticeBanner(message: tr(context, 'Public trust included')),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TextButton(
+                onPressed: _busy
+                    ? null
+                    : () => setState(() => _trustJson = null),
+                child: Text(tr(context, 'Remove')),
+              ),
+            ),
+          ],
+          CockpitField(
+            controller: _hostname,
+            enabled: !_busy,
+            label: tr(context, 'Hostname (optional)'),
+            suffixIcon:
+                !_busy &&
+                    _hostname.text.isEmpty &&
+                    _suggestedHost != null &&
+                    _suggestedHost.isNotEmpty
+                ? TextButton(
+                    onPressed: () =>
+                        setState(() => _hostname.text = _suggestedHost),
+                    child: Text(_suggestedHost),
+                  )
+                : null,
+          ),
+          if (_error case final message?)
+            CockpitNoticeBanner(
+              tone: PillTone.danger,
+              message: tr(context, message),
+            ),
+          if (_result case final result?)
+            CockpitNoticeBanner(
+              tone: result == LocalNodeJoinResult.joined
+                  ? PillTone.ok
+                  : PillTone.info,
+              message: tr(
+                context,
+                result == LocalNodeJoinResult.joined
+                    ? 'Joined network'
+                    : 'Pending approval',
+              ),
+            ),
+          Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (widget.onCancel != null)
+                TextButton(
+                  onPressed: _busy ? null : widget.onCancel,
+                  child: Text(tr(context, 'Cancel')),
+                ),
+              FilledButton(
+                onPressed: _busy || _result != null ? null : _submit,
+                child: Text(
+                  tr(
+                    context,
+                    !widget.useSigningCenter && codeEmpty
+                        ? 'Submit join request'
+                        : 'Join network',
                   ),
                 ),
-                if (widget.onOpenConfig != null)
-                  Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: OutlinedButton.icon(
-                      onPressed: () {
-                        Navigator.pop(context);
-                        widget.onOpenConfig!();
-                      },
-                      icon: const Icon(Icons.tune_rounded, size: 15),
-                      label: Text(tr(context, 'Go to Config')),
-                    ),
-                  ),
-              ],
-              LocalNodeEnrollmentCodeField(
-                controller: _key,
-                useSigningTrust: widget.useSigningCenter,
-              ),
-              CockpitField(
-                controller: _hostname,
-                label: tr(context, 'Hostname (optional)'),
-                suffixIcon:
-                    _hostname.text.isEmpty &&
-                        _suggestedHost != null &&
-                        _suggestedHost.isNotEmpty
-                    ? TextButton(
-                        onPressed: () =>
-                            setState(() => _hostname.text = _suggestedHost),
-                        child: Text(_suggestedHost),
-                      )
-                    : null,
               ),
             ],
           ),
-        ),
+        ],
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: Text(tr(context, 'Cancel')),
-        ),
-        FilledButton(
-          onPressed: () {
-            if (!_form.currentState!.validate()) return;
-            final serverUrl = widget.useSigningCenter
-                ? widget.serverUrl
-                : _server.text;
-            Navigator.pop(context, <String, dynamic>{
-              'serverUrl': serverUrl.trim(),
-              if (_key.text.trim().isNotEmpty) 'authKey': _key.text.trim(),
-              if (_hostname.text.trim().isNotEmpty)
-                'hostname': _hostname.text.trim(),
-              if (widget.allowInsecureHttp) 'allowInsecureHttp': true,
-            });
-          },
-          child: Text(
-            tr(
-              context,
-              !widget.useSigningCenter && codeEmpty
-                  ? 'Submit join request'
-                  : 'Join network',
-            ),
-          ),
-        ),
-      ],
     );
   }
 }
@@ -329,11 +529,13 @@ class LocalNodeEnrollmentCodeField extends StatefulWidget {
     required this.controller,
     this.useSigningTrust = false,
     this.onSmartPaste,
+    this.enabled = true,
   });
 
   final TextEditingController controller;
   final bool useSigningTrust;
   final Future<void> Function(String raw)? onSmartPaste;
+  final bool enabled;
 
   @override
   State<LocalNodeEnrollmentCodeField> createState() =>
@@ -372,7 +574,7 @@ class _LocalNodeEnrollmentCodeFieldState
   Future<void> _paste() async {
     final clip = await Clipboard.getData(Clipboard.kTextPlain);
     final raw = clip?.text?.trim() ?? '';
-    if (raw.isEmpty || !mounted) return;
+    if (raw.isEmpty || !mounted || !widget.enabled) return;
     if (widget.onSmartPaste != null) {
       await widget.onSmartPaste!(raw);
     } else {
@@ -383,7 +585,10 @@ class _LocalNodeEnrollmentCodeFieldState
   @override
   Widget build(BuildContext context) {
     final helper = widget.useSigningTrust
-        ? tr(context, 'This device is paired as the signing node for this center.')
+        ? tr(
+            context,
+            'This device is paired as the signing node for this center.',
+          )
         : widget.controller.text.trim().isEmpty
         ? tr(
             context,
@@ -396,6 +601,7 @@ class _LocalNodeEnrollmentCodeFieldState
 
     return CockpitField(
       controller: widget.controller,
+      enabled: widget.enabled,
       obscureText: _obscure,
       autocorrect: false,
       enableSuggestions: false,
@@ -408,15 +614,14 @@ class _LocalNodeEnrollmentCodeFieldState
         children: [
           IconButton(
             tooltip: tr(context, 'Paste'),
-            onPressed: _paste,
+            onPressed: widget.enabled ? _paste : null,
             icon: const Icon(Icons.content_paste_rounded, size: 18),
           ),
           IconButton(
-            tooltip: tr(
-              context,
-              _obscure ? 'Show password' : 'Hide password',
-            ),
-            onPressed: () => setState(() => _obscure = !_obscure),
+            tooltip: tr(context, _obscure ? 'Show password' : 'Hide password'),
+            onPressed: widget.enabled
+                ? () => setState(() => _obscure = !_obscure)
+                : null,
             icon: Icon(
               _obscure
                   ? Icons.visibility_outlined
