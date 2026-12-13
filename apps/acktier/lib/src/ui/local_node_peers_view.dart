@@ -167,62 +167,64 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
 
     return AppPage.workbench(
       children: [
-        CockpitResponsiveGrid(
-          minItemWidth: MediaQuery.sizeOf(context).width < 560 ? 142 : 178,
-          maxColumns: 4,
-          spacing: 10,
-          equalHeight: true,
-          children: [
-            CockpitKpiCard(
-              dense: true,
-              icon: Icons.layers_outlined,
-              label: tr(context, 'Online mesh nodes'),
-              value: selfOnline ? '${online.length} / ${peers.length}' : '—',
-              tone: selfOnline ? PillTone.ok : PillTone.neutral,
-              badge: selfOnline
-                  ? CockpitStatusPill(
-                      label: tr(context, 'Online'),
-                      tone: PillTone.ok,
-                      compact: true,
-                      dot: true,
-                    )
-                  : null,
-              subtitle: selfOnline
-                  ? '${peers.length - online.length} ${tr(context, 'Offline')}'
-                  : null,
-            ),
-            CockpitKpiCard(
-              dense: true,
-              icon: Icons.link_rounded,
-              label: tr(context, 'Direct nodes'),
-              value: daemonAvailable ? '$directCount' : '—',
-              tone: PillTone.ok,
-              subtitle: online.isEmpty
-                  ? null
-                  : '${tr(context, 'Of online')} $directPct%',
-            ),
-            CockpitKpiCard(
-              dense: true,
-              icon: Icons.account_tree_outlined,
-              label: tr(context, 'Multi-hop nodes'),
-              value: daemonAvailable ? '$meshCount' : '—',
-              tone: PillTone.info,
-              subtitle: online.isEmpty
-                  ? null
-                  : '${tr(context, 'Of online')} $meshPct%',
-            ),
-            CockpitKpiCard(
-              dense: true,
-              icon: Icons.bolt_rounded,
-              label: tr(context, 'Relay volume'),
-              value: relayedBytes == null
-                  ? '—'
-                  : formatBytesCompact(relayedBytes),
-              tone: PillTone.neutral,
-              accentColor: const Color(0xFF6366F1),
-              subtitle: '${tr(context, 'Avg RTT')} $avgRtt',
-            ),
-          ],
+        LayoutBuilder(
+          builder: (context, constraints) => CockpitResponsiveGrid(
+            minItemWidth: constraints.maxWidth < 560 ? 142 : 178,
+            maxColumns: 4,
+            spacing: 10,
+            equalHeight: true,
+            children: [
+              CockpitKpiCard(
+                dense: true,
+                icon: Icons.layers_outlined,
+                label: tr(context, 'Online mesh nodes'),
+                value: selfOnline ? '${online.length} / ${peers.length}' : '—',
+                tone: selfOnline ? PillTone.ok : PillTone.neutral,
+                badge: selfOnline
+                    ? CockpitStatusPill(
+                        label: tr(context, 'Online'),
+                        tone: PillTone.ok,
+                        compact: true,
+                        dot: true,
+                      )
+                    : null,
+                subtitle: selfOnline
+                    ? '${peers.length - online.length} ${tr(context, 'Offline')}'
+                    : null,
+              ),
+              CockpitKpiCard(
+                dense: true,
+                icon: Icons.link_rounded,
+                label: tr(context, 'Direct nodes'),
+                value: daemonAvailable ? '$directCount' : '—',
+                tone: PillTone.ok,
+                subtitle: online.isEmpty
+                    ? null
+                    : '${tr(context, 'Of online')} $directPct%',
+              ),
+              CockpitKpiCard(
+                dense: true,
+                icon: Icons.account_tree_outlined,
+                label: tr(context, 'Multi-hop nodes'),
+                value: daemonAvailable ? '$meshCount' : '—',
+                tone: PillTone.info,
+                subtitle: online.isEmpty
+                    ? null
+                    : '${tr(context, 'Of online')} $meshPct%',
+              ),
+              CockpitKpiCard(
+                dense: true,
+                icon: Icons.bolt_rounded,
+                label: tr(context, 'Relay volume'),
+                value: relayedBytes == null
+                    ? '—'
+                    : formatBytesCompact(relayedBytes),
+                tone: PillTone.neutral,
+                accentColor: const Color(0xFF6366F1),
+                subtitle: '${tr(context, 'Avg RTT')} $avgRtt',
+              ),
+            ],
+          ),
         ),
         CockpitSectionCard(
           icon: Icons.hub_outlined,

@@ -207,6 +207,10 @@ func TestDecentralizedPublishPolicyBroadcastsToMembers(t *testing.T) {
 	if _, err := admin.InitDecentralized(ctx, DecentralizedInitRequest{}); err != nil {
 		t.Fatal(err)
 	}
+	beforeJoin, err := admin.DecentralizedPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
 	uri, _, err := admin.CreateDecentralizedInvite(time.Minute, true)
 	if err != nil {
 		t.Fatal(err)
@@ -220,6 +224,10 @@ func TestDecentralizedPublishPolicyBroadcastsToMembers(t *testing.T) {
 
 	if _, err := member.DecentralizedPolicy(); err == nil {
 		t.Fatal("expected non-admin member DecentralizedPolicy to fail")
+	}
+	// An editor opened before the auto-approval must not revoke the new member.
+	if _, err := admin.PublishDecentralizedPolicy(beforeJoin.Policy, beforeJoin.NetworkID, beforeJoin.Version); !errors.Is(err, ErrDecentralizedPolicyConflict) {
+		t.Fatalf("publish stale draft: %v", err)
 	}
 
 	snap, err := admin.DecentralizedPolicy()
@@ -243,7 +251,10 @@ func TestDecentralizedPublishPolicyBroadcastsToMembers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := admin.PublishDecentralizedPolicy(updated)
+	if _, err := member.PublishDecentralizedPolicy(updated, snap.NetworkID, snap.Version); err == nil {
+		t.Fatal("non-admin published policy")
+	}
+	st, err := admin.PublishDecentralizedPolicy(updated, snap.NetworkID, snap.Version)
 	if err != nil {
 		t.Fatalf("PublishDecentralizedPolicy: %v", err)
 	}

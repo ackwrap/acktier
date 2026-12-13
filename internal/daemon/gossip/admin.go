@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ackwrap/acktier/internal/owner"
+	"github.com/ackwrap/acktier/pkg/protocol"
 	"github.com/ackwrap/acktier/pkg/types"
 )
 
@@ -596,19 +598,23 @@ func (a *LocalAdmin) UpdatePolicy(updated owner.Policy, adminNodeKey types.Publi
 		}
 	}
 
-	env, verified, err := a.signPolicyLocked(candidate, a.version+1, now)
-	if err != nil {
-		return types.OwnerAuthorization{}, nil, err
-	}
-
 	stillPresent := make(map[types.PublicKey]struct{}, len(candidate.Members))
 	var maxID types.NodeID
 	for _, m := range candidate.Members {
+		// Only the admission path can consume a join code and clear its request.
+		if !a.verified.Contains(m.NodeKey) {
+			return types.OwnerAuthorization{}, nil, errors.New("new members must join through an invitation before editing their policy")
+		}
 		stillPresent[m.NodeKey] = struct{}{}
 		if m.ID > maxID {
 			maxID = m.ID
 		}
 	}
+	env, verified, err := a.signPolicyLocked(candidate, a.version+1, now)
+	if err != nil {
+		return types.OwnerAuthorization{}, nil, err
+	}
+
 	var removed []types.PublicKey
 	for _, prev := range a.policy.Members {
 		if _, ok := stillPresent[prev.NodeKey]; !ok {
@@ -668,6 +674,15 @@ func (a *LocalAdmin) signPolicyLocked(policy owner.Policy, version uint64, now t
 	env, err := owner.Sign(snap, a.ownerPriv, now)
 	if err != nil {
 		return types.OwnerAuthorization{}, nil, fmt.Errorf("sign policy snapshot v%d: %w", version, err)
+	}
+	// Gossip carries the JSON envelope, including base64 expansion and the
+	// signature. Check that representation before advancing any admin state.
+	wire, err := json.Marshal(env)
+	if err != nil {
+		return types.OwnerAuthorization{}, nil, fmt.Errorf("encode policy snapshot v%d: %w", version, err)
+	}
+	if len(wire) > protocol.MaxPolicySnapshotBytes {
+		return types.OwnerAuthorization{}, nil, fmt.Errorf("decentralized policy is %d bytes (limit %d): %w", len(wire), protocol.MaxPolicySnapshotBytes, protocol.ErrFrameTooLarge)
 	}
 	trust := a.trustLocked()
 	verified, err := owner.Verify(trust, env)

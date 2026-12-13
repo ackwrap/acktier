@@ -103,6 +103,11 @@ type NodeConfig struct {
 	ListenPacket func(network, address string) (net.PacketConn, error)
 	DialContext  func(ctx context.Context, network, address string) (net.Conn, error)
 
+	// ControlDial opens direct center and decentralized rendezvous connections.
+	// Set it explicitly on hosts that manage control sockets. A custom HTTPClient
+	// keeps its own HTTP transport. DialContext is only for peer transports.
+	ControlDial func(ctx context.Context, network, address string) (net.Conn, error)
+
 	EnableUPnP               bool
 	EnableLANDiscovery       bool
 	EnableNetMonitor         bool
@@ -245,7 +250,7 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 		TUN:                      tunDev,
 		Hub:                      hub,
 		HTTPClient:               cfg.HTTPClient,
-		ControlDial:              cfg.DialContext,
+		ControlDial:              cfg.ControlDial,
 		RelayDial:                cfg.RelayDial,
 		GatewayTCPDial:           cfg.GatewayTCPDial,
 		GatewayUDPDial:           cfg.GatewayUDPDial,
@@ -267,7 +272,7 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 		RequireOwner:             cfg.RequireOwner,
 		DeferOwnerCheckUntilUp:   cfg.DeferOwnerCheckUntilUp,
 		Underlay:                 physical,
-		UnmanagedUnderlay:        cfg.CustomUDPConn != nil || cfg.Listen != nil || cfg.ListenPacket != nil || cfg.DialContext != nil,
+		UnmanagedUnderlay:        cfg.CustomUDPConn != nil || cfg.Listen != nil || cfg.ListenPacket != nil || cfg.DialContext != nil || cfg.ControlDial != nil,
 		ExitForwarding:           kernelforward.Mode(cfg.ExitForwarding),
 		KernelForwarding:         cfg.KernelForwarding,
 		ExitTCPProxy:             cfg.ExitTCPProxy,

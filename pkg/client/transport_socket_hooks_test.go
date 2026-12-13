@@ -264,7 +264,31 @@ func TestCustomUDPConnTakesPrecedenceOverListenPacket(t *testing.T) {
 	}
 }
 
-func TestControlDialUsesNodeConfigDialContext(t *testing.T) {
+func TestPeerDialDoesNotInterceptCenterRegistration(t *testing.T) {
+	var requests atomic.Int32
+	center := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/node/register" {
+			requests.Add(1)
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer center.Close()
+	cfg := NodeConfig{TUNMode: TUNMemory}
+	cfg.SetTransportListeners(TransportListeners{UDP: "127.0.0.1:0"})
+	cfg.DialContext = func(context.Context, string, string) (net.Conn, error) {
+		return nil, errors.New("peer sockets only")
+	}
+	node, err := NewNode(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer node.Close()
+	if _, err := node.Up(t.Context(), UpOptions{ServerURL: center.URL}); err == nil || requests.Load() == 0 {
+		t.Fatalf("expected rejection from center, received %d requests, err=%v", requests.Load(), err)
+	}
+}
+
+func TestControlDialOpensDecentralizedRendezvous(t *testing.T) {
 	var controlDials atomic.Int32
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -286,7 +310,10 @@ func TestControlDialUsesNodeConfigDialContext(t *testing.T) {
 	cfg.EnableUPnP = false
 	cfg.EnableLANDiscovery = false
 	cfg.SetTransportListeners(TransportListeners{UDP: "127.0.0.1:0"})
-	cfg.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+	cfg.ControlDial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if network != "tcp" || address != ln.Addr().String() {
+			return nil, errors.New("unexpected broker address")
+		}
 		controlDials.Add(1)
 		return (&net.Dialer{}).DialContext(ctx, network, address)
 	}
@@ -302,6 +329,6 @@ func TestControlDialUsesNodeConfigDialContext(t *testing.T) {
 		Relays:   []string{"ws://" + ln.Addr().String() + "/mqtt"},
 	})
 	if controlDials.Load() == 0 {
-		t.Fatal("expected decentralized rendezvous broker dial to use NodeConfig.DialContext")
+		t.Fatal("expected decentralized rendezvous broker dial to use NodeConfig.ControlDial")
 	}
 }

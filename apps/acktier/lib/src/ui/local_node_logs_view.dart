@@ -91,14 +91,24 @@ class _LocalNodeLogsTabState extends State<LocalNodeLogsTab> {
               constraints: BoxConstraints(maxHeight: constraints.maxHeight / 3),
               child: SingleChildScrollView(primary: false, child: summary),
             ),
-            Expanded(child: _buildLogPanel(context, filtered)),
+            Expanded(
+              child: _buildLogPanel(
+                context,
+                filtered,
+                narrow: constraints.maxWidth < 560,
+              ),
+            ),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildLogPanel(BuildContext context, List<LogEntryRecord> filtered) {
+  Widget _buildLogPanel(
+    BuildContext context,
+    List<LogEntryRecord> filtered, {
+    required bool narrow,
+  }) {
     final p = CockpitPalette.of(context);
     return Card(
       child: Padding(
@@ -183,7 +193,7 @@ class _LocalNodeLogsTabState extends State<LocalNodeLogsTab> {
                         padding: const EdgeInsets.all(14),
                         itemCount: filtered.length,
                         itemBuilder: (context, index) =>
-                            _LogLineRow(entry: filtered[index]),
+                            _LogLineRow(entry: filtered[index], narrow: narrow),
                         separatorBuilder: (context, index) =>
                             const SizedBox(height: 6),
                       ),
@@ -197,9 +207,10 @@ class _LocalNodeLogsTabState extends State<LocalNodeLogsTab> {
 }
 
 class _LogLineRow extends StatelessWidget {
-  const _LogLineRow({required this.entry});
+  const _LogLineRow({required this.entry, required this.narrow});
 
   final LogEntryRecord entry;
+  final bool narrow;
 
   static String _shortTime(String raw) {
     final tIndex = raw.indexOf('T');
@@ -215,7 +226,6 @@ class _LogLineRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final narrow = MediaQuery.sizeOf(context).width < 560;
     final levelColor = switch (entry.level) {
       'ERR' => const Color(0xFFF87171),
       'WARN' => const Color(0xFFFBBF24),

@@ -441,17 +441,18 @@ func (e *Engine) DecentralizedPolicy() (*DecentralizedPolicySnapshot, error) {
 	}, nil
 }
 
-// PublishDecentralizedPolicy validates, signs, persists, applies, and gossips
-// an updated owner policy JSON from the active decentralized admin node.
-func (e *Engine) PublishDecentralizedPolicy(rawPolicy []byte) (DecentralizedStatus, error) {
+// ErrDecentralizedPolicyConflict means the draft no longer matches the active network or version.
+var ErrDecentralizedPolicyConflict = errors.New("decentralized policy changed; reload the active network policy")
+
+// PublishDecentralizedPolicy signs and publishes a full policy only if its base
+// snapshot still matches the active admin network.
+func (e *Engine) PublishDecentralizedPolicy(rawPolicy []byte, expectedNetworkID string, expectedVersion uint64) (DecentralizedStatus, error) {
 	trimmed := bytes.TrimSpace(rawPolicy)
 	if len(trimmed) == 0 {
 		return DecentralizedStatus{}, errors.New("policy JSON is required")
 	}
 	var updated owner.Policy
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&updated); err != nil {
+	if err := owner.DecodeJSON(bytes.NewReader(trimmed), &updated); err != nil {
 		return DecentralizedStatus{}, fmt.Errorf("decode decentralized policy: %w", err)
 	}
 
@@ -460,6 +461,12 @@ func (e *Engine) PublishDecentralizedPolicy(rawPolicy []byte) (DecentralizedStat
 	rt := e.decentralized.Load()
 	if rt == nil || !rt.isAdmin || rt.admin == nil {
 		return DecentralizedStatus{}, errors.New("node is not the admin of an active decentralized network")
+	}
+
+	// Join approvals, revocations and network switches share this session lock.
+	_, current := rt.admin.CurrentAuthorization()
+	if expectedNetworkID != rt.networkID || current == nil || expectedVersion != current.Checkpoint.Version {
+		return DecentralizedStatus{}, ErrDecentralizedPolicyConflict
 	}
 
 	selfKey := e.stateMgr.Get().NodeKey.Public()

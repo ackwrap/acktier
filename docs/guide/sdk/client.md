@@ -37,6 +37,17 @@ nm, err := node.Up(ctx, client.UpOptions{
 - 当节点状态文件固定 Owner 公钥后，`OwnerTrustFile` 在后续重启时可省略，所有权验签仍会强制生效。
 - 若中心临时不可达，默认最多保留最后一次已验签授权 **4 小时**（`ControlLeaseTTL`，最低 `1m`，且受签名自身到期时间限制）。
 - 收到操作系统网卡变更事件时，调用 `node.NotifyNetworkChange()`（或 `DaemonClient` 同名接口）即可立即触发 STUN 重测与对端漫游探测。
+- `NodeConfig.DialContext` 只用于节点直连。中心直连和无中心组网的会合连接使用显式配置的 `ControlDial`。如需共用宿主拨号器，在 `client.NewNode` 之前设置 `cfg.ControlDial = cfg.DialContext`。自定义 `HTTPClient` 仍使用自己的 HTTP 传输配置。
+
+### 无中心网络管理员发布策略
+
+打开编辑器前调用 `base, err := node.DecentralizedPolicy()`，读取成功后编辑 `base.Policy` 中的完整 JSON 文档。草稿需保留读取时的网络 ID 和版本，发布时一并传入：
+
+```go
+status, err := node.PublishDecentralizedPolicy(editedJSON, base.NetworkID, base.Version)
+```
+
+收到 `client.ErrDecentralizedPolicyConflict` 时，重新读取快照并核对变更后再提交。只替换版本号重试可能覆盖刚完成的审批或撤销操作。新成员必须通过邀请入网，手动审批使用 `ApproveDecentralizedJoin`。节点会在保存前拒绝带有多余内容的 JSON，以及编码后超过 Gossip 传输上限（256 KiB）的签名信封。
 
 ## 2. 控制本机 `acktierd` 守护进程（`client.DaemonClient`）
 

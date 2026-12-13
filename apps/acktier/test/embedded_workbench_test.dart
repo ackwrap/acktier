@@ -293,6 +293,7 @@ void main() {
           await tester.binding.setSurfaceSize(const Size(2120, 1000));
           addTearDown(() => tester.binding.setSurfaceSize(null));
           const pane = ValueKey('host-pane');
+          const timestamp = '2026-12-13T12:23:45.123456+08:00';
           final backend = _HostDesktopNode();
           final pages = [
             LocalNodeOverview(
@@ -323,9 +324,9 @@ void main() {
               entries: [
                 for (var i = 0; i < 80; i++)
                   (
-                    time: '10:00',
+                    time: timestamp,
                     level: 'INFO',
-                    tag: 'host',
+                    tag: 'daemon',
                     message: 'event $i',
                   ),
               ],
@@ -388,6 +389,12 @@ void main() {
               reason: '$page',
             );
             expect(bounds.first.top, host.top, reason: '$page');
+            if (page is LocalNodeLogsTab) {
+              expect(
+                find.text(width == 430 ? '12:23:45' : timestamp),
+                findsWidgets,
+              );
+            }
             if (page is LocalNodeConfigTab || page is LocalNodeLogsTab) {
               final list = find.byType(ListView);
               expect(list, findsOneWidget);
@@ -412,6 +419,38 @@ void main() {
       );
     }
   }
+
+  testWidgets('peer KPIs fit two columns in a narrow desktop pane', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1920, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ackTierTheme(Brightness.light, platform: TargetPlatform.windows),
+        home: Scaffold(
+          body: AckTierWorkbenchLayout(
+            maxWidth: 340,
+            padding: EdgeInsets.zero,
+            child: LocalNodePeersTab(
+              status: _snapshot,
+              mesh: null,
+              client: _HostDesktopNode(),
+              showExitInfo: false,
+              onRefresh: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final cards = find.byType(Card);
+    final first = tester.getRect(cards.first);
+    final second = tester.getRect(cards.at(1));
+    expect(second.top, first.top);
+    expect(second.left, greaterThan(first.right));
+    expect(tester.getRect(cards.at(2)).top, greaterThan(first.bottom));
+  });
 
   testWidgets('standalone defaults and independent workbench overrides', (
     tester,

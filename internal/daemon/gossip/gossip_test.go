@@ -507,6 +507,41 @@ func TestRecoverAdminPreservesOrCreatesPolicyAndSupersedesV1(t *testing.T) {
 	}
 }
 
+func TestUpdatePolicyRequiresAdmission(t *testing.T) {
+	now := time.Now().UTC()
+	self, peer := mustNodeKey(t), mustNodeKey(t)
+	admin, err := CreateNetwork(self, "admin", true, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, _, err := admin.CreateInvite(time.Minute, false, nil, nil, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if approved, _, err := admin.HandleJoinRequest(peer, "laptop", inv.JoinCode, now); err != nil || approved {
+		t.Fatalf("queue join: approved=%v err=%v", approved, err)
+	}
+	// Supply a valid member record, but without committing its approval.
+	draft := admin.Fork()
+	if _, err := draft.ApprovePending(peer, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := admin.UpdatePolicy(draft.Policy(), self, now); err == nil {
+		t.Fatal("accepted an unapproved member through a policy edit")
+	}
+	_, verified := admin.CurrentAuthorization()
+	if verified.Contains(peer) || verified.Checkpoint.Version != 1 || !admin.SamePending(peer, "laptop", inv.JoinCode) || admin.Admissions().Codes[inv.JoinCode].Used {
+		t.Fatal("rejected edit changed membership or consumed an admission")
+	}
+	if _, err := admin.ApprovePending(peer, now); err != nil {
+		t.Fatal(err)
+	}
+	admissions := admin.Admissions()
+	if len(admissions.Pending) != 0 || !admissions.Codes[inv.JoinCode].Used || admissions.UsedBy[inv.JoinCode] != peer {
+		t.Fatal("approval did not resolve the pending request and consume its invite")
+	}
+}
+
 func TestUpdatePolicySignsACLAndProtectsAdmin(t *testing.T) {
 	now := time.Date(2026, 12, 13, 8, 0, 0, 0, time.UTC)
 	adminKey := mustNodeKey(t)

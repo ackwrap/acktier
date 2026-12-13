@@ -94,10 +94,15 @@ func (n *Node) DecentralizedPolicy() (*DecentralizedPolicySnapshot, error) {
 	return n.eng.DecentralizedPolicy()
 }
 
-// PublishDecentralizedPolicy validates, signs, persists, and broadcasts an updated
-// owner policy JSON on the active decentralized admin Node.
-func (n *Node) PublishDecentralizedPolicy(rawPolicy []byte) (DecentralizedStatus, error) {
-	st, err := n.eng.PublishDecentralizedPolicy(rawPolicy)
+// ErrDecentralizedPolicyConflict indicates that the draft's network or version
+// changed. Reload DecentralizedPolicy and reconcile edits before retrying.
+var ErrDecentralizedPolicyConflict = engine.ErrDecentralizedPolicyConflict
+
+// PublishDecentralizedPolicy signs and broadcasts a complete policy edited from
+// a DecentralizedPolicy snapshot. Pass the original snapshot's NetworkID and
+// Version. New members must join by invitation, with approval when required.
+func (n *Node) PublishDecentralizedPolicy(rawPolicy []byte, expectedNetworkID string, expectedVersion uint64) (DecentralizedStatus, error) {
+	st, err := n.eng.PublishDecentralizedPolicy(rawPolicy, expectedNetworkID, expectedVersion)
 	if err != nil {
 		return DecentralizedStatus{}, err
 	}

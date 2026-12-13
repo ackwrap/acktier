@@ -107,6 +107,27 @@ nm, err := node.Up(ctx, client.UpOptions{
 
 After state pins the owner public key, `OwnerTrustFile` is optional and owner verification remains required. If coordination is temporarily unavailable, by default the node keeps its last verified authorization for at most four hours and only until its signed expiry. Set `ControlLeaseTTL` to tune the lease (`0` uses the default, and the minimum is `time.Minute`). Signed revocations take effect on receipt. Center `401` and `403` responses deny coordination.
 
+`NodeConfig.DialContext` is for direct peer transports. Set `ControlDial`
+explicitly for direct center connections and decentralized rendezvous sockets.
+If the host needs the same dialer for both, set `cfg.ControlDial = cfg.DialContext`
+before `client.NewNode`. A custom `HTTPClient` keeps its own HTTP transport.
+
+#### Publish policy on a decentralized admin node
+
+Read `base, err := node.DecentralizedPolicy()` before opening the editor. Edit
+the complete `base.Policy` JSON document and retain the original network ID
+and version with the draft. To publish the edited bytes:
+
+```go
+status, err := node.PublishDecentralizedPolicy(editedJSON, base.NetworkID, base.Version)
+```
+
+On `client.ErrDecentralizedPolicyConflict`, reload the snapshot and reconcile
+changes before retrying. Replacing just the version could undo a recent approval
+or revocation. New members must join by invitation; use `ApproveDecentralizedJoin`
+for manual approvals. The node rejects trailing JSON and signed envelopes larger
+than the 256 KiB gossip limit before saving.
+
 ### 2.2 Control a local `acktierd` with `client.DaemonClient`
 
 ```go
