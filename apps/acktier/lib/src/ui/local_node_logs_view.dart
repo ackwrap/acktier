@@ -45,51 +45,56 @@ class _LocalNodeLogsTabState extends State<LocalNodeLogsTab> {
     final warnCount = widget.entries.where((e) => e.level == 'WARN').length;
     final errCount = widget.entries.where((e) => e.level == 'ERR').length;
 
-    final summary = CockpitResponsiveGrid(
-      minItemWidth: 190,
-      maxColumns: 4,
-      children: [
-        CockpitKpiCard(
-          icon: Icons.article_outlined,
-          label: tr(context, 'Total'),
-          value: '${widget.entries.length}',
-          tone: PillTone.info,
-          subtitle: tr(context, 'Buffered telemetry events'),
-        ),
-        CockpitKpiCard(
-          icon: Icons.check_circle_outline_rounded,
-          label: 'INFO / MESH',
-          value: '$infoCount',
-          tone: PillTone.ok,
-          subtitle: tr(context, 'Normal link & route events'),
-        ),
-        CockpitKpiCard(
-          icon: Icons.warning_amber_rounded,
-          label: 'WARN',
-          value: '$warnCount',
-          tone: warnCount > 0 ? PillTone.warn : PillTone.neutral,
-          subtitle: tr(context, 'Relay fallback or roaming'),
-        ),
-        CockpitKpiCard(
-          icon: Icons.error_outline_rounded,
-          label: 'ERR / DROP',
-          value: '$errCount',
-          tone: errCount > 0 ? PillTone.danger : PillTone.neutral,
-          subtitle: tr(context, 'ACL drops or transport errors'),
-        ),
-      ],
-    );
+    final metrics = <CockpitKpiCard>[
+      CockpitKpiCard(
+        icon: Icons.article_outlined,
+        label: tr(context, 'Total'),
+        value: '${widget.entries.length}',
+        tone: PillTone.info,
+        subtitle: tr(context, 'Buffered telemetry events'),
+      ),
+      CockpitKpiCard(
+        icon: Icons.check_circle_outline_rounded,
+        label: 'INFO / MESH',
+        value: '$infoCount',
+        tone: PillTone.ok,
+        subtitle: tr(context, 'Normal link & route events'),
+      ),
+      CockpitKpiCard(
+        icon: Icons.warning_amber_rounded,
+        label: 'WARN',
+        value: '$warnCount',
+        tone: warnCount > 0 ? PillTone.warn : PillTone.neutral,
+        subtitle: tr(context, 'Relay fallback or roaming'),
+      ),
+      CockpitKpiCard(
+        icon: Icons.error_outline_rounded,
+        label: 'ERR / DROP',
+        value: '$errCount',
+        tone: errCount > 0 ? PillTone.danger : PillTone.neutral,
+        subtitle: tr(context, 'ACL drops or transport errors'),
+      ),
+    ];
 
     return AppPage.fill(
       workbench: true,
       body: LayoutBuilder(
         builder: (context, constraints) => Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: 14,
+          spacing: constraints.maxWidth < 800 ? 8 : 14,
           children: [
             ConstrainedBox(
               constraints: BoxConstraints(maxHeight: constraints.maxHeight / 3),
-              child: SingleChildScrollView(primary: false, child: summary),
+              child: SingleChildScrollView(
+                primary: false,
+                child: constraints.maxWidth < 800
+                    ? _compactSummary(context, metrics, constraints.maxWidth)
+                    : CockpitResponsiveGrid(
+                        minItemWidth: 190,
+                        maxColumns: 4,
+                        children: metrics,
+                      ),
+              ),
             ),
             Expanded(
               child: _buildLogPanel(
@@ -104,30 +109,98 @@ class _LocalNodeLogsTabState extends State<LocalNodeLogsTab> {
     );
   }
 
+  Widget _compactSummary(
+    BuildContext context,
+    List<CockpitKpiCard> metrics,
+    double width,
+  ) {
+    final p = CockpitPalette.of(context);
+    final columns = width >= MediaQuery.textScalerOf(context).scale(276)
+        ? 4
+        : 2;
+    const gap = 6.0;
+    final labels = [metrics.first.label, 'INFO', 'WARN', 'ERR'];
+    final colors = [p.indigo, p.ok, p.warn, p.danger];
+    return Wrap(
+      key: const ValueKey('compact-log-summary'),
+      spacing: gap,
+      runSpacing: gap,
+      children: [
+        for (final (index, metric) in metrics.indexed)
+          SizedBox(
+            width: (width - gap * (columns - 1)) / columns,
+            height: 18 + MediaQuery.textScalerOf(context).scale(20),
+            child: Tooltip(
+              message: '${metric.label} · ${metric.subtitle}',
+              child: CockpitCardSurface.card(
+                context,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 9,
+                    horizontal: 4,
+                  ),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      spacing: 5,
+                      children: [
+                        Text(
+                          labels[index],
+                          style: TextStyle(
+                            color: colors[index],
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        Text(
+                          metric.value,
+                          style: TextStyle(
+                            color: p.ink,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
   Widget _buildLogPanel(
     BuildContext context,
     List<LogEntryRecord> filtered, {
     required bool narrow,
   }) {
     final p = CockpitPalette.of(context);
-    return Card(
+    return CockpitCardSurface.card(
+      context,
       child: Padding(
-        padding: const EdgeInsets.all(18),
+        padding: EdgeInsets.all(narrow ? 12 : 18),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: 12,
           children: [
             CockpitToolbar(
-              leading: CockpitSegmentedBar<String>(
-                compact: true,
-                selected: _level,
-                options: [
-                  (value: 'all', label: tr(context, 'All')),
-                  (value: 'info', label: 'INFO'),
-                  (value: 'warn', label: 'WARN'),
-                  (value: 'err', label: 'ERR'),
-                ],
-                onSelected: (v) => setState(() => _level = v),
+              leading: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: CockpitSegmentedBar<String>(
+                  compact: true,
+                  selected: _level,
+                  options: [
+                    (value: 'all', label: tr(context, 'All')),
+                    (value: 'info', label: 'INFO'),
+                    (value: 'warn', label: 'WARN'),
+                    (value: 'err', label: 'ERR'),
+                  ],
+                  onSelected: (v) => setState(() => _level = v),
+                ),
               ),
               trailing: [
                 CockpitSearchField(
@@ -177,7 +250,7 @@ class _LocalNodeLogsTabState extends State<LocalNodeLogsTab> {
               child: Container(
                 clipBehavior: Clip.antiAlias,
                 decoration: BoxDecoration(
-                  color: const Color(0xFF0E171F),
+                  color: p.logBackground,
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(color: p.borderStrong),
                 ),
@@ -185,7 +258,7 @@ class _LocalNodeLogsTabState extends State<LocalNodeLogsTab> {
                     ? Center(
                         child: Text(
                           tr(context, 'No entries'),
-                          style: const TextStyle(color: Color(0xFF8CA2B5)),
+                          style: TextStyle(color: p.logEmpty),
                         ),
                       )
                     : ListView.separated(
@@ -226,58 +299,75 @@ class _LogLineRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = CockpitPalette.of(context);
     final levelColor = switch (entry.level) {
-      'ERR' => const Color(0xFFF87171),
-      'WARN' => const Color(0xFFFBBF24),
-      _ => const Color(0xFF34D399),
+      'ERR' => p.logError,
+      'WARN' => p.logWarning,
+      _ => p.logInfo,
     };
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      spacing: narrow ? 6 : 10,
-      children: [
-        Text(
-          narrow ? _shortTime(entry.time) : entry.time,
+    final metadata = <Widget>[
+      Text(
+        narrow ? _shortTime(entry.time) : entry.time,
+        style: TextStyle(
+          fontFamily: 'monospace',
+          fontSize: narrow ? 11 : 12,
+          color: p.logTimestamp,
+        ),
+      ),
+      Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+        decoration: BoxDecoration(
+          color: levelColor.withValues(alpha: .16),
+          borderRadius: BorderRadius.circular(4),
+        ),
+        child: Text(
+          entry.level,
           style: TextStyle(
             fontFamily: 'monospace',
-            fontSize: narrow ? 11 : 12,
-            color: const Color(0xFF6E8599),
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            color: levelColor,
           ),
         ),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-          decoration: BoxDecoration(
-            color: levelColor.withValues(alpha: .16),
-            borderRadius: BorderRadius.circular(4),
-          ),
-          child: Text(
-            entry.level,
-            style: TextStyle(
-              fontFamily: 'monospace',
-              fontSize: 11,
-              fontWeight: FontWeight.w700,
-              color: levelColor,
-            ),
-          ),
+      ),
+      Text(
+        '[${entry.tag}]',
+        style: TextStyle(
+          fontFamily: 'monospace',
+          fontSize: 12,
+          color: p.logTag,
+          fontWeight: FontWeight.w600,
         ),
-        Text(
-          '[${entry.tag}]',
-          style: const TextStyle(
-            fontFamily: 'monospace',
-            fontSize: 12,
-            color: Color(0xFF60A5FA),
-            fontWeight: FontWeight.w600,
+      ),
+    ];
+    final message = SelectableText(
+      entry.message,
+      style: TextStyle(
+        fontFamily: 'monospace',
+        fontSize: 12,
+        color: p.logMessage,
+      ),
+    );
+    if (narrow) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 3,
+        children: [
+          Wrap(
+            spacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: metadata,
           ),
-        ),
-        Expanded(
-          child: SelectableText(
-            entry.message,
-            style: const TextStyle(
-              fontFamily: 'monospace',
-              fontSize: 12,
-              color: Color(0xFFE2ECF5),
-            ),
-          ),
-        ),
+          message,
+        ],
+      );
+    }
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 10,
+      children: [
+        ...metadata,
+        Expanded(child: message),
       ],
     );
   }

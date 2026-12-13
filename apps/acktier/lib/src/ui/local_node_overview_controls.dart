@@ -304,7 +304,8 @@ class _ExitOrStartCard {
         needsSystemTun &&
         onInstallSystemService == null &&
         onOpenConfig != null;
-    return Card(
+    return CockpitCardSurface.card(
+      context,
       child: Padding(
         padding: const EdgeInsets.all(14),
         child: Column(
@@ -429,7 +430,8 @@ class _ExitOrStartCard {
   }
 
   Widget buildMemoryTunBanner(BuildContext context, {required bool showExitInfo}) {
-    return Card(
+    return CockpitCardSurface.card(
+      context,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         child: Wrap(
@@ -464,7 +466,8 @@ class _ExitOrStartCard {
 
   Widget buildOffline(BuildContext context) {
     final p = CockpitPalette.of(context);
-    return Card(
+    return CockpitCardSurface.card(
+      context,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         child: Column(

@@ -66,6 +66,7 @@ export 'src/ui/cockpit_settings_blocks.dart'
         peerPathKind;
 export 'src/ui/cockpit_surfaces.dart'
     show
+        CockpitCardSurface,
         CockpitInsetBox,
         CockpitMetaRow,
         CockpitNoticeBanner,

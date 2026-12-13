@@ -6,6 +6,52 @@ import 'cockpit_widgets.dart';
 import 'country_flags.dart';
 import 'theme.dart';
 
+/// Decorate embedded workbench cards without replacing their Material,
+/// shape, clipping, ink effects or semantics.
+class CockpitCardSurface extends InheritedWidget {
+  const CockpitCardSurface({
+    super.key,
+    required this.builder,
+    required super.child,
+  });
+
+  final Widget Function(BuildContext, Widget)? builder;
+
+  @override
+  bool updateShouldNotify(CockpitCardSurface oldWidget) =>
+      builder != oldWidget.builder;
+
+  static Widget card(
+    BuildContext context, {
+    Key? key,
+    ShapeBorder? shape,
+    Clip? clipBehavior,
+    required Widget child,
+  }) {
+    final builder = context
+        .dependOnInheritedWidgetOfExactType<CockpitCardSurface>()
+        ?.builder;
+    final card = Card(
+      key: key,
+      shape:
+          shape ??
+          (builder == null
+              ? null
+              : RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(
+                    CockpitPalette.of(context).radiusCard,
+                  ),
+                )),
+      clipBehavior: clipBehavior,
+      color: builder == null ? null : Colors.transparent,
+      elevation: builder == null ? null : 0,
+      surfaceTintColor: builder == null ? null : Colors.transparent,
+      child: child,
+    );
+    return builder?.call(context, card) ?? card;
+  }
+}
+
 /// Card section wrapper with an optional header and tinted footer strip.
 class CockpitSectionCard extends StatelessWidget {
   const CockpitSectionCard({
@@ -36,7 +82,8 @@ class CockpitSectionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = CockpitPalette.of(context);
-    return Card(
+    return CockpitCardSurface.card(
+      context,
       key: cardKey,
       shape: shape,
       clipBehavior: Clip.antiAlias,

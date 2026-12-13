@@ -234,7 +234,8 @@ class _LocalNodeDiagnosticsTabState extends State<LocalNodeDiagnosticsTab> {
         _DiagnosticsMasonryGrid(
           children: [
             // Card 1: NAT & Multi-Protocol Probe
-            Card(
+            CockpitCardSurface.card(
+              context,
               child: Padding(
                 padding: const EdgeInsets.all(18),
                 child: Column(
@@ -486,7 +487,8 @@ class _LocalNodeDiagnosticsTabState extends State<LocalNodeDiagnosticsTab> {
               ),
 
             // Card 4: Discovered Endpoint Candidates
-            Card(
+            CockpitCardSurface.card(
+              context,
               child: Padding(
                 padding: const EdgeInsets.all(18),
                 child: Column(

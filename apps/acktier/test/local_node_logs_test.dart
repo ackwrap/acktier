@@ -8,7 +8,11 @@ void main() {
     tester,
   ) async {
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    for (final size in [const Size(1280, 720), const Size(390, 590)]) {
+    for (final size in [
+      const Size(1280, 720),
+      const Size(390, 590),
+      const Size(300, 700),
+    ]) {
       await tester.binding.setSurfaceSize(size);
       await tester.pumpWidget(
         MaterialApp(
@@ -33,6 +37,29 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+
+      final summary = find.byKey(const ValueKey('compact-log-summary'));
+      if (size.width < 800) {
+        expect(
+          tester.getSize(summary).height,
+          lessThan(size.width < 320 ? 100 : 56),
+        );
+        final positions = [
+          for (final label in ['Total', 'INFO', 'WARN', 'ERR'])
+            tester
+                .getCenter(
+                  find.descendant(of: summary, matching: find.text(label)),
+                )
+                .dy,
+        ];
+        expect(positions.toSet(), hasLength(size.width < 320 ? 2 : 1));
+        expect(
+          find.descendant(of: summary, matching: find.text('200')),
+          findsNWidgets(2),
+        );
+      } else {
+        expect(summary, findsNothing);
+      }
 
       final tools = [
         find.text('All'),

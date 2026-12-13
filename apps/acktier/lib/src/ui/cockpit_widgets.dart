@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../l10n.dart';
+import 'cockpit_surfaces.dart' show CockpitCardSurface;
 import 'theme.dart';
 
 export 'cockpit_forms.dart';
@@ -213,7 +214,11 @@ class CockpitKpiCard extends StatelessWidget {
 
     final content = onTap == null ? body : InkWell(onTap: onTap, child: body);
     return framed
-        ? Card(clipBehavior: Clip.antiAlias, child: content)
+        ? CockpitCardSurface.card(
+            context,
+            clipBehavior: Clip.antiAlias,
+            child: content,
+          )
         : content;
   }
 }

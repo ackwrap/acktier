@@ -94,6 +94,20 @@ class CockpitPalette extends ThemeExtension<CockpitPalette> {
   double get radiusField => isDark ? 14 : 10;
   double get radiusButton => isDark ? 999 : 10;
 
+  // Defaults keep the standalone console's dark log viewport in either theme.
+  Color get logBackground => const Color(0xFF0E171F);
+  Color get logEmpty => const Color(0xFF8CA2B5);
+  Color get logTimestamp => const Color(0xFF6E8599);
+  Color get logTag => const Color(0xFF60A5FA);
+  Color get logMessage => const Color(0xFFE2ECF5);
+  Color get logInfo => const Color(0xFF34D399);
+  Color get logWarning => const Color(0xFFFBBF24);
+  Color get logError => const Color(0xFFF87171);
+  Color get selection =>
+      isDark ? const Color(0xFFFF8C38) : const Color(0xFFCB861C);
+  Color get switchTrack =>
+      isDark ? const Color(0xFF303134) : const Color(0xFFDED0B6);
+
   static const light = CockpitPalette(
     canvas: Color(0xFFF7F1E4),
     card: Color(0xFFFFFEFB),
@@ -290,14 +304,19 @@ ButtonStyle _ackwrapButton(
   );
 }
 
-ThemeData ackTierTheme(Brightness brightness, {TargetPlatform? platform}) {
+/// Hosts may supply the palette used by both the components and Material.
+ThemeData ackTierTheme(
+  Brightness brightness, {
+  TargetPlatform? platform,
+  CockpitPalette? palette,
+}) {
   final resolvedPlatform = platform ?? defaultTargetPlatform;
   final dark = brightness == Brightness.dark;
   final desktop =
       resolvedPlatform == TargetPlatform.macOS ||
       resolvedPlatform == TargetPlatform.windows ||
       resolvedPlatform == TargetPlatform.linux;
-  final p = dark ? CockpitPalette.dark : CockpitPalette.light;
+  final p = palette ?? (dark ? CockpitPalette.dark : CockpitPalette.light);
   final windows = resolvedPlatform == TargetPlatform.windows;
   final font = windows ? 'Segoe UI' : null;
   final fontFallback = windows
@@ -309,9 +328,9 @@ ThemeData ackTierTheme(Brightness brightness, {TargetPlatform? platform}) {
     primary: p.teal,
     onPrimary: p.buttonText,
     primaryContainer: Color.alphaBlend(p.accentWash, p.cardSubtle),
-    onPrimaryContainer: dark
-        ? const Color(0xFFFFA45E)
-        : const Color(0xFF654426),
+    onPrimaryContainer:
+        palette?.teal ??
+        (dark ? const Color(0xFFFFA45E) : const Color(0xFF654426)),
     secondary: p.indigo,
     onSecondary: Colors.white,
     secondaryContainer: dark
@@ -470,7 +489,7 @@ ThemeData ackTierTheme(Brightness brightness, {TargetPlatform? platform}) {
       fillColor: WidgetStateProperty.resolveWith((states) {
         if (states.contains(WidgetState.disabled)) return p.buttonHover;
         return states.contains(WidgetState.selected)
-            ? (dark ? const Color(0xFFFF8C38) : const Color(0xFFCB861C))
+            ? p.selection
             : p.buttonFill;
       }),
       checkColor: WidgetStatePropertyAll(p.buttonText),
@@ -492,13 +511,11 @@ ThemeData ackTierTheme(Brightness brightness, {TargetPlatform? platform}) {
       trackColor: WidgetStateProperty.resolveWith((states) {
         final disabled = states.contains(WidgetState.disabled);
         if (states.contains(WidgetState.selected)) {
-          return (dark ? const Color(0xFFFF8C38) : const Color(0xFFCB861C))
-              .withValues(alpha: disabled ? .42 : 1.0);
+          return p.selection.withValues(alpha: disabled ? .42 : 1.0);
         }
-        final baseTrack = dark
-            ? const Color(0xFF303134)
-            : const Color(0xFFDED0B6);
-        return baseTrack.withValues(alpha: disabled ? .45 : 1.0);
+        return disabled
+            ? p.switchTrack.withValues(alpha: p.switchTrack.a * .45)
+            : p.switchTrack;
       }),
     ),
     inputDecorationTheme: InputDecorationTheme(

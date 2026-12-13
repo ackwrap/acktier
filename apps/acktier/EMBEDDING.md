@@ -27,6 +27,11 @@ Import only the public entry point. Mount widgets within the host's Material
 app; they use its theme and locale. Use `ackTierTheme` if you want the
 standalone client's styling in both `theme` and `darkTheme`.
 
+To match the host appearance, pass a `CockpitPalette` via the optional
+`palette` argument of `ackTierTheme`. Wrap the workbench in
+`CockpitCardSurface` to decorate the transparent Material cards with a
+host surface. Omitting these options retains the standalone theme.
+
 ```dart
 import 'package:acktier_app/acktier.dart';
 

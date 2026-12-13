@@ -411,7 +411,8 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               spacing: 12,
               children: [
-                Card(
+                CockpitCardSurface.card(
+                  context,
                   clipBehavior: Clip.antiAlias,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -539,7 +540,8 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
             ],
           )
         else
-          Card(
+          CockpitCardSurface.card(
+            context,
             child: Padding(
               padding: const EdgeInsets.all(18),
               child: TopologyPreview(
@@ -558,7 +560,8 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
     final p = CockpitPalette.of(context);
     final server = widget.pendingServerUrl?.trim() ?? '';
     final nodeKey = widget.pendingNodeKey?.trim() ?? '';
-    return Card(
+    return CockpitCardSurface.card(
+      context,
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
@@ -716,7 +719,8 @@ class _LocalNodeOverviewState extends State<LocalNodeOverview> {
   }
 
   Widget _identityFooter(BuildContext context, Json status) {
-    return Card(
+    return CockpitCardSurface.card(
+      context,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
         child: DefaultTextStyle.merge(
