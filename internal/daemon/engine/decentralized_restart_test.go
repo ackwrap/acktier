@@ -195,3 +195,62 @@ func TestDecentralizedLateVersionCannotRollBackDisk(t *testing.T) {
 		t.Fatal("late membership replaced durable revocation")
 	}
 }
+
+func TestDecentralizedPublishPolicyBroadcastsToMembers(t *testing.T) {
+	ctx := t.Context()
+	dir, hub := t.TempDir(), newMockRendezvousHub()
+	admin, _ := newDecentralizedTestEngine(t, filepath.Join(dir, "admin.json"), "admin", hub)
+	member, _ := newDecentralizedTestEngine(t, filepath.Join(dir, "member.json"), "member", hub)
+	defer admin.Close()
+	defer member.Close()
+
+	if _, err := admin.InitDecentralized(ctx, DecentralizedInitRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	uri, _, err := admin.CreateDecentralizedInvite(time.Minute, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := member.JoinDecentralized(ctx, DecentralizedJoinRequest{Invite: uri}); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 5*time.Second, "member authorized v2", func() bool {
+		return member.DecentralizedStatus().PolicyVersion == 2
+	})
+
+	if _, err := member.DecentralizedPolicy(); err == nil {
+		t.Fatal("expected non-admin member DecentralizedPolicy to fail")
+	}
+
+	snap, err := admin.DecentralizedPolicy()
+	if err != nil {
+		t.Fatalf("DecentralizedPolicy: %v", err)
+	}
+	if snap.Version != 2 {
+		t.Fatalf("snap.Version = %d, want 2", snap.Version)
+	}
+
+	var doc map[string]any
+	if err := json.Unmarshal(snap.Policy, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["acl"] = map[string]any{
+		"acls": []map[string]any{
+			{"action": "accept", "src": []string{"*"}, "dst": []string{"*:443"}},
+		},
+	}
+	updated, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := admin.PublishDecentralizedPolicy(updated)
+	if err != nil {
+		t.Fatalf("PublishDecentralizedPolicy: %v", err)
+	}
+	if st.PolicyVersion != 3 {
+		t.Fatalf("admin PolicyVersion = %d, want 3", st.PolicyVersion)
+	}
+	waitUntil(t, 5*time.Second, "member synced v3 policy", func() bool {
+		return member.DecentralizedStatus().PolicyVersion == 3
+	})
+}

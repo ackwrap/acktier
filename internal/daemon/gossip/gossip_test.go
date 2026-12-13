@@ -506,3 +506,54 @@ func TestRecoverAdminPreservesOrCreatesPolicyAndSupersedesV1(t *testing.T) {
 		t.Fatalf("preserved policy missing expected members: %+v", presVer.Snapshot.Members)
 	}
 }
+
+func TestUpdatePolicySignsACLAndProtectsAdmin(t *testing.T) {
+	now := time.Date(2026, 12, 13, 8, 0, 0, 0, time.UTC)
+	adminKey := mustNodeKey(t)
+	peerKey := mustNodeKey(t)
+
+	admin, err := CreateNetwork(adminKey, "admin-phone", true, now)
+	if err != nil {
+		t.Fatalf("CreateNetwork: %v", err)
+	}
+	inv, _, err := admin.CreateInvite(5*time.Minute, true, nil, nil, now)
+	if err != nil {
+		t.Fatalf("CreateInvite: %v", err)
+	}
+	if approved, _, err := admin.HandleJoinRequest(peerKey, "peer-laptop", inv.JoinCode, now); err != nil || !approved {
+		t.Fatalf("HandleJoinRequest: approved=%v err=%v", approved, err)
+	}
+
+	// Reject removing the active admin node.
+	withoutAdmin := admin.Policy()
+	withoutAdmin.Members = withoutAdmin.Members[1:]
+	if _, _, err := admin.UpdatePolicy(withoutAdmin, adminKey, now.Add(time.Minute)); err == nil {
+		t.Fatal("expected error when removing active admin from decentralized policy")
+	}
+
+	// Sign an updated ACL policy and remove peerKey in one atomic update.
+	updated := admin.Policy()
+	updated.Members = updated.Members[:1]
+	updated.ACL.ACLs = []types.ACLGrantEntry{
+		{Action: "accept", Src: []string{"*"}, Dst: []string{"*:443"}},
+	}
+	env, removed, err := admin.UpdatePolicy(updated, adminKey, now.Add(2*time.Minute))
+	if err != nil {
+		t.Fatalf("UpdatePolicy: %v", err)
+	}
+	if len(removed) != 1 || removed[0] != peerKey {
+		t.Fatalf("removed = %v, want [%v]", removed, peerKey)
+	}
+
+	syncer := NewPolicySyncer(admin.Trust())
+	applied, ver, err := syncer.Apply(env, now.Add(2*time.Minute))
+	if err != nil || !applied {
+		t.Fatalf("syncer.Apply: applied=%v err=%v", applied, err)
+	}
+	if ver.Checkpoint.Version != 3 {
+		t.Fatalf("version = %d, want 3", ver.Checkpoint.Version)
+	}
+	if !ver.Contains(adminKey) || ver.Contains(peerKey) {
+		t.Fatalf("unexpected members after UpdatePolicy: %+v", ver.Snapshot.Members)
+	}
+}

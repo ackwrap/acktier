@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -64,6 +65,15 @@ type DecentralizedStatus struct {
 	PendingApproval bool                 `json:"pendingApproval,omitempty"`
 	PendingJoins    []gossip.PendingJoin `json:"pendingJoins,omitempty"`
 	Relays          []string             `json:"relays,omitempty"`
+}
+
+// DecentralizedPolicySnapshot exposes the current human-editable owner policy
+// and signed version metadata on an active decentralized admin node.
+type DecentralizedPolicySnapshot struct {
+	NetworkID string          `json:"networkId"`
+	Version   uint64          `json:"version"`
+	ExpiresAt time.Time       `json:"expiresAt"`
+	Policy    json.RawMessage `json:"policy"`
 }
 
 type decentralizedPeerHint struct {
@@ -400,6 +410,88 @@ func (e *Engine) RevokeDecentralizedMember(nodeKey types.PublicKey) error {
 	}
 	go e.sendPolicySnapshot(rt, env, nodeKey, revokedEps, sendMesh)
 	return nil
+}
+
+// DecentralizedPolicy returns the active owner policy JSON and checkpoint
+// metadata when this node is the admin of an active decentralized network.
+func (e *Engine) DecentralizedPolicy() (*DecentralizedPolicySnapshot, error) {
+	e.sessionMu.Lock()
+	defer e.sessionMu.Unlock()
+	rt := e.decentralized.Load()
+	if rt == nil || !rt.isAdmin || rt.admin == nil {
+		return nil, errors.New("node is not the admin of an active decentralized network")
+	}
+	policy := rt.admin.Policy()
+	raw, err := json.Marshal(policy)
+	if err != nil {
+		return nil, err
+	}
+	_, verified := rt.admin.CurrentAuthorization()
+	var version uint64
+	var expiresAt time.Time
+	if verified != nil {
+		version = verified.Checkpoint.Version
+		expiresAt = verified.Snapshot.ExpiresAt
+	}
+	return &DecentralizedPolicySnapshot{
+		NetworkID: rt.networkID,
+		Version:   version,
+		ExpiresAt: expiresAt,
+		Policy:    raw,
+	}, nil
+}
+
+// PublishDecentralizedPolicy validates, signs, persists, applies, and gossips
+// an updated owner policy JSON from the active decentralized admin node.
+func (e *Engine) PublishDecentralizedPolicy(rawPolicy []byte) (DecentralizedStatus, error) {
+	trimmed := bytes.TrimSpace(rawPolicy)
+	if len(trimmed) == 0 {
+		return DecentralizedStatus{}, errors.New("policy JSON is required")
+	}
+	var updated owner.Policy
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&updated); err != nil {
+		return DecentralizedStatus{}, fmt.Errorf("decode decentralized policy: %w", err)
+	}
+
+	e.sessionMu.Lock()
+	defer e.sessionMu.Unlock()
+	rt := e.decentralized.Load()
+	if rt == nil || !rt.isAdmin || rt.admin == nil {
+		return DecentralizedStatus{}, errors.New("node is not the admin of an active decentralized network")
+	}
+
+	selfKey := e.stateMgr.Get().NodeKey.Public()
+	admin := rt.admin.Fork()
+	env, removed, err := admin.UpdatePolicy(updated, selfKey, e.now())
+	if err != nil {
+		return DecentralizedStatus{}, err
+	}
+	type revokedTarget struct {
+		key  types.PublicKey
+		eps  []types.Endpoint
+		send func([]byte)
+	}
+	targets := make([]revokedTarget, 0, len(removed))
+	for _, key := range removed {
+		targets = append(targets, revokedTarget{
+			key:  key,
+			eps:  mergeEndpoints(rt.peerHintEndpoints(key), e.selector.AllCandidates(key)),
+			send: e.policyMeshSender(rt, key, returnRoute{}),
+		})
+	}
+	if err := e.commitAdminLocked(rt, admin); err != nil {
+		return DecentralizedStatus{}, err
+	}
+	if err := e.onAdminPolicyUpdated(rt, env, types.PublicKey{}, nil, false); err != nil {
+		return DecentralizedStatus{}, err
+	}
+	for _, target := range targets {
+		t := target
+		go e.sendPolicySnapshot(rt, env, t.key, t.eps, t.send)
+	}
+	return e.DecentralizedStatus(), nil
 }
 
 // ExportDecentralizedRecovery exports an Argon2id + AES-256-GCM encrypted backup

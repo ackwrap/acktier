@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -260,5 +261,47 @@ func TestCustomUDPConnTakesPrecedenceOverListenPacket(t *testing.T) {
 		hy2 == nil || hy2.LocalAddr() != hy2Addr {
 		t.Fatalf("expected CustomUDPConn for UDP and ListenPacket only for HY2: calls=%d, active=%v, errors=%v",
 			calls, status.ActiveProtocols, status.TransportListenErrors)
+	}
+}
+
+func TestControlDialUsesNodeConfigDialContext(t *testing.T) {
+	var controlDials atomic.Int32
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+
+	cfg := DefaultNodeConfig(t.TempDir() + "/p2p-node.json")
+	cfg.TUNMode = TUNMemory
+	cfg.EnableUPnP = false
+	cfg.EnableLANDiscovery = false
+	cfg.SetTransportListeners(TransportListeners{UDP: "127.0.0.1:0"})
+	cfg.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		controlDials.Add(1)
+		return (&net.Dialer{}).DialContext(ctx, network, address)
+	}
+
+	node, err := NewNode(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer node.Close()
+
+	_, _ = node.InitDecentralized(t.Context(), DecentralizedInitRequest{
+		Hostname: "mobile-admin",
+		Relays:   []string{"ws://" + ln.Addr().String() + "/mqtt"},
+	})
+	if controlDials.Load() == 0 {
+		t.Fatal("expected decentralized rendezvous broker dial to use NodeConfig.DialContext")
 	}
 }

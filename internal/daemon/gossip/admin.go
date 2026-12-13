@@ -557,6 +557,76 @@ func (a *LocalAdmin) Policy() owner.Policy {
 	return clonePolicy(a.policy)
 }
 
+// UpdatePolicy validates, signs, and commits an updated owner.Policy while
+// preserving the pinned network overlay and protecting adminNodeKey (if non-zero)
+// from accidental removal or address reassignment. It returns the newly signed
+// OwnerAuthorization and any member public keys that were removed.
+func (a *LocalAdmin) UpdatePolicy(updated owner.Policy, adminNodeKey types.PublicKey, now time.Time) (types.OwnerAuthorization, []types.PublicKey, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	candidate := clonePolicy(updated)
+	candidate.Overlay = a.policy.Overlay
+	if candidate.ACL.ACLs == nil {
+		candidate.ACL.ACLs = []types.ACLGrantEntry{}
+	}
+
+	if !adminNodeKey.IsZero() {
+		var prevAdmin *owner.Member
+		for i := range a.policy.Members {
+			if a.policy.Members[i].NodeKey == adminNodeKey {
+				prevAdmin = &a.policy.Members[i]
+				break
+			}
+		}
+		if prevAdmin != nil {
+			idx := slices.IndexFunc(candidate.Members, func(m owner.Member) bool {
+				return m.NodeKey == adminNodeKey
+			})
+			if idx < 0 {
+				return types.OwnerAuthorization{}, nil, errors.New("cannot remove the active decentralized admin node from policy")
+			}
+			candidate.Members[idx].ID = prevAdmin.ID
+			candidate.Members[idx].IPv4 = prevAdmin.IPv4
+			candidate.Members[idx].IPv6 = prevAdmin.IPv6
+		}
+	}
+
+	env, verified, err := a.signPolicyLocked(candidate, a.version+1, now)
+	if err != nil {
+		return types.OwnerAuthorization{}, nil, err
+	}
+
+	stillPresent := make(map[types.PublicKey]struct{}, len(candidate.Members))
+	var maxID types.NodeID
+	for _, m := range candidate.Members {
+		stillPresent[m.NodeKey] = struct{}{}
+		if m.ID > maxID {
+			maxID = m.ID
+		}
+	}
+	var removed []types.PublicKey
+	for _, prev := range a.policy.Members {
+		if _, ok := stillPresent[prev.NodeKey]; !ok {
+			removed = append(removed, prev.NodeKey)
+			delete(a.pending, prev.NodeKey)
+		}
+	}
+
+	a.policy = candidate
+	a.env = env
+	a.verified = verified
+	a.version = verified.Checkpoint.Version
+	if maxID >= a.nextMemberID {
+		a.nextMemberID = maxID + 1
+	}
+	return cloneAuthorization(env), removed, nil
+}
+
 func (a *LocalAdmin) trustLocked() owner.Trust {
 	pub := a.ownerPriv.Public().(ed25519.PublicKey)
 	t := owner.NewTrust(pub, 1)

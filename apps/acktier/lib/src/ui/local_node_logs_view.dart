@@ -135,9 +135,7 @@ class _LocalNodeLogsTabState extends State<LocalNodeLogsTab> {
                         : Icons.pause_rounded,
                     size: 15,
                   ),
-                  label: Text(
-                    tr(context, widget.paused ? 'Resume' : 'Pause'),
-                  ),
+                  label: Text(tr(context, widget.paused ? 'Resume' : 'Pause')),
                 ),
                 OutlinedButton.icon(
                   onPressed: filtered.isEmpty
@@ -203,8 +201,21 @@ class _LogLineRow extends StatelessWidget {
 
   final LogEntryRecord entry;
 
+  static String _shortTime(String raw) {
+    final tIndex = raw.indexOf('T');
+    if (tIndex >= 0 && raw.length >= tIndex + 9) {
+      return raw.substring(tIndex + 1, tIndex + 9);
+    }
+    if (raw.length > 12 && raw.contains(' ')) {
+      final parts = raw.split(' ');
+      if (parts.last.length >= 8) return parts.last.substring(0, 8);
+    }
+    return raw;
+  }
+
   @override
   Widget build(BuildContext context) {
+    final narrow = MediaQuery.sizeOf(context).width < 560;
     final levelColor = switch (entry.level) {
       'ERR' => const Color(0xFFF87171),
       'WARN' => const Color(0xFFFBBF24),
@@ -212,14 +223,14 @@ class _LogLineRow extends StatelessWidget {
     };
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
-      spacing: 10,
+      spacing: narrow ? 6 : 10,
       children: [
         Text(
-          entry.time,
-          style: const TextStyle(
+          narrow ? _shortTime(entry.time) : entry.time,
+          style: TextStyle(
             fontFamily: 'monospace',
-            fontSize: 12,
-            color: Color(0xFF6E8599),
+            fontSize: narrow ? 11 : 12,
+            color: const Color(0xFF6E8599),
           ),
         ),
         Container(

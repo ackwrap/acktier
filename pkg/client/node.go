@@ -103,28 +103,28 @@ type NodeConfig struct {
 	ListenPacket func(network, address string) (net.PacketConn, error)
 	DialContext  func(ctx context.Context, network, address string) (net.Conn, error)
 
-	EnableUPnP             bool
+	EnableUPnP               bool
 	EnableLANDiscovery       bool
 	EnableNetMonitor         bool
 	EnablePublicSTUNFallback bool
 	PublicSTUNServers        []string
-	DisableUDP             bool
-	HoldPeerTransport      bool
-	TLSCAFile              string
-	AllowInsecureHTTP      bool
-	LocalAPIAddr           string
-	BlackholeProbeAfter    time.Duration
-	BlackholeTimeout       time.Duration
-	NetMonitorInterval     time.Duration
-	ControlLeaseTTL        time.Duration // Stale NetMap grace period (0 uses DefaultControlLeaseTTL; minimum 1m).
-	OwnerTrustFile         string        // Out-of-band public trust configuration; pin is retained in StatePath.
-	RequireOwner           bool          // Refuse to connect without a pinned owner.
-	DeferOwnerCheckUntilUp bool          // Allow standby startup before owner trust is provisioned; enforce on Up.
-	ExitForwarding         string              // Gateway forwarding mode: "auto", "userspace", or "kernel".
-	KernelForwarding       bool                // Force native forwarding for this Linux gateway.
-	ExitTCPProxy           bool                // Experimental opt-in: terminate outbound exit TCP locally and multiplex streams to the exit node.
-	ExitUpstream           *ExitUpstreamConfig // Optional exit-node upstream SOCKS5 proxy pool configuration.
-	InitialExitOptions     *ExitNodeOptions    // Optional startup exit/bypass overrides validated and persisted before Engine init.
+	DisableUDP               bool
+	HoldPeerTransport        bool
+	TLSCAFile                string
+	AllowInsecureHTTP        bool
+	LocalAPIAddr             string
+	BlackholeProbeAfter      time.Duration
+	BlackholeTimeout         time.Duration
+	NetMonitorInterval       time.Duration
+	ControlLeaseTTL          time.Duration       // Stale NetMap grace period (0 uses DefaultControlLeaseTTL; minimum 1m).
+	OwnerTrustFile           string              // Out-of-band public trust configuration; pin is retained in StatePath.
+	RequireOwner             bool                // Refuse to connect without a pinned owner.
+	DeferOwnerCheckUntilUp   bool                // Allow standby startup before owner trust is provisioned; enforce on Up.
+	ExitForwarding           string              // Gateway forwarding mode: "auto", "userspace", or "kernel".
+	KernelForwarding         bool                // Force native forwarding for this Linux gateway.
+	ExitTCPProxy             bool                // Experimental opt-in: terminate outbound exit TCP locally and multiplex streams to the exit node.
+	ExitUpstream             *ExitUpstreamConfig // Optional exit-node upstream SOCKS5 proxy pool configuration.
+	InitialExitOptions       *ExitNodeOptions    // Optional startup exit/bypass overrides validated and persisted before Engine init.
 
 	// Optional custom dialers/transports for custom host environments or sandboxed testing.
 	CustomUDPConn  net.PacketConn // Takes precedence over ListenPacket for ordinary UDP.
@@ -137,16 +137,16 @@ type NodeConfig struct {
 // DefaultNodeConfig returns production-ready defaults with UDP, TCP, HY2, and AnyTLS.
 func DefaultNodeConfig(statePath string) NodeConfig {
 	cfg := NodeConfig{
-		StatePath:          statePath,
-		TUNMode:            TUNAuto,
-		InterfaceName:      tun.DefaultInterfaceName,
-		MTU:                tun.DefaultMTU,
-		EnableUPnP:         true,
+		StatePath:                statePath,
+		TUNMode:                  TUNAuto,
+		InterfaceName:            tun.DefaultInterfaceName,
+		MTU:                      tun.DefaultMTU,
+		EnableUPnP:               true,
 		EnableLANDiscovery:       true,
 		EnableNetMonitor:         true,
 		EnablePublicSTUNFallback: true,
-		ControlLeaseTTL:    DefaultControlLeaseTTL,
-		ExitForwarding:     string(kernelforward.ModeAuto),
+		ControlLeaseTTL:          DefaultControlLeaseTTL,
+		ExitForwarding:           string(kernelforward.ModeAuto),
 	}
 	cfg.SetTransportListeners(DefaultTransportListeners())
 	return cfg
@@ -240,37 +240,38 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 		listenPacket = cfg.ListenPacket
 	}
 	eng, err := engine.New(engine.Options{
-		PersistRuntimeDefaults: cfg.PersistRuntimeDefaults,
-		State:                  stMgr,
-		TUN:                    tunDev,
-		Hub:                    hub,
-		HTTPClient:             cfg.HTTPClient,
-		RelayDial:              cfg.RelayDial,
-		GatewayTCPDial:         cfg.GatewayTCPDial,
-		GatewayUDPDial:         cfg.GatewayUDPDial,
-		TLSCAFile:              cfg.TLSCAFile,
-		AllowInsecureHTTP:      cfg.AllowInsecureHTTP,
-		LocalAPIAddr:           cfg.LocalAPIAddr,
-		DisableUDP:             cfg.DisableUDP,
-		HoldPeerTransport:      cfg.HoldPeerTransport,
+		PersistRuntimeDefaults:   cfg.PersistRuntimeDefaults,
+		State:                    stMgr,
+		TUN:                      tunDev,
+		Hub:                      hub,
+		HTTPClient:               cfg.HTTPClient,
+		ControlDial:              cfg.DialContext,
+		RelayDial:                cfg.RelayDial,
+		GatewayTCPDial:           cfg.GatewayTCPDial,
+		GatewayUDPDial:           cfg.GatewayUDPDial,
+		TLSCAFile:                cfg.TLSCAFile,
+		AllowInsecureHTTP:        cfg.AllowInsecureHTTP,
+		LocalAPIAddr:             cfg.LocalAPIAddr,
+		DisableUDP:               cfg.DisableUDP,
+		HoldPeerTransport:        cfg.HoldPeerTransport,
 		EnableLANDiscovery:       cfg.EnableLANDiscovery,
 		EnablePortMap:            cfg.EnableUPnP,
 		EnableNetMonitor:         cfg.EnableNetMonitor,
 		EnablePublicSTUNFallback: cfg.EnablePublicSTUNFallback,
 		PublicSTUNServers:        append([]string(nil), cfg.PublicSTUNServers...),
-		BlackholeProbeAfter:    cfg.BlackholeProbeAfter,
-		BlackholeTimeout:       cfg.BlackholeTimeout,
-		NetMonitorInterval:     cfg.NetMonitorInterval,
-		ControlLeaseTTL:        cfg.ControlLeaseTTL,
-		OwnerTrustFile:         cfg.OwnerTrustFile,
-		RequireOwner:           cfg.RequireOwner,
-		DeferOwnerCheckUntilUp: cfg.DeferOwnerCheckUntilUp,
-		Underlay:               physical,
-		UnmanagedUnderlay:      cfg.CustomUDPConn != nil || cfg.Listen != nil || cfg.ListenPacket != nil || cfg.DialContext != nil,
-		ExitForwarding:         kernelforward.Mode(cfg.ExitForwarding),
-		KernelForwarding:       cfg.KernelForwarding,
-		ExitTCPProxy:           cfg.ExitTCPProxy,
-		ExitUpstream:           cfg.ExitUpstream,
+		BlackholeProbeAfter:      cfg.BlackholeProbeAfter,
+		BlackholeTimeout:         cfg.BlackholeTimeout,
+		NetMonitorInterval:       cfg.NetMonitorInterval,
+		ControlLeaseTTL:          cfg.ControlLeaseTTL,
+		OwnerTrustFile:           cfg.OwnerTrustFile,
+		RequireOwner:             cfg.RequireOwner,
+		DeferOwnerCheckUntilUp:   cfg.DeferOwnerCheckUntilUp,
+		Underlay:                 physical,
+		UnmanagedUnderlay:        cfg.CustomUDPConn != nil || cfg.Listen != nil || cfg.ListenPacket != nil || cfg.DialContext != nil,
+		ExitForwarding:           kernelforward.Mode(cfg.ExitForwarding),
+		KernelForwarding:         cfg.KernelForwarding,
+		ExitTCPProxy:             cfg.ExitTCPProxy,
+		ExitUpstream:             cfg.ExitUpstream,
 	})
 	if err != nil {
 		_ = tunDev.Close()

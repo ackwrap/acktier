@@ -17,6 +17,7 @@ type (
 	DecentralizedJoinRequest           = engine.DecentralizedJoinRequest
 	DecentralizedRecoveryImportRequest = engine.DecentralizedRecoveryImportRequest
 	DecentralizedStatus                = engine.DecentralizedStatus
+	DecentralizedPolicySnapshot        = engine.DecentralizedPolicySnapshot
 )
 
 // DecentralizedInviteResponse represents a minted acktier-p2p://v1/ invite URI
@@ -85,6 +86,25 @@ func (n *Node) RevokeDecentralizedMember(nodeKey types.PublicKey) error {
 		n.apiSrv.NotifyWatchers()
 	}
 	return nil
+}
+
+// DecentralizedPolicy returns the active owner policy JSON and checkpoint metadata
+// when this Node is the admin of an active decentralized network.
+func (n *Node) DecentralizedPolicy() (*DecentralizedPolicySnapshot, error) {
+	return n.eng.DecentralizedPolicy()
+}
+
+// PublishDecentralizedPolicy validates, signs, persists, and broadcasts an updated
+// owner policy JSON on the active decentralized admin Node.
+func (n *Node) PublishDecentralizedPolicy(rawPolicy []byte) (DecentralizedStatus, error) {
+	st, err := n.eng.PublishDecentralizedPolicy(rawPolicy)
+	if err != nil {
+		return DecentralizedStatus{}, err
+	}
+	if n.apiSrv != nil {
+		n.apiSrv.NotifyWatchers()
+	}
+	return st, nil
 }
 
 // ExportDecentralizedRecovery exports an encrypted owner-recovery.json bundle.

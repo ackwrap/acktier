@@ -168,7 +168,7 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
     return AppPage.workbench(
       children: [
         CockpitResponsiveGrid(
-          minItemWidth: 178,
+          minItemWidth: MediaQuery.sizeOf(context).width < 560 ? 142 : 178,
           maxColumns: 4,
           spacing: 10,
           equalHeight: true,
