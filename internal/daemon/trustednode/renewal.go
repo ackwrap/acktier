@@ -82,6 +82,7 @@ func checkRenewal(ctx context.Context, dir, fallbackURL, tlsCA string, allowInse
 	if err != nil {
 		return 0, err
 	}
+	defer cc.CloseIdleConnections()
 	cc.SetAllowInsecureHTTP(allowInsecureHTTP)
 	return renewAuthorization(ctx, cc, dir, DefaultSignedTTL, false)
 }

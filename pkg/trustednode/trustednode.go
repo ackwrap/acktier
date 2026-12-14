@@ -95,6 +95,7 @@ func PairAndConnect(ctx context.Context, dir, server, code, tlsCA string) (uint6
 	if err != nil {
 		return 0, err
 	}
+	defer cc.CloseIdleConnections()
 	version, err := Pair(ctx, cc, dir, code)
 	if err != nil {
 		return 0, err

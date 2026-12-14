@@ -34,6 +34,7 @@ type ControllerClient struct {
 	networkID         string
 	privateKey        ed25519.PrivateKey
 	httpCli           *http.Client
+	ownsTransport     bool
 	trustedNode       bool
 	allowInsecureHTTP bool
 }
@@ -167,19 +168,34 @@ func isControllerLoopback(host string) bool {
 }
 
 func NewControllerClient(adminServerURL, networkID string, privateKey ed25519.PrivateKey, customHTTP *http.Client) *ControllerClient {
-	if customHTTP == nil {
-		customHTTP = &http.Client{
-			Timeout: 15 * time.Second,
-			Transport: &http.Transport{
-				TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
-			},
-		}
+	owned := customHTTP == nil
+	if owned {
+		customHTTP = controllerHTTPClient(nil)
 	}
 	return &ControllerClient{
-		baseURL:    strings.TrimRight(strings.TrimSpace(adminServerURL), "/"),
-		networkID:  strings.TrimSpace(networkID),
-		privateKey: privateKey,
-		httpCli:    securehttp.NoRedirects(customHTTP),
+		baseURL:       strings.TrimRight(strings.TrimSpace(adminServerURL), "/"),
+		networkID:     strings.TrimSpace(networkID),
+		privateKey:    privateKey,
+		httpCli:       securehttp.NoRedirects(customHTTP),
+		ownsTransport: owned,
+	}
+}
+
+func controllerHTTPClient(roots *x509.CertPool) *http.Client {
+	return &http.Client{
+		Timeout: 15 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots},
+			IdleConnTimeout: 15 * time.Second,
+		},
+	}
+}
+
+// CloseIdleConnections releases the private pool after a short-lived control
+// operation. The owner of an injected transport manages its own pool.
+func (c *ControllerClient) CloseIdleConnections() {
+	if c.ownsTransport {
+		c.httpCli.CloseIdleConnections()
 	}
 }
 
@@ -195,12 +211,9 @@ func (c *ControllerClient) ConfigureTLS(caFile string) error {
 	if !pool.AppendCertsFromPEM(pemBytes) {
 		return fmt.Errorf("TLS CA file %s contains no valid PEM certificates", caFile)
 	}
-	c.httpCli = securehttp.NoRedirects(&http.Client{
-		Timeout: 15 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool},
-		},
-	})
+	c.CloseIdleConnections()
+	c.httpCli = securehttp.NoRedirects(controllerHTTPClient(pool))
+	c.ownsTransport = true
 	return nil
 }
 
