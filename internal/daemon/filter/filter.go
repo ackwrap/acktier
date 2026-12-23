@@ -309,19 +309,21 @@ func (f *Engine) allowParsedPacket(pkt pktutil.ParsedPacket, inbound bool) bool 
 		f.mu.RUnlock()
 		return true
 	} else if !matched && !needsWrite {
-		if !evalRules(f.rules, pkt) {
-			f.mu.RUnlock()
-			return false
-		}
+		// A reverse entry records the original, accepted tuple. SetRules
+		// revalidates it under the exclusive lock before publishing new rules.
 		revKey, hasRev := buildReverseKey(pkt)
 		if !hasRev {
+			allowed := evalRules(f.rules, pkt)
 			f.mu.RUnlock()
-			return true
+			return allowed
 		}
 		revKey.inbound = !inbound
 		if revMatched, revNeedsWrite := f.flows.MatchFast(revKey, now, true); revMatched && !revNeedsWrite {
 			f.mu.RUnlock()
 			return true
+		} else if !revMatched && !evalRules(f.rules, pkt) {
+			f.mu.RUnlock()
+			return false
 		}
 	}
 	f.mu.RUnlock()
@@ -336,6 +338,12 @@ func (f *Engine) allowParsedPacket(pkt pktutil.ParsedPacket, inbound bool) bool 
 
 	if f.matchConntrackLocked(pkt, inbound) {
 		return true
+	}
+	if rev, ok := buildReverseKey(pkt); ok {
+		rev.inbound = !inbound
+		if f.flows.Match(rev, time.Now(), true) {
+			return true
+		}
 	}
 	if evalRules(f.rules, pkt) {
 		f.recordReverseConntrackLocked(pkt, !inbound)

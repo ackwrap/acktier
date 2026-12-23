@@ -237,3 +237,16 @@ func BenchmarkVirtioGRO16Flows(b *testing.B) {
 		}
 	}
 }
+
+func TestGROUnrelatedACKDoesNotSplitData(t *testing.T) {
+	makePacket := func(port uint16, seq uint32, data string) []byte {
+		p := buildTestIPv4TCP([4]byte{192, 0, 2, 1}, [4]byte{192, 0, 2, 2}, port, 443, seq, 9, 0x10, []byte(data))
+		return append(make([]byte, virtioNetHdrLen), p...)
+	}
+	packets := [][]byte{makePacket(1234, 1, "abc"), makePacket(2345, 1, ""), makePacket(1234, 4, "def")}
+	var writes [][]byte
+	err := coalesceVirtioGROVec(packets, virtioNetHdrLen, func(v [][]byte) error { writes = append(writes, flattenVecs(v)); return nil })
+	if err != nil || len(writes) != 2 || decodeVirtioNetHdr(writes[1]).gsoSize != 3 || string(writes[1][virtioNetHdrLen+40:]) != "abcdef" {
+		t.Fatal("unrelated ACK flushed active TCP slot", len(writes), err)
+	}
+}

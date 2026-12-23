@@ -46,6 +46,9 @@ type relayQueueKey struct {
 
 func streamQueueKey(peer types.PublicKey, item queuedRelayFrame) relayQueueKey {
 	key := relayQueueKey{peer: peer, local: item.localPeer != nil}
+	if item.localPath != nil && item.localPath.singleFIFO {
+		return key
+	}
 	key.stream = item.ep.Proto == types.ProtoTCP || item.ep.Proto == types.ProtoAnyTLS
 	if key.stream {
 		key.slot = item.flowSlot
@@ -109,7 +112,7 @@ type meshRelayQueues struct {
 }
 
 func isLocalReliable(key relayQueueKey, f queuedRelayFrame) bool {
-	return key.local && key.stream && !f.priority && !protocol.CarriesIPData(f.frame.Inner)
+	return key.local && !f.priority && !protocol.CarriesIPData(f.frame.Inner)
 }
 
 type relayQueueWait struct {
@@ -141,7 +144,9 @@ func (m *meshRelayQueues) enqueueFramesFrom(e *Engine, inProto types.TransportPr
 		return
 	}
 	for i := range items {
-		items[i].priority, items[i].flowSlot = protocol.ClassifyWireFrame(items[i].frame.Inner)
+		if items[i].localPath == nil || !items[i].localPath.singleFIFO {
+			items[i].priority, items[i].flowSlot = protocol.ClassifyWireFrame(items[i].frame.Inner)
+		}
 	}
 	// Try every slot before waiting on any of them. Compact only the unwritten
 	// suffixes, in original order, so backpressure cannot hide an admissible Ping
@@ -236,7 +241,7 @@ func (m *meshRelayQueues) enqueueFramesFrom(e *Engine, inProto types.TransportPr
 func (m *meshRelayQueues) admitLocked(e *Engine, peer types.PublicKey, inProto types.TransportProto, f queuedRelayFrame, now time.Time) bool {
 	key := streamQueueKey(peer, f)
 	peerLimit := relayPerHopFrameLimit
-	if key.stream || inProto != "" && !inProto.UsesUDP() {
+	if key.stream || key.local || inProto != "" && !inProto.UsesUDP() {
 		peerLimit = relayStreamHopFrameLimit
 	}
 	bulkLimit := peerLimit

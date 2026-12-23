@@ -69,7 +69,7 @@ type returnFlowPath struct {
 }
 
 type returnPathTable struct {
-	mu    sync.Mutex
+	mu    sync.RWMutex
 	flows flowtrack.Table[returnFlowKey, returnFlowPath]
 }
 
@@ -108,6 +108,12 @@ func (t *returnPathTable) observe(peer *peerRuntime, pkt pktutil.ParsedPacket, r
 		return
 	}
 	now := time.Now()
+	t.mu.RLock()
+	cached, hit, refresh := t.flows.LookupFast(key, now, true)
+	t.mu.RUnlock()
+	if hit && !refresh && (cached.initiated && !route.strict || !cached.initiated && cached.route == route) {
+		return
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if old, ok := t.flows.Lookup(key, now, true); ok {
@@ -132,10 +138,19 @@ func (t *returnPathTable) outbound(peer *peerRuntime, pkt pktutil.ParsedPacket) 
 		return returnRoute{}
 	}
 	now := time.Now()
+	fresh := pkt.Proto == pktutil.ProtoTCP && pkt.TCPFlags&(pktutil.TCPFlagSYN|pktutil.TCPFlagACK) == pktutil.TCPFlagSYN
+	if !fresh {
+		t.mu.RLock()
+		cached, hit, refresh := t.flows.LookupFast(key, now, true)
+		t.mu.RUnlock()
+		if hit && !refresh {
+			return cached.route
+		}
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	path, found := t.flows.Lookup(key, now, true)
-	if pkt.Proto == pktutil.ProtoTCP && pkt.TCPFlags&(pktutil.TCPFlagSYN|pktutil.TCPFlagACK) == pktutil.TCPFlagSYN {
+	if fresh {
 		// A fresh outgoing connect can reuse an old incoming TCP tuple.
 		found = false
 	}
@@ -257,7 +272,9 @@ func (e *Engine) sendDataBatch(pr *peerRuntime, wire [][]byte, flows []uint64, r
 	if !ok {
 		return
 	}
-	if e.hub.CanScheduleStream(path.ep.Proto) {
+	// Only a verified direct UDP write can run inline. All other routes
+	// can dial or wait on a shared stream, including the center relay.
+	if path.mesh != nil || path.decision != pathDecisionDirect || path.ep.Proto != types.ProtoUDP {
 		e.enqueueLocalStreamFrames(pr, wire, flows, path)
 	} else {
 		e.sendLocalDataOnPath(pr, wire, flows, path)

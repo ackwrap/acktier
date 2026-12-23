@@ -13,14 +13,14 @@ import (
 )
 
 const (
-	winTCPWriteBufferMin      = 2 << 20  // First bump once bulk traffic is detected
-	winTCPWriteBufferMax      = 8 << 20  // Max per-stream SO_SNDBUF on Windows
-	winTCPWriteBufferBudget   = 64 << 20 // Node-wide cap across all TCP/AnyTLS streams
-	winTCPWriteCheckInterval  = 250 * time.Millisecond
-	winTCPWriteCheckMinBytes  = 512 << 10 // 2 MB/s sustained TX triggers growth
-	winTCPReuseBulkRate       = 8 << 20   // 8 MB/s marks stream as bulk
-	winTCPReuseBulkHold       = time.Second
-	sioIdealSendBacklogQuery  = 0x4004747b // Windows Winsock SIO_IDEAL_SEND_BACKLOG_QUERY
+	winTCPWriteBufferMin     = 2 << 20  // First bump once bulk traffic is detected
+	winTCPWriteBufferMax     = 8 << 20  // Max per-stream SO_SNDBUF on Windows
+	winTCPWriteBufferBudget  = 64 << 20 // Node-wide cap across all TCP/AnyTLS streams
+	winTCPWriteCheckInterval = 250 * time.Millisecond
+	winTCPWriteCheckMinBytes = 512 << 10 // 2 MB/s sustained TX triggers growth
+	winTCPReuseBulkRate      = 8 << 20   // 8 MB/s marks stream as bulk
+	winTCPReuseBulkHold      = time.Second
+	sioIdealSendBacklogQuery = 0x4004747b // Windows Winsock SIO_IDEAL_SEND_BACKLOG_QUERY
 )
 
 type tcpWriteBufferBudget struct {
@@ -51,6 +51,8 @@ type tcpWriteBuffer struct {
 	txBytes   int64
 	bulkUntil atomic.Int64
 	reserved  int64
+	original  int
+	lastBulk  time.Time
 	closed    bool
 }
 
@@ -92,6 +94,9 @@ func (b *tcpWriteBuffer) sampleTx(now time.Time, sentBytes int) {
 	if interval > 0 && interval <= winTCPReuseBulkHold && uint64(sent) >= uint64(interval)*winTCPReuseBulkRate/uint64(time.Second) {
 		b.bulkUntil.Store(now.Add(winTCPReuseBulkHold).UnixNano())
 	}
+	if sent >= winTCPWriteCheckMinBytes {
+		b.lastBulk = now
+	}
 	if sent < winTCPWriteCheckMinBytes || b.reserved >= winTCPWriteBufferMax {
 		return
 	}
@@ -119,6 +124,9 @@ func (b *tcpWriteBuffer) sampleTx(now time.Time, sentBytes int) {
 	}); err != nil {
 		return
 	}
+	if current <= 0 {
+		return
+	}
 	target := windowsTCPWriteTarget(int64(current), int64(ideal), b.reserved, sent)
 	if target <= b.reserved {
 		return
@@ -130,6 +138,9 @@ func (b *tcpWriteBuffer) sampleTx(now time.Time, sentBytes int) {
 	if err := b.conn.SetWriteBuffer(int(target)); err != nil {
 		b.budget.used.Add(-delta)
 		return
+	}
+	if b.reserved == 0 {
+		b.original = current
 	}
 	b.reserved = target
 }
@@ -174,4 +185,33 @@ func (b *tcpWriteBuffer) release(writeMu *sync.Mutex) {
 		b.reserved = 0
 	}
 	writeMu.Unlock()
+}
+
+// Reuse the lane reaper. Do not hold the driver lock during socket operations.
+func (d *TCPDriver) trimIdleWriteBuffers(now time.Time) {
+	if d.writeBuffers.used.Load() == 0 {
+		return
+	}
+	d.mu.RLock()
+	peers := make([]*tcpPeerConn, 0, len(d.byID))
+	for _, tc := range d.byID {
+		peers = append(peers, tc)
+	}
+	d.mu.RUnlock()
+	for _, tc := range peers {
+		if tc.writeMu.TryLock() {
+			tc.sendBuffer.trimIdle(now)
+			tc.writeMu.Unlock()
+		}
+	}
+}
+
+func (b *tcpWriteBuffer) trimIdle(now time.Time) {
+	if b.closed || b.reserved == 0 || now.Sub(b.lastBulk) < 30*time.Second {
+		return
+	}
+	if err := b.conn.SetWriteBuffer(b.original); err == nil {
+		b.budget.used.Add(-b.reserved)
+		b.reserved = 0
+	}
 }

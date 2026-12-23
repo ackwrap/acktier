@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ackwrap/acktier/internal/daemon/tcpbuf"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 )
@@ -120,7 +121,7 @@ func TestUserspaceTCPBulkBufferBudget(t *testing.T) {
 	go inspectTCPHandshake(server, dialer, advertised)
 
 	var firstTx, waiting *ustackTCPConn
-	for i := range maxGrownTCPDirections + 1 {
+	for i := range tcpbuf.MaxDirections + 1 {
 		client, err := dialer.DialTCP(ctx, remote, port)
 		if err != nil {
 			t.Fatal(err)
@@ -144,14 +145,14 @@ func TestUserspaceTCPBulkBufferBudget(t *testing.T) {
 			deadline, _ := ctx.Deadline()
 			_ = tx.SetWriteDeadline(deadline)
 			_ = rx.SetReadDeadline(deadline)
-			data := make([]byte, tcpBufferSampleBytes)
+			data := make([]byte, tcpbuf.SampleBytes)
 			if n, err := tx.Write(data); n != len(data) || err != nil {
 				t.Fatalf("write %d/%d bytes: %v", n, len(data), err)
 			}
 			if _, err := io.ReadFull(rx, data); err != nil {
 				t.Fatal(err)
 			}
-			if snd.GetSendBufferSize() != bulkTCPBufferSize || rcv.GetReceiveBufferSize() != bulkTCPBufferSize {
+			if snd.GetSendBufferSize() != tcpbuf.BulkSize || rcv.GetReceiveBufferSize() != tcpbuf.BulkSize {
 				t.Fatal("bulk transfer did not expand the write and read buffers")
 			}
 			if err := rx.CloseWrite(); err != nil {
@@ -162,8 +163,8 @@ func TestUserspaceTCPBulkBufferBudget(t *testing.T) {
 				t.Fatalf("read after peer half-close = (%d, %v), want EOF", n, err)
 			}
 		} else {
-			want := i < maxGrownTCPDirections
-			if got := dialer.growTCPBuffer(tx.ep, tcpBufferWrite); got != want {
+			want := i < tcpbuf.MaxDirections
+			if got := dialer.tcpBuffers.Grow(tx.ep, tcpbuf.WriteDirection, dialer.closedCh); got != want {
 				t.Fatalf("connection %d: grew=%v, want %v", i, got, want)
 			}
 			waiting = tx
@@ -173,7 +174,7 @@ func TestUserspaceTCPBulkBufferBudget(t *testing.T) {
 		t.Fatal("connection exceeded the node's buffer budget")
 	}
 	firstTx.ep.Abort()
-	if !dialer.growTCPBuffer(waiting.ep, tcpBufferWrite) {
+	if !dialer.tcpBuffers.Grow(waiting.ep, tcpbuf.WriteDirection, dialer.closedCh) {
 		t.Fatal("closed connection's budget was not reusable")
 	}
 }

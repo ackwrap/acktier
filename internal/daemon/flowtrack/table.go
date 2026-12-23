@@ -67,23 +67,29 @@ func (t *Table[K, V]) Match(key K, now time.Time, touch bool) bool {
 // MatchFast checks whether key is active without mutating the LRU list, safe under a shared RLock.
 // needsWriteLock is true when an expired entry should be evicted or its LRU position refreshed.
 func (t *Table[K, V]) MatchFast(key K, now time.Time, touch bool) (matched, needsWriteLock bool) {
+	_, matched, needsWriteLock = t.LookupFast(key, now, touch)
+	return
+}
+
+// LookupFast also returns the cached value under the same shared lock.
+func (t *Table[K, V]) LookupFast(key K, now time.Time, touch bool) (value V, matched, needsWriteLock bool) {
 	if t.index == nil {
-		return false, false
+		return value, false, false
 	}
 	el := t.index[key]
 	if el == nil {
-		return false, false
+		return value, false, false
 	}
 	flow := el.Value.(*entry[K, V])
 	nowNano := now.UnixNano()
 	exp := flow.expiresNano.Load()
 	if nowNano >= exp {
-		return false, true
+		return value, false, true
 	}
 	if touch && flow.timeout > refreshInterval && exp-nowNano < int64(flow.timeout-refreshInterval) {
-		return true, true
+		return flow.value, true, true
 	}
-	return true, false
+	return flow.value, true, false
 }
 
 func (t *Table[K, V]) Lookup(key K, now time.Time, touch bool) (value V, found bool) {

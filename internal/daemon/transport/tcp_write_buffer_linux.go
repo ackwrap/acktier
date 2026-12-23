@@ -296,3 +296,5 @@ func readBufferLimit(path string, field int) int64 {
 	}
 	return value
 }
+
+func (*TCPDriver) trimIdleWriteBuffers(time.Time) {}

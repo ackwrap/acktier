@@ -107,6 +107,13 @@ func (d *TCPDriver) BeginLaneProbe(addr string, id uint64, peer types.PublicKey)
 	if !d.supportsMultiLane() || id == 0 || peer.IsZero() {
 		return 0
 	}
+	d.mu.RLock()
+	current := d.lookupConnLocked(addr, id)
+	skip := current == nil || current.group != nil || time.Since(current.probeAt) < laneRetryInterval
+	d.mu.RUnlock()
+	if skip {
+		return 0
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	tc := d.lookupConnLocked(addr, id)
@@ -457,6 +464,7 @@ func (d *TCPDriver) extraLaneReapLoop() {
 			return
 		case now := <-ticker.C:
 			d.reapIdleExtraLanes(now.UnixNano())
+			d.trimIdleWriteBuffers(now)
 		}
 	}
 }

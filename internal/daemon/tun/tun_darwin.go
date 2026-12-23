@@ -3,15 +3,17 @@
 package tun
 
 import (
-	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"os"
 	"strconv"
 	"sync"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -40,6 +42,7 @@ type darwinTUN struct {
 	name               string
 	mtu                int
 	file               *os.File
+	raw                syscall.RawConn
 	routeMu            sync.Mutex
 	routes             routeSet
 	hosts              darwinHostRoutes
@@ -104,41 +107,124 @@ func CreateOSDevice(_ string, mtu int) (Device, error) {
 		return nil, fmt.Errorf("getsockopt UTUN_OPT_IFNAME: %w", errno)
 	}
 	actualName := string(ifNameBuf[:ifNameLen-1])
-	_ = syscall.SetNonblock(fd, true)
+	if err := syscall.SetNonblock(fd, true); err != nil {
+		_ = syscall.Close(fd)
+		return nil, err
+	}
+	file := os.NewFile(uintptr(fd), actualName)
+	raw, err := file.SyscallConn()
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
 
 	return &darwinTUN{
 		name: actualName,
 		mtu:  mtu,
-		file: os.NewFile(uintptr(fd), actualName),
+		file: file, raw: raw,
 	}, nil
 }
 
 func (d *darwinTUN) Name() string { return d.name }
 func (d *darwinTUN) MTU() int     { return d.mtu }
 
-func (d *darwinTUN) ReadPacket(buf []byte) (int, error) {
-	tmp := make([]byte, len(buf)+4)
-	n, err := d.file.Read(tmp)
-	if err != nil || n <= 4 {
-		return 0, err
+// utun prefixes each datagram with a network-order address family.
+// Scatter the header separately so the engine owns the IP bytes directly.
+func (d *darwinTUN) readPackets(dsts [][]byte, sizes []int, wait bool) (int, error) {
+	limit := min(len(dsts), len(sizes))
+	var count int
+	var opErr error
+	err := d.raw.Read(func(fd uintptr) bool {
+		var header [4]byte
+		for count < limit {
+			n, _, flags, _, err := unix.RecvmsgBuffers(int(fd), [][]byte{header[:], dsts[count]}, nil, unix.MSG_DONTWAIT)
+			if err == unix.EINTR {
+				continue
+			}
+			if err == unix.EAGAIN {
+				return !wait || count != 0
+			}
+			if err != nil {
+				opErr = err
+				return true
+			}
+			if n == 0 {
+				opErr = io.EOF
+				return true
+			}
+			if n <= 4 || flags&unix.MSG_TRUNC != 0 {
+				opErr = io.ErrShortBuffer
+				return true
+			}
+			sizes[count] = n - 4
+			count++
+		}
+		return true
+	})
+	if err != nil {
+		return count, err
 	}
-	copy(buf, tmp[4:n])
-	return n - 4, nil
+	return count, opErr
 }
 
+func (d *darwinTUN) ReadPacket(buf []byte) (int, error) {
+	var sizes [1]int
+	_, err := d.readPackets([][]byte{buf}, sizes[:], true)
+	return sizes[0], err
+}
+func (d *darwinTUN) TryReadPacket(buf []byte) (int, error) {
+	var sizes [1]int
+	_, err := d.TryReadPacketBatch([][]byte{buf}, sizes[:])
+	return sizes[0], err
+}
+func (d *darwinTUN) TryReadPacketBatch(dsts [][]byte, sizes []int) (int, error) {
+	return d.readPackets(dsts, sizes, false)
+}
 func (d *darwinTUN) WritePacket(pkt []byte) error {
-	if len(pkt) == 0 {
-		return nil
+	return d.WritePacketBatch([][]byte{pkt}, 0)
+}
+func (d *darwinTUN) WritePacketBatch(packets [][]byte, offset int) error {
+	i := 0
+	var opErr error
+	err := d.raw.Write(func(fd uintptr) bool {
+		for i < len(packets) {
+			raw := packets[i]
+			if len(raw) <= offset {
+				i++
+				continue
+			}
+			header := [4]byte{0, 0, 0, syscall.AF_INET}
+			if raw[offset]>>4 == 6 {
+				header[3] = syscall.AF_INET6
+			}
+			var n int
+			var err error
+			if offset >= 4 {
+				copy(raw[offset-4:offset], header[:])
+				n, err = unix.Write(int(fd), raw[offset-4:])
+			} else {
+				n, err = unix.SendmsgBuffers(int(fd), [][]byte{header[:], raw[offset:]}, nil, nil, 0)
+			}
+			if err == unix.EINTR {
+				continue
+			}
+			if err == unix.EAGAIN {
+				return false
+			}
+			if err == nil && n != len(raw)-offset+4 {
+				err = io.ErrShortWrite
+			}
+			if err != nil && opErr == nil {
+				opErr = err
+			}
+			i++
+		}
+		return true
+	})
+	if err != nil {
+		return err
 	}
-	out := make([]byte, len(pkt)+4)
-	if (pkt[0] >> 4) == 6 {
-		binary.BigEndian.PutUint32(out[0:4], syscall.AF_INET6)
-	} else {
-		binary.BigEndian.PutUint32(out[0:4], syscall.AF_INET)
-	}
-	copy(out[4:], pkt)
-	_, err := d.file.Write(out)
-	return err
+	return opErr
 }
 
 func (d *darwinTUN) AcceptsBorrowedPackets(dev Device) bool {

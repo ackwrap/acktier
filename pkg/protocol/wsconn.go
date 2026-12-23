@@ -32,7 +32,7 @@ const (
 
 	wsMaxControlPayload = 125
 	wsMaxFramePayload   = 4 << 20 // 4 MiB hard cap per single frame
-	wsMaxReuseWriteBuf  = 64 << 10
+	wsMaxReuseWriteBuf  = (256 << 10) + 14
 )
 
 var (
@@ -82,17 +82,24 @@ type wsConn struct {
 	r        io.Reader
 	isClient bool
 
-	readMu  sync.Mutex
-	rem     int64
-	masked  bool
-	maskKey [4]byte
-	maskPos int
-	inFrag  bool
-	eof     bool
+	readMu    sync.Mutex
+	readBytes int
+	rem       int64
+	masked    bool
+	maskKey   [4]byte
+	maskPos   int
+	inFrag    bool
+	eof       bool
 
 	writeMu   sync.Mutex
 	writeBuf  []byte
 	closeSent bool
+
+	deadlineMu    sync.Mutex
+	writeDeadline time.Time
+	pongMu        sync.Mutex
+	pongRunning   bool
+	pendingPong   []byte
 }
 
 var _ net.Conn = (*wsConn)(nil)
@@ -124,6 +131,14 @@ func (c *wsConn) Read(p []byte) (int, error) {
 			c.maskPos = unmaskInPlace(p[:n], c.maskKey, c.maskPos)
 		}
 		c.rem -= int64(n)
+		// Retain the HTTP reader (including any pipelined bytes). Once a
+		// session carries bulk data, refill through it in larger chunks.
+		if c.readBytes < 128<<10 {
+			c.readBytes += n
+			if c.readBytes >= 128<<10 {
+				c.r = bufio.NewReaderSize(c.r, 32<<10)
+			}
+		}
 	}
 	return n, err
 }
@@ -191,9 +206,7 @@ func (c *wsConn) nextDataFrame() error {
 		}
 		switch opcode {
 		case wsOpPing:
-			if err := c.writeFrame(wsOpPong, ctrl); err != nil {
-				return err
-			}
+			c.queuePong(ctrl)
 			return nil
 		case wsOpPong:
 			return nil
@@ -330,23 +343,101 @@ func (c *wsConn) acquireWriteBuf(size int) []byte {
 }
 
 func maskBytes(dst, src []byte, key [4]byte) {
+	word := uint64(binary.LittleEndian.Uint32(key[:]))
+	word |= word << 32
+	for len(src) >= 8 {
+		binary.LittleEndian.PutUint64(dst, binary.LittleEndian.Uint64(src)^word)
+		src, dst = src[8:], dst[8:]
+	}
 	for i, b := range src {
 		dst[i] = b ^ key[i&3]
 	}
 }
 
 func unmaskInPlace(b []byte, key [4]byte, pos int) int {
-	for i := range b {
-		b[i] ^= key[pos&3]
+	for pos&3 != 0 && len(b) != 0 {
+		b[0] ^= key[pos&3]
 		pos++
+		b = b[1:]
 	}
-	return pos & 3
+	maskBytes(b, b, key)
+	return (pos + len(b)) & 3
 }
 
-func (c *wsConn) Close() error                       { return c.conn.Close() }
-func (c *wsConn) NetConn() net.Conn                  { return c.conn }
-func (c *wsConn) LocalAddr() net.Addr                { return c.conn.LocalAddr() }
-func (c *wsConn) RemoteAddr() net.Addr               { return c.conn.RemoteAddr() }
-func (c *wsConn) SetDeadline(t time.Time) error      { return c.conn.SetDeadline(t) }
-func (c *wsConn) SetReadDeadline(t time.Time) error  { return c.conn.SetReadDeadline(t) }
-func (c *wsConn) SetWriteDeadline(t time.Time) error { return c.conn.SetWriteDeadline(t) }
+func (c *wsConn) Close() error         { return c.conn.Close() }
+func (c *wsConn) NetConn() net.Conn    { return c.conn }
+func (c *wsConn) LocalAddr() net.Addr  { return c.conn.LocalAddr() }
+func (c *wsConn) RemoteAddr() net.Addr { return c.conn.RemoteAddr() }
+func (c *wsConn) SetDeadline(t time.Time) error {
+	c.deadlineMu.Lock()
+	defer c.deadlineMu.Unlock()
+	if err := c.conn.SetDeadline(t); err != nil {
+		return err
+	}
+	c.writeDeadline = t
+	return nil
+}
+func (c *wsConn) SetReadDeadline(t time.Time) error { return c.conn.SetReadDeadline(t) }
+func (c *wsConn) SetWriteDeadline(t time.Time) error {
+	c.deadlineMu.Lock()
+	defer c.deadlineMu.Unlock()
+	if err := c.conn.SetWriteDeadline(t); err != nil {
+		return err
+	}
+	c.writeDeadline = t
+	return nil
+}
+
+// RFC 6455 allows answering only the most recent outstanding Ping. Keep
+// reading while a slow peer drains a data frame, with one bounded backlog.
+func (c *wsConn) queuePong(ctrl []byte) {
+	c.pongMu.Lock()
+	defer c.pongMu.Unlock()
+	c.pendingPong = append([]byte{}, ctrl...)
+	if !c.pongRunning {
+		c.pongRunning = true
+		go c.drainPongs()
+	}
+}
+
+func (c *wsConn) drainPongs() {
+	for {
+		c.pongMu.Lock()
+		payload := c.pendingPong
+		c.pendingPong = nil
+		if payload == nil {
+			c.pongRunning = false
+			c.pongMu.Unlock()
+			return
+		}
+		c.pongMu.Unlock()
+		if err := c.writePong(payload); err != nil {
+			_ = c.Close()
+			return
+		}
+	}
+}
+
+func (c *wsConn) writePong(payload []byte) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.closeSent {
+		return nil
+	}
+	// Idle data writers can leave a stale deadline. Restore the latest
+	// application deadline, including changes concurrent with this Pong.
+	c.deadlineMu.Lock()
+	err := c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	c.deadlineMu.Unlock()
+	if err != nil {
+		return err
+	}
+	err = c.writeFrameLocked(wsOpPong, payload)
+	c.deadlineMu.Lock()
+	restore := c.conn.SetWriteDeadline(c.writeDeadline)
+	c.deadlineMu.Unlock()
+	if err != nil {
+		return err
+	}
+	return restore
+}

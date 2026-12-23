@@ -1,7 +1,6 @@
 package transport
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"time"
@@ -23,7 +22,8 @@ func (d *HY2Driver) DatagramPayloadLimit(addr string) int {
 	return int(tc.hy2Data.conn.MaxDatagramPayloadSize())
 }
 
-func (s *hy2StreamConn) writeDataBatch(ctx context.Context, writer *bufio.Writer, packets [][]byte) (int, error) {
+func (tc *tcpPeerConn) writeDataBatch(ctx context.Context, packets [][]byte) (int, error) {
+	s := tc.hy2Data
 	limit := int(s.conn.MaxDatagramPayloadSize())
 	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 5*time.Second {
 		var cancel context.CancelFunc
@@ -40,11 +40,8 @@ func (s *hy2StreamConn) writeDataBatch(ctx context.Context, writer *bufio.Writer
 			i++
 		}
 		if start < i {
-			n, err := protocol.WriteFrames(writer, packets[start:i])
+			n, err := tc.sendStreamBatch(ctx, packets[start:i])
 			if err != nil {
-				if err != protocol.ErrFrameTooLarge {
-					_ = closeHY2Session(s.conn) // possible partial stream frame
-				}
 				return start + n, err
 			}
 		}
@@ -58,6 +55,9 @@ func (s *hy2StreamConn) writeDataBatch(ctx context.Context, writer *bufio.Writer
 				limit = int(tooLarge.MaxDatagramPayloadSize)
 				continue // Not queued: retry on this session's reliable stream.
 			}
+			if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+				_ = tc.conn.Close()
+			}
 			return i, err
 		}
 		i++
@@ -68,12 +68,22 @@ func (s *hy2StreamConn) writeDataBatch(ctx context.Context, writer *bufio.Writer
 func (d *TCPDriver) readHY2Datagrams(tc *tcpPeerConn, ep types.Endpoint) {
 	conn := tc.hy2Data.conn
 	var renew time.Time
+	var packets [128][]byte
 	for {
-		p, err := conn.ReceiveDatagram(conn.Context())
+		n, err := conn.ReceiveDatagramBatch(conn.Context(), packets[:])
 		if err != nil {
 			return
 		}
-		if !tc.authenticated.Load() || !protocol.CarriesIPData(p) {
+		batch := packets[:0]
+		if tc.authenticated.Load() {
+			for _, p := range packets[:n] {
+				if protocol.CarriesIPData(p) {
+					batch = append(batch, p)
+				}
+			}
+		}
+		if len(batch) == 0 {
+			clear(packets[:n])
 			continue
 		}
 		if now := time.Now(); now.After(renew) {
@@ -81,9 +91,12 @@ func (d *TCPDriver) readHY2Datagrams(tc *tcpPeerConn, ep types.Endpoint) {
 			renew = now.Add(15 * time.Second)
 		}
 		if handler := d.batchHandler.Load(); handler != nil {
-			(*handler)([][]byte{p}, ep, tc.id)
+			(*handler)(batch, ep, tc.id)
 		} else if d.onRecv != nil {
-			d.onRecv(p, ep)
+			for _, p := range batch {
+				d.onRecv(p, ep)
+			}
 		}
+		clear(packets[:n])
 	}
 }

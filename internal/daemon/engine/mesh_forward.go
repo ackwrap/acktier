@@ -390,6 +390,17 @@ func (e *Engine) OnTransportPacketBatch(pkts [][]byte, srcEp types.Endpoint, con
 	e.handleSlowInboundBatch(pkts, srcEp, connID, lease, writer, asyncWrite, &rxCache)
 }
 
+func inboundDataRun(pkts [][]byte) int {
+	n := 0
+	for _, p := range pkts {
+		if n == maxInboundBatch || len(p) < protocol.HeaderMinSize || len(p) > outboundWireBufSize || protocol.PacketType(p[2]) != protocol.PacketData {
+			break
+		}
+		n++
+	}
+	return n
+}
+
 func (e *Engine) tryFastInboundDataBatch(pkts [][]byte, srcEp types.Endpoint, connID uint64, lease *time.Time, rxCache *inboundBatchCache) bool {
 	if !e.isRunning() {
 		return true
@@ -509,7 +520,19 @@ func (e *Engine) handleSlowInboundBatch(pkts [][]byte, srcEp types.Endpoint, con
 		}
 	}()
 
-	for _, pkt := range pkts {
+	for index := 0; index < len(pkts); {
+		if asyncWrite {
+			n := inboundDataRun(pkts[index:])
+			if n >= 4 {
+				flushMeshLocal()
+				flushTUN()
+				e.tryFastInboundDataBatch(pkts[index:index+n], srcEp, connID, lease, rxCache)
+				index += n
+				continue
+			}
+		}
+		pkt := pkts[index]
+		index++
 		if srcEp.Proto == types.ProtoUDP && protocol.IsSTUNPacket(pkt) {
 			e.handleStandardSTUNReply(pkt, srcEp)
 			continue
@@ -821,10 +844,11 @@ func (e *Engine) processInboundMeshFrame(pkt []byte, pType protocol.PacketType, 
 		e.handleIncomingWirePacketWithReturn(frame.Inner, types.Endpoint{}, sourcePeerRelay, frame.Source, ret, 0)
 		return queuedRelayFrame{}, false
 	}
-	if frame.TTL <= 1 || !e.effectiveCanRelay() || e.getPeerRuntime(frame.Target) == nil {
+	mode, enabled, limit := e.stateMgr.RelayPolicy()
+	if frame.TTL <= 1 || !e.canRelayWithPolicy(mode, enabled) || e.getPeerRuntime(frame.Target) == nil {
 		return queuedRelayFrame{}, false
 	}
-	if !e.allowRelayBandwidth(len(pkt)) {
+	if !e.allowRelayBandwidth(len(pkt), limit) {
 		return queuedRelayFrame{}, false
 	}
 	frame.TTL--

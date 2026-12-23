@@ -188,6 +188,13 @@ func LoadOrCreate(path string) (*Manager, error) {
 	return m, nil
 }
 
+// RelayPolicy reads only scalar values needed by the forwarding path.
+func (m *Manager) RelayPolicy() (types.RelayMode, bool, float64) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.state.RelayMode, m.state.CanRelay, m.state.MaxRelayMbps
+}
+
 func (m *Manager) Get() ConfigState {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

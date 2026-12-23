@@ -49,6 +49,18 @@ func (d *TCPDriver) primaryLaneLocked(peer types.PublicKey, addr string) *tcpPee
 
 // Selection only reserves asynchronous dials. Never wait for their handshake.
 func (d *TCPDriver) selectLane(peer types.PublicKey, addr string, priority bool, slot uint8) (*tcpPeerConn, error) {
+	// An established pin only needs a periodic write to refresh its TTL.
+	d.mu.RLock()
+	if tc := d.primaryLaneLocked(peer, addr); tc != nil && tc.group != nil && tc.group.peer == peer &&
+		(tc.expectedPeer.IsZero() || tc.expectedPeer == peer) && !priority && slot <= protocol.DataFlowSlotMax {
+		pin := tc.group.slots[slot]
+		now := time.Now()
+		if pin.conn != nil && !pin.conn.fastLane && now.Sub(pin.lastSeen) < flowActiveTTL/8 && now.Before(tc.nextLaneCheck) && tc.sameLaneTarget(pin.conn) {
+			d.mu.RUnlock()
+			return pin.conn, nil
+		}
+	}
+	d.mu.RUnlock()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	primary := d.primaryLaneLocked(peer, addr)

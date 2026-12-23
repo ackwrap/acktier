@@ -497,8 +497,13 @@ func (e *Engine) ordinaryDataRoute(pr *peerRuntime) localDataPath {
 
 func (e *Engine) sendWireBatchOnPath(ctx context.Context, pr *peerRuntime, wirePkts [][]byte, decision pathDecisionKind, bestEp types.Endpoint, sameProtocol bool) {
 	peerKey := pr.nodeKey
+	inlineUDP := bestEp.Proto == types.ProtoUDP
 	_, hasDeadline := ctx.Deadline()
 	for attempts := 0; decision == pathDecisionDirect && e.pinnedPeerRelay(peerKey).IsZero() && ctx.Err() == nil && attempts < transport.MaxCandidatesPerPeer; attempts++ {
+		if inlineUDP && bestEp.Proto != types.ProtoUDP {
+			e.enqueueLocalStreamFrames(pr, wirePkts, nil, localDataPath{decision: decision, ep: bestEp, sameProtocol: sameProtocol})
+			return
+		}
 		p := e.manualPeerTransport(peerKey)
 		if !sameProtocol {
 			p = e.fixedPeerTransport(pr)
@@ -560,6 +565,15 @@ func (e *Engine) sendWireBatchOnPath(ctx context.Context, pr *peerRuntime, wireP
 		}
 		break
 	}
+	if inlineUDP {
+		e.enqueueLocalStreamFrames(pr, wirePkts, nil, localDataPath{decision: decision, sameProtocol: sameProtocol, fallback: true})
+		return
+	}
+	e.sendFallback(pr, wirePkts, decision, sameProtocol)
+}
+
+func (e *Engine) sendFallback(pr *peerRuntime, wirePkts [][]byte, decision pathDecisionKind, sameProtocol bool) {
+	peerKey := pr.nodeKey
 	if !e.isRunning() {
 		return
 	}
@@ -737,14 +751,18 @@ func isPublicRoutableIP(ip netip.Addr) bool {
 }
 
 func (e *Engine) effectiveCanRelay() bool {
-	st := e.stateMgr.Get()
-	switch st.RelayMode {
+	mode, enabled, _ := e.stateMgr.RelayPolicy()
+	return e.canRelayWithPolicy(mode, enabled)
+}
+
+func (e *Engine) canRelayWithPolicy(mode types.RelayMode, enabled bool) bool {
+	switch mode {
 	case types.RelayModeOff:
 		return false
 	case types.RelayModeOn:
 		return true
 	}
-	if st.CanRelay && st.RelayMode == "" {
+	if enabled && mode == "" {
 		return true
 	}
 	if kind, _, _, _ := e.natDetector.Snapshot(); kind == nat.KindPublic {
@@ -777,8 +795,7 @@ func (e *Engine) effectiveCanRelay() bool {
 	return false
 }
 
-func (e *Engine) allowRelayBandwidth(nBytes int) bool {
-	maxMbps := e.stateMgr.Get().MaxRelayMbps
+func (e *Engine) allowRelayBandwidth(nBytes int, maxMbps float64) bool {
 	if maxMbps <= 0 {
 		return true
 	}

@@ -79,7 +79,13 @@ func TestHY2IPDatagramBypassesBlockedStream(t *testing.T) {
 	if _, err := tc.hy2Data.Stream.Write([]byte{0}); err != nil {
 		t.Fatal(err)
 	}
-	if err := client.Send(ctx, addr, data); err != nil {
+	// A blocked reliable writer must not hold the datagram path either.
+	tc.hy2WriteGate <- struct{}{}
+	sendCtx, stop := context.WithTimeout(ctx, time.Second)
+	err = client.Send(sendCtx, addr, data)
+	stop()
+	<-tc.hy2WriteGate
+	if err != nil {
 		t.Fatal(err)
 	}
 	if check(data) != id {

@@ -167,8 +167,7 @@ func (e *Engine) handleExitTCPProxyPacket(pkt []byte, parsed pktutil.ParsedPacke
 		return false
 	}
 	e.exitFlows.RecordOutbound(exitPeer.nodeKey, pkt)
-	owned := append([]byte(nil), pkt...)
-	return gw.HandlePacket(owned)
+	return gw.HandlePacket(pkt)
 }
 
 func (e *Engine) getExitTCPProxyGateway() *netstack.Gateway {
@@ -181,6 +180,7 @@ func (e *Engine) getExitTCPProxyGateway() *netstack.Gateway {
 	}
 	if e.exitTCPProxyGw == nil {
 		e.exitTCPProxyGw = netstack.NewGateway(netstack.GatewayOptions{
+			ActiveLease:   e.controlUntil.Load,
 			MTU:           e.tunDev.MTU(),
 			DialTCPFlow:   e.dialClientExitStreamFlow,
 			IsOverlayAddr: e.isOverlayAddr,

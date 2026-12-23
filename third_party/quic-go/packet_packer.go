@@ -501,7 +501,21 @@ func (p *packetPacker) appendPacket(
 	}
 	kp := sealer.KeyPhase()
 
-	return p.appendShortHeaderPacket(buf, connID, pn, pnLen, kp, pl, 0, maxPacketSize, sealer, false, v)
+	// Only the GSO send loop supplies room for multiple packets. Pad near-MTU
+	// datagrams when another is queued, never sparse traffic or small packets.
+	var padding protocol.ByteCount
+	if !onlyAck && buf.Cap()-buf.Len() >= 2*maxPacketSize && p.datagramQueue != nil {
+		gap := maxPacketSize - hdrLen - pl.length - protocol.ByteCount(sealer.Overhead())
+		if gap > 0 && gap <= maxPacketSize/8 {
+			for _, frame := range pl.frames {
+				if _, ok := frame.Frame.(*wire.DatagramFrame); ok && p.datagramQueue.Peek() != nil {
+					padding = gap
+					break
+				}
+			}
+		}
+	}
+	return p.appendShortHeaderPacket(buf, connID, pn, pnLen, kp, pl, padding, maxPacketSize, sealer, false, v)
 }
 
 func (p *packetPacker) maybeGetCryptoPacket(

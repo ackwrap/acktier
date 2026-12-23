@@ -63,6 +63,9 @@ func TestDirectEchoReplyKeepsReceivedTransport(t *testing.T) {
 
 	local, remote := netip.MustParseAddr("10.77.77.1"), netip.MustParseAddr("10.77.77.2")
 	pr := &peerRuntime{nodeKey: types.PublicKey{2}}
+	e.mu.Lock()
+	e.peersByKey[pr.nodeKey] = pr
+	e.mu.Unlock()
 	udp := types.Endpoint{Proto: types.ProtoUDP, Addr: "192.0.2.2:15662"}
 	backup := types.Endpoint{Proto: types.ProtoUDP, Addr: "192.0.2.2:15663"}
 	tcp := types.Endpoint{Proto: types.ProtoTCP, Addr: udp.Addr}
@@ -103,11 +106,13 @@ func TestDirectEchoReplyKeepsReceivedTransport(t *testing.T) {
 	first := receive(1, udp)
 	second := receive(2, tcp)
 	e.dispatchOutboundFrames([]outboundFrame{outbound(first), outbound(second)}, nil)
+	e.relayQueues.wg.Wait()
 	if !slices.Equal(ud.calls, []string{udp.Addr, backup.Addr}) || !slices.Equal(td.calls, []string{tcp.Addr}) {
 		t.Fatalf("unexpected protocol dispatch: UDP=%v TCP=%v", ud.calls, td.calls)
 	}
 	ud.failAddr = backup.Addr
 	e.dispatchOutboundFrames([]outboundFrame{outbound(receive(3, backup))}, nil)
+	e.relayQueues.wg.Wait()
 	if len(td.calls) != 1 {
 		t.Fatalf("failed UDP reply fell back to TCP: %v", td.calls)
 	}
@@ -257,6 +262,7 @@ func TestMeshReturnPathDoesNotFallBackToDirectOrOtherProtocol(t *testing.T) {
 	// bypass the symmetric relay path or fall back to direct/UDP when HY2 fails.
 	prA.wakePath.Store(&idleWakePath{endpoint: directA, started: time.Now()})
 	e.sendDataBatch(prA, [][]byte{[]byte("reply-payload")}, nil, ret)
+	e.relayQueues.wg.Wait()
 	if len(hd.calls) == 0 || hd.calls[0] != r1HY2.Addr {
 		t.Fatalf("expected HY2 attempt to %s, got %v", r1HY2.Addr, hd.calls)
 	}
@@ -269,6 +275,7 @@ func TestMeshReturnPathDoesNotFallBackToDirectOrOtherProtocol(t *testing.T) {
 	hd.calls = nil
 	e.selector.RecordRx(r1, r1HY2, 10*time.Millisecond)
 	e.sendDataBatch(prA, [][]byte{[]byte("reply-recovered")}, nil, ret)
+	e.relayQueues.wg.Wait()
 	if !slices.Equal(hd.calls, []string{r1HY2.Addr}) {
 		t.Fatalf("recovered mesh return calls = %v, want [%s]", hd.calls, r1HY2.Addr)
 	}
@@ -456,6 +463,7 @@ func TestAutoMeshReturnFallsBackWhenReverseRelayFails(t *testing.T) {
 	autoRet := meshReturnRoute(srcA, r1, types.ProtoHY2, []protocol.MeshRouteHop{{Proto: types.ProtoTCP}}, false)
 	hd.allowBeforeFailure = 1
 	e.sendDataBatch(prA, [][]byte{[]byte("first"), []byte("second"), []byte("third")}, []uint64{1, 2, 3}, autoRet)
+	e.relayQueues.wg.Wait()
 	if len(hd.calls) == 0 || hd.calls[0] != r1HY2.Addr {
 		t.Fatalf("expected initial symmetric attempt via %s, got %v", r1HY2.Addr, hd.calls)
 	}
@@ -592,6 +600,7 @@ func TestControlProxyQueuedResetKeepsMeshReturnRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.handleIncomingWirePacketWithReturn(ackPkt, types.Endpoint{}, sourcePeerRelay, srcA, strictRet, 0)
+	e.relayQueues.wg.Wait()
 	_, raw, err := engA.cryptoMgr.OpenPacket(inner(1))
 	f, ok := ctrlproxy.Parse(raw)
 	if err != nil || !ok || f.Kind != ctrlproxy.KindRST || f.StreamID != streamID {

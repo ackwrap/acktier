@@ -19,7 +19,7 @@ type exitFlowKey struct {
 }
 
 type exitFlowTracker struct {
-	mu    sync.Mutex
+	mu    sync.RWMutex
 	peer  types.PublicKey
 	flows flowtrack.Table[exitFlowKey, struct{}]
 }
@@ -46,6 +46,14 @@ func (et *exitFlowTracker) RecordOutbound(peer types.PublicKey, raw []byte) {
 	if !ok {
 		return
 	}
+	now := time.Now()
+	et.mu.RLock()
+	hit, refresh := et.flows.MatchFast(key, now, true)
+	same := peer == et.peer
+	et.mu.RUnlock()
+	if !same || hit && !refresh {
+		return
+	}
 	et.mu.Lock()
 	defer et.mu.Unlock()
 	if peer == et.peer && !peer.IsZero() {
@@ -61,6 +69,14 @@ func (et *exitFlowTracker) MatchInbound(peer types.PublicKey, pkt pktutil.Parsed
 	key, ok := exitPacketKey(pkt, !related)
 	if !ok {
 		return false
+	}
+	now := time.Now()
+	et.mu.RLock()
+	hit, refresh := et.flows.MatchFast(key, now, !related)
+	same := peer == et.peer
+	et.mu.RUnlock()
+	if !same || !refresh {
+		return same && hit
 	}
 	et.mu.Lock()
 	defer et.mu.Unlock()

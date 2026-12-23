@@ -18,3 +18,5 @@ func (*tcpWriteBuffer) sampleRx(time.Time, int)              {}
 func (*tcpWriteBuffer) reuseStatus(time.Time) (bool, bool)   { return true, false }
 func (*tcpWriteBuffer) stalled(time.Time) bool               { return false }
 func (*tcpWriteBuffer) release(*sync.Mutex)                  {}
+
+func (*TCPDriver) trimIdleWriteBuffers(time.Time) {}

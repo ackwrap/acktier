@@ -364,6 +364,8 @@ func (e *Engine) encodeRelayItemZeroCopy(
 // redundant per-packet RWMutex locks, time.Now calls, and ConfigState deep
 // copies across a burst of relayed frames.
 type meshRelayBatchCache struct {
+	authPeer     types.PublicKey
+	authConn     uint64
 	now          time.Time
 	hasPolicy    bool
 	canRelay     bool
@@ -408,9 +410,9 @@ func (c *meshRelayBatchCache) peer(e *Engine, key types.PublicKey) *peerRuntime 
 
 func (c *meshRelayBatchCache) relayPolicy(e *Engine) (canRelay bool, maxMbps float64) {
 	if !c.hasPolicy {
-		st := e.stateMgr.Get()
-		c.maxRelayMbps = st.MaxRelayMbps
-		c.canRelay = e.effectiveCanRelay()
+		mode, enabled, limit := e.stateMgr.RelayPolicy()
+		c.maxRelayMbps = limit
+		c.canRelay = e.canRelayWithPolicy(mode, enabled)
 		c.hasPolicy = true
 	}
 	return c.canRelay, c.maxRelayMbps
@@ -681,8 +683,12 @@ func (e *Engine) processInboundMeshFrameCached(
 	if pType == protocol.PacketMeshForward && !e.cryptoMgr.AcceptMeshHop(frame.Previous, frame.SentAt, frame.Sequence) {
 		return
 	}
-	if srcConnID != 0 {
+	if srcConnID != 0 && (cache == nil || cache.authConn != srcConnID || cache.authPeer != frame.Previous) {
 		e.authenticateInboundStream(srcEp, srcConnID, frame.Previous)
+		if cache != nil {
+			cache.authConn = srcConnID
+			cache.authPeer = frame.Previous
+		}
 	}
 	if pType != protocol.PacketMeshCircuitData {
 		e.onAuthenticatedInboundDirectRx(hop, frame.Previous, srcEp)
@@ -700,8 +706,9 @@ func (e *Engine) processInboundMeshFrameCached(
 	if cache != nil {
 		canRelay, maxMbps = cache.relayPolicy(e)
 	} else {
-		canRelay = e.effectiveCanRelay()
-		maxMbps = e.stateMgr.Get().MaxRelayMbps
+		mode, enabled, limit := e.stateMgr.RelayPolicy()
+		canRelay = e.canRelayWithPolicy(mode, enabled)
+		maxMbps = limit
 	}
 	if !canRelay {
 		return
@@ -715,7 +722,7 @@ func (e *Engine) processInboundMeshFrameCached(
 	if targetPR == nil {
 		return
 	}
-	if maxMbps > 0 && !e.allowRelayBandwidth(len(pkt)) {
+	if maxMbps > 0 && !e.allowRelayBandwidth(len(pkt), maxMbps) {
 		return
 	}
 	frame.TTL--

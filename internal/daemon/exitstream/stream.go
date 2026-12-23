@@ -39,6 +39,7 @@ type txSegment struct {
 	data          []byte
 	fin           bool
 	sacked        bool
+	sackRun       int // consecutive SACKed segments starting here
 	retransmitted bool
 	firstAt       time.Time
 	sentAt        time.Time
@@ -82,6 +83,8 @@ type Stream struct {
 	txWLAck     uint32
 	txSegs      []txSegment
 	txHead      int
+	txSacked    int
+	txSackEnd   uint32
 	peerWindow  uint32
 	srtt        time.Duration
 	rttvar      time.Duration
@@ -100,6 +103,7 @@ type Stream struct {
 	lastAdvWindow uint32
 	ackTimer      *time.Timer
 	ackArmed      bool
+	oooSinceAck   int
 
 	localClosed bool
 	readClosed  bool
@@ -235,18 +239,12 @@ func (s *Stream) sackBlocksLocked() []SACKBlock {
 		return nil
 	}
 	var blocks []SACKBlock
-	for _, seg := range s.rxOOO {
-		start, end := seg.seq, seg.end()
-		if n := len(blocks); n > 0 && !seqAfter(start, blocks[n-1].End) {
-			if seqAfter(end, blocks[n-1].End) {
-				blocks[n-1].End = end
-			}
-			continue
-		}
-		blocks = append(blocks, SACKBlock{Start: start, End: end})
-		if len(blocks) == MaxSACKBlocks {
-			break
-		}
+	// A drain always consumes an entire contiguous run. Its two boundaries
+	// suffice to advertise the range, regardless of how many packets it holds.
+	for rest := s.rxOOO; len(rest) > 0 && len(blocks) < MaxSACKBlocks; {
+		n := rest[0].run
+		blocks = append(blocks, SACKBlock{Start: rest[0].seq, End: rest[n-1].end()})
+		rest = rest[n:]
 	}
 	return blocks
 }
@@ -260,6 +258,7 @@ func (s *Stream) buildAckFrameLocked(withSACK bool) []byte {
 		s.ackTimer.Stop()
 	}
 	s.ackArmed = false
+	s.oooSinceAck = 0
 	var payload []byte
 	if withSACK && len(s.rxOOO) > 0 {
 		payload = EncodeSACKBlocks(s.sackBlocksLocked())
@@ -289,7 +288,7 @@ func (s *Stream) armDelayedAckLocked() {
 func (s *Stream) flushDelayedAck() {
 	s.mu.Lock()
 	s.ackArmed = false
-	if s.closed || s.ackSeqLocked() == s.lastAckSeq {
+	if s.closed || s.ackSeqLocked() == s.lastAckSeq && s.oooSinceAck == 0 {
 		s.mu.Unlock()
 		return
 	}
@@ -330,6 +329,9 @@ func (s *Stream) advanceTxAckLocked(ack uint32, sacks []SACKBlock, now time.Time
 			if seqAfter(seg.endSeq(), s.txUna) {
 				break
 			}
+			if seg.sacked {
+				s.txSacked--
+			}
 			newlyAckedData += len(seg.data)
 			if !seg.retransmitted && !seg.firstAt.IsZero() {
 				rttSample = now.Sub(seg.firstAt)
@@ -351,34 +353,23 @@ func (s *Stream) advanceTxAckLocked(ack uint32, sacks []SACKBlock, now time.Time
 	if len(sacks) == 0 || s.txHead >= len(s.txSegs) {
 		return nil, newlyAckedData, rttSample
 	}
-	var highestSacked uint32
-	sackedCount := 0
 	active := s.txSegs[s.txHead:]
-	for i := range active {
-		seg := &active[i]
-		if !seg.sacked {
-			for _, b := range sacks {
-				if !seqBefore(seg.seq, b.Start) && !seqAfter(seg.endSeq(), b.End) {
-					seg.sacked = true
-					break
-				}
-			}
-		}
-		if seg.sacked {
-			sackedCount++
-			if highestSacked == 0 || seqAfter(seg.endSeq(), highestSacked) {
-				highestSacked = seg.endSeq()
-			}
-		}
+	for _, block := range sacks {
+		s.markSACKLocked(active, block)
 	}
-	if sackedCount < 3 || highestSacked == 0 {
+	if s.txSacked < 3 {
 		return nil, newlyAckedData, rttSample
 	}
-	for i := range active {
+	for i := 0; i < len(active); {
 		seg := &active[i]
-		if seg.sacked || !seqBefore(seg.endSeq(), highestSacked) {
+		if !seqBefore(seg.endSeq(), s.txSackEnd) {
+			break
+		}
+		if seg.sacked {
+			i += max(1, seg.sackRun)
 			continue
 		}
+		i++
 		if now.Sub(seg.lastFastAt) >= fastRetransCool {
 			seg.retransmitted = true
 			seg.lastFastAt = now
@@ -572,8 +563,14 @@ func (s *Stream) handleFrame(f Frame) {
 					immediateAck = true
 				}
 			} else {
-				immediateAck = true
+				// Report a new gap immediately. For a contiguous train behind
+				// it, report the third segment for fast retransmit, then
+				// coalesce SACKs with a bounded delay.
+				n := len(s.rxOOO)
+				contiguous := n > 0 && s.rxOOO[n-1].end() == seq
 				s.storeOOOLocked(seq, data)
+				s.oooSinceAck++
+				immediateAck = !contiguous || len(s.rxOOO) == 3 || s.oooSinceAck >= 8
 			}
 		} else {
 			immediateAck = true
@@ -715,7 +712,9 @@ func (s *Stream) Write(p []byte) (int, error) {
 				select {
 				case <-waitCh:
 				case <-s.txWake:
+					s.sched.cancelWait(waitCh)
 				case <-s.stopCh:
+					s.sched.cancelWait(waitCh)
 				}
 				continue
 			}
@@ -905,7 +904,7 @@ func (s *Stream) finish(cause error, sendRST bool) {
 	})
 	// Send callbacks can synchronously deliver a peer response to this stream.
 	if drain {
-		s.sched.drain()
+		go s.sched.drain()
 	} else if s.sched == nil && terminal.sender.Send != nil {
 		terminal.sender.Send([][]byte{terminal.raw})
 	}

@@ -66,6 +66,18 @@ func TestWindowsTCPWriteBufferAutotuneAndRelease(t *testing.T) {
 		t.Fatalf("expected SO_SNDBUF >= %d, got %d", winTCPWriteBufferMin, sndBuf)
 	}
 
+	buf.trimIdle(t0.Add(time.Second))
+	if budget.used.Load() == 0 {
+		t.Fatal("active socket lost its reservation")
+	}
+	buf.trimIdle(t0.Add(time.Minute))
+	if budget.used.Load() != 0 {
+		t.Fatal("idle socket kept its reservation")
+	}
+	buf.sampleTx(t0.Add(2*time.Minute), 4<<20)
+	if budget.used.Load() == 0 {
+		t.Fatal("socket could not grow again")
+	}
 	var mu sync.Mutex
 	buf.release(&mu)
 	if got := budget.used.Load(); got != 0 {

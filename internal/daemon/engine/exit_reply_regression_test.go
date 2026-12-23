@@ -147,6 +147,7 @@ func TestGatewayReplyBatchPreservesMixedPacketSizes(t *testing.T) {
 		}
 		recorder.packets = nil
 		e.sendPlainPacketBatchToOverlay(packets)
+		e.relayQueues.wg.Wait()
 		if len(recorder.packets) != len(packets) {
 			t.Fatalf("delivered %d of %d packets", len(recorder.packets), len(packets))
 		}

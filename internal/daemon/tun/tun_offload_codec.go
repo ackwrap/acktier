@@ -368,6 +368,8 @@ func parseTCPForGRO(pkt []byte) parsedTCPForGRO {
 	} else {
 		return p
 	}
+	p.key.srcPort = binary.BigEndian.Uint16(pkt[ipHLen : ipHLen+2])
+	p.key.dstPort = binary.BigEndian.Uint16(pkt[ipHLen+2 : ipHLen+4])
 	tcpHLen := int(pkt[ipHLen+12]>>4) * 4
 	if tcpHLen < 20 || ipHLen+tcpHLen >= len(pkt) {
 		return p
@@ -378,8 +380,6 @@ func parseTCPForGRO(pkt []byte) parsedTCPForGRO {
 	}
 	p.key.ipHLen = uint8(ipHLen)
 	p.key.tcpHLen = uint8(tcpHLen)
-	p.key.srcPort = binary.BigEndian.Uint16(pkt[ipHLen : ipHLen+2])
-	p.key.dstPort = binary.BigEndian.Uint16(pkt[ipHLen+2 : ipHLen+4])
 	p.seq = binary.BigEndian.Uint32(pkt[ipHLen+4 : ipHLen+8])
 	p.ack = binary.BigEndian.Uint32(pkt[ipHLen+8 : ipHLen+12])
 	p.window = binary.BigEndian.Uint16(pkt[ipHLen+14 : ipHLen+16])
@@ -485,8 +485,19 @@ func coalesceVirtioGROVec(packets [][]byte, offset int, writeVec func(vecs [][]b
 		p := parseTCPForGRO(pkt)
 		if !p.ok {
 			// A pure ACK, FIN or RST can belong to a buffered data flow.
-			// Emit pending data before passing the unmergeable packet through.
+			// Preserve order within its tuple even when TCP options differ.
+			// UDP and ICMP cannot belong to any pending TCP flow. Unknown
+			// headers and fragments retain the conservative flush.
+			unrelated := len(pkt) >= 20 && pkt[0]>>4 == 4 && (pkt[9] == 17 || pkt[9] == 1) ||
+				len(pkt) >= 40 && pkt[0]>>4 == 6 && (pkt[6] == 17 || pkt[6] == 58)
 			for i := range used {
+				if unrelated {
+					break
+				}
+				k := slots[i].key
+				if p.key.srcIP.IsValid() && (k.srcIP != p.key.srcIP || k.dstIP != p.key.dstIP || k.srcPort != p.key.srcPort || k.dstPort != p.key.dstPort) {
+					continue
+				}
 				if err := slots[i].flush(writeVec); err != nil {
 					return err
 				}

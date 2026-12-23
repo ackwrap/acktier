@@ -278,6 +278,26 @@ func TestAnyTLSWireTLSRecordAlignmentAndCoalescing(t *testing.T) {
 	}
 }
 
+type recordLimitedConn struct{ *anyTLSWireTestConn }
+
+func (c recordLimitedConn) Read(p []byte) (int, error) {
+	return c.input.Read(p[:min(len(p), anyTLSMaxRecord)])
+}
+
+func TestAnyTLSWireReadAcrossRecordsStopsAtPushBoundary(t *testing.T) {
+	payload := bytes.Repeat([]byte{17}, 48<<10)
+	data := append(anyTLSWireTestFrame(2, 1, payload), anyTLSWireTestFrame(2, 1, []byte("end"))...)
+	conn := recordLimitedConn{&anyTLSWireTestConn{input: bytes.NewReader(data)}}
+	s := &anyTLSStream{Conn: conn, id: 1}
+	buf := make([]byte, 64<<10)
+	if n, err := s.Read(buf); err != nil || !bytes.Equal(buf[:n], payload) {
+		t.Fatalf("bulk push: n=%d err=%v", n, err)
+	}
+	if n, err := s.Read(buf); err != nil || string(buf[:n]) != "end" {
+		t.Fatalf("next push: n=%d err=%v", n, err)
+	}
+}
+
 func TestAnyTLSWireHeartbeatUnderExpiredWriteDeadline(t *testing.T) {
 	data := append(anyTLSWireTestFrame(10, 0, []byte("v=2")), anyTLSWireTestFrame(7, 1, nil)...)
 	data = append(data, anyTLSWireTestFrame(8, 0, nil)...)

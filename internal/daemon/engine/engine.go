@@ -451,6 +451,7 @@ func New(opts Options) (*Engine, error) {
 		return nil, err
 	}
 	e.gateway = netstack.NewGateway(netstack.GatewayOptions{
+		ActiveLease: e.controlUntil.Load,
 		MTU: opts.TUN.MTU(), DialTCP: e.dialGatewayTCP, DialUDP: e.dialGatewayUDP, Underlay: physical,
 		DialTCPFlow: e.dialChoiceTCP, DialUDPFlow: e.dialChoiceUDP,
 		HostProtected: e.isHostManagementOrLocalIP, IsOverlayAddr: e.isOverlayAddr,
@@ -486,7 +487,7 @@ func New(opts Options) (*Engine, error) {
 	}
 	if writer, ok := opts.TUN.(tun.PacketBatchWriter); ok && tun.AcceptsBorrowedPackets(opts.TUN) {
 		if _, system := opts.TUN.(tun.SystemDevice); system {
-			e.tunWriteCh = make(chan *tunWriteBatch, pipelineQueueDepth)
+			e.tunWriteCh = make(chan *tunWriteBatch, 32) // at most 8 MiB of full-sized batches
 			e.tunWriteDone = make(chan struct{})
 			go e.tunWriteLoop(writer)
 		}

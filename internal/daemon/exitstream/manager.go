@@ -86,7 +86,7 @@ type Manager struct {
 	maxPerPeer int
 	maxTotal   int
 
-	mu          sync.Mutex
+	mu          sync.RWMutex
 	closed      bool
 	streams     map[streamKey]*Stream
 	serverFlows map[streamKey]*serverStreamEntry
@@ -219,7 +219,7 @@ func (m *Manager) HandleFrameVia(peer types.PublicKey, raw []byte, reply BatchSe
 		return true
 	}
 
-	m.mu.Lock()
+	m.mu.RLock()
 	s := m.streams[key]
 	isServer := m.serverFlows[key] != nil
 	if s != nil {
@@ -230,7 +230,7 @@ func (m *Manager) HandleFrameVia(peer types.PublicKey, raw []byte, reply BatchSe
 			s.replySend.Store(nil)
 		}
 	}
-	m.mu.Unlock()
+	m.mu.RUnlock()
 
 	if s == nil {
 		// Only send RST for already-confirmed streams so out-of-order 0-RTT

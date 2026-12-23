@@ -100,7 +100,7 @@ func (b *relayTCPBuffer) sampleTx(now time.Time, sentBytes int) {
 	}
 	sent := b.txBytes
 	b.txBytes = 0
-	if sent < relayTCPCheckMinBytes {
+	if sent < relayTCPCheckMinBytes || b.budget.used.Load() >= relayTCPBufServerLimit {
 		return
 	}
 	target := b.linuxTarget(unix.SO_SNDBUF, "/proc/sys/net/core/wmem_max", "/proc/sys/net/ipv4/tcp_wmem")
@@ -139,7 +139,7 @@ func (b *relayTCPBuffer) sampleRx(now time.Time, recvBytes int) {
 	}
 	recv := b.rxBytes
 	b.rxBytes = 0
-	if recv < relayTCPCheckMinBytes {
+	if recv < relayTCPCheckMinBytes || b.budget.used.Load() >= relayTCPBufServerLimit {
 		return
 	}
 	target := b.linuxTarget(unix.SO_RCVBUF, "/proc/sys/net/core/rmem_max", "/proc/sys/net/ipv4/tcp_rmem")

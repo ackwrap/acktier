@@ -36,9 +36,10 @@ type outboundFrame struct {
 }
 
 type outboundBatch struct {
-	wireBuffers [maxOutboundBatch][outboundWireBufSize]byte
-	frames      [maxOutboundBatch]outboundFrame
-	count       int
+	inputs, dsts, out [maxOutboundBatch][]byte
+	wireBuffers       [maxOutboundBatch][outboundWireBufSize]byte
+	frames            [maxOutboundBatch]outboundFrame
+	count             int
 }
 
 var outboundBatchPool = sync.Pool{
@@ -46,14 +47,18 @@ var outboundBatchPool = sync.Pool{
 }
 
 type tunWriteBatch struct {
-	bufs    [maxInboundBatch][outboundWireBufSize]byte
+	bufs    [][outboundWireBufSize]byte
 	packets [maxInboundBatch][]byte
 	count   int
 	lease   *time.Time
 }
 
 var tunWriteBatchPool = sync.Pool{
-	New: func() any { return new(tunWriteBatch) },
+	New: func() any { return &tunWriteBatch{bufs: make([][outboundWireBufSize]byte, maxInboundBatch)} },
+}
+
+var tunSinglePool = sync.Pool{
+	New: func() any { return &tunWriteBatch{bufs: make([][outboundWireBufSize]byte, 1)} },
 }
 
 func (b *tunWriteBatch) appendOwned(plain []byte) {
@@ -67,20 +72,54 @@ func (b *tunWriteBatch) appendOwned(plain []byte) {
 	b.count++
 }
 
+func (b *tunWriteBatch) release() {
+	clear(b.packets[:b.count])
+	b.count = 0
+	b.lease = nil
+	if len(b.bufs) == 1 {
+		tunSinglePool.Put(b)
+	} else {
+		tunWriteBatchPool.Put(b)
+	}
+}
+
+// Drain only already queued packets. Keep the original FIFO across single
+// and batch submissions, and never combine different policy snapshots.
 func (e *Engine) tunWriteLoop(writer tun.PacketBatchWriter) {
 	defer close(e.tunWriteDone)
+	var pending *tunWriteBatch
+	var parts [maxInboundBatch]*tunWriteBatch
+	var packets [maxInboundBatch][]byte
 	for {
-		select {
-		case <-e.closedCh:
-			return
-		case b := <-e.tunWriteCh:
-			if b.count > 0 && e.controlUntil.Load() == b.lease && time.Now().Before(*b.lease) {
-				_ = writer.WritePacketBatch(b.packets[:b.count], protocol.DataHeaderSize)
+		if pending == nil {
+			select {
+			case <-e.closedCh:
+				return
+			case pending = <-e.tunWriteCh:
 			}
-			clear(b.packets[:b.count])
-			b.count = 0
-			b.lease = nil
-			tunWriteBatchPool.Put(b)
+		}
+		lease := pending.lease
+		n, k := 0, 0
+		for pending != nil && pending.lease == lease && n+pending.count <= len(packets) && k < len(parts) {
+			parts[k] = pending
+			k++
+			n += copy(packets[n:], pending.packets[:pending.count])
+			pending = nil
+			if n == len(packets) {
+				break
+			}
+			select {
+			case pending = <-e.tunWriteCh:
+			default:
+			}
+		}
+		if n > 0 && e.isLeaseActive(lease) {
+			_ = writer.WritePacketBatch(packets[:n], protocol.DataHeaderSize)
+		}
+		clear(packets[:n])
+		for i, b := range parts[:k] {
+			b.release()
+			parts[i] = nil
 		}
 	}
 }
@@ -93,16 +132,13 @@ func (e *Engine) writeLocalIPPacket(plainIP []byte, lease *time.Time) {
 		_ = e.tunDev.WritePacket(plainIP)
 		return
 	}
-	b := tunWriteBatchPool.Get().(*tunWriteBatch)
+	b := tunSinglePool.Get().(*tunWriteBatch)
 	b.appendOwned(plainIP)
 	b.lease = lease
 	select {
 	case e.tunWriteCh <- b:
 	case <-e.closedCh:
-		b.packets[0] = nil
-		b.count = 0
-		b.lease = nil
-		tunWriteBatchPool.Put(b)
+		b.release()
 	}
 }
 
@@ -192,8 +228,6 @@ func (e *Engine) tunReadLoop() {
 		readDsts[i] = plainBufs[i][:]
 	}
 	var plainSlice [maxOutboundBatch][]byte
-	var dstSlice [maxOutboundBatch][]byte
-	var wireOut [maxOutboundBatch][]byte
 	var peers [maxOutboundBatch]*peerRuntime
 	var flows [maxOutboundBatch]uint64
 	var replies [maxOutboundBatch]returnRoute
@@ -234,11 +268,9 @@ func (e *Engine) tunReadLoop() {
 		b := outboundBatchPool.Get().(*outboundBatch)
 		var txCache outboundBatchCache
 		if smallRead {
-			// Collect the burst directly into plainBufs so same-peer bursts >= 16
+			// Collect the burst directly into plainBufs so same-peer bursts >= 24
 			// can be encrypted in parallel across CPU cores with zero extra copy.
 			count, wireBytes := 0, 0
-			samePeer := true
-			var firstPeer *peerRuntime
 			if batchReady != nil {
 				readSizes[0] = len(firstPkt)
 				extra, _ := batchReady.TryReadPacketBatch(readDsts[1:], readSizes[1:])
@@ -246,16 +278,11 @@ func (e *Engine) tunReadLoop() {
 				for idx := 0; idx < total; idx++ {
 					pkt := plainBufs[idx][:readSizes[idx]]
 					if peer, flow, reply := e.routeOutboundPacketCached(pkt, &txCache); peer != nil {
-						if count == 0 {
-							firstPeer = peer
-						} else if peer != firstPeer {
-							samePeer = false
-						}
+
 						peers[count] = peer
 						flows[count] = flow
 						replies[count] = reply
 						plainSlice[count] = pkt
-						dstSlice[count] = b.wireBuffers[count][:]
 						count++
 					}
 				}
@@ -263,16 +290,11 @@ func (e *Engine) tunReadLoop() {
 				pkt := firstPkt
 				for reads := 1; ; reads++ {
 					if peer, flow, reply := e.routeOutboundPacketCached(pkt, &txCache); peer != nil {
-						if count == 0 {
-							firstPeer = peer
-						} else if peer != firstPeer {
-							samePeer = false
-						}
+
 						peers[count] = peer
 						flows[count] = flow
 						replies[count] = reply
 						plainSlice[count] = pkt
-						dstSlice[count] = b.wireBuffers[count][:]
 						count++
 						wireBytes += len(pkt) + protocol.DataWireOverhead + 2
 					}
@@ -290,31 +312,10 @@ func (e *Engine) tunReadLoop() {
 				outboundBatchPool.Put(b)
 				continue
 			}
-			sealedCount := 0
-			if samePeer && count >= 4 {
-				if n, err := e.cryptoMgr.SealPacketBatchInto(firstPeer.nodeKey, plainSlice[:count], dstSlice[:count], wireOut[:count]); err == nil && n == count {
-					var totalBytes uint64
-					for i := range count {
-						totalBytes += uint64(len(plainSlice[i]))
-						b.frames[i] = outboundFrame{peer: firstPeer, wire: wireOut[i], flow: flows[i], reply: replies[i]}
-					}
-					firstPeer.txBytes.Add(totalBytes)
-					sealedCount = count
-				}
-			}
-			if sealedCount == 0 {
-				for i := range count {
-					if wire := e.sealOutboundPacket(b.wireBuffers[sealedCount][:], peers[i], plainSlice[i], nil); wire != nil {
-						b.frames[sealedCount] = outboundFrame{peer: peers[i], wire: wire, flow: flows[i], reply: replies[i]}
-						sealedCount++
-					}
-				}
-			}
+			sealedCount := e.sealRoutedBatch(b, plainSlice[:count], peers[:count], flows[:count], replies[:count])
 			clear(peers[:count])
 			clear(replies[:count])
 			clear(plainSlice[:count])
-			clear(dstSlice[:count])
-			clear(wireOut[:count])
 			if sealedCount == 0 {
 				outboundBatchPool.Put(b)
 				continue
@@ -444,8 +445,6 @@ func (e *Engine) sendPlainPacketBatchToOverlay(plainPkts [][]byte) {
 
 	var (
 		plainSlice [maxOutboundBatch][]byte
-		dstSlice   [maxOutboundBatch][]byte
-		wireOut    [maxOutboundBatch][]byte
 		peers      [maxOutboundBatch]*peerRuntime
 		flows      [maxOutboundBatch]uint64
 		replies    [maxOutboundBatch]returnRoute
@@ -464,8 +463,6 @@ func (e *Engine) sendPlainPacketBatchToOverlay(plainPkts [][]byte) {
 
 		b := outboundBatchPool.Get().(*outboundBatch)
 		count := 0
-		samePeer := true
-		var firstPeer *peerRuntime
 
 		for _, plainPkt := range chunk {
 			dstIP, ok := tun.ExtractDstIP(plainPkt)
@@ -493,46 +490,19 @@ func (e *Engine) sendPlainPacketBatchToOverlay(plainPkts [][]byte) {
 			reply := e.returnPaths.outbound(pr, parsed)
 			e.clampReturnMSS(pr, reply, parsed, plainPkt)
 			flow := tcpFlowHash(parsed)
-			if count == 0 {
-				firstPeer = pr
-			} else if pr != firstPeer {
-				samePeer = false
-			}
+
 			peers[count] = pr
 			flows[count] = flow
 			replies[count] = reply
 			plainSlice[count] = plainPkt
-			dstSlice[count] = b.wireBuffers[count][:]
 			count++
 		}
 
 		if count > 0 {
-			sealedOK := false
-			if samePeer && count >= 4 {
-				if n, err := e.cryptoMgr.SealPacketBatchInto(firstPeer.nodeKey, plainSlice[:count], dstSlice[:count], wireOut[:count]); err == nil && n == count {
-					var totalBytes uint64
-					for i := range count {
-						totalBytes += uint64(len(plainSlice[i]))
-						b.frames[i] = outboundFrame{peer: firstPeer, wire: wireOut[i], flow: flows[i], reply: replies[i]}
-					}
-					firstPeer.txBytes.Add(totalBytes)
-					b.count = count
-					sealedOK = true
-				}
-			}
-			if !sealedOK {
-				for i := range count {
-					if wire := e.sealOutboundPacket(b.wireBuffers[i][:], peers[i], plainSlice[i], nil); wire != nil {
-						b.frames[b.count] = outboundFrame{peer: peers[i], wire: wire, flow: flows[i], reply: replies[i]}
-						b.count++
-					}
-				}
-			}
+			b.count = e.sealRoutedBatch(b, plainSlice[:count], peers[:count], flows[:count], replies[:count])
 			clear(peers[:count])
 			clear(replies[:count])
 			clear(plainSlice[:count])
-			clear(dstSlice[:count])
-			clear(wireOut[:count])
 		}
 
 		if b.count > 0 {
@@ -542,6 +512,61 @@ func (e *Engine) sendPlainPacketBatchToOverlay(plainPkts [][]byte) {
 		}
 		outboundBatchPool.Put(b)
 	}
+}
+
+// Group by peer for sealing, then compact results in input order. A control
+// flow or a peer awaiting a handshake cannot force other peers off the batch path.
+func (e *Engine) sealRoutedBatch(b *outboundBatch, plain [][]byte, peers []*peerRuntime, flows []uint64, replies []returnRoute) int {
+	var positions [maxOutboundBatch]int
+	inputs, dsts, out := b.inputs[:], b.dsts[:], b.out[:]
+	for i, pr := range peers {
+		if pr == nil {
+			continue
+		}
+		n := 0
+		for j := i; j < len(peers); j++ {
+			if peers[j] != pr {
+				continue
+			}
+			peers[j] = nil
+			positions[n] = j
+			inputs[n] = plain[j]
+			dsts[n] = b.wireBuffers[j][:]
+			n++
+		}
+		batched := false
+		if n >= 4 {
+			count, err := e.cryptoMgr.SealPacketBatchInto(pr.nodeKey, inputs[:n], dsts[:n], out[:n])
+			batched = err == nil && count == n
+		}
+		var total uint64
+		for k, j := range positions[:n] {
+			wire := out[k]
+			if batched {
+				total += uint64(len(plain[j]))
+			} else {
+				wire = e.sealOutboundPacket(dsts[k], pr, plain[j], nil)
+			}
+			b.frames[j] = outboundFrame{peer: pr, wire: wire, flow: flows[j], reply: replies[j]}
+		}
+		if batched {
+			pr.txBytes.Add(total)
+		}
+	}
+	n := 0
+	for i := range plain {
+		if b.frames[i].wire != nil {
+			if n != i {
+				b.frames[n] = b.frames[i]
+			}
+			n++
+		}
+	}
+	clear(inputs[:len(plain)])
+	clear(dsts[:len(plain)])
+	clear(out[:len(plain)])
+	clear(b.frames[n:len(plain)])
+	return n
 }
 
 func (e *Engine) dispatchOutboundFrames(frames []outboundFrame, scratch [][]byte) {

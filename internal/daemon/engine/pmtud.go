@@ -50,6 +50,9 @@ func (e *Engine) returnPathMTU(pr *peerRuntime, route returnRoute) int {
 		mtu = tun.MinPathMTU
 	}
 	if route.hasMesh() {
+		if route.strict && streamMeshOnly(route.meshHops[:route.meshLen]) {
+			return min(mtu, protocol.MaxFrameSize-protocol.DataWireOverhead-protocol.MeshDatagramOverhead(int(route.meshLen)))
+		}
 		return min(mtu, tun.MinPathMTU)
 	}
 	if route.hasDirect() {
@@ -131,8 +134,14 @@ func (e *Engine) pathMTUForDecision(pr *peerRuntime, decision pathDecisionKind, 
 	case pathDecisionCenterRelay:
 		// Center relay runs over TLS/TCP stream; no outer UDP fragmentation limit.
 		return tunMTU
+	case pathDecisionPeerMesh:
+		hops := e.configuredPeerRoute(pr.nodeKey)
+		if streamMeshOnly(hops) && hops[len(hops)-1].Target == pr.nodeKey {
+			return min(tunMTU, protocol.MaxFrameSize-protocol.DataWireOverhead-protocol.MeshDatagramOverhead(len(hops)))
+		}
+		return tun.MinPathMTU
 	default:
-		// Multi-hop peer mesh or unverified path stays conservatively at MinPathMTU.
+		// Unverified paths stay conservatively at MinPathMTU.
 		return tun.MinPathMTU
 	}
 }

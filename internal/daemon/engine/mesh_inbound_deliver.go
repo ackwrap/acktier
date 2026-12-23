@@ -37,50 +37,6 @@ func (e *Engine) deliverRelayedInnerBatch(srcMode incomingSource, srcs []types.P
 		defer cache.flushKernel(e)
 	}
 	defer cache.flush()
-	if asyncWrite && len(inners) >= 16 && len(inners) <= maxInboundBatch {
-		if !e.isRunning() {
-			return
-		}
-		allSmallData := true
-		for _, pkt := range inners {
-			if len(pkt) < protocol.HeaderMinSize || len(pkt) > outboundWireBufSize || protocol.PacketType(pkt[2]) != protocol.PacketData {
-				allSmallData = false
-				break
-			}
-		}
-		if allSmallData {
-			rxBatch := tunWriteBatchPool.Get().(*tunWriteBatch)
-			var dsts [maxInboundBatch][]byte
-			var peers [maxInboundBatch]types.PublicKey
-			var plains [maxInboundBatch][]byte
-			var errs [maxInboundBatch]error
-			for i := range inners {
-				dsts[i] = rxBatch.bufs[i][protocol.DataHeaderSize:protocol.DataHeaderSize]
-			}
-			e.cryptoMgr.OpenPacketBatchInto(inners, dsts[:len(inners)], peers[:len(inners)], plains[:len(inners)], errs[:len(inners)])
-			for i := range inners {
-				if plain := e.acceptDecryptedInboundDataWithReturn(peers[i], plains[i], errs[i], types.Endpoint{}, srcMode, srcs[i], retAt(i), &cache); plain != nil {
-					end := protocol.DataHeaderSize + len(plain)
-					rxBatch.packets[rxBatch.count] = rxBatch.bufs[i][:end:end]
-					rxBatch.count++
-				}
-			}
-			if rxBatch.count == 0 {
-				tunWriteBatchPool.Put(rxBatch)
-				return
-			}
-			rxBatch.lease = lease
-			select {
-			case e.tunWriteCh <- rxBatch:
-			case <-e.closedCh:
-				clear(rxBatch.packets[:rxBatch.count])
-				rxBatch.count = 0
-				rxBatch.lease = nil
-				tunWriteBatchPool.Put(rxBatch)
-			}
-			return
-		}
-	}
 	var incoming [maxInboundBatch][]byte
 	var rxBatch *tunWriteBatch
 	count := 0
@@ -119,7 +75,52 @@ func (e *Engine) deliverRelayedInnerBatch(srcMode incomingSource, srcs []types.P
 		}
 	}()
 
-	for i, pkt := range inners {
+	for i := 0; i < len(inners); {
+		if asyncWrite {
+			if n := inboundDataRun(inners[i:]); n >= 4 {
+				if !e.isRunning() {
+					return
+				}
+				flushTUN()
+				start := i
+				run := inners[i : i+n]
+				i += n
+				rxBatch := tunWriteBatchPool.Get().(*tunWriteBatch)
+				sc := inboundOpenScratchPool.Get().(*inboundOpenScratch)
+				for i := range run {
+					sc.dsts[i] = rxBatch.bufs[i][protocol.DataHeaderSize:protocol.DataHeaderSize]
+				}
+				e.cryptoMgr.OpenPacketBatchInto(run, sc.dsts[:len(run)], sc.peers[:len(run)], sc.plains[:len(run)], sc.errs[:len(run)])
+				for i := range run {
+					if plain := e.acceptDecryptedInboundDataWithReturn(sc.peers[i], sc.plains[i], sc.errs[i], types.Endpoint{}, srcMode, srcs[start+i], retAt(start+i), &cache); plain != nil {
+						end := protocol.DataHeaderSize + len(plain)
+						rxBatch.packets[rxBatch.count] = rxBatch.bufs[i][:end:end]
+						rxBatch.count++
+					}
+				}
+				clear(sc.dsts[:n])
+				clear(sc.plains[:n])
+				clear(sc.errs[:n])
+				inboundOpenScratchPool.Put(sc)
+				if rxBatch.count == 0 {
+					tunWriteBatchPool.Put(rxBatch)
+					continue
+				}
+				rxBatch.lease = lease
+				select {
+				case e.tunWriteCh <- rxBatch:
+				case <-e.closedCh:
+					clear(rxBatch.packets[:rxBatch.count])
+					rxBatch.count = 0
+					rxBatch.lease = nil
+					tunWriteBatchPool.Put(rxBatch)
+				}
+				continue
+			}
+		}
+
+		idx, pkt := i, inners[i]
+		i++
 		pType, _, _, err := protocol.ParseHeader(pkt)
 		if err != nil {
 			continue
@@ -129,7 +130,7 @@ func (e *Engine) deliverRelayedInnerBatch(srcMode incomingSource, srcs []types.P
 				return
 			}
 			if writer == nil {
-				if plain := e.acceptInboundDataWithReturnCached(pkt, types.Endpoint{}, srcMode, srcs[i], retAt(i), &cache); plain != nil {
+				if plain := e.acceptInboundDataWithReturnCached(pkt, types.Endpoint{}, srcMode, srcs[idx], retAt(idx), &cache); plain != nil {
 					e.writeLocalIPPacket(plain, lease)
 				}
 				continue
@@ -139,7 +140,7 @@ func (e *Engine) deliverRelayedInnerBatch(srcMode incomingSource, srcs []types.P
 					rxBatch = tunWriteBatchPool.Get().(*tunWriteBatch)
 				}
 				slot := &rxBatch.bufs[rxBatch.count]
-				if plain := e.acceptInboundDataIntoWithReturn(slot[protocol.DataHeaderSize:protocol.DataHeaderSize], pkt, types.Endpoint{}, srcMode, srcs[i], retAt(i), &cache); plain != nil {
+				if plain := e.acceptInboundDataIntoWithReturn(slot[protocol.DataHeaderSize:protocol.DataHeaderSize], pkt, types.Endpoint{}, srcMode, srcs[idx], retAt(idx), &cache); plain != nil {
 					end := protocol.DataHeaderSize + len(plain)
 					rxBatch.packets[rxBatch.count] = slot[:end:end]
 					rxBatch.count++
@@ -150,7 +151,7 @@ func (e *Engine) deliverRelayedInnerBatch(srcMode incomingSource, srcs []types.P
 				continue
 			}
 			if asyncWrite {
-				if plain := e.acceptInboundDataWithReturnCached(pkt, types.Endpoint{}, srcMode, srcs[i], retAt(i), &cache); plain != nil {
+				if plain := e.acceptInboundDataWithReturnCached(pkt, types.Endpoint{}, srcMode, srcs[idx], retAt(idx), &cache); plain != nil {
 					if rxBatch == nil {
 						rxBatch = tunWriteBatchPool.Get().(*tunWriteBatch)
 					}
@@ -164,7 +165,7 @@ func (e *Engine) deliverRelayedInnerBatch(srcMode incomingSource, srcs []types.P
 				}
 				continue
 			}
-			if plain := e.acceptInboundDataWithReturnCached(pkt, types.Endpoint{}, srcMode, srcs[i], retAt(i), &cache); plain != nil {
+			if plain := e.acceptInboundDataWithReturnCached(pkt, types.Endpoint{}, srcMode, srcs[idx], retAt(idx), &cache); plain != nil {
 				end := protocol.DataHeaderSize + len(plain)
 				incoming[count] = pkt[:end:end]
 				count++
@@ -177,7 +178,7 @@ func (e *Engine) deliverRelayedInnerBatch(srcMode incomingSource, srcs []types.P
 		cache.flushKernel(e)
 		cache.flush()
 		flushTUN()
-		e.handleIncomingWirePacketWithReturn(pkt, types.Endpoint{}, srcMode, srcs[i], retAt(i), 0)
+		e.handleIncomingWirePacketWithReturn(pkt, types.Endpoint{}, srcMode, srcs[idx], retAt(idx), 0)
 		cache = inboundBatchCache{}
 		cache.beginKernel(e, lease)
 	}

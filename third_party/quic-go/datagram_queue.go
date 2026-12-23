@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	maxDatagramSendQueueLen = 32
-	maxDatagramRcvQueueLen  = 128
+	maxDatagramSendQueueLen = 128
+	maxDatagramRcvQueueLen  = 512
 )
 
 type datagramQueue struct {
@@ -20,7 +20,7 @@ type datagramQueue struct {
 	sent      chan struct{} // used to notify Add that a datagram was dequeued
 
 	rcvMx    sync.Mutex
-	rcvQueue [][]byte
+	rcvQueue ringbuffer.RingBuffer[[]byte]
 	rcvd     chan struct{} // used to notify Receive that a new datagram was received
 
 	closeErr error
@@ -42,7 +42,7 @@ func newDatagramQueue(hasData func(), logger utils.Logger) *datagramQueue {
 }
 
 // Add queues a new DATAGRAM frame for sending.
-// Up to 32 DATAGRAM frames will be queued.
+// Up to maxDatagramSendQueueLen DATAGRAM frames will be queued.
 // Once that limit is reached, Add blocks until the queue size has reduced.
 func (h *datagramQueue) add(ctx context.Context, f *wire.DatagramFrame) error {
 	h.sendMx.Lock()
@@ -97,12 +97,10 @@ func (h *datagramQueue) Pop() {
 
 // HandleDatagramFrame handles a received DATAGRAM frame.
 func (h *datagramQueue) HandleDatagramFrame(f *wire.DatagramFrame) {
-	data := make([]byte, len(f.Data))
-	copy(data, f.Data)
 	var queued bool
 	h.rcvMx.Lock()
-	if len(h.rcvQueue) < maxDatagramRcvQueueLen {
-		h.rcvQueue = append(h.rcvQueue, data)
+	if h.rcvQueue.Len() < maxDatagramRcvQueueLen {
+		h.rcvQueue.PushBack(append([]byte(nil), f.Data...))
 		queued = true
 		select {
 		case h.rcvd <- struct{}{}:
@@ -110,29 +108,45 @@ func (h *datagramQueue) HandleDatagramFrame(f *wire.DatagramFrame) {
 		}
 	}
 	h.rcvMx.Unlock()
-	if !queued && h.logger.Debug() {
+	if !queued && h.logger != nil && h.logger.Debug() {
 		h.logger.Debugf("Discarding received DATAGRAM frame (%d bytes payload)", len(f.Data))
 	}
 }
 
 // Receive gets a received DATAGRAM frame.
 func (h *datagramQueue) Receive(ctx context.Context) ([]byte, error) {
+	var one [1][]byte
+	_, err := h.receiveBatch(ctx, one[:])
+	return one[0], err
+}
+
+func (h *datagramQueue) receiveBatch(ctx context.Context, dst [][]byte) (int, error) {
+	if len(dst) == 0 {
+		return 0, nil
+	}
 	for {
 		h.rcvMx.Lock()
-		if len(h.rcvQueue) > 0 {
-			data := h.rcvQueue[0]
-			h.rcvQueue = h.rcvQueue[1:]
+		if n := min(len(dst), h.rcvQueue.Len()); n > 0 {
+			for i := range n {
+				dst[i] = h.rcvQueue.PopFront()
+			}
+			if !h.rcvQueue.Empty() {
+				select {
+				case h.rcvd <- struct{}{}:
+				default:
+				}
+			}
 			h.rcvMx.Unlock()
-			return data, nil
+			return n, nil
 		}
 		h.rcvMx.Unlock()
 		select {
 		case <-h.rcvd:
 			continue
 		case <-h.closed:
-			return nil, h.closeErr
+			return 0, h.closeErr
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return 0, ctx.Err()
 		}
 	}
 }

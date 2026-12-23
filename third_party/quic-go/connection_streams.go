@@ -189,6 +189,15 @@ func (c *Conn) ReceiveDatagram(ctx context.Context) ([]byte, error) {
 	return c.datagramQueue.Receive(ctx)
 }
 
+// ReceiveDatagramBatch waits for one datagram and drains only the current
+// backlog. Each returned payload is owned by the caller.
+func (c *Conn) ReceiveDatagramBatch(ctx context.Context, dst [][]byte) (int, error) {
+	if !c.config.EnableDatagrams {
+		return 0, errors.New("datagram support disabled")
+	}
+	return c.datagramQueue.receiveBatch(ctx, dst)
+}
+
 // LocalAddr returns the local address of the QUIC connection.
 func (c *Conn) LocalAddr() net.Addr { return c.conn.LocalAddr() }
 

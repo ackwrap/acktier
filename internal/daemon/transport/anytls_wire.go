@@ -413,7 +413,17 @@ func (s *anyTLSStream) Read(dst []byte) (int, error) {
 			return 0, err
 		}
 	}
-	n, err := s.Conn.Read(dst[:min(len(dst), s.remaining)])
+	// A bulk PSH spans several TLS records. Read across record boundaries
+	// only inside this declared frame and only for a bulk-sized reader.
+	// Never wait for another PSH, including on the pre-auth path.
+	buf := dst[:min(len(dst), s.remaining)]
+	var n int
+	var err error
+	if len(buf) > anyTLSMaxRecord {
+		n, err = io.ReadFull(s.Conn, buf)
+	} else {
+		n, err = s.Conn.Read(buf)
+	}
 	s.remaining -= n
 	if err == io.EOF && s.remaining != 0 {
 		err = io.ErrUnexpectedEOF

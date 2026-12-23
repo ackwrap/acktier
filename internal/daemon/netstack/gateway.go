@@ -7,8 +7,10 @@ import (
 	"net/netip"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/ackwrap/acktier/internal/daemon/pktutil"
+	"github.com/ackwrap/acktier/internal/daemon/tcpbuf"
 	"github.com/ackwrap/acktier/internal/daemon/tun"
 	"github.com/ackwrap/acktier/internal/daemon/underlay"
 	"github.com/ackwrap/acktier/pkg/types"
@@ -40,6 +42,9 @@ type DialTCPFlowFunc func(ctx context.Context, src, dst netip.AddrPort) (net.Con
 type DialPacketFunc func(ctx context.Context, network, address string) (net.Conn, error)
 
 type GatewayOptions struct {
+	// When supplied, inject asynchronously and discard queued packets
+	// on a lease change. Unset for synchronous consumers like local DNS.
+	ActiveLease   func() *time.Time
 	MTU           int
 	DialTCP       DialStreamFunc
 	DialTCPFlow   DialTCPFlowFunc
@@ -59,7 +64,7 @@ type GatewayOptions struct {
 type Gateway struct {
 	opts GatewayOptions
 
-	mu      sync.Mutex
+	mu      sync.RWMutex
 	current *gatewayStack
 	closed  bool
 	probes  chan struct{}
@@ -69,7 +74,16 @@ type Gateway struct {
 	blockedPkts  atomic.Uint64
 }
 
+type queuedPacket struct {
+	lease  *time.Time
+	proto  tcpip.NetworkProtocolNumber
+	packet *stack.PacketBuffer
+}
+
 type gatewayStack struct {
+	ingress    chan queuedPacket
+	tcpBuffers tcpbuf.Budget
+	bulkUDP    atomic.Int32
 	ctx        context.Context
 	cancel     context.CancelFunc
 	stack      *stack.Stack
@@ -171,6 +185,18 @@ func (g *Gateway) HandlePacket(raw []byte) bool {
 		return false
 	}
 	packet := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(raw)})
+	if s.ingress != nil {
+		item := queuedPacket{lease: g.opts.ActiveLease(), proto: proto, packet: packet}
+		select {
+		case s.ingress <- item:
+		default:
+			// Never let one saturated gateway stall every transport. The IP
+			// packet is consumed here and cannot fall through to another route.
+			packet.DecRef()
+			g.blockedPkts.Add(1)
+		}
+		return true
+	}
 	defer packet.DecRef()
 	s.link.InjectInbound(proto, packet)
 	return true
@@ -178,6 +204,15 @@ func (g *Gateway) HandlePacket(raw []byte) bool {
 
 // The stack is created only if this node actually forwards packets.
 func (g *Gateway) getStack() *gatewayStack {
+	g.mu.RLock()
+	current, closed := g.current, g.closed
+	g.mu.RUnlock()
+	if closed {
+		return nil
+	}
+	if current != nil {
+		return current
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.closed {
@@ -191,9 +226,26 @@ func (g *Gateway) getStack() *gatewayStack {
 		log.Printf("[gateway] initialize netstack: %s", err)
 		return nil
 	}
+	if g.opts.ActiveLease != nil {
+		s.ingress = make(chan queuedPacket, 512)
+		go g.injectLoop(s)
+	}
 	g.current = s
 	go g.writeReplies(s)
 	return s
+}
+
+func (g *Gateway) injectLoop(s *gatewayStack) {
+	for item := range s.ingress {
+		s.injection.RLock()
+		if s.ctx.Err() == nil && item.lease != nil && item.lease == g.opts.ActiveLease() && time.Now().Before(*item.lease) {
+			s.link.InjectInbound(item.proto, item.packet)
+		} else {
+			g.blockedPkts.Add(1)
+		}
+		s.injection.RUnlock()
+		item.packet.DecRef()
+	}
 }
 
 func (g *Gateway) newStack() (*gatewayStack, tcpip.Error) {
@@ -347,6 +399,9 @@ func (g *Gateway) reset(closeGateway bool) {
 	g.mu.Unlock()
 
 	s.injection.Lock()
+	if s.ingress != nil {
+		close(s.ingress)
+	}
 	for _, ep := range s.stack.RegisteredEndpoints() {
 		ep.Abort()
 	}

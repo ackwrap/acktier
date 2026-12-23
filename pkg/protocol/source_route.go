@@ -125,6 +125,10 @@ func encodeSourceRouteInto(dst []byte, route []MeshRouteHop, target types.Public
 }
 
 func decodeSourceRoute(src []byte, target types.PublicKey) ([]MeshRouteHop, int, error) {
+	return parseSourceRoute(src, target, true)
+}
+
+func parseSourceRoute(src []byte, target types.PublicKey, materialize bool) ([]MeshRouteHop, int, error) {
 	if len(src) < 2 {
 		return nil, 0, ErrShortPacket
 	}
@@ -133,7 +137,10 @@ func decodeSourceRoute(src []byte, target types.PublicKey) ([]MeshRouteHop, int,
 		return nil, 0, ErrInvalidSourceRoute
 	}
 	off := 1
-	out := make([]MeshRouteHop, count)
+	var out []MeshRouteHop
+	if materialize {
+		out = make([]MeshRouteHop, count)
+	}
 	for i := range count {
 		if off >= len(src) {
 			return nil, 0, ErrShortPacket
@@ -160,7 +167,9 @@ func decodeSourceRoute(src []byte, target types.PublicKey) ([]MeshRouteHop, int,
 		} else if i != count-1 {
 			return nil, 0, ErrInvalidSourceRoute
 		}
-		out[i] = MeshRouteHop{Peer: peer, Proto: proto}
+		if materialize {
+			out[i] = MeshRouteHop{Peer: peer, Proto: proto}
+		}
 	}
 	return out, off, nil
 }

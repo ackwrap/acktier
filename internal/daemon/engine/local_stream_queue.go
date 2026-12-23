@@ -9,15 +9,19 @@ import (
 )
 
 type localDataPath struct {
+	singleFIFO   bool
 	decision     pathDecisionKind
 	ep           types.Endpoint
 	mesh         *outboundMeshPlan
 	reverse      returnRoute
 	sameProtocol bool
 	ordinary     bool
+	fallback     bool // resume after direct attempts, without replaying sent packets
 }
 
 func (e *Engine) enqueueLocalStreamFrames(pr *peerRuntime, wire [][]byte, flows []uint64, path localDataPath) {
+	// A single carrier must not reorder a flow across priority/size changes.
+	path.singleFIFO = !e.hub.CanScheduleStream(path.ep.Proto)
 	peer := pr.nodeKey
 	if path.mesh != nil {
 		peer = path.mesh.nextHop
@@ -69,6 +73,10 @@ func (e *Engine) flushLocalStreamFrames(items []queuedRelayFrame) {
 // Revalidate the queued hop against current authorization and configuration.
 // Never replay a fresh ordinary route selection from an unrelated stream shard.
 func (e *Engine) localStreamPathValid(pr *peerRuntime, path localDataPath) bool {
+	if path.fallback || path.mesh == nil && path.decision != pathDecisionDirect {
+		// sendFallback rechecks pinned routes, direct-only and transport policy.
+		return true
+	}
 	if path.mesh == nil {
 		return e.pinnedPeerRelay(pr.nodeKey).IsZero() && e.relayEndpointUsable(pr.nodeKey, path.ep, "")
 	}
@@ -86,6 +94,10 @@ func (e *Engine) localStreamPathValid(pr *peerRuntime, path localDataPath) bool 
 }
 
 func (e *Engine) sendLocalDataOnPath(pr *peerRuntime, wire [][]byte, flows []uint64, path localDataPath) {
+	if path.fallback {
+		e.sendFallback(pr, wire, path.decision, path.sameProtocol)
+		return
+	}
 	if plan := path.mesh; plan != nil {
 		selected := *plan
 		selected.proto = path.ep.Proto

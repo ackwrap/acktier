@@ -78,3 +78,16 @@ func (e *Engine) remoteDatagramBudget(from, to types.PeerRouteHop) int {
 	}
 	return tun.MinPathMTU + protocol.DataWireOverhead
 }
+
+// A first-hop-only pin does not constrain the downstream transport.
+func streamMeshOnly(hops []types.PeerRouteHop) bool {
+	if len(hops) < 2 {
+		return false
+	}
+	for _, hop := range hops {
+		if hop.Proto != types.ProtoTCP && hop.Proto != types.ProtoAnyTLS {
+			return false
+		}
+	}
+	return true
+}

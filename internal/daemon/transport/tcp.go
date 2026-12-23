@@ -108,6 +108,15 @@ type inboundReservation struct {
 }
 
 func (tc *tcpPeerConn) sendBatch(ctx context.Context, pkts [][]byte) (int, error) {
+	if s := tc.hy2Data; s != nil && tc.authenticated.Load() && (s.respDone == nil || s.writeConfirmed.Load()) {
+		// The QUIC DATAGRAM queue has its own synchronization. Never hold
+		// the reliable writer gate while waiting for datagram capacity.
+		return tc.writeDataBatch(ctx, pkts)
+	}
+	return tc.sendStreamBatch(ctx, pkts)
+}
+
+func (tc *tcpPeerConn) sendStreamBatch(ctx context.Context, pkts [][]byte) (int, error) {
 	if tc.hy2WriteGate != nil {
 		// Most batches have a single writer. Consult Done only when waiting
 		// so an uncontended write doesn't allocate a context channel.
@@ -149,14 +158,7 @@ func (tc *tcpPeerConn) sendBatch(ctx context.Context, pkts [][]byte) (int, error
 			defer unbind()
 		}
 	}
-	var n int
-	var err error
-	useDatagrams := tc.hy2Data != nil && tc.authenticated.Load() && (tc.hy2Data.respDone == nil || tc.hy2Data.writeConfirmed.Load())
-	if useDatagrams {
-		n, err = tc.hy2Data.writeDataBatch(ctx, tc.writer, pkts)
-	} else {
-		n, err = protocol.WriteFrames(tc.writer, pkts)
-	}
+	n, err := protocol.WriteFrames(tc.writer, pkts)
 	if n > 0 && tc.hy2WriteGate == nil {
 		totalBytes := 0
 		for _, p := range pkts[:n] {
@@ -165,7 +167,7 @@ func (tc *tcpPeerConn) sendBatch(ctx context.Context, pkts [][]byte) (int, error
 		tc.sendBuffer.sampleTx(now, totalBytes)
 		tc.recordFrameActivity(now, pkts[:n])
 	}
-	if err != nil && err != protocol.ErrFrameTooLarge && (!useDatagrams || err != context.Canceled && err != context.DeadlineExceeded) {
+	if err != nil && err != protocol.ErrFrameTooLarge {
 		_ = tc.conn.Close()
 	}
 	return n, err
@@ -292,6 +294,13 @@ func (d *TCPDriver) StreamConnInfoForID(addr string, connID uint64) (uint64, [32
 // batch buffer and promote the connection out of the pre-auth inbound quota.
 func (d *TCPDriver) MarkAuthenticated(addr string, connID uint64) {
 	if connID == 0 {
+		return
+	}
+	d.mu.RLock()
+	current := d.lookupConnLocked(addr, connID)
+	done := current == nil || !current.preAuthSlot && current.authenticated.Load()
+	d.mu.RUnlock()
+	if done {
 		return
 	}
 	var overflow *tcpPeerConn

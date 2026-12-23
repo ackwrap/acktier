@@ -241,7 +241,7 @@ func (s *UserspaceStack) Close() error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		close(s.closedCh)
-		s.tcpBuffers.reset()
+		s.tcpBuffers.Reset()
 		s.link.Close()
 		s.tcpStack.Destroy()
 		clear(s.udpSockets)

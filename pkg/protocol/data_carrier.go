@@ -247,11 +247,19 @@ func unwrapMeshInnerHeader(pkt []byte) (PacketType, byte, int, bool) {
 		}
 		src := types.PublicKey(pkt[keyStart : keyStart+types.KeySize])
 		dst := types.PublicKey(pkt[keyStart+types.KeySize : keyStart+2*types.KeySize])
-		_, _, n, err := decodeMeshRoutes(pkt[start:end], flags&MeshFlagSourceRoute != 0, flags&MeshFlagReturnRoute != 0, src, dst)
-		if err != nil || end-start-n < HeaderMinSize {
-			return 0, 0, 0, false
+		for _, r := range [...]struct {
+			flag   byte
+			target types.PublicKey
+		}{{MeshFlagSourceRoute, dst}, {MeshFlagReturnRoute, src}} {
+			if flags&r.flag == 0 {
+				continue
+			}
+			_, n, err := parseSourceRoute(pkt[start:end], r.target, false)
+			if err != nil || end-start-n < HeaderMinSize {
+				return 0, 0, 0, false
+			}
+			start += n
 		}
-		start += n
 	}
 	inner, hint, _, err := ParseHeader(pkt[start:end])
 	if err != nil {

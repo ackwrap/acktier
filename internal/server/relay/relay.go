@@ -173,6 +173,9 @@ func (cs *clientSession) enqueue(frame queuedFrame) bool {
 
 // Server provides encrypted frame relaying (DERP-like fallback) and UDP STUN endpoint reflection.
 type Server struct {
+	// Serialize authentication with policy replacement and revocation, but
+	// never hold the forwarding table lock during a store lookup.
+	authMu              sync.Mutex
 	auth                AuthFunc
 	authExpiry          AuthExpiryFunc
 	tenantAuth          TenantAuthFunc
@@ -235,6 +238,8 @@ func (s *Server) now() time.Time {
 // SetAuthExpiry configures an expiry-aware relay authenticator that binds each
 // session's lifetime to the current Owner authorization snapshot.
 func (s *Server) SetAuthExpiry(fn AuthExpiryFunc) {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
 	s.mu.Lock()
 	s.authExpiry = fn
 	s.mu.Unlock()
@@ -244,6 +249,8 @@ func (s *Server) SetAuthExpiry(fn AuthExpiryFunc) {
 // to its owning tenant namespace. When nil, the server falls back to the legacy
 // single-tenant AuthFunc / AuthExpiryFunc under DefaultTenantID.
 func (s *Server) SetTenantAuth(fn TenantAuthFunc) {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
 	s.mu.Lock()
 	s.tenantAuth = fn
 	s.mu.Unlock()
@@ -252,6 +259,8 @@ func (s *Server) SetTenantAuth(fn TenantAuthFunc) {
 // SetTenantAuthExpiry configures a tenant-scoped authorization expiry callback
 // evaluated on bind and during authorization refreshes.
 func (s *Server) SetTenantAuthExpiry(fn TenantAuthExpiryFunc) {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
 	s.mu.Lock()
 	s.tenantAuthExpiry = fn
 	s.mu.Unlock()
@@ -260,6 +269,8 @@ func (s *Server) SetTenantAuthExpiry(fn TenantAuthExpiryFunc) {
 // SetTenantSessionPolicy configures a tenant-scoped policy callback used by
 // RefreshTenantAuthorizations when no explicit policy is passed.
 func (s *Server) SetTenantSessionPolicy(fn TenantSessionPolicyFunc) {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
 	s.mu.Lock()
 	s.tenantSessionPolicy = fn
 	s.mu.Unlock()
@@ -305,29 +316,35 @@ func (s *Server) refreshSessions(filterTenant string, filterAll bool, eval func(
 	if eval == nil {
 		return
 	}
-	now := s.now()
-	var toClose []*clientSession
-	s.mu.Lock()
+	s.mu.RLock()
+	snapshot := make(map[sessionKey]*clientSession)
 	for key, sess := range s.sessions {
-		if !filterAll && key.tenantID != filterTenant {
+		if filterAll || key.tenantID == filterTenant {
+			snapshot[key] = sess
+		}
+	}
+	s.mu.RUnlock()
+	for key, sess := range snapshot {
+		exp, ok := eval(key, s.now())
+		now := s.now()
+		s.mu.Lock()
+		if s.sessions[key] != sess {
+			s.mu.Unlock()
 			continue
 		}
-		exp, ok := eval(key, now)
 		if !ok || (!exp.IsZero() && !now.Before(exp)) {
 			s.removeSessionLocked(key)
-			toClose = append(toClose, sess)
+			s.mu.Unlock()
+			sess.close()
 			continue
 		}
 		sess.setExpiresAt(exp)
+		s.mu.Unlock()
 		deadline := now.Add(relayIdleReadTimeout)
 		if !exp.IsZero() && exp.Before(deadline) {
 			deadline = exp
 		}
 		_ = sess.conn.SetReadDeadline(deadline)
-	}
-	s.mu.Unlock()
-	for _, sess := range toClose {
-		sess.close()
 	}
 }
 
@@ -337,6 +354,8 @@ func (s *Server) refreshSessions(filterTenant string, filterAll bool, eval func(
 // When policy is nil, it evaluates all tenants using TenantSessionPolicyFunc or
 // TenantAuthExpiryFunc if configured.
 func (s *Server) RefreshAuthorizations(policy SessionPolicyFunc) {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
 	if policy != nil {
 		s.refreshSessions(DefaultTenantID, false, func(key sessionKey, now time.Time) (time.Time, bool) {
 			return policy(key.nodeKey, now)
@@ -370,6 +389,8 @@ func (s *Server) RefreshTenantAuthorizations(tenantID string) {
 // tenantID using policy, falling back to the server's configured tenant policy
 // or tenant expiry callback when policy is nil.
 func (s *Server) RefreshTenantAuthorizationsWithPolicy(tenantID string, policy TenantSessionPolicyFunc) {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
 	tenantID = normalizeTenantID(tenantID)
 	if policy == nil {
 		s.mu.RLock()
@@ -412,6 +433,8 @@ func (s *Server) DisconnectNode(nodeKey types.PublicKey) {
 // DisconnectTenantNode immediately terminates the active relay session for
 // (tenantID, nodeKey) without affecting any other tenant holding the same key.
 func (s *Server) DisconnectTenantNode(tenantID string, nodeKey types.PublicKey) {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
 	key := sessionKey{tenantID: normalizeTenantID(tenantID), nodeKey: nodeKey}
 	s.mu.Lock()
 	sess := s.removeSessionLocked(key)
@@ -424,6 +447,8 @@ func (s *Server) DisconnectTenantNode(tenantID string, nodeKey types.PublicKey) 
 // DisconnectTenant immediately terminates all active relay sessions belonging
 // to tenantID without affecting sessions in other tenants.
 func (s *Server) DisconnectTenant(tenantID string) {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
 	tenantID = normalizeTenantID(tenantID)
 	var toClose []*clientSession
 	s.mu.Lock()
@@ -535,23 +560,25 @@ func (s *Server) ServeConnWithPreAuth(conn net.Conn, releasePreAuth func()) {
 		_ = conn.Close()
 		return
 	}
-	s.mu.Lock()
+	s.authMu.Lock()
 	// A bind and Disconnect must agree on ordering. Revocation updates the
 	// store before disconnecting, so no already-revoked bind can attach later.
 	tenantID, authExp, authorized := s.authenticateBindLocked(nodeKey, token, s.now())
-	if !authorized {
-		s.mu.Unlock()
+	if !authorized || !authExp.IsZero() && !s.now().Before(authExp) {
+		s.authMu.Unlock()
 		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		_ = protocol.WriteFrame(conn, protocol.EncodeRelayBindAck(false, "unauthorized"))
 		_ = conn.Close()
 		return
 	}
+	s.mu.Lock()
 	key := sessionKey{tenantID: tenantID, nodeKey: nodeKey}
 	ts := s.getOrCreateTenantLocked(tenantID)
 	if _, replacing := s.sessions[key]; !replacing {
 		if maxSess := ts.maxSessions.Load(); maxSess > 0 && ts.activeSessions.Load() >= maxSess {
 			ts.quotaRejectedBinds.Add(1)
 			s.mu.Unlock()
+			s.authMu.Unlock()
 			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 			_ = protocol.WriteFrame(conn, protocol.EncodeRelayBindAck(false, "tenant_session_quota_exceeded"))
 			_ = conn.Close()
@@ -569,6 +596,7 @@ func (s *Server) ServeConnWithPreAuth(conn net.Conn, releasePreAuth func()) {
 	sess.setExpiresAt(authExp)
 	old := s.installSessionLocked(key, sess)
 	s.mu.Unlock()
+	s.authMu.Unlock()
 	// Release the pre-auth slot immediately once authentication succeeds.
 	releasePreAuth()
 	if old != nil {
@@ -807,6 +835,14 @@ func (s *Server) ServeConnWithPreAuth(conn net.Conn, releasePreAuth func()) {
 			if sess.tenant != nil && !sess.tenant.allowBytes(now, int64(frameLen)) {
 				qf.release()
 				continue
+			}
+			// Compact small frames under queue pressure so a stalled client
+			// does not pin a full pool slab per ACK. Charge the actual capacity.
+			if qf.poolBuf != nil && len(qf.data) <= 256 && (len(target.sendCh) >= 32 || sess.tenant != nil && sess.tenant.maxBufferBytes.Load() > 0) {
+				small := make([]byte, len(qf.data))
+				copy(small, qf.data)
+				qf.release()
+				qf = queuedFrame{data: small}
 			}
 			// Owned frame slice; forwarding reuses it in place after decrementing TTL.
 			protocol.WriteHeader(qf.data, protocol.PacketRelayForward, ttl-1)

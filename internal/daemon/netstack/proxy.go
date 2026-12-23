@@ -167,7 +167,7 @@ func (g *Gateway) forwardTCP(s *gatewayStack, req *tcp.ForwarderRequest) {
 	ep.SocketOptions().SetReceiveBufferSize(tcp.MaxBufferSize, false)
 	keepAlive := tcpip.KeepaliveIdleOption(2 * time.Minute)
 	_ = ep.SetSockOpt(&keepAlive)
-	overlay := gonet.NewTCPConn(&wq, ep)
+	overlay := s.tcpBuffers.Wrap(gonet.NewTCPConn(&wq, ep), ep.(*tcp.Endpoint), s.ctx.Done())
 	graceful = bridgeTCP(flow, overlay, host)
 }
 
@@ -212,12 +212,53 @@ func (g *Gateway) forwardUDP(s *gatewayStack, id stack.TransportEndpointID, p *s
 		g.finishFlow(s, key, flow, false)
 		return true
 	}
-	overlay := gonet.NewUDPConn(&wq, ep)
+	overlay := &gatewayUDPConn{Conn: gonet.NewUDPConn(&wq, ep), opts: ep.SocketOptions(), used: &s.bulkUDP}
 	go g.proxyUDP(s, key, flow, overlay)
 	return true
 }
 
-func (g *Gateway) proxyUDP(s *gatewayStack, key flowTuple, flow *proxyFlow, overlay *gonet.UDPConn) {
+// Only sustained upstream flows need a larger gVisor datagram queue.
+// Each proxy has a single reader, joined before its reservation is released.
+const (
+	maxBulkUDP    = 16
+	bulkUDPBuffer = 1 << 20
+)
+
+type gatewayUDPConn struct {
+	net.Conn
+	opts     *tcpip.SocketOptions
+	used     *atomic.Int32
+	received int
+	grown    bool
+}
+
+func (c *gatewayUDPConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if !c.grown {
+		c.received += n
+		if c.received >= 128<<10 {
+			c.received = 0
+			if c.opts.GetReceiveBufferSize() < bulkUDPBuffer {
+				if c.used.Add(1) <= maxBulkUDP {
+					c.opts.SetReceiveBufferSize(bulkUDPBuffer, false)
+					c.grown = true
+				} else {
+					c.used.Add(-1)
+				}
+			}
+		}
+	}
+	return n, err
+}
+
+func (c *gatewayUDPConn) releaseBuffer() {
+	if c.grown {
+		c.used.Add(-1)
+	}
+}
+
+func (g *Gateway) proxyUDP(s *gatewayStack, key flowTuple, flow *proxyFlow, overlay *gatewayUDPConn) {
+	defer overlay.releaseBuffer()
 	defer g.finishFlow(s, key, flow, false)
 	ctx, cancel := context.WithTimeout(flow.ctx, 3*time.Second)
 	dst := netip.AddrPortFrom(key.dst.Unmap(), key.dstPort)
@@ -257,11 +298,18 @@ func copyDatagrams(dst, src net.Conn, payloadMTU int, lastActive *atomic.Int64) 
 	// The extra byte detects truncation even when the host OS reports it as
 	// a successful read. Never forward a shortened or fragmented datagram.
 	buf := make([]byte, payloadMTU+1)
+	// Both directions share the idle clock. Re-arm only after an old
+	// deadline fires while traffic on the opposite leg kept the flow alive.
+	var renewWrite time.Time
+	armRead := true
 	for {
-		deadline := time.Unix(0, lastActive.Load()).Add(udpIdleTimeout)
-		_ = src.SetReadDeadline(deadline)
+		if armRead {
+			_ = src.SetReadDeadline(time.Unix(0, lastActive.Load()).Add(udpIdleTimeout))
+			armRead = false
+		}
 		n, err := src.Read(buf)
 		if errors.Is(err, os.ErrDeadlineExceeded) && time.Now().Before(time.Unix(0, lastActive.Load()).Add(udpIdleTimeout)) {
+			armRead = true
 			continue
 		}
 		if n > payloadMTU || isMessageTooLarge(err) {
@@ -270,7 +318,10 @@ func copyDatagrams(dst, src net.Conn, payloadMTU int, lastActive *atomic.Int64) 
 		if err != nil {
 			return
 		}
-		_ = dst.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		if now := time.Now(); !now.Before(renewWrite) {
+			_ = dst.SetWriteDeadline(now.Add(5 * time.Second))
+			renewWrite = now.Add(250 * time.Millisecond)
+		}
 		if _, err := dst.Write(buf[:n]); err != nil {
 			if isMessageTooLarge(err) {
 				continue

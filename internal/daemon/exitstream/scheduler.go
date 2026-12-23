@@ -57,6 +57,11 @@ func (q *frameQueue) take(dst [][]byte, limit int, sender *BatchSender) [][]byte
 	return dst
 }
 
+type budgetWaiter struct {
+	id    uint64
+	ready chan struct{}
+}
+
 type streamOutQueue struct {
 	id       uint64
 	prio     frameQueue
@@ -78,11 +83,12 @@ type peerScheduler struct {
 	inFlight       int64
 	budget         int64
 	minRTT         time.Duration
+	minRTTAt       time.Time
 	rateWinStart   time.Time
 	rateWinAcked   int64
 	activeWriters  map[uint64]int64 // streamID -> current in-flight bytes
 	closingWriters map[uint64]bool  // streams that already called CloseWrite (no further writes)
-	waiters        []chan struct{}
+	waiters        []budgetWaiter
 }
 
 func newPeerScheduler() *peerScheduler {
@@ -98,13 +104,32 @@ func (ps *peerScheduler) markWriteClosed(streamID uint64) {
 	if _, ok := ps.activeWriters[streamID]; ok {
 		ps.closingWriters[streamID] = true
 	}
-	waiters := ps.waiters
-	ps.waiters = nil
+	ps.wakeEligibleLocked()
 	ps.mu.Unlock()
-	for _, ch := range waiters {
-		select {
-		case ch <- struct{}{}:
-		default:
+}
+
+// Skip writers still over their fair share. Broadcasting to all writers on
+// every ACK made each one contend on mu just to enqueue itself again.
+func (ps *peerScheduler) wakeEligibleLocked() {
+	pending := ps.waiters[:0]
+	for _, w := range ps.waiters {
+		if ps.allowLocked(w.id, 1) > 0 {
+			close(w.ready)
+		} else {
+			pending = append(pending, w)
+		}
+	}
+	clear(ps.waiters[len(pending):])
+	ps.waiters = pending
+}
+
+func (ps *peerScheduler) cancelWait(ch <-chan struct{}) {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	for i, w := range ps.waiters {
+		if w.ready == ch {
+			ps.waiters = slices.Delete(ps.waiters, i, i+1)
+			return
 		}
 	}
 }
@@ -119,13 +144,20 @@ func (ps *peerScheduler) reserveInFlight(streamID uint64, want int) (int, <-chan
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 
-	curStream := ps.activeWriters[streamID]
-	nStreams := 0
-	for id := range ps.activeWriters {
-		if !ps.closingWriters[id] {
-			nStreams++
-		}
+	allow := ps.allowLocked(streamID, want)
+	if allow <= 0 {
+		ch := make(chan struct{})
+		ps.waiters = append(ps.waiters, budgetWaiter{streamID, ch})
+		return 0, ch
 	}
+	ps.inFlight += int64(allow)
+	ps.activeWriters[streamID] += int64(allow)
+	return allow, nil
+}
+
+func (ps *peerScheduler) allowLocked(streamID uint64, want int) int {
+	curStream := ps.activeWriters[streamID]
+	nStreams := len(ps.activeWriters) - len(ps.closingWriters)
 	if curStream == 0 || ps.closingWriters[streamID] {
 		nStreams++
 	}
@@ -135,10 +167,7 @@ func (ps *peerScheduler) reserveInFlight(streamID uint64, want int) (int, <-chan
 
 	// Give a new stream's first 32 KiB (TLS handshake / HTTP request) immediate headroom.
 	if curStream < minStreamShareBytes && ps.inFlight < ps.budget+minStreamShareBytes {
-		grant := min(want, int(minStreamShareBytes-curStream))
-		ps.inFlight += int64(grant)
-		ps.activeWriters[streamID] = curStream + int64(grant)
-		return grant, nil
+		return min(want, int(minStreamShareBytes-curStream))
 	}
 
 	peerAvail := ps.budget - ps.inFlight
@@ -150,15 +179,7 @@ func (ps *peerScheduler) reserveInFlight(streamID uint64, want int) (int, <-chan
 		fairCap = min(ps.budget, curStream+peerAvail/int64(nStreams))
 	}
 	streamAvail := fairCap - curStream
-	allow := min(int64(want), peerAvail, streamAvail)
-	if allow <= 0 {
-		ch := make(chan struct{}, 1)
-		ps.waiters = append(ps.waiters, ch)
-		return 0, ch
-	}
-	ps.inFlight += allow
-	ps.activeWriters[streamID] = curStream + allow
-	return int(allow), nil
+	return int(min(int64(want), peerAvail, streamAvail))
 }
 
 // releaseInFlight returns acked/aborted bytes to the connection-level BDP pool,
@@ -181,8 +202,10 @@ func (ps *peerScheduler) releaseInFlight(streamID uint64, bytes int, rttSample t
 		ps.inFlight = 0
 	}
 
-	if rttSample > 0 && (ps.minRTT == 0 || rttSample < ps.minRTT) {
-		ps.minRTT = rttSample
+	// A peer can migrate from LAN to WAN without changing scheduler.
+	// Age even repeated equal minima, so old paths cannot pin the BDP.
+	if rttSample > 0 && (ps.minRTT == 0 || rttSample < ps.minRTT || now.Sub(ps.minRTTAt) >= 10*time.Second) {
+		ps.minRTT, ps.minRTTAt = rttSample, now
 	}
 	if ps.rateWinStart.IsZero() {
 		ps.rateWinStart = now
@@ -204,16 +227,8 @@ func (ps *peerScheduler) releaseInFlight(streamID uint64, bytes int, rttSample t
 		ps.rateWinAcked = 0
 	}
 
-	waiters := ps.waiters
-	ps.waiters = nil
+	ps.wakeEligibleLocked()
 	ps.mu.Unlock()
-
-	for _, ch := range waiters {
-		select {
-		case ch <- struct{}{}:
-		default:
-		}
-	}
 }
 
 func (ps *peerScheduler) enqueue(q *streamOutQueue, sender BatchSender, priority bool, frames ...[]byte) {
@@ -235,7 +250,7 @@ func (ps *peerScheduler) enqueue(q *streamOutQueue, sender BatchSender, priority
 	drain := ps.activateLocked(q, priority)
 	ps.mu.Unlock()
 	if drain {
-		ps.drain()
+		go ps.drain()
 	}
 }
 
@@ -272,8 +287,7 @@ func (ps *peerScheduler) finish(q *streamOutQueue, terminal queuedFrame) bool {
 		delete(ps.activeWriters, streamID)
 		delete(ps.closingWriters, streamID)
 	}
-	waiters := ps.waiters
-	ps.waiters = nil
+	ps.wakeEligibleLocked()
 	q.closed = true
 	q.prio, q.bulk = frameQueue{}, frameQueue{}
 	drain := false
@@ -283,12 +297,6 @@ func (ps *peerScheduler) finish(q *streamOutQueue, terminal queuedFrame) bool {
 	}
 	ps.mu.Unlock()
 
-	for _, ch := range waiters {
-		select {
-		case ch <- struct{}{}:
-		default:
-		}
-	}
 	return drain
 }
 
