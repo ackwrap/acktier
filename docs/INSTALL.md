@@ -42,8 +42,8 @@ See `THIRD-PARTY-NOTICES.txt` in the Windows install folder or the macOS app's
 
 For the Linux desktop GUI, download the `.deb` on Debian/Ubuntu or the `.rpm` on
 Fedora-compatible systems (x86-64, glibc 2.38 or newer). Verify it against the
-release checksums, then install the local file with `sudo apt install ./acktier-desktop-v0.2.7-linux-amd64.deb`
-or `sudo dnf install ./acktier-desktop-v0.2.7-linux-amd64.rpm`. Open **AckTier**
+release checksums, then install the local file with `sudo apt install ./acktier-desktop-v0.2.8-linux-amd64.deb`
+or `sudo dnf install ./acktier-desktop-v0.2.8-linux-amd64.rpm`. Open **AckTier**
 from the applications menu or run `acktier-desktop` as your desktop user.
 `apt` and `dpkg -i` run the same package post-install script. It restarts an
 active `acktierd.service` if it is still running the binary replaced by the

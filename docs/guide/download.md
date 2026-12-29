@@ -16,8 +16,8 @@ Windows 可在「已安装的应用」卸载；macOS 请先运行
 
 Linux 桌面用户（x86-64，glibc 2.38 或更新版本）可以从发布页下载带界面的
 `acktier-desktop`。核对 `SHA256SUMS.txt` 后，Debian/Ubuntu 使用
-`sudo apt install ./acktier-desktop-v0.2.7-linux-amd64.deb`，Fedora 系使用
-`sudo dnf install ./acktier-desktop-v0.2.7-linux-amd64.rpm`。安装后从应用菜单
+`sudo apt install ./acktier-desktop-v0.2.8-linux-amd64.deb`，Fedora 系使用
+`sudo dnf install ./acktier-desktop-v0.2.8-linux-amd64.rpm`。安装后从应用菜单
 打开 **AckTier**，也可以运行 `acktier-desktop`。免安装版仍提供 `.tar.gz`。
 `apt` 或 `dpkg -i` 安装完成时，会重启仍在使用该包旧二进制的运行中服务。支持自动切换的 Linux 桌面会以当前用户重新打开新版；从不具备此能力的旧版首次升级时，需退出旧桌面后再打开一次。
 

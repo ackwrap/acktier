@@ -6,13 +6,13 @@ Android, or iOS.
 
 ## Install
 
-Extract `acktier_app-0.2.7+11.zip` into the host project, then add the extracted
+Extract `acktier_app-0.2.8+12.zip` into the host project, then add the extracted
 package to the host's `pubspec.yaml`:
 
 ```yaml
 dependencies:
   acktier_app:
-    path: third_party/acktier_app-0.2.7+11
+    path: third_party/acktier_app-0.2.8+12
 
 flutter:
   uses-material-design: true
