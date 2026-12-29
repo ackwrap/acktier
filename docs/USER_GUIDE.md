@@ -320,9 +320,16 @@ WantedBy=multi-user.target
 ```sh
 acktierd status                         # Overlay IP, NAT type, peer paths, RTT, relay status
 acktierd ping <node-name-or-overlay-IP> # End-to-end data-plane probe showing active transport
+acktierd icmp-simulation                # Show local system ping settings
+acktierd icmp-simulation on 15 25       # Choose a random delay of 15 to 25 ms per ping
+acktierd icmp-simulation off            # Restore normal system pings
 acktierd netcheck                       # Probe STUN reflexive addresses and NAT classification
 acktierd down                           # Disconnect and restore system routes/DNS
 ```
+
+You can also open **System ping simulation** on the peers page. This option defaults to off and persists locally. Changes take effect immediately. Use whole milliseconds from 1 to 60000. Set both limits to the same value for a fixed delay. This affects only system pings from this device to public IPs via the default exit route (IPv4 and IPv6). Mesh IPs and routed subnets use the real path, even when a subnet route covers public addresses. Direct bypass traffic, `acktierd ping` and in-app RTT measurements remain unchanged.
+
+The device checks that the exit node is online and generates the reply locally. A simulated reply does not establish whether the final destination is reachable. Replies stop when the exit node is marked offline or the route is withdrawn. After an abrupt disconnect, a recent successful probe can remain valid for up to 1.5 seconds. Without a recent result, the live check can push the observed delay above the configured maximum.
 
 ### 7.2 Multi-Protocol Direct Transports & Public Peer-Relay Nodes
 

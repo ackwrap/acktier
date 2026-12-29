@@ -130,6 +130,7 @@ func (e *Engine) suspendAuthorizationLocked() {
 // closes the data plane until an authenticated, current snapshot is installed.
 func (e *Engine) clearAuthorizationLocked() {
 	e.controlUntil.Store(nil)
+	e.icmpSimulation.resetPending()
 	e.ownerInstalled = nil
 	e.mu.Lock()
 	e.ownerExpiresAt = time.Time{}

@@ -355,6 +355,11 @@ class LocalNodeClient extends LocalNodeBackend {
           as Json;
 
   @override
+  Future<void> setIcmpSimulation(Json config) async {
+    await _call('PUT', '/local/v1/icmp-simulation', body: config);
+  }
+
+  @override
   Future<void> setPeerTransport(String peer, String protocol) async {
     await _call(
       'POST',

@@ -29,6 +29,7 @@ import (
 )
 
 type command struct {
+	ICMPSimulation     *types.ICMPSimulation     `json:"icmpSimulation"`
 	PeerTransport      types.TransportProto      `json:"peerTransport"`
 	PeerRelay          string                    `json:"peerRelay"`
 	Hops               []types.PeerRelayHopSpec  `json:"hops"`
@@ -113,7 +114,7 @@ func run(cmd command) reply {
 		return failure(err)
 	}
 	switch cmd.Action {
-	case "ping", "netcheck", "dns", "roam", "setPeerTransport", "setPeerRelay":
+	case "ping", "netcheck", "dns", "roam", "setPeerTransport", "setPeerRelay", "setICMPSimulation":
 		mobile.Unlock()
 		return runDiagnostic(core, cmd)
 	}
@@ -273,6 +274,11 @@ func runDiagnostic(core *mobilevpn.Controller, cmd command) reply {
 		data, err = core.LookupDNS(cmd.Target)
 	case "roam":
 		err = core.Roam()
+	case "setICMPSimulation":
+		if cmd.ICMPSimulation == nil {
+			return failure(errors.New("missing ICMP simulation settings"))
+		}
+		err = core.SetICMPSimulation(*cmd.ICMPSimulation)
 	case "setPeerTransport":
 		err = core.SetPeerTransport(cmd.Target, cmd.PeerTransport)
 	case "setPeerRelay":

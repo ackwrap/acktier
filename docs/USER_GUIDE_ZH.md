@@ -324,9 +324,16 @@ WantedBy=multi-user.target
 ```sh
 acktierd status                         # 查看在线状态、本机虚拟 IP、NAT 类型、对端路径与延迟
 acktierd ping <节点名或虚拟IP>            # 端到端数据面探测并查看当前走直连/跳板/中继
+acktierd icmp-simulation                # 查看本机系统 Ping 模拟设置
+acktierd icmp-simulation on 15 25       # 每次随机选择 15～25 毫秒
+acktierd icmp-simulation off            # 恢复系统 Ping 的真实路径
 acktierd netcheck                       # 检测 STUN 映射地址与 NAT 类型
 acktierd down                           # 断开组网并恢复系统路由/DNS
 ```
+
+也可以在节点页打开「系统 Ping 模拟」。此功能默认关闭，设置保存在本机，应用后立即生效。上下限均为 1～60000 的整数，单位为毫秒，两个值相同可指定固定延迟。仅模拟本机通过默认出口节点访问公网 IP 的系统 Ping，支持 IPv4 和 IPv6。组网 IP、子网 IP、`acktierd ping` 和应用内读数均保留真实延迟。即使子网路由覆盖公网地址，命中该路由的 Ping 也走真实路径。直连绕过的流量不参与模拟。
+
+本机确认出口节点在线后生成模拟回包。模拟回包不能证明最终目标可达。出口节点标记离线或原出口路由失效后停止模拟回包。突然断网时，最近一次真实探测成功的结果最多沿用 1.5 秒。没有近期结果时会等待真实探测，实际用时可能超过所设上限。
 
 ### 7.2 多协议直连与公网跳板（Peer Mesh）
 

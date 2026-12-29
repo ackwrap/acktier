@@ -8,6 +8,7 @@ import '../services/node_backend.dart';
 import 'cockpit_controls.dart';
 import 'cockpit_widgets.dart';
 import 'device_labels.dart';
+import 'icmp_simulation.dart';
 import 'local_node_overview.dart';
 import 'p2p_mesh_badges.dart';
 import 'peer_relay_control.dart';
@@ -253,6 +254,15 @@ class _LocalNodePeersTabState extends State<LocalNodePeersTab> {
                   }),
                 ),
               ),
+              if (widget.capabilities.contains(NodeCapability.icmpSimulation) &&
+                  status?['icmpSimulation'] is Json)
+                IcmpSimulationButton(
+                  config: status!['icmpSimulation'] as Json,
+                  save: (config) async {
+                    await widget.client.setIcmpSimulation(config);
+                    if (mounted) widget.onRefresh();
+                  },
+                ),
               CockpitSearchField(
                 value: _query,
                 hint: 'Search node name, IP or path',

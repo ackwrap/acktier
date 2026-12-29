@@ -30,6 +30,7 @@ const rpcCall = {
 		params: ['exitNode', 'allowLanAccess', 'exitBypass', 'blockDirectBypass', 'exitNoFallback', 'exitBypassDomains', 'exitBypassDns']
 	}),
 	setExitProtection: rpc.declare({ object: 'acktier', method: 'set_exit_protection', params: ['exitNode', 'blockDirectBypass', 'exitNoFallback'] }),
+	setIcmpSimulation: rpc.declare({ object: 'acktier', method: 'set_icmp_simulation', params: ['enabled', 'minMs', 'maxMs'] }),
 	setPeerTransport: rpc.declare({ object: 'acktier', method: 'set_peer_transport', params: ['peer', 'peerTransport'] }),
 	setPeerRelay: rpc.declare({ object: 'acktier', method: 'set_peer_relay', params: ['peer', 'peerRelay', 'hops'] }),
 	networkChange: rpc.declare({ object: 'acktier', method: 'network_change' }),
@@ -200,6 +201,7 @@ return view.extend({
 				return rpcCall.setExitNode.apply(null, args);
 			},
 			setExitProtection: (expectedExit, block, noFallback) => rpcCall.setExitProtection(expectedExit, block, noFallback),
+			setIcmpSimulation: ({ enabled, minMs, maxMs }) => rpcCall.setIcmpSimulation(enabled, minMs, maxMs),
 			setPeerTransport: (peer, peerTransport) => rpcCall.setPeerTransport(peer, peerTransport),
 			setPeerRelay: (peer, peerRelay, hops) => rpcCall.setPeerRelay(peer, peerRelay, Array.isArray(hops) && hops.length ? hops : null),
 			networkChange: () => rpcCall.networkChange(),

@@ -541,6 +541,14 @@ func (e *Engine) handleIncomingWirePacketWithReturn(pkt []byte, srcEp types.Endp
 			}
 		}
 
+		// Only a verified reply to an outstanding probe confirms liveness.
+		if e.icmpSimulation.enabled() {
+			pr.mu.Lock()
+			if pr.meta.Online {
+				pr.echoHealth.confirmed = time.Now()
+			}
+			pr.mu.Unlock()
+		}
 		via := "relay"
 		ep := "relay"
 		if srcMode == sourceDirect && srcEp.Addr != "" {

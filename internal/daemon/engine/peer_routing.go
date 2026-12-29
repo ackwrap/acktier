@@ -46,6 +46,7 @@ type peerRuntime struct {
 	lastInboundPingWin   time.Time
 	inboundPingCount     int
 	outboundProbeWindow  peerProbeWindow
+	echoHealth           peerEchoHealth // protected by mu
 	lastRTTMicros        int64
 	autoPath             atomic.Pointer[autoPathState]
 	lastProtoProbeNano   atomic.Int64
@@ -95,6 +96,11 @@ func (e *Engine) getPeerRuntime(key types.PublicKey) *peerRuntime {
 func (e *Engine) lookupPeerByDstIP(dst netip.Addr) (target *peerRuntime, viaExit bool) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
+	return e.lookupPeerByDstIPLocked(dst)
+}
+
+// Caller must hold e.mu for reading or writing.
+func (e *Engine) lookupPeerByDstIPLocked(dst netip.Addr) (*peerRuntime, bool) {
 	if dst == e.netMap.Self.IPv4 || dst == e.netMap.Self.IPv6 {
 		return nil, false
 	}

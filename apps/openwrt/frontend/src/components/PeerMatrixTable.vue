@@ -2,6 +2,7 @@
 import { computed, ref, useId, watch } from 'vue';
 import { formatBytes } from '../utils/formatBytes.js';
 import { directBlockBadge, formatPeerLoss, formatPeerRtt, matchesPeerQuery, matchesPeerTarget, pathKind, pathTone, peerPathChain, peerPathFilters, unavailableTransport } from '../utils/peers.js';
+import IcmpSimulation from './IcmpSimulation.vue';
 import PeerPathDialog from './PeerPathDialog.vue';
 
 const props = defineProps({
@@ -14,12 +15,13 @@ const props = defineProps({
   pingBusy: { type: String, default: '' },
   pingMap: { type: Object, default: () => ({}) },
   transports: { type: Array, default: () => [] },
+  canSetIcmp: Boolean,
   canSetPeerTransport: Boolean,
   canSetPeerRelay: Boolean,
   transportBusy: Boolean,
 });
 
-const emit = defineEmits(['ping', 'set-exit', 'set-peer-transport', 'set-peer-relay']);
+const emit = defineEmits(['set-icmp', 'ping', 'set-exit', 'set-peer-transport', 'set-peer-relay']);
 
 function canLockDirectLink(peer) {
   return props.canSetPeerTransport && props.status?.networkAuthorized &&
@@ -319,6 +321,13 @@ function rttToneClass(rtt) {
             </div>
           </div>
         </div>
+        <IcmpSimulation
+          v-if="canSetIcmp && status?.icmpSimulation"
+          :settings="status.icmpSimulation"
+          :busy="transportBusy"
+          :t="t"
+          @apply="emit('set-icmp', $event)"
+        />
       </div>
 
       <div tabindex="0" role="region" aria-labelledby="acktier-peers-caption" class="table-wrapper peers-table">

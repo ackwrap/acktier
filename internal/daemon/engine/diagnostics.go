@@ -74,6 +74,7 @@ type StatusResponse struct {
 	ExitSystemRoutes      bool                            `json:"exitSystemRoutes"`
 	AllowLANAccess        bool                            `json:"allowLanAccess"`
 	BlockDirectBypass     bool                            `json:"blockDirectBypass"`
+	ICMPSimulation        types.ICMPSimulation            `json:"icmpSimulation"`
 	ExitNoFallback        bool                            `json:"exitNoFallback"`
 	ExitBypass            []netip.Prefix                  `json:"exitBypass,omitempty"`
 	ExitBypassDomains     []string                        `json:"exitBypassDomains,omitempty"`
@@ -336,6 +337,7 @@ func (e *Engine) Status() StatusResponse {
 	}
 	_, systemTUN := e.tunDev.(tun.SystemDevice)
 	res := StatusResponse{
+		ICMPSimulation:        e.ICMPSimulation(),
 		State:                 stateStr,
 		NetworkAuthorized:     authorized,
 		TUNName:               e.tunDev.Name(),

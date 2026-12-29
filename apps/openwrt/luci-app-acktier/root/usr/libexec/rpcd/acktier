@@ -168,6 +168,7 @@ json_list_methods() {
 		"exitNoFallback": false
 	},
 	"set_exit_protection": { "exitNode": "str", "blockDirectBypass": false, "exitNoFallback": false },
+	"set_icmp_simulation": { "enabled": false, "minMs": 0, "maxMs": 0 },
 	"set_peer_transport": { "peer": "str", "peerTransport": "str" },
 	"set_peer_relay": { "peer": "str", "peerRelay": "str", "hops": [] },
 	"network_change": {},
@@ -857,6 +858,7 @@ case "$1" in
 			delete_enrollment) handle_delete_enrollment "$input" ;;
 			set_exit_node) handle_set_exit_node "$input" ;;
 			set_exit_protection) handle_set_exit_node "$input" PATCH ;;
+			set_icmp_simulation) localapi_call PUT /local/v1/icmp-simulation "$input" ;;
 			set_peer_transport) localapi_call POST /local/v1/transport "$input" ;;
 			set_peer_relay) localapi_call POST /local/v1/peer-relay "$input" ;;
 			network_change) localapi_call POST /local/v1/network-change "{}" ;;

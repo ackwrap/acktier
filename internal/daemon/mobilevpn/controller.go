@@ -340,6 +340,15 @@ func (c *Controller) LookupDNS(host string) (map[string]string, error) {
 	return out, nil
 }
 
+func (c *Controller) SetICMPSimulation(cfg types.ICMPSimulation) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.node == nil {
+		return ErrNotRunning
+	}
+	return c.node.SetICMPSimulation(cfg)
+}
+
 func (c *Controller) SetPeerTransport(peer string, proto types.TransportProto) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()

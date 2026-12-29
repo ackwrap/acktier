@@ -271,6 +271,15 @@ func (f *Engine) ParseAllowedOutbound(raw []byte) (pktutil.ParsedPacket, bool) {
 	return pkt, true
 }
 
+// AllowOutboundParsed rechecks a previously parsed packet after delayed delivery.
+func (f *Engine) AllowOutboundParsed(pkt pktutil.ParsedPacket) bool {
+	if f.allowParsedPacket(pkt, false) {
+		return true
+	}
+	f.droppedOut.Add(1)
+	return false
+}
+
 // AllowInbound checks whether an inbound decrypted L3 packet is well-formed, uses a supported L4 protocol,
 // and matches an established conntrack flow or an explicit accept ACL rule.
 func (f *Engine) AllowInbound(raw []byte) bool {

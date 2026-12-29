@@ -142,6 +142,7 @@ type Engine struct {
 	directBypassGwMu                    sync.Mutex
 	directBypassGw                      *netstack.Gateway
 	syncStrictUnderlayOnBypassIPForTest bool
+	icmpSimulation                      echoSimulator
 	exitTCPProxy                        bool
 	exitStream                          *exitstream.Manager
 	exitTCPProxyGwMu                    sync.Mutex
@@ -405,6 +406,7 @@ func New(opts Options) (*Engine, error) {
 	}
 	e.initMeshSeq()
 	e.initCtrlProxy()
+	e.icmpSimulation.install(st.ICMPSimulation)
 	e.exitTCPProxy = opts.ExitTCPProxy
 	e.initExitStream()
 	if defaultControlTransport != nil {

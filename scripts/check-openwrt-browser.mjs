@@ -34,6 +34,8 @@ async function checkView(source) {
     const calls = [];
     let paired = false;
     let running = false;
+    let icmpSimulation = { enabled: false, minMs: 15, maxMs: 25 };
+    result.icmpWrites = [];
     let trafficPolls = 0;
     let direct = true;
     let exitNode = '';
@@ -68,6 +70,12 @@ async function checkView(source) {
         return {selected: internetExit};
       }
       if (method === 'exit_upstream_status') return upstream || { enabled: false };
+      if (method === 'set_icmp_simulation') {
+        result.icmpWrites.push(args);
+        const [enabled, minMs, maxMs] = args;
+        icmpSimulation = { enabled, minMs, maxMs };
+        return icmpSimulation;
+      }
       if (method === 'set_exit_protection') {
         exitWrites.push(args);
         const [expected, block, noFallback] = args;
@@ -119,6 +127,7 @@ async function checkView(source) {
         return { daemonRunning: true, status: {
           state: 'Running',
           networkAuthorized: true,
+          icmpSimulation,
           exitUpstream: upstream,
           exitNodePublicKey: exitNode ? 'nodekey:center' : undefined,
           exitNode, selfIsExitNode, exitConflictPending, exitConflictCleared, allowLanAccess, exitBypass, exitBypassDomains, exitBypassDns, exitSystemRoutes: Boolean(exitConflictPending) || (exitSystemRoutesEnabled && Boolean(exitNode)), blockDirectBypass, exitNoFallback,
@@ -482,6 +491,27 @@ async function checkView(source) {
     await waitFor(() => !root.querySelector('dialog.self-exit-conflict-dialog[open]'));
     const beforeBlockedExit = exitWrites.length;
     (await button('Peers')).click();
+    const ping = await waitFor(() => root.querySelector('.icmp-settings'));
+    ping.querySelector('summary').click();
+    result.icmpHint = ping.querySelector('p').textContent;
+    const togglePing = ping.querySelector('input[type=checkbox]');
+    const applyPing = ping.querySelector('button');
+    await waitFor(() => !togglePing.disabled);
+    togglePing.click();
+    const [low, high] = ping.querySelectorAll('input[type=number]');
+    await waitFor(() => !low.disabled);
+    low.value = '30';
+    low.dispatchEvent(new Event('input'));
+    await waitFor(() => applyPing.disabled && ping.querySelector('[role=alert]'));
+    high.value = '42';
+    high.dispatchEvent(new Event('input'));
+    await waitFor(() => !applyPing.disabled);
+    applyPing.click();
+    await waitFor(() => !togglePing.disabled && ping.querySelector('summary').textContent.includes('30–42 ms'));
+    togglePing.click();
+    await waitFor(() => low.disabled);
+    applyPing.click();
+    await waitFor(() => !applyPing.disabled && !ping.querySelector('summary .num'));
     const peerExitBtn = await waitFor(() => [...root.querySelectorAll('table button.act-pill')]
       .find((candidate) => candidate.textContent.trim() === 'Use as exit node' && !candidate.disabled));
     peerExitBtn.click();
@@ -674,6 +704,9 @@ try {
   assert.deepEqual(result.backupFlags, [true, false]);
   assert.deepEqual(result.offlineBackupFlags, [true, false]);
   assert.equal(result.noPrematureSuccess, true);
+  assert.match(result.icmpHint, /public IPs via an exit node/);
+  assert.match(result.icmpHint, /Pings to mesh and subnet IPs use the real path/);
+  assert.deepEqual(result.icmpWrites, [[true, 30, 42], [false, 30, 42]]);
   assert.equal(result.importPreservedExit, true);
   assert.equal(result.pairStatus, true);
   assert.equal(result.deleteWarnsAboutSigner, true);

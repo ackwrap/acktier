@@ -96,7 +96,10 @@ export interface ExitUpstreamRequest {
   dnsServers?: string[];
 }
 
+export interface IcmpSimulation { enabled: boolean; minMs: number; maxMs: number }
+
 export interface NodeStatus extends Details {
+  icmpSimulation?: IcmpSimulation;
   state: string;
   networkAuthorized: boolean;
   networkMode?: 'center' | 'decentralized';
@@ -193,6 +196,7 @@ export interface ClientCapabilities {
   logs?: boolean;
   setExitNode?: boolean;
   setExitProtection?: boolean;
+  setIcmpSimulation?: boolean;
   setPeerTransport?: boolean;
   setPeerRelay?: boolean;
   ping?: boolean;
@@ -270,6 +274,7 @@ export interface AckTierBridge {
     exitBypassDns?: string[],
   ): Awaitable<ActionResult>;
   setExitProtection?(expectedExit: string, blockDirectBypass: boolean, exitNoFallback: boolean): Awaitable<ActionResult>;
+  setIcmpSimulation?(settings: IcmpSimulation): Awaitable<ActionResult>;
   setPeerTransport?(peerKey: string, protocol: Transport | 'auto' | 'direct'): Awaitable<ActionResult>;
   setPeerRelay?(peerKey: string, relayKey: string, hops?: PeerRelayHop[]): Awaitable<ActionResult>;
   up?(options: JoinOptions): Awaitable<ActionResult>;

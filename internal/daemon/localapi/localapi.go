@@ -188,6 +188,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /local/v1/network-change", s.requireLocalAuth(s.handleNetworkChange))
 	mux.HandleFunc("POST /local/v1/up", s.requireLocalAuth(s.handleUp))
 	mux.HandleFunc("POST /local/v1/down", s.requireLocalAuth(s.handleDown))
+	mux.HandleFunc("PUT /local/v1/icmp-simulation", s.requireLocalAuth(s.handleICMPSimulation))
 	mux.HandleFunc("POST /local/v1/ping", s.requireLocalAuth(s.handlePing))
 	mux.HandleFunc("GET /local/v1/p2p/status", s.requireLocalAuth(s.handleP2PStatus))
 	mux.HandleFunc("POST /local/v1/p2p/init", s.requireLocalAuth(s.handleP2PInit))
@@ -262,6 +263,7 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 
 func snapshotFingerprint(st engine.StatusResponse, mesh engine.MeshStatusReport) string {
 	var b strings.Builder
+	fmt.Fprintf(&b, "%t|%d|%d|", st.ICMPSimulation.Enabled, st.ICMPSimulation.MinMS, st.ICMPSimulation.MaxMS)
 	fmt.Fprintf(&b, "%s|%t|%s|%s|%s|%d|",
 		st.State, st.NetworkAuthorized, st.IPv4, st.IPv6, st.SelfName, st.Revision)
 	fmt.Fprintf(&b, "%s|%t|%t|%.1f|",

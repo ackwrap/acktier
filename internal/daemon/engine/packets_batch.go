@@ -426,6 +426,9 @@ func (e *Engine) routeOutboundPacketCached(pkt []byte, cache *outboundBatchCache
 		}
 	}
 	if viaExit {
+		if parsed.IsEchoRequest() && e.simulateExitEcho(peer, parsed) {
+			return nil, 0, returnRoute{}
+		}
 		e.exitFlows.RecordOutbound(peer.nodeKey, pkt)
 	}
 	return peer, tcpFlowHash(parsed), reply

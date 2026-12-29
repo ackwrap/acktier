@@ -11,6 +11,7 @@ import '../services/transport_listeners.dart';
 import 'cockpit_controls.dart';
 import 'cockpit_widgets.dart';
 import 'device_labels.dart';
+import 'icmp_simulation.dart';
 import 'local_node_enrollment.dart';
 import 'nat_labels.dart';
 import 'netmap_path.dart';
@@ -179,6 +180,17 @@ class _MobilePeersTabState extends State<MobilePeersTab> {
                         onSelected: (v) => setState(() => _filter = v),
                       ),
                     ),
+                    if (widget.capabilities.contains(NodeCapability.icmpSimulation) &&
+                        widget.nodeStatus?['icmpSimulation'] is Json)
+                      IcmpSimulationButton(
+                        config: widget.nodeStatus!['icmpSimulation'] as Json,
+                        save: (config) async {
+                          await widget.bridge.rpc('setICMPSimulation', {
+                            'icmpSimulation': config,
+                          });
+                          if (mounted) widget.onRefresh();
+                        },
+                      ),
                     CockpitSearchField(
                       value: _query,
                       hint: 'Search by name or address',

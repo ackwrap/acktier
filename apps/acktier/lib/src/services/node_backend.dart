@@ -6,6 +6,7 @@ enum NodeCapability {
   netCheck,
   dns,
   roam,
+  icmpSimulation,
   peerTransport,
   peerRelay,
   exitNode,
@@ -24,6 +25,7 @@ const desktopNodeCapabilities = {
   NodeCapability.netCheck,
   NodeCapability.dns,
   NodeCapability.roam,
+  NodeCapability.icmpSimulation,
   NodeCapability.peerTransport,
   NodeCapability.peerRelay,
   NodeCapability.exitNode,
@@ -37,6 +39,7 @@ const mobileNodeCapabilities = {
   NodeCapability.netCheck,
   NodeCapability.dns,
   NodeCapability.roam,
+  NodeCapability.icmpSimulation,
   NodeCapability.peerTransport,
   NodeCapability.peerRelay,
   NodeCapability.configuration,
@@ -89,6 +92,8 @@ abstract class LocalNodeBackend {
       throw UnsupportedError('Exit upstream');
   Future<Json> rotateExitUpstream() async =>
       throw UnsupportedError('Exit upstream');
+  Future<void> setIcmpSimulation(Json config) async =>
+      throw UnsupportedError('System ping simulation');
   Future<void> setPeerTransport(String peer, String protocol) async =>
       throw UnsupportedError('Peer transport');
   Future<void> setPeerRelay(

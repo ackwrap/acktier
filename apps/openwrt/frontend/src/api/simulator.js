@@ -12,6 +12,7 @@ export function createSimulatorBridge() {
   let exitNode = 'tokyo-cn2-exit';
   let selfIsExitNode = false;
   let exitConflictCleared = '';
+  let icmpSimulation = { enabled: false, minMs: 15, maxMs: 25 };
   const peerTransports = new Map();
   const peerRelays = new Map();
   const peerRelayChains = new Map();
@@ -429,6 +430,7 @@ export function createSimulatorBridge() {
       networkMode: isDecentralized ? 'decentralized' : 'center',
       decentralized,
       exitUpstream: simExitUpstream.getSnapshot(),
+      icmpSimulation: { ...icmpSimulation },
       networkAuthorized: state === 'Running' && !decentralized.pendingApproval,
       tunName: config.ifname || 'acktier0',
       selfName: config.hostname || 'openwrt-core-gw',
@@ -631,6 +633,7 @@ export function createSimulatorBridge() {
       allowLanAccess = true;
       blockDirectBypass = false;
       exitNoFallback = false;
+      icmpSimulation = { enabled: false, minMs: 15, maxMs: 25 };
       peerTransports.clear();
       peerRelays.clear();
       peerRelayChains.clear();
@@ -682,6 +685,10 @@ export function createSimulatorBridge() {
       config.block_direct_bypass = blockDirectBypass = block;
       config.exit_no_fallback = exitNoFallback = noFallback;
       return { exitNode };
+    },
+    async setIcmpSimulation(settings) {
+      icmpSimulation = { ...settings };
+      return { ok: true };
     },
     async setPeerTransport(peer, protocol) {
       if (!['auto', 'direct', 'udp', 'tcp', 'hy2', 'anytls'].includes(protocol)) {

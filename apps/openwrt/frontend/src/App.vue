@@ -410,6 +410,14 @@ function cancelStrictProtection() {
   pendingStrictExit.value = '';
 }
 
+function handleIcmpSimulation(settings) {
+  if (!supports('setIcmpSimulation')) return;
+  return runDaemonAction(() => bridge.setIcmpSimulation(settings), t.value.icmpSaved, (st) => {
+    const actual = st?.icmpSimulation;
+    return actual && Object.keys(settings).every((k) => actual[k] === settings[k]) ? '' : t.value.icmpUnconfirmed;
+  });
+}
+
 function handlePeerTransport(peer, protocol) {
   if (!supports('setPeerTransport')) return;
   const msg = protocol === 'auto' ? (t.value.peerTransportAutoSaved || t.value.peerTransportSaved) : t.value.peerTransportSaved;
@@ -797,6 +805,8 @@ onBeforeUnmount(() => {
         :ping-map="pingMap"
         :transports="transportList"
         :can-set-peer-transport="supports('setPeerTransport')"
+        :can-set-icmp="supports('setIcmpSimulation')"
+        @set-icmp="handleIcmpSimulation"
         :can-set-peer-relay="supports('setPeerRelay')"
         :can-ping="supports('ping')"
         :can-set-exit="supports('setExitNode')"

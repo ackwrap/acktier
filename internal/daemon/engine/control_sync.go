@@ -207,6 +207,9 @@ func (e *Engine) applyNetMap(nm types.NetMap, refreshLease bool) error {
 
 		pr.mu.Lock()
 		cameOnline := !pr.meta.Online && p.Online
+		if !p.Online || !pr.meta.Online || p.IPv4 != pr.meta.IPv4 || p.IPv6 != pr.meta.IPv6 {
+			pr.echoHealth = peerEchoHealth{generation: pr.echoHealth.generation + 1}
+		}
 		pr.meta = p
 		pr.hasExitV4 = hasDefaultV4
 		pr.hasExitV6 = hasDefaultV6

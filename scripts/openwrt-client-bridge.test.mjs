@@ -269,6 +269,23 @@ test('exit bypass helpers normalize domains, direct DNS, and collapsed/overview 
   assert.match(preview, /DNS: 223\.5\.5\.5/);
 });
 
+test('LuCI exports system ping settings separately from measured RTT', async () => {
+  const sim = createSimulatorBridge();
+  const bridge = adaptOpenWrtBridge(sim);
+  assert.equal(hasMethod(bridge, 'setIcmpSimulation'), true);
+  const original = await bridge.status();
+  assert.equal(original.icmpSimulation.enabled, false);
+  const settings = { enabled: true, minMs: 7, maxMs: 16 };
+  await bridge.setIcmpSimulation(settings);
+  assert.deepEqual((await bridge.overview()).status.icmpSimulation, settings);
+  await bridge.setIcmpSimulation({ ...settings, enabled: false });
+  assert.equal((await bridge.status()).icmpSimulation.enabled, false);
+  const rpc = readFileSync('apps/openwrt/luci-app-acktier/root/usr/libexec/rpcd/acktier', 'utf8');
+  assert.match(rpc, /set_icmp_simulation\) localapi_call PUT \/local\/v1\/icmp-simulation/);
+  const acl = JSON.parse(readFileSync('apps/openwrt/luci-app-acktier/root/usr/share/rpcd/acl.d/luci-app-acktier.json', 'utf8'));
+  assert.ok(Object.values(acl).some((rule) => rule.write?.ubus?.acktier?.includes('set_icmp_simulation')));
+});
+
 test('simulator persists and resets exitBypassDomains and exitBypassDns', async () => {
   const sim = createSimulatorBridge();
   const badDomain = await sim.setExitNode('tokyo-cn2-exit', true, ['192.168.100.0/24'], undefined, undefined, ['http://baidu.com'], []);
