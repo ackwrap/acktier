@@ -3,7 +3,9 @@
 # live in the disposable directory below; no daemon or router service is used.
 set -eu
 . /usr/share/libubox/jshn.sh
-. "${1:-/usr/share/acktier/runtime-config.sh}"
+runtime="${1:-/usr/share/acktier/runtime-config.sh}"
+. "$runtime"
+. "$(dirname "$runtime")/rpcd-exit.sh"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 UCI_PKG=acktier
@@ -102,3 +104,36 @@ json_is_a exitNode string
 [ "$(uci_get block_direct_bypass)" = 1 ]
 [ "$(uci_get exit_no_fallback)" = 0 ]
 echo 'OpenWrt exit guards: UCI persistence, unrelated edits and failure rollback passed.'
+
+# Exercise the init script with no access to the system firewall.
+(
+	. "${2:-/etc/init.d/acktier}"
+	FW4_FORWARD="$work/fw4/forward.nft"
+	nft() {
+		case "$*" in
+			"-f -") cat >"$work/nat" ;;
+			"list table inet fw4") return 0 ;;
+			"delete table inet acktier_router") rm -f "$work/nat" ;;
+			*) exit 1 ;;
+		esac
+	}
+	fw4() {
+		[ "$1" = reload ] || exit 1
+		echo reload >>"$work/reloads"
+	}
+	ensure_firewall_forwarding test0 1 auto
+	grep -q 'oifname "test0" masquerade' "$work/nat"
+	grep -q 'oifname "test0" ct state != invalid jump accept_from_lan' "$FW4_FORWARD"
+	grep -q 'chain reject_to_wan' "$FW4_FORWARD"
+	grep -q 'chain drop_to_wan' "$FW4_FORWARD"
+	if grep -q 'iifname "test0"' "$FW4_FORWARD"; then exit 1; fi
+	ensure_firewall_forwarding test1 1 auto
+	if grep -q 'test0' "$FW4_FORWARD"; then exit 1; fi
+	ensure_firewall_forwarding test1 0 auto
+	[ ! -f "$FW4_FORWARD" ] && [ ! -f "$work/nat" ] || exit 1
+	[ "$(wc -l <"$work/reloads")" -eq 3 ]
+	if ensure_firewall_forwarding 'test*' 1 auto; then exit 1; fi
+	ensure_firewall_forwarding test0 1 memory
+	[ ! -f "$FW4_FORWARD" ] && [ ! -f "$work/nat" ]
+)
+echo 'OpenWrt forwarding switch, interface changes and cleanup passed.'

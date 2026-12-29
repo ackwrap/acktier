@@ -301,6 +301,13 @@ func (e *Engine) ApplyExitNodeOptions(opts ExitNodeOptions) error {
 		}
 	}
 
+	// Reject incompatible policy routing before persisting the selection or
+	// briefly installing an unreachable rule during a failed hot switch.
+	if target != "" && previous.ExitNode == "" {
+		if err := e.preflightSystemExit(false); err != nil {
+			return err
+		}
+	}
 	nextBlock := previous.BlockDirectBypass
 	if opts.BlockDirectBypass != nil {
 		nextBlock = *opts.BlockDirectBypass

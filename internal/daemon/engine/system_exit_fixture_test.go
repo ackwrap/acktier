@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"testing"
@@ -55,22 +56,21 @@ func (c systemExitControl) startGateway(t *testing.T, ctx context.Context, v4, v
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = udp.Close() })
+	// Read the complete request and exercise TCP half-close. A net.Pipe
+	// closed after the first Read can reset clients sending split headers.
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Connection", "close")
+		_, _ = io.WriteString(w, "exit")
+	}))
+	t.Cleanup(origin.Close)
 	gateway, err := engine.New(engine.Options{
 		State: cfg, TUN: tun.NewMemoryDevice("exit-gw", 1280), UDPConn: udp,
-		GatewayTCPDial: func(_ context.Context, _, addr string) (net.Conn, error) {
+		GatewayTCPDial: func(ctx context.Context, _, addr string) (net.Conn, error) {
 			dst, err := netip.ParseAddrPort(addr)
 			if err != nil || dst.Port() != 80 || (dst.Addr() != v4 && dst.Addr() != v6) {
 				return nil, fmt.Errorf("unexpected host dial %s", addr)
 			}
-			app, proxy := net.Pipe()
-			go func() {
-				defer proxy.Close()
-				buf := make([]byte, 4096)
-				if _, err := proxy.Read(buf); err == nil {
-					_, _ = io.WriteString(proxy, "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nexit")
-				}
-			}()
-			return app, nil
+			return (&net.Dialer{}).DialContext(ctx, "tcp", origin.Listener.Addr().String())
 		},
 		ExitDNSQuery: func(_ context.Context, raw []byte) ([]byte, error) {
 			var msg dnsmessage.Message

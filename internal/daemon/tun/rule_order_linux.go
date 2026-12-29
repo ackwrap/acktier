@@ -9,6 +9,36 @@ import (
 	"github.com/ackwrap/acktier/internal/daemon/linuxnet"
 )
 
+// PreflightExit checks both policy databases before a new system exit is
+// selected. Keep the check in SyncNetwork too: rules may change between the
+// initial check and installation of the fail-closed policy.
+func (*linuxTUN) PreflightExit(resuming bool) error {
+	// During a core restart the old policy rules may already be gone. Its
+	// transition table still protects the handoff until the new TUN is ready.
+	tables, _ := linuxnet.Command("", "nft", "list", "tables")
+	activeProxy := false
+	for _, line := range strings.Split(tables, "\n") {
+		switch strings.TrimSpace(line) {
+		case "table inet ackwrap_transition":
+			return fmt.Errorf("Ackwrap TUN transition is in progress")
+		case "table inet sing-box":
+			activeProxy = true
+		}
+	}
+	// Preserve fail-closed recovery for saved exits on systems without a
+	// competing proxy, including hosts that only have iptables.
+	if resuming && !activeProxy {
+		return nil
+	}
+	if err := checkExitRuleOrder("-4"); err != nil {
+		return err
+	}
+	if !ipv6StackUnavailable() {
+		return checkExitRuleOrder("-6")
+	}
+	return nil
+}
+
 func checkExitRuleOrder(family string) error {
 	out, err := linuxnet.Command("", "ip", "-j", "-N", family, "rule", "show")
 	if err != nil {

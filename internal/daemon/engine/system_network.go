@@ -75,6 +75,13 @@ func (e *Engine) isAcceptedDegradedGuard(err error, needsUnderlayDNS bool) bool 
 	return true
 }
 
+func (e *Engine) preflightSystemExit(resuming bool) error {
+	if device, ok := e.tunDev.(interface{ PreflightExit(bool) error }); ok {
+		return device.PreflightExit(resuming)
+	}
+	return nil
+}
+
 func (e *Engine) prepareSystemNetworkForUp(epoch uint64, capture, needsUnderlayDNS bool) error {
 	e.sessionMu.Lock()
 	defer e.sessionMu.Unlock()
@@ -184,6 +191,14 @@ func overlayAddresses(nm types.NetMap) (v4, v6 netip.Prefix) {
 
 func (e *Engine) syncSystemRoutesLocked(system tun.SystemDevice, nm types.NetMap, subnets []netip.Prefix, cfg state.ConfigState, physicalRefreshed bool) error {
 	capture := cfg.ExitNode != ""
+	// A saved selection may be restored while another TUN owns routing. Defer
+	// activation before changing addresses, sockets or DNS. Never abandon an
+	// active capture or skip restoring a requested strict guard.
+	if capture && !e.exitCaptured && !cfg.ExitNoFallback && !cfg.BlockDirectBypass {
+		if err := e.preflightSystemExit(true); err != nil {
+			return err
+		}
+	}
 	addressPlan := e.overlayPlan()
 	var conflict error
 	if nm.Self.ID != 0 && addressPlan != (types.Overlay{}) && e.underlay != nil {

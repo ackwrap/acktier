@@ -210,6 +210,27 @@ func testLinuxSystemExit(t *testing.T, splitDNS bool) {
 		return len(p) == 1 && len(p[0].ApprovedRoutes) == 1
 	})
 	allowLAN := splitDNS
+	if !splitDNS {
+		for _, family := range []string{"-4", "-6"} {
+			if family == "-6" {
+				if _, err := os.Stat("/proc/net/if_inet6"); os.IsNotExist(err) {
+					continue
+				}
+			}
+			ip(family, "rule", "add", "pref", "1", "lookup", "700")
+			err := node.SetExitNodeOptions(nm.Self.Name, &allowLAN)
+			ip(family, "rule", "del", "pref", "1", "lookup", "700")
+			if err == nil || !strings.Contains(err.Error(), "precedes AckTier exit capture") {
+				t.Fatalf("%s conflicting policy accepted: %v", family, err)
+			}
+			if st := node.Status(); st.ExitNode != "" || st.ExitSystemRoutes || st.NetworkError != "" {
+				t.Fatal("failed exit selection changed mesh state")
+			}
+			if got, err := os.ReadFile("/etc/resolv.conf"); err != nil || !bytes.Equal(got, resolvBefore) {
+				t.Fatal("failed exit selection changed system DNS")
+			}
+		}
+	}
 	if err := node.SetExitNodeOptions(nm.Self.Name, &allowLAN); err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,2 @@
+# The init script creates the rule file only while router forwarding is enabled.
+include "/var/run/acktier/fw4/*.nft"

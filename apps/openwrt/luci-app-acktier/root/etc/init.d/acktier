@@ -15,26 +15,66 @@ bool_flag() {
 	esac
 }
 
-ensure_firewall_forwarding() {
-	local ifname="$1"
-	local masq="$2"
+FW4_FORWARD=/var/run/acktier/fw4/forward.nft
 
-	[ "$masq" = "1" ] || return 0
-	command -v nft >/dev/null 2>&1 || return 0
-
-	# Create an idempotent isolated nft table for AckTier router forwarding/masquerade
-	nft add table inet acktier_router 2>/dev/null
-	nft flush table inet acktier_router 2>/dev/null
-	nft add chain inet acktier_router forward '{ type filter hook forward priority 0; policy accept; }' 2>/dev/null
-	nft add rule inet acktier_router forward iifname "$ifname" accept 2>/dev/null
-	nft add rule inet acktier_router forward oifname "$ifname" accept 2>/dev/null
-	nft add chain inet acktier_router postrouting '{ type nat hook postrouting priority 100; policy accept; }' 2>/dev/null
-	nft add rule inet acktier_router postrouting oifname "$ifname" masquerade 2>/dev/null
+reload_acktier_fw4() {
+	# A later firewall start will pick up the same volatile include.
+	nft list table inet fw4 >/dev/null 2>&1 || return 0
+	fw4 reload >/dev/null 2>&1
 }
 
 cleanup_firewall_forwarding() {
+	if [ -f "$FW4_FORWARD" ]; then
+		rm -f "$FW4_FORWARD"
+		reload_acktier_fw4 || logger -t acktier "Could not remove fw4 forwarding rules"
+	fi
 	command -v nft >/dev/null 2>&1 || return 0
-	nft delete table inet acktier_router 2>/dev/null
+	nft delete table inet acktier_router 2>/dev/null || :
+}
+
+ensure_firewall_forwarding() {
+	local ifname="$1" masq="$2"
+	if [ "$masq" != 1 ] || [ "${3:-auto}" = memory ]; then
+		cleanup_firewall_forwarding
+		return 0
+	fi
+	command -v nft >/dev/null 2>&1 || return 0
+	# Only a literal interface name may be interpolated into an nft transaction.
+	case "$ifname" in
+		''|.|..|lo|*[!a-zA-Z0-9_.-]*) return 1 ;;
+	esac
+	[ "${#ifname}" -le 15 ] || return 1
+
+	# Accepting in a separate base chain cannot override fw4's forward policy.
+	# Keep NAT independent and replace it in a single transaction.
+	nft -f - <<EOF || return 1
+add table inet acktier_router
+flush table inet acktier_router
+table inet acktier_router {
+	chain postrouting {
+		type nat hook postrouting priority srcnat; policy accept;
+		oifname "$ifname" masquerade
+	}
+}
+EOF
+	command -v fw4 >/dev/null 2>&1 || return 0
+	mkdir -p "${FW4_FORWARD%/*}" || return 1
+	# Extend only the WAN verdicts reached by existing forwarding policy.
+	# An absent LAN accept chain stays empty. Never grant tunnel -> LAN access.
+	cat >"$FW4_FORWARD.tmp" <<EOF || return 1
+chain accept_from_lan {}
+chain accept_to_wan {
+	meta iif != 0 oifname "$ifname" ct state != invalid jump accept_from_lan
+}
+chain reject_to_wan {
+	meta iif != 0 oifname "$ifname" jump handle_reject
+}
+chain drop_to_wan {
+	meta iif != 0 oifname "$ifname" drop
+}
+EOF
+	mv -f "$FW4_FORWARD.tmp" "$FW4_FORWARD" || return 1
+	reload_acktier_fw4
 }
 
 start_trusted_signer() {
@@ -63,16 +103,14 @@ start_service() {
 	trusted_dir="${trusted_dir:-/etc/acktier/trusted-node}"
 	config_get server_url main server_url ''
 	config_get tls_ca main tls_ca ''
+	[ "$enabled" -eq 1 ] || cleanup_firewall_forwarding
 	[ "$enabled" -eq 1 ] || [ -f "$trusted_dir/signer.json" ] || return 0
 	[ -x "$binary" ] || {
 		logger -t acktier "acktierd binary not found or not executable: $binary"
 		return 1
 	}
 	start_trusted_signer "$binary" "$trusted_dir" "$server_url" "$tls_ca"
-	if [ "$enabled" -ne 1 ]; then
-		cleanup_firewall_forwarding
-		return 0
-	fi
+	[ "$enabled" -eq 1 ] || return 0
 
 	config_get state_path main state_path '/etc/acktier/acktierd-state.json'
 	config_get api_addr main api_addr '127.0.0.1:41920'
@@ -103,7 +141,11 @@ start_service() {
 	# Ensure deterministic XDG_CONFIG_HOME so rpcd can always locate the LocalAPI token file
 	export XDG_CONFIG_HOME="/var/run/acktier"
 
-	ensure_firewall_forwarding "$ifname" "$firewall_masquerade"
+	ensure_firewall_forwarding "$ifname" "$firewall_masquerade" "$tun_mode" || {
+		cleanup_firewall_forwarding
+		logger -t acktier "Could not configure tunnel forwarding and masquerade"
+		return 1
+	}
 
 	procd_open_instance "acktierd"
 	procd_set_param command "$binary" daemon \

@@ -36,6 +36,38 @@ func TestLinuxExitRuleOrderNative(t *testing.T) {
 	}
 }
 
+func TestLinuxProxyExitPreflight(t *testing.T) {
+	if os.Getenv("ACKTIER_TEST_LINUX_NETNS") != "1" {
+		t.Skip("requires an isolated Linux network namespace")
+	}
+	run := func(name string, args ...string) {
+		t.Helper()
+		if err := runRouteCommand(name, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dev := &linuxTUN{}
+	run("nft", "create", "table", "inet", "ackwrap_transition")
+	for _, resuming := range []bool{false, true} {
+		if err := dev.PreflightExit(resuming); err == nil {
+			t.Fatal("allowed takeover between TUN instances")
+		}
+	}
+	run("nft", "delete", "table", "inet", "ackwrap_transition")
+	run("nft", "create", "table", "inet", "sing-box")
+	t.Cleanup(func() { run("nft", "delete", "table", "inet", "sing-box") })
+	run("ip", "-4", "rule", "add", "pref", "1", "lookup", "700")
+	for _, resuming := range []bool{false, true} {
+		if err := dev.PreflightExit(resuming); err == nil {
+			t.Fatal("allowed takeover of a running TUN")
+		}
+	}
+	run("ip", "-4", "rule", "del", "pref", "1", "lookup", "700")
+	if err := dev.PreflightExit(true); err != nil {
+		t.Fatalf("a table alone must not block exit recovery: %v", err)
+	}
+}
+
 func TestExitRuleOrderRejectsEarlierForeignPolicy(t *testing.T) {
 	const local = `{"priority":0,"src":"all","table":"local"}`
 	const main = `{"priority":32766,"src":"all","table":"main"}`

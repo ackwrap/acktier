@@ -267,6 +267,43 @@ func TestRestoreExitNodeInstallsCaptureAndDNSDespiteAddressAndGuardErrors(t *tes
 	}
 }
 
+type competingSystemTUN struct{ *recordingSystemTUN }
+
+func (*competingSystemTUN) PreflightExit(bool) error { return errors.New("another TUN owns routing") }
+
+func TestSavedExitConflictBeforeCapture(t *testing.T) {
+	st, err := state.LoadOrCreate(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Update(func(c *state.ConfigState) {
+		c.ExitNode, c.WantRunning, c.ServerURL = "gw", true, "http://127.0.0.1"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dev := &competingSystemTUN{&recordingSystemTUN{MemoryDevice: tun.NewMemoryDevice("test", tun.DefaultMTU)}}
+	eng, err := New(Options{State: st, TUN: dev})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	resolver := &failingSystemDNS{}
+	eng.systemDNS = resolver
+	eng.underlay.SetDiscoverFunc(func(context.Context, string) (*underlay.Snapshot, error) {
+		return &underlay.Snapshot{}, nil
+	})
+	if err := eng.prepareSystemNetworkForUp(0, true, false); err == nil ||
+		len(dev.plans) != 0 || resolver.enabled || eng.underlay.Active() || st.Get().ExitNode != "gw" {
+		t.Fatalf("conflict should defer saved exit without touching host networking: %v", err)
+	}
+	if err := st.Update(func(c *state.ConfigState) { c.ExitNoFallback = true }); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.prepareSystemNetworkForUp(0, true, false); err != nil || !dev.lastExit || !resolver.enabled {
+		t.Fatalf("strict recovery must restore protection even on conflict: %v", err)
+	}
+}
+
 func TestPrepareForUpRetriesPhysicalDiscoveryAndAllowsDegradedFallback(t *testing.T) {
 	st, err := state.LoadOrCreate(filepath.Join(t.TempDir(), "state.json"))
 	if err != nil {
